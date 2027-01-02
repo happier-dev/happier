@@ -10,6 +10,8 @@ export function InboxPluginAvailability(props: Readonly<{
     serverId: string;
     pluginId: string;
     displayName?: string | null;
+    /** The sentence of a surface that holds something else of the plugin than Inbox items. */
+    title?: string;
     detail?: boolean;
     children?: React.ReactNode;
 }>) {
@@ -28,7 +30,7 @@ export function InboxPluginAvailability(props: Readonly<{
     };
     if (!disabled) return <>{props.children}</>;
     const note = <SurfaceStateCard testID="inbox.plugin-disabled" kind="unavailable" size={props.detail ? undefined : 'line'}
-        title={t('inbox.pluginDisabled', { name: props.displayName ?? t('inbox.pluginFallback') })}
+        title={props.title ?? t('inbox.pluginDisabled', { name: props.displayName ?? t('inbox.pluginFallback') })}
         reason={failure ? t('inbox.pluginEnableFailed') : undefined} diagnosticCode={failure?.code}
         action={{ label: t('inbox.pluginTurnOn'), onPress: enable, disabled: !execution.ready }} />;
     return props.detail ? note : <>{note}{props.children}</>;

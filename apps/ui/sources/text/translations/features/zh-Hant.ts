@@ -25224,6 +25224,8 @@ const zhHant: WorkflowEditorPageTranslations = {
         useNumber: '使用數字',
         actionNotInCatalog: '操作不在目錄中',
         actionUnavailable: ({ action }: { action: string }) => `${action} 在此無法使用。`,
+        actionNeedsComputer: "選擇電腦後，將顯示此操作的設定。",
+        actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin} 已關閉。`,
         childInputs: ({ workflow }: { workflow: string }) => `輸入來自 ${workflow}。`,
         retryLoading: "重試載入",
         openWorkflow: ({ workflow }) => `開啟 ${workflow}`,

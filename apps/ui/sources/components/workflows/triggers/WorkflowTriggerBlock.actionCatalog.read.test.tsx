@@ -261,7 +261,7 @@ describe('Action trigger catalog read presentation', () => {
             await act(async () => reply.resolve(state === 'failed'
                 ? Response.json({ error: 'catalog_settings_unavailable' }, { status: 503 })
                 : Response.json({ content: { t: 'plain', v: { actionsSettingsV1 } }, version: 2 })));
-            const emptyLabel = surface === 'step' ? 'workflows.page.blocks.actionNotInCatalog' : 'workflows.triggers.card.noActions';
+            const emptyLabel = surface === 'step' ? 'workflows.page.blocks.actionNeedsComputer' : 'workflows.triggers.card.noActions';
             const settledLabel = state === 'failed' ? 'common.requestFailed'
                 : surface === 'then' ? resolveWorkflowActionTitle(discoveryRead.id, discoveryRead) : emptyLabel;
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(settledLabel));

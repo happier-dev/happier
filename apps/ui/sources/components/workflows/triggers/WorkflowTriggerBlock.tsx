@@ -56,6 +56,7 @@ import { useAutomationSubjectPicker } from '@/sync/domains/workflows/useAutomati
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
+import { useContributedActionTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { findWorkflowActionSpec, isActionOperandSubject } from '@/components/workflows/presentation/workflowActionCatalog';
 import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
 import { ActionSubjectSelect, formatActionOperand, readSubjectOperand } from './ActionSubjectSelect';
@@ -522,7 +523,9 @@ function ActionTrackRows(
   }, [onSubjectNamed]);
   const [actionSelectOpen, setActionSelectOpen] = React.useState(false);
   const selectedId = when.actionIds.length === 1 ? (when.actionIds[0] ?? null) : null;
-  const isPluginAction = selectedId !== null && parseQualifiedPluginActionId(selectedId) !== null;
+  const pluginIdentity = React.useMemo(() => (selectedId === null ? null : parseQualifiedPluginActionId(selectedId)), [selectedId]);
+  const isPluginAction = pluginIdentity !== null;
+  const contributedTitle = useContributedActionTitle(pluginIdentity);
   const authoredHostSpec = React.useMemo(
     () => (selectedId === null || isPluginAction ? null : findWorkflowActionSpec(selectedId, undefined, { authored: true, purpose: when.phase })),
     [selectedId, isPluginAction, when.phase],
@@ -553,9 +556,10 @@ function ActionTrackRows(
     }));
     // A saved Action this catalog no longer offers stays choosable as it is.
     if (selectedId === null || offered.some((item) => item.id === selectedId)) return offered;
-    const title = readActionTriggerSummaryFacts({ phase: when.phase, actionIds: [selectedId] }).actions[0]?.title ?? selectedId;
+    const title = contributedTitle
+      ?? readActionTriggerSummaryFacts({ phase: when.phase, actionIds: [selectedId] }).actions[0]?.title ?? selectedId;
     return [{ id: selectedId, title }, ...offered];
-  }, [catalog.specs, selectedId, theme.colors.text.secondary, when.phase]);
+  }, [catalog.specs, contributedTitle, selectedId, theme.colors.text.secondary, when.phase]);
   return (
     <>
       <TrackRow

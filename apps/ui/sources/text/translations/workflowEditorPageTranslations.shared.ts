@@ -85,6 +85,8 @@ export const en = {
         useNumber: 'Use a number',
         actionNotInCatalog: 'Action not in catalog',
         actionUnavailable: ({ action }: { action: string }) => `${action} isn't available here.`,
+        actionNeedsComputer: "This action's settings show once a computer is chosen.",
+        actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin} is turned off.`,
         childInputs: ({ workflow }: { workflow: string }) => `Inputs come from ${workflow}.`,
         retryLoading: "Retry loading",
         openWorkflow: ({ workflow }: { workflow: string }) => `Open ${workflow}`,

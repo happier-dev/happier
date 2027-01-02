@@ -25203,6 +25203,8 @@ const zhHans: WorkflowEditorPageTranslations = {
         useNumber: '使用数字',
         actionNotInCatalog: '操作不在目录中',
         actionUnavailable: ({ action }: { action: string }) => `${action} 在此不可用。`,
+        actionNeedsComputer: "选择电脑后，将显示此操作的设置。",
+        actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin} 已关闭。`,
         childInputs: ({ workflow }: { workflow: string }) => `输入来自 ${workflow}。`,
         retryLoading: "重试加载",
         openWorkflow: ({ workflow }) => `打开 ${workflow}`,

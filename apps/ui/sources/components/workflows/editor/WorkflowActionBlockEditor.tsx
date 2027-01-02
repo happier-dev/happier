@@ -6,6 +6,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { useWorkflowActionCatalog, useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { useAuthoredWorkflowAction } from '@/components/workflows/presentation/useAuthoredWorkflowAction';
+import { WorkflowActionMissingNotice } from '@/components/workflows/presentation/WorkflowActionMissingNotice';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -53,6 +55,7 @@ import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBl
 import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { workflowEditorStyles } from './workflowEditorStyles';
+import { WorkflowSettingsOpenerContext } from './workflowSettingsReveal';
 import { WorkflowKindCard } from './WorkflowKindCard';
 import { workflowValueHoldsSeveral } from './workflowConditionValueOptions';
 import { formatWorkflowExecutionLiteral, formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
@@ -286,10 +289,16 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const needsCatalog = isPluginAction || authoredHostSpec === null;
     const catalogScope = useWorkflowActionCatalogScope(props.composerScope, { enabled: editable || needsCatalog });
     const catalog = useWorkflowActionCatalog(props.composerScope, 'workflowStep', { enabled: needsCatalog });
-    const spec = React.useMemo(
+    const offeredSpec = React.useMemo(
         () => authoredHostSpec ?? findWorkflowActionSpec(block.actionId, catalog.specs, { authored: true }),
         [authoredHostSpec, block.actionId, catalog.specs],
     );
+    const authored = useAuthoredWorkflowAction({ catalog, actionId: block.actionId, input: block.input, offered: offeredSpec });
+    const { spec, state: actionState } = authored;
+    const openSettings = React.useContext(WorkflowSettingsOpenerContext);
+    const missesItsPlace = actionState === 'needsComputer' || actionState === 'pluginOff';
+    // Its fields have no names yet, so the card says what it needs instead of the raw keys the step keeps.
+    const namesNoFields = missesItsPlace || (spec === null && isPluginAction && !catalog.machineId);
     // An optional group is open for its fields before any has a value, and stays open while its last one is retyped.
     const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(NO_OPEN_GROUPS);
     const shownInput = React.useMemo<WorkflowActionLeafV1['input']>(() => !props.selected || openGroups.size === 0 ? block.input
@@ -303,6 +312,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
         const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints)
             .filter(row => !(block.actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1 && block.input.plan !== undefined && row.key === 'fields'))
+            .filter(row => !namesNoFields || props.fieldIssues?.[row.key] !== undefined)
             .filter(row => !isBoardDigestCallerInput(block.actionId, row.key, block.input[row.key])).map(row => {
             const named = readBoardDigestNamedInput(block.actionId, row.key);
             if (named === null) return row;
@@ -323,7 +333,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 .map(field => field.path);
         }));
         return { requests: fields.filter(({ field }) => offeredOptions.has(field.path)), rows };
-    }, [block, choosesSeriesView, readsSavedView, sendTo, spec, props.selected, shownInput]);
+    }, [block, choosesSeriesView, namesNoFields, readsSavedView, sendTo, spec, props.fieldIssues, props.selected, shownInput]);
     const fieldOptions = useInputFieldOptions({ machineId: catalogScope.machineId, sessionId: catalogScope.sessionId, serverId: catalogScope.serverId,
         enabled: editable && spec !== null && spec.projectionError === undefined,
         requests });
@@ -344,18 +354,19 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const resolveSendToOptions: ResolveSessionActionFieldOptions = Object.assign((...request: Parameters<ResolveSessionActionFieldOptions>) =>
         resolveFieldOptions(...request).map(option => ({ ...option, label: formatNotificationSendTo(option.label,
             sendTo?.find(entry => entry.channelId === option.value)?.destination) })), resolveFieldOptions);
-    const actionTitle = spec?.title ?? t('workflows.page.blocks.menuAction');
+    const actionTitle = spec?.title ?? authored.title ?? t('workflows.page.blocks.menuAction');
     const displayName = workflowBlockReferenceLabel(block, actionTitle);
     const rowPrefix = `${testIDPrefix}-action-${block.id}`;
     const actionGlyph = spec?.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : WORKFLOW_BLOCK_KIND_GLYPH.action;
     // Unnamed, or named after its Action, the heading carries the card's identity and the card shows only its rows.
     const headingCarriesCard = props.heading !== false
         && (resolveWorkflowUnnamedHeading(block) === 'card' || displayName === actionTitle);
-    const catalogReadLabel = !needsCatalog || catalog.phase === 'ready' ? null : catalog.phase === 'error'
-        ? t('common.requestFailed') : catalog.phase === 'loading' ? t('common.loading') : t('common.unavailable');
+    const catalogReadLabel = actionState === 'failed' ? t('common.requestFailed') : actionState === 'loading' ? t('common.loading')
+        : actionState === 'unavailable' ? t('common.unavailable') : null;
     // While the catalog cannot be read, the card's note says so once; the source line does not repeat it.
-    const actionSource = spec?.plugin?.title ?? (spec === null
-        ? catalogReadLabel === null ? t('workflows.page.blocks.actionNotInCatalog') : undefined : 'Happier');
+    const actionSource = spec !== null ? spec.plugin?.title ?? 'Happier'
+        : actionState === 'notInCatalog' ? t('workflows.page.blocks.actionNotInCatalog')
+        : missesItsPlace ? authored.plugin?.name ?? undefined : undefined;
 
     // Keep meaningful values, declared defaults and fields that need attention in view.
     // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).
@@ -439,7 +450,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 {...(actionSource === undefined ? {} : { source: actionSource })}
                 header={!headingCarriesCard}
                 flat={props.heading === false}
-                note={spec === null
+                note={spec === null && !missesItsPlace
                     ? catalogReadLabel ?? t('workflows.page.blocks.actionUnavailable', { action: displayName })
                     : props.heading === false ? undefined : t('workflows.page.blocks.actionSub')}
                 footAccessory={props.onOpenOptions === undefined ? undefined : (
@@ -447,6 +458,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 )}
             >
             <WorkflowPlanTaskPreview block={block} serverId={catalogScope.serverId} />
+            <WorkflowActionMissingNotice action={authored} testID={`${rowPrefix}-missing`}
+                {...(editable && openSettings !== null ? { onChooseComputer: () => openSettings('defaults') } : {})} />
             {choosesSeriesView ? <WorkflowSeriesViewField testID={`${rowPrefix}-data-view`} input={block.input} editable={editable}
                 issue={WORKFLOW_SERIES_VIEW_FIELDS.map(key => props.fieldIssues?.[key]).find(issue => issue !== undefined)}
                 onChange={bindings => props.onChangeBlock({ ...block, input: { ...block.input, ...bindings } })} /> : null}

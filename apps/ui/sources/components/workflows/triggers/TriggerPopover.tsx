@@ -55,6 +55,8 @@ import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/work
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { useAuthoredWorkflowAction } from '@/components/workflows/presentation/useAuthoredWorkflowAction';
+import { WorkflowActionMissingNotice } from '@/components/workflows/presentation/WorkflowActionMissingNotice';
 import { useWorkflowExistingSessionOptions } from '@/components/workflows/screens/useWorkflowExistingSessionOptions';
 import { resolveWorkflowSessionChoice, WORKFLOW_SESSION_RETRY_ITEM_ID, workflowSessionMenuState, workflowSessionOptionState } from '@/components/workflows/presentation/workflowSessionChoice';
 import { workflowSessionOptionRow } from '@/components/workflows/presentation/workflowSessionOptionRow';
@@ -1529,7 +1531,9 @@ function DoActionRows(props: Readonly<{
         () => catalog.specs.filter((spec) => spec.id !== NOTIFY_ME_ACTION_ID),
         [catalog.specs],
     );
-    const spec = value.actionId === null ? null : findWorkflowActionSpec(value.actionId, specs, { authored: true });
+    const offered = value.actionId === null ? null : findWorkflowActionSpec(value.actionId, specs, { authored: true });
+    const authored = useAuthoredWorkflowAction({ catalog, actionId: value.actionId, input: value.input, offered });
+    const spec = authored.spec;
     const fields = React.useMemo(
         () => (spec === null ? [] : resolveEffectiveActionInputFields(spec, value.input)
             .map(field => choices?.fixedInputFields.includes(field.path) ? { ...field, disabled: true } : field)),
@@ -1564,6 +1568,7 @@ function DoActionRows(props: Readonly<{
                     ...(candidate.description ? { subtitle: candidate.description } : {}),
                 }))}
                 selectedId={value.actionId}
+                {...(authored.title === null ? {} : { selectedLabel: authored.title })}
                 onSelect={(actionId) => {
                     if (!choices) {
                         props.onChange({ kind: 'doAction', actionId, input: {} });
@@ -1573,6 +1578,7 @@ function DoActionRows(props: Readonly<{
                     if (action) props.onChange(action);
                 }}
             />
+            <WorkflowActionMissingNotice action={authored} testID={`${props.testID}-action-missing`} />
             {digestChannels === undefined ? null : <>
                 <BoardDigestInputFields names={['boardId', 'widgets']} input={value.input} editable
                     onPatch={(patch) => props.onChange({ ...value, input: { ...value.input, ...patch } })}

@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import type { WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -1115,5 +1116,120 @@ describe('useWorkflowActionCatalog', () => {
         } finally {
             validateSpy.mockRestore();
         }
+    });
+
+    describe('a saved plugin Action on its step', () => {
+        const pluginId = 'acme.deploy';
+        const fields = [{ path: 'shipTo', title: 'Where to ship', widget: 'text' as const }];
+
+        async function renderStep(options: Readonly<{
+            machineId: string | null; localId?: string; input?: WorkflowActionLeafV1['input'];
+            inputHints?: Readonly<{ fields: typeof fields }>; openSettings?: (part: string) => void;
+        }>) {
+            const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+            const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+            const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+            const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+            const { WorkflowActionBlockEditor } = await import('../editor/WorkflowActionBlockEditor');
+            const { WorkflowSettingsOpenerContext } = await import('../editor/workflowSettingsReveal');
+            // What the App itself carries for an installed plugin: its name and its Actions' own words.
+            const pluginUiProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [pluginId]: {
+                ...projection.installedPackagesById[pluginId], actionPresentationsById: {
+                    ship: { title: 'Ship it', dangerLevel: 'safe' as const, ...(options.inputHints ? { inputHints: options.inputHints } : {}) },
+                } } } } as unknown as typeof EMPTY_PLUGIN_UI_PROJECTION;
+            const block: WorkflowActionLeafV1 = { kind: 'action', id: 'ship',
+                actionId: formatQualifiedPluginActionId({ pluginId, localId: options.localId ?? 'ship' }),
+                input: options.input ?? { rawStoredKey: { kind: 'literal', value: 'kept' } } };
+            const changed = vi.fn();
+            const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection, pluginBrowserProjection: null, phase: 'establishing', interactionEnabled: false, machineId: null, serverId,
+                platform: 'web', accountLifetime: null, reloadConnectedAccountProjection: () => {},
+                clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+            }}><WorkflowSettingsOpenerContext.Provider value={options.openSettings ?? null}>
+                <WorkflowActionBlockEditor block={block} draft={createWorkflowEditorDraft({ draftId: 'saved-action', blocks: [block] })}
+                    ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="saved"
+                    composerScope={{ kind: 'machine', machineId: options.machineId, serverId }} />
+            </WorkflowSettingsOpenerContext.Provider></AppShellPluginUiProjectionValueProvider>);
+            return { screen, changed };
+        }
+        const settled = async (check: () => void) =>
+            (await import('@/dev/testkit/harness/homeGovernanceHarness')).waitForHomeGovernance(check);
+
+        it('names the Action and its plugin and leads to the computer choice while no computer is chosen', async () => {
+            const openSettings = vi.fn();
+            const { screen, changed } = await renderStep({ machineId: null, openSettings });
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionNeedsComputer'));
+            const text = screen.getTextContent();
+            expect(text).toContain('Ship it');
+            expect(text).toContain('Deploy');
+            expect(text).not.toMatch(/raw ?stored ?key/i);
+            expect(text).not.toContain('acme.deploy');
+            expect(text).not.toContain('workflows.page.blocks.actionNotInCatalog');
+            const choose = screen.findAll(node => node.props.testID === 'saved-action-ship-missing-action' && typeof node.props.onPress === 'function')[0];
+            await act(async () => choose!.props.onPress());
+            expect(openSettings).toHaveBeenCalledWith('defaults');
+            expect(changed).not.toHaveBeenCalled();
+        });
+
+        it('shows the named fields without a computer when the App carries all the step uses', async () => {
+            const { screen } = await renderStep({ machineId: null, inputHints: { fields },
+                input: { shipTo: { kind: 'literal', value: 'staging' } } });
+            await settled(() => expect(screen.getTextContent()).toContain('Where to ship'));
+            expect(screen.getTextContent()).toContain('Ship it');
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNeedsComputer');
+        });
+
+        it('reads the Action from the computer that answers', async () => {
+            deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projectionDigest: 'e'.repeat(64), projection: { ...projection, actionsById: {
+                    'acme.deploy/ship': { ...projection.actionsById['acme.deploy/ship'], title: 'Ship from here', inputHints: { fields } } } } }));
+            const { screen } = await renderStep({ machineId: 'machine-1', input: { shipTo: { kind: 'literal', value: 'staging' } } });
+            await settled(() => expect(screen.getTextContent()).toContain('Ship from here'));
+            expect(screen.getTextContent()).toContain('Where to ship');
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNeedsComputer');
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
+        });
+
+        it('calls an Action missing only when the computer that answers does not know it', async () => {
+            const { screen } = await renderStep({ machineId: 'machine-1', localId: 'retired' });
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionNotInCatalog'));
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNeedsComputer');
+        });
+
+        it('keeps the words of a computer that does not answer', async () => {
+            transportUnavailable = true;
+            const { screen } = await renderStep({ machineId: 'machine-1' });
+            await settled(() => expect(screen.getTextContent()).toMatch(/common\.(unavailable|requestFailed)/));
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNeedsComputer');
+        });
+
+        it('offers to turn on a plugin that is off for the Account', async () => {
+            const { PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
+            const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projectionDigest: 'f'.repeat(64), projection: { ...projection, actionsById: {} } }));
+            const intentReads = [{ pluginId, response: { availabilityCursor: 1, hostingCapability: { enabled: false as const },
+                packageAssets: [], uiArtifacts: [], release: null, intent: { pluginId, desiredVersion: null, enabled: false,
+                    offlineUiHosting: 'disabled' as const, writableCollections: [], revision: 'disabled-1' } } }];
+            network.setHttpResponder(async (input) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                    return Response.json({ availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [], intentReads });
+                }
+                return null;
+            });
+            await act(async () => replacePluginAccountAvailabilityProjection({ scope: captureActiveServerAccountScopeLifetime()!.scope,
+                snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads } }));
+            const { screen } = await renderStep({ machineId: 'machine-1' });
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionPluginOff'));
+            expect(screen.getTextContent()).toContain('inbox.pluginTurnOn');
+            expect(screen.getTextContent()).toContain('Ship it');
+            expect(screen.getTextContent()).not.toMatch(/raw ?stored ?key/i);
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
+        });
     });
 });

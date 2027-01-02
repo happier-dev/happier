@@ -2699,7 +2699,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {validationPublisher}
             {/* Back leaves the suite's steps for its page, then the page. */}
             <RouteRemovalStepConsumer active={editsSuiteSteps && !settingsPopoverShown} keepsPage consume={() => { backToSuitePage(); return true; }} />
-            {settingsPopoverNode}
+            {/* A step open over the page leads to the workflow's settings as the page itself does. */}
+            <WorkflowSettingsOpenerContext.Provider value={openSettingsDrawer}>{settingsPopoverNode}</WorkflowSettingsOpenerContext.Provider>
             {!settingsPageShown ? null : <>
                 {/* The browser's and the device's Back close the settings page as its Back line does. */}
                 <RouteRemovalStepConsumer active keepsPage consume={() => { closeSettings(); return true; }} />

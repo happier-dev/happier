@@ -71,6 +71,7 @@ import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/co
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { formatWorkflowFieldLabel, formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
+import { readContributedActionTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
 import { formatWorkflowContinuitySummary, useWorkflowContinuedSessionLabel, WorkflowContinuityControls } from './WorkflowContinuityControls';
@@ -638,7 +639,8 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                         <Item
                             testID={`${testIDPrefix}-result`}
                             title={t('workflows.page.inspector.resultTitle')}
-                            subtitle={[t('workflows.page.inspector.resultFromAction', { action: spec?.title ?? block.actionId }),
+                            subtitle={[t('workflows.page.inspector.resultFromAction', { action: spec?.title ?? readContributedActionTitle(block.actionId)
+                                ?? t('workflows.page.blocks.menuAction') }),
                                 ...(declaresWorkflowReadingReportV1(block) ? [formatWorkflowFieldLabel(WORKFLOW_READING_RESULT_FIELD_V1)] : [])].join(' · ')}
                             showChevron={false}
                         />

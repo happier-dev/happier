@@ -25327,6 +25327,8 @@ const it: WorkflowEditorPageTranslations = {
         useNumber: 'Usa un numero',
         actionNotInCatalog: 'Azione non nel catalogo',
         actionUnavailable: ({ action }: { action: string }) => `${action} non è disponibile qui.`,
+        actionNeedsComputer: "Le impostazioni di questa azione compaiono quando si sceglie un computer.",
+        actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin} è disattivato.`,
         childInputs: ({ workflow }: { workflow: string }) => `Gli input arrivano da ${workflow}.`,
         retryLoading: "Riprova a caricare",
         openWorkflow: ({ workflow }) => `Apri ${workflow}`,

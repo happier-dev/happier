@@ -25366,6 +25366,8 @@ const ru: WorkflowEditorPageTranslations = {
         useNumber: 'Указать число',
         actionNotInCatalog: 'Действия нет в каталоге',
         actionUnavailable: ({ action }: { action: string }) => `${action} здесь недоступно.`,
+        actionNeedsComputer: "Настройки этого действия появятся, когда будет выбран компьютер.",
+        actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin}: плагин выключен.`,
         childInputs: ({ workflow }: { workflow: string }) => `Входные данные приходят из ${workflow}.`,
         retryLoading: "Повторить загрузку",
         openWorkflow: ({ workflow }) => `Открыть ${workflow}`,

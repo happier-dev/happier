@@ -244,15 +244,15 @@ describe('workflow editor declared bindings', () => {
             setPreferredLanguageFromSettings(priorLanguage);
         }
     });
-    it('names a missing Action catalog entry without blaming private content', async () => {
+    it('says that a plugin Action needs a computer without blaming private content', async () => {
         const block = { kind: 'action' as const, id: 'missing', actionId: 'example.tools/actions/missing', input: {} };
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'missing', name: 'Missing Action',
             definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
         const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
             editable={false} ordinal={1} total={1} actions={[]} onSelect={() => {}}
             onChangeBlock={() => {}} testIDPrefix="editor" />);
-        expect(JSON.stringify(screen.findByTestId('editor-action-missing-label-source')?.props.children))
-            .toContain('workflows.page.blocks.actionNotInCatalog');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionNeedsComputer'));
+        expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
         expect(screen.getTextContent()).not.toContain('workflows.contentUnavailable');
     });
     it('authors command delivery for a secret request without an answer field', async () => {
@@ -1465,8 +1465,10 @@ describe('workflow editor declared bindings', () => {
             onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
         expect(screen.getTextContent()).toContain('workflows.page.blocks.menuAction');
         expect(screen.getTextContent()).not.toContain(block.actionId);
-        expect(screen.findByTestId('editor-action-plugin-field-topic')).not.toBeNull();
-        expect(screen.findByTestId('editor-action-plugin-field-oldField')).not.toBeNull();
+        // Without a computer nobody can name the fields, so the step asks for one and keeps what it stores.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionNeedsComputer'));
+        expect(screen.findByTestId('editor-action-plugin-field-topic')).toBeNull();
+        expect(screen.findByTestId('editor-action-plugin-field-oldField')).toBeNull();
         expect(changed).toHaveBeenCalledTimes(1);
     });
     it('binds two saved Data Views to separate Read Data View steps in reverse creation order', async () => {
