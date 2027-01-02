@@ -610,7 +610,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                 await screen.unmount();
             }
         };
-        // With no provider selected, an admitted shortcut opens setup without microphone access.
+        // With no provider selected, an admitted shortcut offers setup without microphone access.
         const before = storage.getState().settings;
         await act(async () => {
             storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
@@ -622,15 +622,19 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         });
         vi.mocked(router.push).mockClear();
         await openShortcut();
-        expect(router.push).not.toHaveBeenCalled();
+        expect(settingAlert).not.toHaveBeenCalled();
 
         await setShortcutAndReload(true);
         await openShortcut();
+        expect(settingAlert).toHaveBeenCalledOnce();
+        expect(router.push).not.toHaveBeenCalled();
+        settingAlert.mock.lastCall?.[2]?.at(-1)?.onPress?.();
         expect(router.push).toHaveBeenCalledExactlyOnceWith(SETTINGS_ROUTES.voice);
 
         await setShortcutAndReload(false);
         vi.mocked(router.push).mockClear();
         await openShortcut();
+        expect(settingAlert).not.toHaveBeenCalled();
         expect(router.push).not.toHaveBeenCalled();
         expect(fixture.peers).toHaveLength(0);
     });
