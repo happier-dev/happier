@@ -212,6 +212,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const reload = React.useCallback(async (preferredArtifactId?: string) => {
         if (!enabled || !isReadCurrent()) return;
         const reading = ++revision.current;
+        const selectedAtStart = publication.current;
         setState(previous => ({ ...previous, loading: true, error: false, failure: undefined }));
         try {
             const current = () => isReadCurrent() && reading === revision.current;
@@ -263,13 +264,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
             ]);
             if (!current() || publicationRead === undefined) return;
             if (publicationRead?.active) targetArtifact.current = { id: publicationRead.active.subject.id };
-            const facts = publicationRead || workflow ? {
-                unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
-                publishedVersion: publicationRead?.publishedVersion, reviewQuestion: publicationRead?.reviewQuestion,
-                activeDesignLinks: publicationRead?.activeDesignLinks ?? (subject ? [] : undefined),
-                workflowDisclosure: null,
-            } : undefined;
             let disclosure: PublicationFacts['workflowDisclosure'] = null;
+            let readFailure: Readonly<{ failure: unknown }> | undefined;
             try {
                 if (content?.status === 'failed') throw content.failure;
                 if (content?.status === 'loaded') {
@@ -283,10 +279,23 @@ export function useDocumentPublicLinkController(input: Readonly<{
                     }
                 }
             } catch (failure) {
-                if (current()) apply(publicationRead?.active ?? null, facts, { failure });
-                return;
+                readFailure = { failure };
             }
-            apply(publicationRead?.active ?? null, facts && { ...facts, workflowDisclosure: disclosure });
+            if (!current()) return;
+            const selected = publication.current;
+            const read = publicationRead?.active ?? null;
+            // A settings write can reconcile this same link while the full read is pending.
+            const reconciled = selected && selected !== selectedAtStart && selected.id === read?.id ? selected : null;
+            const activeDesignLinks = publicationRead?.activeDesignLinks;
+            const facts = publicationRead || workflow ? {
+                unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
+                publishedVersion: publicationRead?.publishedVersion, reviewQuestion: publicationRead?.reviewQuestion,
+                activeDesignLinks: (reconciled
+                    ? activeDesignLinks?.map(row => row.id === reconciled.id ? reconciled : row)
+                    : activeDesignLinks) ?? (subject ? [] : undefined),
+                workflowDisclosure: readFailure ? null : disclosure,
+            } : undefined;
+            apply(reconciled ?? read, facts, readFailure);
         } catch (failure) {
             if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }

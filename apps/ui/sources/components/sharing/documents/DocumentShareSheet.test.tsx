@@ -3854,6 +3854,71 @@ describe('DocumentShareSheet', () => {
         });
     });
 
+    it.each(['refusal reload last', 'refusal reload first', 'sibling selected'] as const)(
+        'keeps the saved Design link limit with %s', async order => {
+            const siblingSelected = order === 'sibling selected';
+            await withCheckoutWorkLink({}, { commentMode: 'open', maxUses: 50, useCount: 2 }, async screen => {
+                const picker = 'document-share-public-link-select';
+                const limitLabel = (max: number) => t('shareSheet.publicLink.usesOfMax', { used: 2, max });
+                if (siblingSelected) {
+                    await waitForHomeGovernance(() => expect(shownLimit(screen, 'uses')).toBe(limitLabel(100)));
+                    await screen.pressByTestIdAsync(picker);
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+                    await screen.pressByTestIdAsync(picker + ':wf-1');
+                }
+                await waitForHomeGovernance(() => expect(shownLimit(screen, 'uses')).toBe(limitLabel(50)));
+                const commit = createDeferred<void>();
+                const staleRead = createDeferred<void>();
+                const readStarted = createDeferred<void>();
+                let captured = false;
+                host.repositoryStoreRoute = request => {
+                    if (captured || request.method !== 'GET' || request.path !== '/v1/public-shares') return undefined;
+                    captured = true;
+                    const snapshot = Response.json({ publicShares: [host.publicShare, host.siblingPreviewShare].filter(Boolean) });
+                    readStarted.resolve();
+                    return staleRead.promise.then(() => snapshot);
+                };
+                const updates = () => host.publicRequests.filter(request => request.method === 'PATCH').length;
+                const initialUpdates = updates();
+                try {
+                    host.publicBeforeUpdateGate = commit.promise;
+                    await screen.pressByTestIdAsync('session-public-link-uses:10');
+                    await waitForHomeGovernance(() => expect(updates()).toBe(initialUpdates + 1));
+                    host.publicBeforeUpdateGate = null;
+                    host.publicUpdateError = 'public_share_failed';
+                    await screen.pressByTestIdAsync('document-share-public-link-comments:view_only');
+                    await readStarted.promise;
+                    expect(host.publicShare?.maxUses).toBe(50);
+                    host.publicUpdateError = null;
+                    if (order === 'refusal reload first') {
+                        await act(async () => { staleRead.resolve(); });
+                        await flushHookEffects();
+                    }
+                    if (siblingSelected) {
+                        await screen.pressByTestIdAsync(picker);
+                        await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':preview-1')).not.toBeNull());
+                        await screen.pressByTestIdAsync(picker + ':preview-1');
+                        await waitForHomeGovernance(() => expect(shownLimit(screen, 'uses')).toBe(limitLabel(100)));
+                    }
+                    await act(async () => { commit.resolve(); });
+                    await waitForHomeGovernance(() => {
+                        expect(host.publicShare?.maxUses).toBe(10);
+                        expect(shownLimit(screen, 'uses')).toBe(limitLabel(siblingSelected ? 100 : 10));
+                    });
+                    await act(async () => { staleRead.resolve(); });
+                    await flushHookEffects();
+                    expect(shownLimit(screen, 'uses')).toBe(limitLabel(siblingSelected ? 100 : 10));
+                } finally {
+                    host.repositoryStoreRoute = null;
+                    host.publicBeforeUpdateGate = null;
+                    host.publicUpdateError = null;
+                    commit.resolve();
+                    staleRead.resolve();
+                }
+            }, siblingSelected ? 2 : 1, siblingSelected ? { maxUses: 100 } : undefined);
+        },
+    );
+
     it.each(['first commits first', 'second commits first'] as const)(
         'shows both saved Design link settings when the second answer arrives first and the %s', async order => {
             await withCheckoutWorkLink({}, { commentMode: 'open', maxUses: 50, useCount: 2 }, async (screen, _name, reopen) => {
