@@ -223,6 +223,23 @@ describe('building a condition as one sentence', () => {
         await expect(evaluateWorkflowCondition(staleGate.when, runtime)).resolves.toBe(false);
     });
 
+    it('says beside Yes and No that the input is now Yes or no, naming the old value, until one is chosen', async () => {
+        const Editor = () => {
+            const [condition, setCondition] = React.useState<WorkflowCondition | undefined>({
+                kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'ready' }, right: { kind: 'literal', value: 'yes' },
+            });
+            return <WorkflowConditionEditor label="If" condition={condition} consumerBlockId={consumer.id}
+                draft={buildWorkflowEditorDraftFromDefinition({ draftId: 'retyped', name: 'Open the greenhouse',
+                    definition: createWorkflowDefinitionFixture({ defaults: testAgentDefaults, blocks: [consumer],
+                        inputs: [{ name: 'ready', valueType: 'boolean', required: false }] }) })}
+                onChange={setCondition} testIDPrefix="cond" />;
+        };
+        const screen = await renderScreen(<Editor />);
+        expect(screen.findByTestId('cond-type-hint')?.props.children).toBe('workflows.condition.mismatchYesNo');
+        await screen.pressByTestIdAsync('cond-right-boolean:no');
+        expect(screen.findByTestId('cond-type-hint')).toBeNull();
+    });
+
     it('edits a number from a Step inside two saved Groups', async () => {
         const outer = { kind: 'group', id: 'outer', body: [{ kind: 'group', id: 'inner', body: [check] }] } satisfies WorkflowBlock;
         const left = { ...passed, producer: { ...passed.producer, blockId: outer.id }, path: ['inner', check.id, 'tests'] };

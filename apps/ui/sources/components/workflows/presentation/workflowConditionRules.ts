@@ -113,7 +113,8 @@ function defaultTest(
   return facts.type === 'list' || facts.type === 'unknown' ? 'exists' : 'eq';
 }
 
-function fitsType(
+/** Whether a fixed value is one the value beside it can be compared with. */
+export function workflowComparisonFitsType(
   right: WorkflowValueReference,
   facts: WorkflowConditionValueFacts,
 ): boolean {
@@ -149,7 +150,7 @@ function writeRule(
     operator: test,
     left,
     right:
-      right !== undefined && fitsType(right, facts)
+      right !== undefined && workflowComparisonFitsType(right, facts)
         ? right
         : defaultRightLiteral(facts),
   };

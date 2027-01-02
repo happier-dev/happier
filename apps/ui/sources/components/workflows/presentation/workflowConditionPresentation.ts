@@ -6,7 +6,7 @@ import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/wor
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 import { lowerTriggerSentenceStart } from '../triggers/lowerTriggerSentenceStart';
-import { isWorkflowConditionUnset } from './workflowConditionRules';
+import { isWorkflowConditionUnset, workflowComparisonFitsType, type WorkflowConditionValueFacts } from './workflowConditionRules';
 import { formatWorkflowValueReference, type WorkflowValuePresentationContext } from './workflowValuePresentation';
 
 export const WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS = {
@@ -103,6 +103,27 @@ export function formatWorkflowConditionSentence(draft: WorkflowValuePresentation
         case 'all':
         case 'any':
             return `${condition.kind === 'all' ? t('workflows.page.inspector.conditionAll') : t('workflows.page.inspector.conditionAny')}: ${condition.conditions.map((child) => formatWorkflowConditionSentence(draft, child)).join('; ')}`;
+    }
+}
+
+/**
+ * Why a fixed value cannot be compared after its source changed type, and what to do: the one
+ * sentence the condition itself and its issue both say. `null` while the value fits, or while a
+ * number is still being typed.
+ */
+export function formatWorkflowComparisonMismatch(
+    draft: WorkflowValuePresentationContext,
+    comparison: Readonly<{ left: WorkflowValueReference; right: WorkflowValueReference }>,
+    facts: WorkflowConditionValueFacts,
+): string | null {
+    const { left, right } = comparison;
+    if (right.kind !== 'literal' || workflowComparisonFitsType(right, facts)) return null;
+    const named = { source: formatWorkflowValueReference(draft, left), value: formatWorkflowValueReference(draft, right) };
+    switch (facts.type) {
+        case 'boolean': return t('workflows.condition.mismatchYesNo', named);
+        case 'number': return typeof right.value === 'string' && /^[\s.-]*$/u.test(right.value) ? null : t('workflows.condition.mismatchNumber', named);
+        case 'text': return t('workflows.condition.mismatchText', named);
+        default: return null;
     }
 }
 

@@ -243,6 +243,23 @@ describe('Action text field seam', () => {
     expect(new Set(texts)).toEqual(new Set([t('workflows.issue.inputGone', { input: 'Child Text' })]));
   });
 
+  it.each([
+    ['boolean', 'yes', 'workflows.condition.mismatchYesNo', '“yes”'],
+    ['number', 'many', 'workflows.condition.mismatchNumber', '“many”'],
+    ['string', 5, 'workflows.condition.mismatchText', '5'],
+  ] as const)('says which value a %s input no longer compares with, inside a group too', (valueType, old, key, value) => {
+    const when = { kind: 'all', conditions: [
+      { kind: 'exists', value: { kind: 'input', name: 'ready' } },
+      { kind: 'not', condition: { kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'ready' }, right: { kind: 'literal', value: old } } },
+    ] };
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'retyped', blocks: [
+      { kind: 'if', id: 'check', when, then: [analysis], otherwise: [] } as never,
+    ] }), inputs: [{ name: 'ready', valueType, required: false }] };
+    const issue = validateWorkflowEditorDraft(draft).issues.find(({ code }) => code === 'invalid_condition');
+    const source = t('workflows.input.workflowInput', { name: 'Ready' });
+    expect(formatWorkflowIssueText(issue!, draft)).toBe(t(key, { source, value }));
+  });
+
   it("says a value is missing without naming the condition's place as a field", () => {
     const plain = formatWorkflowIssueText({ code: 'missing_required_input', path: '' });
     for (const place of ['when', 'onlyWhen', 'repetition/stopWhen']) {

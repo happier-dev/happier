@@ -1,4 +1,4 @@
-import { formatWorkflowConditionSentence, WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS as OPERATOR_LABEL_KEYS, workflowPercentChangeDirectionLabels, workflowSeriesConditionKinds, workflowSeriesConditionLabels, workflowThresholdDirectionLabels } from '../presentation/workflowConditionPresentation';
+import { formatWorkflowComparisonMismatch, formatWorkflowConditionSentence, WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS as OPERATOR_LABEL_KEYS, workflowPercentChangeDirectionLabels, workflowSeriesConditionKinds, workflowSeriesConditionLabels, workflowThresholdDirectionLabels } from '../presentation/workflowConditionPresentation';
 import * as React from 'react';
 import { View } from 'react-native';
 
@@ -209,9 +209,6 @@ function ConditionComparedValue(props: RuleContext & Readonly<{
     const swap = <ConditionCompareSwap {...props} testID={`${props.testID}-swap`} />;
     if (facts.type === 'boolean') {
         return <>
-            {typeof right.value !== 'boolean'
-                ? <Text style={workflowEditorStyles.metaText}>{literalText(right.value)}</Text>
-                : null}
             <SegmentedTabBar<'yes' | 'no'> role="radiogroup" segmentSizing="content" accessibilityLabel={t('workflows.condition.valuePlaceholder')}
                 testIDPrefix={`${props.testID}-boolean`} activeTabId={right.value === true ? 'yes' : right.value === false ? 'no' : null}
                 tabs={[{ id: 'yes', label: t('common.yes') }, { id: 'no', label: t('common.no') }]}
@@ -339,6 +336,7 @@ function ConditionRule(props: RuleContext & Readonly<{
         </View>;
     }
     if (rule === null) return <ConditionNested {...props} />;
+    const mismatch = unset || rule.right === undefined ? null : formatWorkflowComparisonMismatch(props.draft, { left: rule.left, right: rule.right }, facts);
     return (
         <View testID={props.testIDPrefix}>
             <View style={workflowEditorStyles.conditionRule}>
@@ -356,6 +354,7 @@ function ConditionRule(props: RuleContext & Readonly<{
                 {remove === null ? null : <View style={workflowEditorStyles.conditionRemove}>{remove}</View>}
             </View>
             {unset ? <Text testID={`${props.testIDPrefix}-unset-hint`} style={[workflowEditorStyles.metaText, workflowEditorStyles.conditionHint]}>{t('workflows.condition.chooseValueHint')}</Text> : null}
+            {mismatch === null ? null : <Text testID={`${props.testIDPrefix}-type-hint`} style={[workflowEditorStyles.metaText, workflowEditorStyles.conditionHint]}>{mismatch}</Text>}
         </View>
     );
 }

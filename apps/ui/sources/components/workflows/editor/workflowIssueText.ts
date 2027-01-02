@@ -2,7 +2,7 @@ import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/wo
 
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWorkflowConversationAgentIssueV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { collectWorkflowConditionValueReferences, WorkflowConditionSchema, WorkflowValueReferenceSchema, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { collectWorkflowConditionValueReferences, WorkflowConditionSchema, WorkflowValueReferenceSchema, type WorkflowCondition, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowBlockListRef, workflowListOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowIssueBlockId, workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -10,7 +10,9 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 
+import { formatWorkflowComparisonMismatch } from '../presentation/workflowConditionPresentation';
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+import { resolveWorkflowConditionValueFacts } from './workflowConditionValueOptions';
 import type { WorkflowSettingsPart } from './workflowSettingsReveal';
 
 /** An inherited Agent choice is repaired once in Defaults, even when several steps need it. */
@@ -94,6 +96,8 @@ export function formatWorkflowIssueText(
                 : t('workflows.issue.fieldInvalid', { field: label });
         }
     }
+    const mismatch = draft !== undefined && issue.code === 'invalid_condition' ? readComparisonMismatch(draft, issue) : null;
+    if (mismatch !== null) return mismatch;
     const gone = draft !== undefined && issue.code === 'missing_reference' ? readGoneResultField(draft, issue.path) : null;
     if (gone !== null) return t('workflows.issue.fieldGone', gone);
     if (draft !== undefined && (issue.code === 'invalid_reference_scope' || issue.code === 'missing_reference')) {
@@ -129,18 +133,46 @@ function readActionFieldTitle(draft: WorkflowEditorDraft | undefined, issue: Par
     return title === undefined ? undefined : localizeBuiltinInputFieldTitle(title);
 }
 
-/** The values read where an issue's path points: the one value there, or every value its condition compares. */
-function readDraftReferences(draft: WorkflowEditorDraft, path: string): readonly WorkflowValueReference[] {
+/** What the draft holds where an issue's path points. */
+function readDraftValue(draft: WorkflowEditorDraft, path: string): unknown {
     let value: unknown = draft;
     for (const segment of path.split('/').slice(1)) {
         value = Object(value)[segment.replace(/~1/gu, '/').replace(/~0/gu, '~')];
         // A step takes what it doesn't choose itself from Defaults.
         if (segment === 'execution') value = { ...draft.defaults, ...Object(value) };
     }
+    return value;
+}
+
+/** The values read where an issue's path points: the one value there, or every value its condition compares. */
+function readDraftReferences(draft: WorkflowEditorDraft, path: string): readonly WorkflowValueReference[] {
+    const value = readDraftValue(draft, path);
     const reference = WorkflowValueReferenceSchema.safeParse(value).data;
     if (reference !== undefined) return [reference];
     const condition = WorkflowConditionSchema.safeParse(value).data;
     return condition === undefined ? [] : collectWorkflowConditionValueReferences(condition);
+}
+
+/** Why the condition at the issue's path cannot be compared, when a fixed value no longer fits its source's type. */
+function readComparisonMismatch(draft: WorkflowEditorDraft, issue: Parameters<typeof resolveWorkflowIssueBlockId>[1]): string | null {
+    const blockId = resolveWorkflowIssueBlockId(draft, issue);
+    const consumer = blockId === null ? undefined : { blockId, continuation: issue.path.includes('/stopWhen') };
+    const read = (condition: WorkflowCondition): string | null => {
+        switch (condition.kind) {
+            case 'compare': return formatWorkflowComparisonMismatch(draft, condition, resolveWorkflowConditionValueFacts(draft, condition.left, undefined, consumer));
+            case 'not': return read(condition.condition);
+            case 'all':
+            case 'any':
+                for (const child of condition.conditions) {
+                    const text = read(child);
+                    if (text !== null) return text;
+                }
+                return null;
+            default: return null;
+        }
+    };
+    const condition = WorkflowConditionSchema.safeParse(readDraftValue(draft, issue.path)).data;
+    return condition === undefined ? null : read(condition);
 }
 
 /** The workflow input still read where the issue points, after its declaration was removed. */
