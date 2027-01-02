@@ -113,7 +113,7 @@ export type OfficeAdapter = Readonly<{
     /** Where not one comment has a place to press, this opens them. */
     openRemarks?(): void;
     closeRemarks?(): void;
-    /** Keeps the page's own field over the document in view while it grows; null once it is gone. */
+    /** The page's own field: what is typed in it stays in view while the document gets less room; null once it is gone. */
     followField?(field: HTMLElement | null): void;
     onParts(listener: (parts: OfficeParts) => void): () => void;
     showPart(index: number): Promise<void>;

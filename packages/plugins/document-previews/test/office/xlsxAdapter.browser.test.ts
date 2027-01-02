@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { delimiter, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Page } from '@playwright/test';
@@ -8,36 +9,87 @@ import { unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 
 import { hostedWebModuleAssets, hostedWebModuleOutputNames } from '../../../../plugin-sdk/src/ui/build/hostedWebModuleAssets';
+import { isSvgAndroidTouchSoundImport } from '../../../../plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { resolveHostedWebAssetContentTypeV1 } from '../../../../protocol/src/plugins/ui/hostedWebAssetMime';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const adapter = resolve(root, 'src/office/viewer/xlsx.ts');
 const workbook = resolve(root, 'test/fixtures/office/workbook-review-before.xlsx');
 
+const requireUi = createRequire(new URL('../../../../../apps/ui/package.json', import.meta.url));
+
+/** The whole page around the workbook, with Files as its host. */
+const openPage = `
+    const { officeSurface } = await import(${JSON.stringify(resolve(root, 'src/ui/office/OfficePage.tsx'))});
+    const { createSurfaceContextFixture } = await import(${JSON.stringify(resolve(root, '../../plugin-sdk/src/ui/surfaceContext.fixture.ts'))});
+    const { createRoot } = await import('react-dom/client');
+    const { applyPluginUiThemeCssVariables } = await import('@happier-dev/plugin-sdk/ui/client');
+    const surface = createSurfaceContextFixture({ colorScheme: 'light' });
+    applyPluginUiThemeCssVariables(surface.theme, document.documentElement);
+    const ref = { kind: 'workspaceFile', handle: 'workbook' }, mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const page = officeSurface({
+        file: { ref, format: 'xlsx', source: { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } },
+        loadAdapter: async () => createOfficeAdapter, watchFile: () => () => {},
+    });
+    viewer.removeAttribute('style');
+    viewer.removeAttribute('class');
+    document.body.style.margin = '0';
+    createRoot(viewer).render(page({
+        surface, plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal,
+        hostApi: {
+            async statOpenableContent() { return { status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType, extension: '.xlsx', revision: 'v1' }; },
+            async readOpenableContent() {
+                return { status: 'ready', revision: 'v1', content: { kind: 'base64', base64: btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join('')) } };
+            },
+            async readResource() { throw new Error('no Resource here'); },
+            async executeAction() { return { kind: 'no_review' }; },
+            async watchContext() { return { async dispose() {} }; },
+            async deviceState() { return { status: 'ready', value: null }; },
+            async saveOpenableContent() { throw new Error('nothing is saved here'); },
+        },
+    }));`;
+
 async function withWorkbook(bytes: Uint8Array, opened: string, use: (page: Page) => Promise<void>) {
+    const whole = opened === openPage;
     const outdir = resolve(root, 'test/office/xlsx-browser-output');
     const staged: Parameters<typeof hostedWebModuleAssets>[2] = new Map();
     const config: BuildOptions = {
         bundle: true, write: false, format: 'esm', conditions: ['happier-source'],
         target: ['es2022'], jsx: 'automatic', outdir, ...hostedWebModuleOutputNames,
         nodePaths: process.env.NODE_PATH?.split(delimiter),
-        define: { 'process.env.NODE_ENV': '"production"' },
+        define: { 'process.env.NODE_ENV': '"production"', ...(whole && { global: 'globalThis' }) },
+        ...(whole && {
+            alias: {
+                'react-native': requireUi.resolve('react-native-web/dist/index.js'),
+                '@react-native/assets-registry/registry': requireUi.resolve('react-native-web/asset-registry'),
+            },
+            resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
+        }),
     };
     const assets = hostedWebModuleAssets(async entry => (await build({
         ...config, entryPoints: { worker: entry }, plugins: [assets],
     })).outputFiles!, outdir, staged);
     const bundle = await build({
-        ...config, plugins: [assets], stdin: {
+        ...config, plugins: [assets, {
+            name: 'hosted-ui-browser-resolution',
+            setup(build) {
+                build.onResolve({ filter: /NativeSvgSoundModule/ }, ({ path, importer }) =>
+                    isSvgAndroidTouchSoundImport(path, importer) ? { path, namespace: 'svg-android-sound' } : undefined);
+                build.onLoad({ filter: /.*/, namespace: 'svg-android-sound' }, () => ({ contents: 'export default undefined;' }));
+            },
+        }], stdin: {
             sourcefile: 'entry.ts', resolveDir: root, loader: 'ts',
             contents: `
                 import { createOfficeAdapter } from ${JSON.stringify(adapter)};
                 import ${JSON.stringify(resolve(root, 'src/ui/office/office.css'))};
+                ${whole ? `import ${JSON.stringify(resolve(root, 'src/ui/office/typing.css'))};` : ''}
                 const file = await fetch('/workbook.xlsx');
                 const viewer = document.getElementById('workbook');
-                const controller = new AbortController();
+                ${whole ? 'const bytes = new Uint8Array(await file.arrayBuffer());' : `const controller = new AbortController();
                 const office = createOfficeAdapter(viewer, { signal: controller.signal });
                 addEventListener('pagehide', () => controller.abort());
-                await office.open(new Uint8Array(await file.arrayBuffer()));
+                await office.open(new Uint8Array(await file.arrayBuffer()));`}
                 ${opened}
                 viewer.dataset.ready = 'true';
             `,
@@ -66,8 +118,14 @@ async function withWorkbook(bytes: Uint8Array, opened: string, use: (page: Page)
         const page = await browser.newPage({ viewport: { width: 900, height: 844 }, isMobile: true, hasTouch: true });
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('test server unavailable');
+        const errors: string[] = [];
+        page.on('pageerror', error => errors.push(error.stack ?? error.message));
         await page.goto(`http://127.0.0.1:${address.port}`);
-        await page.locator('#workbook[data-ready]').waitFor({ timeout: 25_000 });
+        try {
+            await page.locator('#workbook[data-ready]').waitFor({ timeout: 25_000 });
+        } catch (error) {
+            throw new Error(errors.join('\n'), { cause: error });
+        }
         await use(page);
     } finally {
         await browser?.close();
@@ -486,3 +544,91 @@ test('keeps the sheet on the screen while its next version opens, and names the 
         expect(sheets).toBe(1);
     });
 }, 60_000);
+
+/** Forty rows of clay, a tall one and two merged ones side by side among them, under three frozen ones. */
+async function longSheet() {
+    const files = unzipSync(await readFile(workbook));
+    const name = 'xl/worksheets/sheet1.xml';
+    const rows = Array.from({ length: 50 }, (_, index) => index + 11).map(row => `<row r="${row}" ht="${row === 40 ? 320 : 21}" customHeight="1"><c r="A${row}" t="inlineStr"><is><t>Clay ${row}</t></is></c><c r="B${row}" t="n"><v>${row}</v></c></row>`).join('');
+    files[name] = new TextEncoder().encode(new TextDecoder().decode(files[name])
+        .replace('</sheetData>', `${rows}</sheetData>`)
+        .replace('<mergeCells count="2">', '<mergeCells count="4"><mergeCell ref="A26:A28" /><mergeCell ref="B26:B28" />')
+        .replace(/(<sheetView [^>]*>)/, '$1<pane xSplit="1" ySplit="3" topLeftCell="B4" activePane="bottomRight" state="frozen" />'));
+    return zipSync(files);
+}
+
+test.each([
+    { at: 'an ordinary cell', cell: 'B24' }, { at: 'a merged cell', cell: 'B26', last: 'B28' },
+    { at: 'a cell higher than what is left', cell: 'B40', tall: true }, { at: 'a frozen cell', cell: 'B3', stays: true },
+    { at: 'a cell that is in view already', cell: 'B5', stays: true },
+])('a page that gets lower while somebody types keeps $at in view', async ({ cell, last = cell, tall, stays }) => {
+    await withWorkbook(await longSheet(), openPage, async page => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.locator('[data-viewer=ready]').waitFor();
+        await page.waitForTimeout(500);
+        const scroll = page.getByTestId('xlsx-scroll');
+        const top = () => scroll.evaluate(element => element.scrollTop);
+        const seen = () => page.getByTestId('xlsx-row-headers').evaluate((headers, rows) => {
+            const box = (row: number) => headers.querySelector(`[data-row="${row - 1}"]`)?.getBoundingClientRect();
+            const view = document.querySelector('[data-testid="xlsx-scroll"]')!.getBoundingClientRect();
+            return { above: (box(rows[0])?.top ?? NaN) - (box(3)?.bottom ?? NaN), below: view.bottom - (box(rows[1])?.bottom ?? NaN) };
+        }, [cell, last].map(ref => Number(ref.slice(1))));
+        const press = async (ref: string) => {
+            const column = (await page.getByTestId('xlsx-column-headers').locator('[data-col="1"]').boundingBox())!;
+            const row = (await page.getByTestId('xlsx-row-headers').locator(`[data-row="${Number(ref.slice(1)) - 1}"]`).boundingBox())!;
+            await page.mouse.click(column.x + column.width / 2, row.y + Math.min(row.height / 2, 10));
+        };
+        // A phone's keyboard takes the height in many small steps.
+        const low = async () => {
+            for (let height = 820; height >= 500; height -= 20) await page.setViewportSize({ width: 390, height });
+            await page.waitForTimeout(600);
+        };
+        const high = async () => { await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(600); };
+        if (cell === 'B40') await scroll.evaluate(element => { element.scrollTop = 420; });
+        await page.waitForTimeout(300);
+
+        // Nobody types yet: the sheet stands.
+        await press(cell);
+        const before = await top();
+        await low();
+        expect(await top()).toBe(before);
+        await high();
+
+        await page.getByTestId('office-type').click();
+        await page.getByTestId('office-typing-field').waitFor();
+        await page.waitForTimeout(600);
+        const open = await top();
+        if (process.env.HAPPIER_SHEET_PICTURES) console.log(`SHEET-${cell}-844 ` + (await page.screenshot()).toString('base64'));
+        await low();
+        if (process.env.HAPPIER_SHEET_PICTURES) console.log(`SHEET-${cell}-500 ` + (await page.screenshot()).toString('base64'));
+        const { above, below } = await seen();
+        if (stays) expect(await top()).toBe(open);
+        else {
+            expect(above).toBeGreaterThanOrEqual(-1);
+            if (tall) expect(above).toBeLessThanOrEqual(1);
+            else {
+                expect(below).toBeGreaterThanOrEqual(-1);
+                // The least movement: its foot stands at the edge.
+                expect(below).toBeLessThanOrEqual(2);
+            }
+        }
+        const field = page.getByTestId('office-typing-field');
+        expect(await field.evaluate(element => document.activeElement === element)).toBe(true);
+
+        if (cell === 'B24') {
+            // Somebody looks elsewhere in the sheet and types on: it stays where they scrolled.
+            await field.press('1');
+            await page.waitForTimeout(600);
+            await scroll.evaluate(element => { element.scrollTop = 0; });
+            await page.waitForTimeout(300);
+            await field.press('2');
+            await page.waitForTimeout(600);
+            expect(await top()).toBe(0);
+        }
+
+        // The page gets its height back, and nothing jumps.
+        const settled = await top();
+        await high();
+        expect(await top()).toBe(settled);
+    });
+}, 90_000);

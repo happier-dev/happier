@@ -90,15 +90,51 @@ function InPlace({ editable, rect, look, onField, typing, state }: InPlaceProps 
         style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, paddingTop: Math.max(0, rect.height - 15) }} />;
 }
 
-function UnderThumb({ editable, ...props }: Props & Readonly<{ editable: Editable }>) {
+/** A slide stands still and the page around it moves: words typed low on the slide must not end up behind the field at the page's foot. */
+function keepSlideWordsInView(field: HTMLElement) {
+    const page = field.closest('.office-page'), seat = field.closest('.office-typing-seat'), viewer = page?.querySelector('.office-viewer');
+    if (!page || !seat || !viewer || typeof ResizeObserver === 'undefined') return;
+    let room = Infinity, slide = 0;
+    const observer = new ResizeObserver(() => {
+        const before = room, drawn = slide;
+        room = page.clientHeight - seat.clientHeight;
+        slide = viewer.clientHeight;
+        // Another slide can show meanwhile: then no frame stands around these words.
+        const frames = [...page.querySelectorAll('.office-paragraph-frame')];
+        if (!frames.length || room >= before && slide === drawn) return;
+        const boxes = frames.map(frame => frame.getBoundingClientRect());
+        const above = Math.min(...boxes.map(box => box.top)) - page.getBoundingClientRect().top;
+        const hidden = Math.max(...boxes.map(box => box.bottom)) - seat.getBoundingClientRect().top;
+        // Words taller than the room keep their start in view.
+        if (above < 0) page.scrollTop += above;
+        else if (hidden > 0) page.scrollTop += Math.min(hidden, above);
+    });
+    for (const element of [page, seat, viewer]) observer.observe(element);
+    return () => observer.disconnect();
+}
+
+function UnderThumb({ editable, onField, slide, ...props }: Props & Readonly<{ editable: Editable; onField: (field: HTMLElement | null) => void; slide?: number }>) {
     const copy = useDocumentPreviewCopy();
     const field = useTypedField(props, editable);
     const id = useId();
     const draft = currentDraft(props.state);
-    if (editable.input === 'lines') return <textarea className="office-typing-value" rows={1} {...field} />;
+    const element = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+    useLayoutEffect(() => {
+        onField(element.current);
+        const release = editable.input === 'lines' && element.current ? keepSlideWordsInView(element.current) : undefined;
+        return () => { release?.(); onField(null); };
+    }, []);
+    // The field keeps its words while another slide shows, so it says whose they are.
+    const place = props.state.editing?.place;
+    const away = place?.format === 'pptx' && slide !== undefined && place.slide !== slide ? copy('slide', { number: place.slide + 1 }) : null;
+    const name = field['aria-label'];
+    if (editable.input === 'lines') return <>
+        {away ? <div className="office-typing-row"><label htmlFor={id} data-testid="office-typing-slide"><small>{away}</small></label></div> : null}
+        <textarea ref={element} id={id} className="office-typing-value" rows={1} {...field} aria-label={away && !name.includes(away) ? `${away}, ${name}` : name} />
+    </>;
     return <div className="office-typing-row">
         <label htmlFor={id}><b>{field['aria-label'] || copy('typing.field')}</b>{draft && draft.name ? <small>{draft.label}</small> : null}</label>
-        <input id={id} className="office-typing-value" inputMode={editable.input === 'number' ? 'decimal' : 'text'} autoComplete="off" {...field} />
+        <input ref={element} id={id} className="office-typing-value" inputMode={editable.input === 'number' ? 'decimal' : 'text'} autoComplete="off" {...field} />
     </div>;
 }
 
@@ -144,7 +180,7 @@ function Card({ kind, line, small, children }: Readonly<{ kind: string; line: Re
 }
 
 /** Under the file while somebody types, and what became of a save. It never covers the file. */
-export function OfficeTypingSeat({ typing, state, narrow, localControls, inPlace }: Props & Readonly<{ narrow: boolean; localControls: boolean; inPlace: boolean }>) {
+export function OfficeTypingSeat({ typing, state, narrow, localControls, inPlace, onField, slide }: Props & Readonly<{ narrow: boolean; localControls: boolean; inPlace: boolean; onField: (field: HTMLElement | null) => void; /** The slide that shows. */ slide?: number }>) {
     const copy = useDocumentPreviewCopy();
     const hint = useHint(state, narrow);
     const { phase } = state;
@@ -192,7 +228,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls, inPlace
     const { editable } = state.editing;
     return <section className="office-typing-seat" data-testid="office-typing-seat">
         {line}
-        {editable?.ok && !inPlace ? <UnderThumb key={state.editing.place ? officePlaceKey(state.editing.place) : undefined} typing={typing} state={state} editable={editable} /> : null}
+        {editable?.ok && !inPlace ? <UnderThumb key={state.editing.place ? officePlaceKey(state.editing.place) : undefined} typing={typing} state={state} editable={editable} onField={onField} slide={slide} /> : null}
         {localControls ? <div className="office-typing-row"><CancelAndSave typing={typing} state={state} saving={phase.kind === 'saving'} /></div> : null}
     </section>;
 }

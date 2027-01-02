@@ -37,7 +37,7 @@ const mime: Record<string, string> = {
     '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm', '.woff2': 'font/woff2',
 };
 
-test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as const)('the %s slide viewer draws a presentation under CSP', async mode => {
+test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'mounted low text', 'mounted other slide', 'adapter'] as const)('the %s slide viewer draws a presentation under CSP', async mode => {
     const outdir = resolve(fixtures, 'deck-browser');
     const assets = new Map<string, OutputFile>();
     const config: BuildOptions = {
@@ -194,7 +194,13 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
         });
         if (mode !== 'adapter') {
             const fixture = mode === 'mounted deck-groups' ? 'deck-groups' : 'a';
-            const bytes = await readFile(resolve(fixtures, fixture + '.pptx'));
+            let bytes = await readFile(resolve(fixtures, fixture + '.pptx'));
+            if (mode === 'mounted low text') {
+                const parts = unzipSync(bytes), path = 'ppt/slides/slide1.xml';
+                parts[path] = strToU8(strFromU8(parts[path]).replace('<a:off x="914400" y="182880"/><a:ext cx="4572000" cy="365760"/>',
+                    '<a:off x="914400" y="5486400"/><a:ext cx="7315200" cy="1097280"/>').replace('<a:bodyPr wrap="none"><a:spAutoFit/></a:bodyPr>', '<a:bodyPr wrap="square"/>'));
+                bytes = Buffer.from(zipSync(parts));
+            }
             await page.goto(`${origin}/host`);
             // Stand in for the Files host at the frame boundary so the page uses the real SDK bridge.
             await page.evaluate(({ baseVersion, version, surface, sizeBytes, base64, fixture }) => {
@@ -249,10 +255,18 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                             Reflect.set(window, 'officeFileChanged', () => reply('hostApi', wire({
                                 kind: 'subscription', subscriptionId: message.subscriptionId, event: 'invalidated' })));
                             break;
-                        case 'watchContext': case 'setHead': case 'onHeadPress': break;
+                        case 'onHeadPress':
+                            Reflect.set(window, 'officeHeadPress', (press: string) => reply('hostApi', wire({
+                                kind: 'subscription', subscriptionId: message.subscriptionId, event: { press } })));
+                            break;
+                        case 'watchContext': case 'setHead': break;
                         case 'statOpenableContent': result = { status: 'ready', sizeBytes, contentClass: 'binary', mimeType, extension: '.pptx', revision: now.revision }; break;
                         case 'readOpenableContent': result = { status: 'ready', revision: now.revision, content: { kind: 'base64', base64 } }; break;
                         case 'executeAction': result = now.review; break;
+                        case 'saveOpenableContent':
+                            Reflect.set(window, 'officeSaved', message.payload.base64);
+                            result = { status: 'saved', revision: now.revision = 'saved' };
+                            break;
                         case 'pickWorkspaceFile': result = { status: 'cancelled' }; break;
                         case 'deviceState': result = { status: 'ready', value: null }; break;
                         default: throw new Error('Unexpected viewer host request ' + message.method);
@@ -283,6 +297,63 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
             expect(await mounted.getByTestId('pptx-slide-canvas').count()).toBe(1);
             expect(await page.evaluate(() => Reflect.get(window, 'officeHostRequests'))).toContain('watchOpenableContent');
             await expect.poll(() => mounted.getByTestId('office-slides').locator('img').count()).toBe(2);
+            if (mode === 'mounted other slide') {
+                await page.setViewportSize({ width: 390, height: 844 });
+                await page.waitForTimeout(500);
+                await mounted.locator('[data-office-shape="slide:0:256:shape:0"]').evaluate(element => (element as HTMLButtonElement).focus());
+                await page.evaluate(() => Reflect.get(window, 'officeHeadPress')('edit'));
+                const field = mounted.getByTestId('office-typing-field'), says = mounted.getByTestId('office-typing-slide');
+                await field.fill('Clay week');
+                expect(await says.count()).toBe(0);
+                const slides = mounted.getByTestId('office-slides').getByRole('tab');
+                await slides.nth(1).click();
+                await expect.poll(() => slides.nth(1).getAttribute('aria-selected')).toBe('true');
+                await page.waitForTimeout(500);
+                await field.press('End');
+                await field.pressSequentially(' two');
+                expect(await field.inputValue()).toBe('Clay week two');
+                if (process.env.HAPPIER_DECK_SCREENSHOTS) console.log('DECK-OTHER-844 ' + (await page.screenshot()).toString('base64'));
+                const label = { text: await says.count() ? await says.textContent() : null, name: await field.getAttribute('aria-label') };
+                await mounted.getByTestId('office-typing-save').click();
+                await expect.poll(() => page.evaluate(() => Reflect.get(window, 'officeSaved'))).toBeTruthy();
+                const before = unzipSync(bytes), after = unzipSync(Buffer.from(await page.evaluate(() => Reflect.get(window, 'officeSaved')), 'base64'));
+                const words = (parts: typeof before, slide: number) => [...strFromU8(parts[`ppt/slides/slide${slide}.xml`]).matchAll(/<a:t>([^<]*)/g)].map(match => match[1]);
+                console.log('OTHER ' + JSON.stringify([words(after, 1), words(after, 2)]));
+                expect(words(after, 1)).toEqual(['Clay week two']);
+                expect(words(after, 2)).toEqual(words(before, 2));
+                expect(Buffer.from(after['ppt/slides/slide2.xml'])).toEqual(Buffer.from(before['ppt/slides/slide2.xml']));
+                expect(label).toEqual({ text: 'Slide 1', name: expect.stringContaining('Slide 1') });
+                expect(errors).toEqual([]);
+                return;
+            }
+            if (mode === 'mounted low text') {
+                await page.setViewportSize({ width: 390, height: 844 });
+                await page.waitForTimeout(500);
+                const words = mounted.locator('[data-office-shape="slide:0:256:shape:0"]');
+                await words.evaluate(element => (element as HTMLButtonElement).focus());
+                await page.evaluate(() => Reflect.get(window, 'officeHeadPress')('edit'));
+                const field = mounted.getByTestId('office-typing-field');
+                await field.fill(Array.from({ length: 24 }, () => 'Clay is dug in spring').join(' '));
+                await page.waitForTimeout(800);
+                const scrolled = () => mounted.getByTestId('office-page').evaluate(element => element.scrollTop);
+                const open = await scrolled();
+                const shows = async () => {
+                    const [text, seat] = await Promise.all([words.boundingBox(), mounted.getByTestId('office-typing-seat').boundingBox()]);
+                    return { above: text!.y, below: seat!.y - text!.y - text!.height };
+                };
+                if (process.env.HAPPIER_DECK_SCREENSHOTS) console.log('DECK-LOW-844 ' + (await page.screenshot()).toString('base64'));
+                // A phone's keyboard takes the height in many small steps.
+                for (let height = 820; height >= 500; height -= 20) await page.setViewportSize({ width: 390, height });
+                await page.waitForTimeout(800);
+                if (process.env.HAPPIER_DECK_SCREENSHOTS) console.log('DECK-LOW-500 ' + (await page.screenshot()).toString('base64'));
+                const low = await shows();
+                console.log('LOW ' + JSON.stringify({ open, low, scrolled: await scrolled() }));
+                expect(low.above).toBeGreaterThanOrEqual(-1);
+                expect(low.below).toBeGreaterThanOrEqual(-1);
+                expect(await field.evaluate(element => document.activeElement === element)).toBe(true);
+                expect(errors).toEqual([]);
+                return;
+            }
             // Once the slide shows it stays where it is, so the first press reaches what the person points at.
             await page.waitForTimeout(500);
             expect(new Set(await mounted.locator('#office').evaluate(() => Reflect.get(window, 'officeSeats') as string[])).size).toBe(1);

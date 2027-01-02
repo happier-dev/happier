@@ -72,6 +72,8 @@ async function readMarkStyle(instance: XlsxAsyncEditorApi, sheet: number, ref: s
 const scrollSelector = '[data-testid="xlsx-scroll"]';
 const overlaySelector = '[data-testid="xlsx-overlay-host"]';
 const PHONE_WIDTH = 480;
+/** XFD, where every sheet ends. */
+const LAST_COLUMN = 16_383;
 const PHONE_FIRST_VIEW = 'A1:Z60';
 const ROW_HEADER_WIDTH = 46;
 /** A column is as wide as so many digits of the sheet's own font. */
@@ -367,9 +369,41 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         await instance.commands.execute('zoom', { scale: Math.min(1, Math.max(SMALLEST_PHONE_SCALE, scale)) });
     }
 
+    /** Brings the cell that is typed in back into view. Of a merged cell the last row comes first, so that its top wins where both don't fit. */
+    async function reveal() {
+        const native = context?.snapshot.selection;
+        if (!api || !native?.cells) return;
+        const place = rangeAddress(native.cells), { top, left } = bounds(native.cells);
+        // The viewer selects the first cell of a merged one and doesn't say how far that reaches.
+        const exported = await exportXlsxRows(api, current, cellAddress(top, left));
+        const merged = exported.ok ? exported.content.sheets[0]?.merges[0]?.anchor : undefined;
+        const end = merged?.kind === 'range' ? readCell(merged.a1.slice(merged.a1.indexOf(':') + 1)) : { row: top, col: left };
+        await context?.run(async fresh => {
+            const now = fresh.snapshot.selection;
+            if (now?.sheetId !== native.sheetId || !now.cells || rangeAddress(now.cells) !== place) return;
+            const show = (row: number, col: number) => fresh.navigation.scrollToCell({ sheetId: native.sheetId, row, col }, { expectVersion: fresh.snapshot.version });
+            if (end.row > top) {
+                // It takes no target inside a merged cell: the nearest free cell beside the last row brings that row in.
+                const scroll = container.querySelector(scrollSelector), across = scroll?.scrollLeft ?? 0;
+                const beside = (col: number) => col > 0 && col <= left ? col - 1 : Math.max(col, end.col) + 1;
+                for (let col = beside(left); col <= LAST_COLUMN; col = beside(col)) {
+                    const shown = await show(end.row, col);
+                    if (shown.ok || shown.failure.code !== 'missing-target') break;
+                }
+                if (scroll) scroll.scrollLeft = across;
+            }
+            await show(top, left);
+        });
+    }
+
+    let field: HTMLElement | null = null;
+    let viewHeight = container.clientHeight;
     const resize = new ResizeObserver(() => {
-        const previousWidth = viewWidth;
+        const previousWidth = viewWidth, previousHeight = viewHeight;
         viewWidth = container.clientWidth;
+        viewHeight = container.clientHeight;
+        // The keyboard and the field take their room from the sheet.
+        if (viewHeight < previousHeight && field) void reveal().catch(() => {});
         if (viewWidth === previousWidth || !api || !edition || !sheets[current]) return;
         if (viewWidth <= PHONE_WIDTH) {
             void fitPhone(api, current, edition.signal).catch(() => {});
@@ -534,6 +568,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             selectionListeners.add(listener);
             return () => { selectionListeners.delete(listener); };
         },
+        followField(next) { field = next; },
         onParts(listener) {
             partListeners.add(listener);
             return () => { partListeners.delete(listener); };
