@@ -87,7 +87,6 @@ export function useOfficeAnswer({ host, surface, signal, office, source, opening
     const mine = (entry: Entry) => fileKey(entry.source) === own;
     const [groups, setGroups] = useState<Readonly<Record<string, Group>>>({});
     const newest = useRef(groups);
-    const keepGroup = (next: Group) => setGroups(newest.current = { ...newest.current, [next.id]: next });
     const group = groupId ? groups[groupId] : undefined;
     const [at, setAt] = useState<Entry | null>(null);
     const [moving, setMoving] = useState(false);
@@ -95,6 +94,11 @@ export function useOfficeAnswer({ host, surface, signal, office, source, opening
     const [outcome, setOutcome] = useState<OfficeAnswerOutcome | null>(null);
     const [settling, setSettling] = useState<Kind | null>(null);
     const settlingNow = useRef(false);
+    /** The bar counts on over the answer it was pressed for until that is settled. */
+    const keepGroup = (next: Group) => {
+        newest.current = { ...newest.current, [next.id]: next };
+        if (!settlingNow.current) setGroups(newest.current);
+    };
     const seen = useRef(active);
     seen.current = active;
 
@@ -222,6 +226,7 @@ export function useOfficeAnswer({ host, surface, signal, office, source, opening
         } finally {
             settlingNow.current = false;
             setSettling(null);
+            setGroups(newest.current);
             setOutcome(next);
         }
         if (!last || signal.aborted) return;

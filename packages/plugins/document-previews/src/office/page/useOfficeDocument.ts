@@ -154,6 +154,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let computerAway = false;
         let inspectedConnection: number | null | undefined = options.current.reviewConnection;
         let actionPending: ReviewOperation | null = null;
+        /** Several files are being settled; what became of this one is told with all of them. */
+        let answerPending = false;
         /** The answered change of an Undo: its card stays as it is until the words from before are drawn. */
         let undoing: Review | null = null;
         /** The version on which a kept file's change was undone, while the restored one is still on its way from the Home. */
@@ -291,6 +293,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 }, { signal }));
                 if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
                 if (result.kind === 'review' && result.state === 'could_not_check' && ignoreReviewFailure(result.code)) return;
+                if (result.kind === 'no_review' && answerPending) return;
                 publish({ trackedCopy: !artifact && 'trackedCopy' in result ? result.trackedCopy ?? null : null });
                 if (result.kind === 'no_review' || result.kind === 'review' && result.state !== 'could_not_check') {
                     previousPictureMayRemain = result.previousPictureMayRemain;
@@ -588,9 +591,10 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 const requested = changeId;
                 const pressedOn = revision;
                 actionPending = kind;
+                answerPending = settleAnswer !== undefined;
                 showReview({ ...review, busy: kind });
                 try {
-                    const result = settleAnswer ? await settleAnswer() : OfficeEditResultSchema.parse(
+                    const result = settleAnswer ? await settleAnswer().finally(() => { answerPending = false; }) : OfficeEditResultSchema.parse(
                         await host.executeAction(OFFICE_ACTION_REFS.settle, {
                             changeId: requested, operation: { kind },
                             ...(file.source?.kind === 'workspaceFile' ? { source: file.source } : {}),

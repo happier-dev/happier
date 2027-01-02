@@ -62,7 +62,10 @@ async function open({ target = inSession, position, own = change(), group = entr
     vi.stubGlobal('document', dom.window.document);
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
     /** What is still open of the answer, and what the computer says when it is asked to settle it. */
-    const computer = { open: group, unread, own: own as ReturnType<typeof change> | null, settle: [] as object[][] };
+    const computer = { open: group, unread, own: own as ReturnType<typeof change> | null, settle: [] as object[][],
+        /** What the computer still works at before it answers. */
+        settling: undefined as Promise<void> | undefined, looking: undefined as Promise<void> | undefined, nothingOpen: 0 };
+    let fileChanged: ((id?: string) => void) | undefined;
     const settles: unknown[] = [];
     const groups: unknown[] = [];
     const opened: unknown[] = [];
@@ -79,6 +82,7 @@ async function open({ target = inSession, position, own = change(), group = entr
         if (localId === OFFICE_ACTION_IDS.settle) {
             settles.push(OfficeSettleInputSchema.parse(input));
             if (!('groupId' in (input as object))) { computer.own = null; return { kind: 'kept' }; }
+            await computer.settling;
             // The computer says of each file it names which one it is.
             const files = (computer.settle.shift() ?? []).map(file => 'name' in file ? { source: entries.find(entry => entry.name === file.name)?.source, ...file } : file);
             return OfficeSettleResultSchema.parse({ kind: 'settled_group', files });
@@ -99,6 +103,8 @@ async function open({ target = inSession, position, own = change(), group = entr
             asked.push(changeId);
             return OfficeInspectResultSchema.parse({ kind: 'review', state: 'changed', change: other });
         }
+        await computer.looking;
+        if (!computer.own) computer.nothingOpen++;
         return OfficeInspectResultSchema.parse(computer.own ? { kind: 'review', state: 'prepared', change: computer.own } : { kind: 'no_review' });
     });
     let showParts: ((parts: OfficeParts) => void) | undefined;
@@ -121,6 +127,7 @@ async function open({ target = inSession, position, own = change(), group = entr
     } as unknown as RenderContext['hostApi'];
     await act(async () => root.render(officeSurface({
         file: { ref: { kind: 'workspaceFile', handle: 'opaque' }, source: word ? letter : deck ?? prices, format: word ? 'docx' : deck ? 'pptx' : 'xlsx', ...word },
+        watchFile(listener) { fileChanged = listener; return () => {}; },
         loadAdapter: async () => () => ({
             async open(_bytes, openingMarks) {
                 showParts?.({ labels: sheets, current: 0 } as OfficeParts);
@@ -142,6 +149,7 @@ async function open({ target = inSession, position, own = change(), group = entr
         press: (id: string) => act(async () => { (find(id) ?? expect.fail(`${id} isn't on the page`)).click(); }),
         elsewhere: (current: number) => act(async () => { showParts?.({ labels: sheets, current } as OfficeParts); }),
         openFails(error: unknown) { openFails = error; },
+        fileChanged: () => act(async () => { fileChanged?.(); }),
     };
 }
 const count = (page: Awaited<ReturnType<typeof open>>) => page.find('office-change-place')?.querySelector('small')?.textContent;
@@ -412,6 +420,41 @@ describe('one answer that changed several files', () => {
         await page.press('office-change-undo');
         await settled(() => expect(page.text()).toContain('3 files are as they were'));
         expect(page.find('office-answer-left')).toBeNull();
+    });
+
+    it('keeps the bar when this file is back on the page before the computer has answered for all of them, and then says it', async () => {
+        const page = await open();
+        await settled(() => expect(count(page)).toBe('1 of 4 changes'));
+        page.computer.settle.push(['prices.xlsx', 'Letter to our shops.docx', 'Open day'].map(name => ({ name, status: 'done' })));
+        const answer = Promise.withResolvers<void>();
+        page.computer.settling = answer.promise;
+        await page.press('office-change-undo');
+        page.computer.own = null;
+        page.computer.open = [];
+        await page.fileChanged();
+        await settled(() => expect(page.computer.nothingOpen).toBe(1));
+        await act(async () => {});
+        expect(count(page)).toBe('1 of 4 changes');
+        answer.resolve();
+        await settled(() => expect(page.find('office-kept')?.textContent).toBe('3 files are as they were'));
+        expect(page.find('office-change-card')).toBeNull();
+    });
+
+    it('keeps the bar as it is until the words from before are drawn', async () => {
+        const page = await open();
+        await settled(() => expect(count(page)).toBe('1 of 4 changes'));
+        page.computer.settle.push(['prices.xlsx', 'Letter to our shops.docx', 'Open day'].map(name => ({ name, status: 'done' })));
+        const drawn = Promise.withResolvers<void>();
+        page.computer.looking = drawn.promise;
+        page.computer.own = null;
+        page.computer.open = [];
+        const read = page.groups.length;
+        await page.press('office-change-undo');
+        await settled(() => expect(page.groups.length).toBeGreaterThan(read));
+        expect(count(page)).toBe('1 of 4 changes');
+        drawn.resolve();
+        await settled(() => expect(page.find('office-change-card')).toBeNull());
+        expect(page.find('office-kept')?.textContent).toBe('3 files are as they were');
     });
 
     it('never names a file the person may not see, and keeps the reason of one they may not change', async () => {

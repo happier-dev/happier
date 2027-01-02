@@ -184,12 +184,14 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 : last ? copy('officePage.fileAsWas', { name: officeFileWords(last.name) }) : files === 1 ? copy('officePage.undone') : copy('officePage.filesAsWere', { count: files });
             // The other file comes to the front, so the App says it.
             if (last?.leaving) { void context.hostApi.notify(text).catch(() => undefined); return; }
-            answerSaid.current = text;
-            if (!review && text) setSaid({ text, turn: 0, kept: true });
+            if (review) answerSaid.current = text;
+            else if (text) setSaid({ text, turn: 0, kept: true });
         } });
     readAnswer.current = several.readAnswer;
     const settleAll = (kind: 'undo' | 'keep', settle: () => Promise<void>) => { answered.current = kind; answerSaid.current = ''; void settle(); };
     useEffect(() => {
+        // This file can be back on the page before the computer has answered for the others.
+        if (several.settling) return;
         if (review) { setSaid(last => last?.kept ? null : last); if (review.busy !== answered.current) answered.current = null; }
         else if (answered.current) {
             const text = answerSaid.current ?? copy(answered.current === 'keep' ? 'officePage.kept' : 'officePage.undone');
@@ -197,7 +199,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             answered.current = null;
             answerSaid.current = null;
         }
-    }, [copy, review]);
+    }, [copy, review, several.settling]);
     useEffect(() => {
         if (!ready || !opening || compared?.opening !== opening || opening === openedPlace.current) return;
         openedPlace.current = opening;
