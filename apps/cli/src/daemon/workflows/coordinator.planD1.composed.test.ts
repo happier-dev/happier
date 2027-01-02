@@ -125,12 +125,20 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(starter.eventSeed?.eventRef).toEqual(event);
   });
 
-  it.each([
+  it.each<{
+    starterKey: string;
+    inputName: string;
+    idField: string;
+    agentId: string;
+    first: JsonValue;
+    changed: JsonValue;
+  }>([
     { starterKey: 'check-first-dependency-advisory', inputName: 'advisories', idField: 'id', agentId: 'assess-advisories',
-      first: { cve: 'CVE-2025-1111', severity: 'high' }, changed: { cve: 'CVE-2025-2222', severity: 'high' } },
+      first: { package: 'demo', cve: 'CVE-2025-1111', severity: 'high' },
+      changed: { package: 'demo', cve: 'CVE-2025-2222', severity: 'high' } },
     { starterKey: 'check-first-flaky-test-evidence', inputName: 'flakes', idField: 'name', agentId: 'collect-flake-evidence',
       first: { name: 'renders cart', testId: 'shop/cart' }, changed: { name: 'renders cart', testId: 'admin/cart' } },
-  ] as const)('does not skip changed supplied subjects for $starterKey', async ({ starterKey, inputName, idField, agentId, first, changed }) => {
+  ])('does not skip changed supplied subjects for $starterKey', async ({ starterKey, inputName, idField, agentId, first, changed }) => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === starterKey);
     if (!starter) throw new Error(`Missing starter ${starterKey}`);
     const definition = withoutWorkflowStepRole(

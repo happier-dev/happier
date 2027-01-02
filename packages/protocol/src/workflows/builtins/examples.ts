@@ -590,7 +590,7 @@ if (source === null || source === undefined || (!Array.isArray(source) && !Array
 const advisories = Array.isArray(source) ? source : source.items;
 if (advisories.length === 0) return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" };
 const ids = advisories.map((a) => {
-  const identity = a?.id ?? a?.ghsaId ?? a?.package ?? a;
+  const identity = a?.id ?? a?.ghsaId ?? a;
   return JSON.stringify(identity !== null && typeof identity === "object" ? identity : String(identity));
 }).sort();
 return { outcome: "continue", fingerprint: \`advisories:[\${ids.join(",")}]\`, summary: \`\${advisories.length} dependency advisories found\`, advisories: JSON.stringify(advisories) };
