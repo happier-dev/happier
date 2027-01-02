@@ -19,6 +19,7 @@ const positiveDate = z.int().check(z.positive(), z.lte(8_640_000_000_000_000));
 export const BrokerRentalLeaseV1Schema = z.strictObject({
     id: z.string().check(z.minLength(1)), endsAt: positiveDate,
 });
+export const BrokerRentalWakeLeaseV1Schema = z.extend(BrokerRentalLeaseV1Schema, { fenceToken: z.uuid() });
 export const BrokerRentalRetentionV1Schema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('run'), endsAt: positiveDate }),
     z.strictObject({ kind: z.literal('computer'), storageMs: positiveDate }),

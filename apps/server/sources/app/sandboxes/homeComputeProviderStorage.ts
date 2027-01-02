@@ -25,7 +25,6 @@ export const HostedComputeRenewalRefusalSchema = z.strictObject({
 const brokerRentalLeaseResource = z.object({
     kind: z.literal(BROKER_RENTAL_LEASE_KIND), homeId: z.string(), entryDigest: z.optional(z.string()),
     start: z.optional(z.object({ operationId: z.uuid(), entryIndex: z.int().check(z.nonnegative()) })),
-    wakeOperationId: z.optional(z.uuid()),
     renewalRefusal: z.optional(HostedComputeRenewalRefusalSchema),
 });
 

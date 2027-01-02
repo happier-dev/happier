@@ -42,7 +42,7 @@ import {
 import {
     BROKER_RENTAL_HOME_PATH_V1, BrokerRentalInventoryReadV1Schema, BrokerRentalInventoryReadSuccessV1Schema,
     BrokerRentalInventoryDeleteV1Schema, BrokerRentalInventoryDeleteOutcomeV1Schema,
-    BrokerRentalAbandonmentV1Schema, BrokerRentalCloseInputV1Schema, BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema, BrokerRentalHomeControlV1Schema, BrokerRentalTermsV1Schema,
+    BrokerRentalAbandonmentV1Schema, BrokerRentalCloseInputV1Schema, BrokerRentalControlV1Schema, BrokerRentalHomeControlV1Schema, BrokerRentalTermsV1Schema,
 } from './privateBrokerRentalWire';
 import type { BrokerRentalSettings, openRentalProvider } from './privateBrokerRentals';
 import type { BrokerEntryRow, BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
@@ -60,6 +60,14 @@ const actionByCommand = {
 
 function rentalAbsence(endedAt: number | null) {
     return { availability: 'absent' as const, ...(endedAt === null ? {} : { pausedAt: endedAt }) };
+}
+
+function readConfirmedRentalWake(rental: BrokerRentalRow, lease: Extract<Control, { command: 'wake' }>['lease']): number | undefined {
+    const confirmation = rental.wake_confirmation;
+    if (!rental.abandoned && rental.lease_id === lease.id && Number(rental.ends_at) === lease.endsAt
+        && confirmation && confirmation.fenceToken === lease.fenceToken && confirmation.startedAt < lease.endsAt) {
+        return confirmation.startedAt;
+    }
 }
 
 function currentRentalEntryDigest(entry: BrokerPinnedEntryRow): string {
@@ -385,7 +393,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
     async function homeControl(homeId: string, ids: readonly string[], control: HomeControl, signal: AbortSignal) {
         if (!ids.length) return { ok: true as const, result: { rentals: [] } };
         const rentals = await readBrokerRentals(store.pool, homeId, ids);
-        const { start, wake } = control.command === 'due' ? control : {};
+        const start = control.command === 'due' ? control.start : undefined;
         const readAnswer = async (operationId: string) => (await store.readOutcome(operationId))?.result;
         if (rentals.length !== ids.length) {
             if (start && Date.now() < start.expiresAt) {
@@ -415,28 +423,6 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             if (now < expiry) {
                 // A definite refusal still belongs to the Start trying its signed fallback.
                 return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: expiry }], startAnswer } };
-            }
-        }
-        if (wake && rental) {
-            if (rental.lease_id === wake.lease.id && Number(rental.ends_at) === wake.lease.endsAt
-                && (rental.paused_at === null || rental.gone) && !rental.abandoned) {
-                const answer = BrokerRentalHomeControlSuccessV1Schema.safeParse(await readAnswer(wake.operationId)).data;
-                const recovered = answer?.result.rentals[0];
-                // A confirmation after the paid end must go through the ordinary pause path.
-                if (recovered?.managedId === rental.managed_id && recovered.availability === 'present'
-                    && recovered.power === 'running' && recovered.startedAt !== undefined && recovered.startedAt < wake.lease.endsAt) {
-                    const observation = rental.gone ? {
-                        managedId: rental.managed_id, ...rentalAbsence(rental.paused_at === null ? null : Number(rental.paused_at)),
-                        startedAt: recovered.startedAt,
-                    } : recovered;
-                    return { ok: true as const, result: { rentals: [observation] } };
-                }
-            }
-            if (!rental.gone) {
-                if (Date.now() < wake.lease.endsAt) {
-                    return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: wake.lease.endsAt }] } };
-                }
-                control = { command: 'pause' };
             }
         }
         const entries = await store.readEntries([...new Set(rentals.map(row => row.entry_digest))], { standingRental: true });
@@ -508,18 +494,40 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             return success(await restartBrokerRentalGuest(settings, provider, rental, signal));
         }
         const pausedAt = rental.paused_at === null ? null : Number(rental.paused_at);
+        const wakeLookup = command === 'due' ? input.wake : undefined;
+        const wakeLease = command === 'wake' ? input.lease : wakeLookup?.lease;
+        const startedAt = wakeLease && readConfirmedRentalWake(rental, wakeLease);
+        const wakeEvidence = startedAt === undefined ? {} : { startedAt };
         const absent = (endedAt = pausedAt) => command === 'wake'
-            ? { ...brokerFailure('managed_not_found'), details: { definiteAbsence: true } }
-            : success(rentalAbsence(retentionCommand ? endedAt : null));
+            ? { ...brokerFailure('managed_not_found'), details: {
+                definiteAbsence: true, ...(endedAt === null ? {} : { endedAt }), ...wakeEvidence,
+            } }
+            : success({ ...rentalAbsence(retentionCommand ? endedAt : null), ...wakeEvidence });
         if (rental.gone) return absent();
-        if (rental.abandoned || !entry?.envelope) return brokerFailure('credential_unavailable');
+        if (rental.abandoned) return brokerFailure('credential_unavailable');
         const deleteAt = rental.retention.kind === 'run' ? rental.retention.endsAt
             : pausedAt === null ? null : pausedAt + rental.retention.storageMs;
         if (command === 'account-close' && pausedAt !== null) return effect(rental, entry, { command: 'due' }, signal);
         const now = Date.now();
+        const paidThrough = Number(rental.ends_at);
+        if (wakeLookup) {
+            if (startedAt === undefined) {
+                const { id, endsAt, fenceToken } = wakeLookup.lease;
+                const differentRunningWake = pausedAt === null && rental.wake_confirmation
+                    && (paidThrough > endsAt || (paidThrough === endsAt && rental.wake_confirmation.fenceToken !== fenceToken));
+                if (rental.lease_id !== id) return success({});
+                if (differentRunningWake) {
+                    if (now < paidThrough) return success({ nextAt: paidThrough });
+                    return effect(rental, entry, { command: 'pause' }, signal);
+                }
+                if (now < endsAt) return success({ nextAt: endsAt });
+                return effect(rental, entry, { command: 'pause' }, signal);
+            }
+            if (pausedAt === null) return success({ availability: 'present', power: 'running', deleteAt, startedAt });
+        }
+        if (!entry?.envelope) return brokerFailure('credential_unavailable');
         const dueDelete = (retentionCommand && entry.withdrawn && !entry.account_close_withdrawal)
             || (command === 'due' && (rental.deletion_operation !== null || deleteAt !== null && now >= deleteAt));
-        const paidThrough = Number(rental.ends_at);
         const lease = command === 'due' ? input.lease : undefined;
         if (lease && (lease.id !== rental.lease_id
             || rental.retention.kind === 'run' && lease.endsAt > rental.retention.endsAt)) return brokerFailure('lease_unavailable');
@@ -557,7 +565,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             resolveHostedStoppedStorageRenewalAt(provisioner.retention?.deletionNotices, recorded, ends) ?? ends;
         const parked = (recorded: number, ends: number, refreshed: number) => success({
             availability: 'present', power: stop === 'suspend' ? 'suspended' : 'stopped',
-            pausedAt: recorded, deleteAt: ends, nextAt: renewal(refreshed, ends),
+            pausedAt: recorded, deleteAt: ends, nextAt: renewal(refreshed, ends), ...wakeEvidence,
         });
         if (checkingRetention && pausedAt !== null && deleteAt !== null) {
             const recorded = Number(rental.storage_refreshed_at ?? pausedAt);
@@ -652,6 +660,9 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         const waking = command === 'wake';
         if (command === 'run-finished' && (rental.retention.kind !== 'run'
             || provisioner.billing?.stoppedBilling !== 'not-billed')) return success({ deleteAt, nextAt: deleteAt });
+        // A running provider behind the recorded pause can be a Wake whose answer was lost.
+        // Leave that interval unconfirmed and let the existing paid-end sweep park it.
+        if (waking && power === 'running' && pausedAt !== null && startedAt === undefined) return brokerUncertain();
         const intent = waking ? resolveMachineWakeNativeIntentV1(power, intents) : stop;
         if ((waking && power !== 'running') || (!waking && !stopped)) {
             if (!intent) return brokerUnavailable();
@@ -659,9 +670,13 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             if (!result.ok) return result;
         }
         if (waking) {
-            await store.pool.query('UPDATE broker_rental SET paused_at = NULL, storage_refreshed_at = NULL, ends_at = $2 WHERE managed_id = $1',
-                [rental.managed_id, input.lease.endsAt]);
-            return success({ availability: 'present', power: 'running', deleteAt: rental.retention.kind === 'run' ? deleteAt : null, startedAt: Date.now() });
+            const confirmedAt = startedAt ?? Date.now();
+            const { endsAt, fenceToken } = input.lease;
+            // Keep the first confirmation beside the paid end, even if the signed reply is lost.
+            await store.pool.query(`UPDATE broker_rental SET paused_at = NULL, storage_refreshed_at = NULL, ends_at = $2,
+                wake_confirmation = $3::jsonb WHERE managed_id = $1`,
+                [rental.managed_id, endsAt, { fenceToken, startedAt: confirmedAt }]);
+            return success({ availability: 'present', power: 'running', deleteAt: rental.retention.kind === 'run' ? deleteAt : null, startedAt: confirmedAt });
         }
         // The provider's absolute stopped-storage deadline is based on its own stop time.
         const deletionNotice = stopped ? observation.deletionNotices?.find(notice => notice.at !== undefined) : undefined;

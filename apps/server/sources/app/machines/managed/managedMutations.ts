@@ -1,6 +1,6 @@
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { recordHomeComputerResourceInTx, sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
 import { readBrokerRentalLeaseResource, teamOwnsStandingComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperationReceiptV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -382,16 +382,13 @@ export async function admitManagedControl(params: Readonly<{
                         brokerRentalControl = { command: 'delete', entryDigest };
                     } else {
                         if (storedLease.status === 'running' && !replayed) return carrier;
-                        let lease = storedLease;
-                        if (!replayed && storedLease.status === 'hibernated') {
-                            lease = await reopenHomeComputerInTx(tx, { accountId: params.actorAccountId,
-                                managedMachineId: current.id, now: new Date() });
-                            // Subsequent controls own the desired state. The hold keeps the Wake it funded.
-                            await tx.hostedSandboxLease.update({ where: { id: lease.id },
-                                data: { resource: { ...leaseResource, wakeOperationId: request.requestId } } });
-                        }
+                        const lease = !replayed && storedLease.status === 'hibernated'
+                            ? await reopenHomeComputerInTx(tx, { accountId: params.actorAccountId,
+                                managedMachineId: current.id, now: new Date() })
+                            : storedLease;
                         if (lease.status !== 'reserved' && lease.status !== 'running') throw new ManagedMachineError('lease_unavailable');
-                        brokerRentalControl = { command: 'wake', entryDigest, lease: { id: lease.id, endsAt: lease.expiresAt.getTime() } };
+                        brokerRentalControl = { command: 'wake', entryDigest,
+                            lease: { id: lease.id, endsAt: lease.expiresAt.getTime(), fenceToken: lease.fenceToken } };
                     }
                     return { ...carrier, brokerRentalControl };
                 }
@@ -956,8 +953,8 @@ export async function submitManagedIntent(canonical: ManagedControllerCurrentnes
 /** Native facts reconcile the exact submitted or still-current admitted command, never a newer intent. */
 export async function reportManagedIntent(canonical: ManagedControllerIntentReportV1,
     poolTransport?: SessionLifecyclePoolTransport,
-    /** The Home itself deleted it: its hold ends then, together with the record that it is gone. */
-    hostedLeaseEndedAt?: Date) {
+    /** A definitive provider absence closes the hold with the confirmed end and any First Start evidence. */
+    hostedAbsence?: Readonly<{ endedAt: Date; confirmedProviderResource?: JsonValue }>) {
     const readReport = (row: StoredManagedMachine) => {
         const pending = readManagedIntentReportAuthority(row, canonical);
         if (!pending) return null;
@@ -1064,7 +1061,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };
         const recordEnd = async (): Promise<void> => {
-            const endedAt = confirmedAbsent ? hostedLeaseEndedAt : undefined;
+            const endedAt = confirmedAbsent ? hostedAbsence?.endedAt : undefined;
             const lease = endedAt ? await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id } }) : null;
             const fundingStop = endedAt ? readHostedFundingStop({ lease, endedAt }, admitted) : undefined;
             await publishManagedTerminalPresence(workflowFundingEndCode(fundingStop));
@@ -1072,6 +1069,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (endedAt) {
                 await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
                     managedMachineId: row.id, endedAt, activeStatus: 'settled', confirmedAbsent: true,
+                    confirmedProviderResource: hostedAbsence?.confirmedProviderResource,
                 }, lease);
                 if (row.allocation !== 'confirmed-absent') await scheduleHostedHomeComputeChangeInTx(tx, row);
             }

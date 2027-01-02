@@ -34,6 +34,7 @@ export const brokerRentalSchema = `
         abandoned boolean NOT NULL DEFAULT false
     );
     ALTER TABLE broker_rental ADD COLUMN IF NOT EXISTS storage_refreshed_at bigint;
+    ALTER TABLE broker_rental ADD COLUMN IF NOT EXISTS wake_confirmation jsonb;
     ALTER TABLE broker_rental ADD COLUMN IF NOT EXISTS press_operation_id uuid;
     ALTER TABLE broker_rental ADD COLUMN IF NOT EXISTS entry_index int NOT NULL DEFAULT 0;
     ALTER TABLE broker_rental ADD COLUMN IF NOT EXISTS hold_id text;
@@ -165,6 +166,7 @@ export type BrokerRentalRow = Readonly<{
     deletion_operation: ManagedNativeOperationReferenceV1 | null;
     paused_at: string | null;
     storage_refreshed_at: string | null;
+    wake_confirmation: { fenceToken: string; startedAt: number } | null;
     gone: boolean;
     abandoned: boolean;
 }>;

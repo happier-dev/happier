@@ -254,7 +254,8 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
 }
 
 /** Apply a definitive absence through the managed deletion owner without issuing a second provider effect. */
-export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, observedAt: Date, endedAt = observedAt): Promise<boolean> {
+export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, observedAt: Date, endedAt = observedAt,
+    confirmedProviderResource?: JsonValue): Promise<boolean> {
     if (row.allocation === 'confirmed-absent') return true;
     if (row.allocation === 'unsubmitted') {
         const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
@@ -281,7 +282,7 @@ export async function reportHostedPresetProviderAbsence(row: StoredManagedMachin
         presetContent: snapshot.data,
         result: { kind: 'confirmed' },
         observation: { availability: 'absent', storage: 'lost', observedAt: observedAt.getTime() },
-    }, undefined, endedAt);
+    }, undefined, { endedAt, confirmedProviderResource });
     return reported.machine.allocation === 'confirmed-absent';
 }
 
@@ -450,7 +451,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
             // An outage says nothing about the computer, so what was last seen of it stays.
             ...(deletion.observation && deletion.observation.availability !== 'unavailable'
                 ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
-        }, undefined, endedAt());
+        }, undefined, { endedAt: endedAt() });
         if (refusedKey) throw new ManagedMachineNativeRefusal(refusedKey);
     } catch (error) {
         if (await endFailedTry(cleanup.intentRevision)) return true;

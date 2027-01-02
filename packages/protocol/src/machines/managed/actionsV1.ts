@@ -3,7 +3,7 @@ import { MachineRepairAccessV1Schema, type MachineRepairAccessV1 } from './repai
 import { MachineSecurityInspectResultV1Schema } from '../security/machineSecurityInspectV1.js';
 import { HomeComputerFundingV1Schema } from './homeComputeV1.js';
 import { BrokerRentalRoutingV1Schema, SignedBrokerPressV1Schema } from '../../broker/brokerJobV1.js';
-import { BrokerRentalStartV1Schema } from '../../broker/brokerRentalStartV1.js';
+import { BrokerRentalStartV1Schema, BrokerRentalWakeLeaseV1Schema } from '../../broker/brokerRentalStartV1.js';
 import { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 export { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -1126,7 +1126,7 @@ export type ManagedAdmissionMachineV1 = z.infer<typeof ManagedAdmissionMachineV1
 const ManagedBrokerRentalControlV1Schema = lazyZodSchema(() => z.discriminatedUnion('command', [
     z.strictObject({ command: z.literal('delete'), entryDigest: BrokerRentalRoutingV1Schema.shape.entryDigest }),
     z.strictObject({ command: z.literal('wake'), entryDigest: BrokerRentalRoutingV1Schema.shape.entryDigest,
-        lease: BrokerRentalRoutingV1Schema.shape.lease }),
+        lease: BrokerRentalWakeLeaseV1Schema }),
 ]));
 export type ManagedBrokerRentalControlV1 = z.output<typeof ManagedBrokerRentalControlV1Schema>;
 export const ManagedAdmissionOutputV1Schema: z.ZodMiniUnion<readonly [

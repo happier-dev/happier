@@ -16,7 +16,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 
 import { recordHomeBrokerRentalLease } from './homeBrokerRentalLifecycle';
-import { BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema } from './privateBrokerRentalWire';
+import { BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema, BrokerRentalWakeAbsenceV1Schema } from './privateBrokerRentalWire';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 
 /** Route admitted Home funding through the signed provider offer and its definite-refusal fallback. */
@@ -149,7 +149,7 @@ export async function admitHomeBrokerRental(job: BrokerJobV1) {
     if (managedIds.length !== 1) return brokerUnavailable();
     const hold = await db.hostedSandboxLease.findFirst({
         where: { id: lease.id, managedMachineId: managedIds[0], accountId: job.press.request.requester.accountId,
-            status: { in: ['reserved', 'running'] }, expiresAt: { equals: new Date(lease.endsAt), gt: new Date() } },
+            fenceToken: lease.fenceToken, status: { in: ['reserved', 'running'] }, expiresAt: { equals: new Date(lease.endsAt), gt: new Date() } },
         select: { resource: true },
     });
     const retained = readBrokerRentalLeaseResource(hold?.resource);
@@ -161,35 +161,32 @@ export async function projectHomeBrokerRentalControl(job: BrokerJobV1, response:
     const control = BrokerRentalControlV1Schema.safeParse(job.input).data;
     if (!control || (control.command !== 'delete' && control.command !== 'wake') || control.managedIds.length !== 1) return response;
     if (control.command === 'wake') {
+        const { homeId, operationId, requester: { accountId } } = job.press.request;
+        const managedMachineId = control.managedIds[0]!;
         const refusal = ActionExecuteFailureSchema.safeParse(response.body).data;
-        const details = refusal?.details;
-        if (response.status === 409 && refusal?.errorCode === 'managed_not_found'
-            && details && typeof details === 'object' && 'definiteAbsence' in details && details.definiteAbsence === true) {
-            try {
-                const machine = await db.managedMachine.findFirst({ where: {
-                    id: control.managedIds[0], homeId: job.press.request.homeId, archivedAt: null,
-                } });
-                if (machine && !await reportHostedPresetProviderAbsence(machine, new Date())) {
+        const absence = response.status === 409 && refusal?.errorCode === 'managed_not_found'
+            ? BrokerRentalWakeAbsenceV1Schema.safeParse(refusal.details).data : undefined;
+        const rental = BrokerRentalHomeControlSuccessV1Schema.safeParse(response.body).data?.result.rentals[0];
+        const running = rental && rental.managedId === managedMachineId && 'power' in rental && rental.power === 'running';
+        const startedAt = running ? rental.startedAt : absence?.startedAt;
+        try {
+            if (startedAt !== undefined) {
+                const hold = await db.hostedSandboxLease.findFirst({ where: {
+                    id: control.lease.id, fenceToken: control.lease.fenceToken, managedMachineId, accountId,
+                    status: 'reserved', expiresAt: new Date(control.lease.endsAt),
+                }, select: { id: true, fenceToken: true, managedMachineId: true } });
+                if (hold) await recordHomeBrokerRentalLease(homeId, hold, true, running ? operationId : undefined, new Date(startedAt));
+            }
+            if (absence) {
+                const machine = await db.managedMachine.findFirst({ where: { id: managedMachineId, homeId, archivedAt: null } });
+                const now = new Date();
+                if (machine && !await reportHostedPresetProviderAbsence(machine, now,
+                    absence.endedAt === undefined ? now : new Date(absence.endedAt))) {
                     warn({ module: 'home-broker-rental' }, 'Could not record the Broker-confirmed rental absence');
                 }
-            } catch {
-                warn({ module: 'home-broker-rental' }, 'Could not record the Broker-confirmed rental absence');
             }
-        }
-    }
-    if (control.command === 'wake') {
-        const rental = BrokerRentalHomeControlSuccessV1Schema.safeParse(response.body).data?.result.rentals[0];
-        if (rental && rental.managedId === control.managedIds[0] && 'power' in rental && rental.power === 'running') {
-            try {
-                const hold = await db.hostedSandboxLease.findFirst({ where: { id: control.lease.id,
-                    managedMachineId: control.managedIds[0], accountId: job.press.request.requester.accountId,
-                    status: 'reserved', expiresAt: new Date(control.lease.endsAt) },
-                select: { id: true, fenceToken: true, managedMachineId: true } });
-                if (hold) await recordHomeBrokerRentalLease(job.press.request.homeId, hold, true, job.press.request.operationId,
-                    rental.startedAt === undefined ? undefined : new Date(rental.startedAt));
-            } catch {
-                warn({ module: 'home-broker-rental' }, 'Could not record the Broker-confirmed rental Wake');
-            }
+        } catch {
+            warn({ module: 'home-broker-rental' }, 'Could not record the Broker-confirmed rental Wake or absence');
         }
     }
     emitHostedPresetWake({ kind: 'lifecycle' });

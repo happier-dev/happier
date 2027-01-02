@@ -1214,7 +1214,7 @@ it.each([
         expect((await toBroker(BROKER_JOBS_PATH_V1, { ...payload, input: { ...payload.input, funding: { kind: 'home', size: 'large' } } })).status).toBe(403);
         expect(provider.calls).toHaveLength(beforeChangedRoute);
         const command = async (command: string, action: BrokerPressV1['actionId'], signer = renter) => {
-            const input = { kind: 'rental-control', command, managedIds: [managedId], ...(command === 'wake' ? { lease: payload.rentalRouting.lease } : {}) };
+            const input = { kind: 'rental-control', command, managedIds: [managedId], ...(command === 'wake' ? { lease: { ...payload.rentalRouting.lease, fenceToken: payload.rentalRouting.holdId } } : {}) };
             const at = Date.now();
             const request = { ...payload.press.request, requester: { accountId: signer.accountId, sessionId: null },
                 actionId: action, operationId: randomUUID(), issuedAt: at, expiresAt: at + proofLifetimeMs,
@@ -1244,7 +1244,7 @@ it.each([
         }
         expect(provider.calls).toHaveLength(before);
         const differentLease = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
-            managedIds: [managedId], lease: { ...input.lease, id: randomUUID() } }, [entryDigest]);
+            managedIds: [managedId], lease: { ...input.lease, id: randomUUID(), fenceToken: randomUUID() } }, [entryDigest]);
         expect(await (await toBroker(BROKER_JOBS_PATH_V1, differentLease)).json()).toMatchObject({ ok: false, errorCode: 'lease_unavailable' });
         expect(provider.calls).toHaveLength(before);
         const countOperations = async () => (await storage.database.query<{ count: string }>('SELECT count(*) FROM broker_operation')).rows[0]!.count;
@@ -1301,7 +1301,7 @@ it.each([
         const asWithdrawalKey = { ...renter, sign: stranger.sign };
         const beforeSwitchOff = provider.calls.length;
         const wakeWithWithdrawal = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
-            managedIds: [switchOff.managedId], lease: switchOff.input.lease }, [entryDigest], asWithdrawalKey);
+            managedIds: [switchOff.managedId], lease: { ...switchOff.input.lease, fenceToken: randomUUID() } }, [entryDigest], asWithdrawalKey);
         expect(await (await toBroker(BROKER_JOBS_PATH_V1, wakeWithWithdrawal)).json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
         const otherTarget = await signed(MANAGED_DELETE_ACTION_ID_V1, { kind: 'rental-control', command: 'delete',
             authority: 'rental-withdrawal', managedIds: [managedId] }, [entryDigest], asWithdrawalKey);
@@ -1751,8 +1751,13 @@ it.each([
                 ]) } });
                 expect(e2b.sandboxes.has(finiteId)).toBe(false);
                 const wakeEndsAt = spentAt + 180_000;
+                const wakeLease = { id: retained.input.lease.id, endsAt: wakeEndsAt };
+                const unfencedWake = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
+                    managedIds: [retained.managedId], lease: wakeLease }, [e2bEntry], e2bOwner);
+                expect(await (await toBroker(BROKER_JOBS_PATH_V1, unfencedWake)).json()).toMatchObject({ ok: false });
+                expect(await (await e2b.request('https://api.e2b.app/sandboxes/' + retainedId)).json()).toMatchObject({ state: 'paused' });
                 const wake = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
-                    managedIds: [retained.managedId], lease: { id: retained.input.lease.id, endsAt: wakeEndsAt } }, [e2bEntry], e2bOwner);
+                    managedIds: [retained.managedId], lease: { ...wakeLease, fenceToken: randomUUID() } }, [e2bEntry], e2bOwner);
                 const woken = await toBroker(BROKER_JOBS_PATH_V1, wake);
                 expect(await woken.json()).toMatchObject({ ok: true, result: { rentals: [
                     { managedId: retained.managedId, availability: 'present', power: 'running' },
@@ -1799,7 +1804,7 @@ it.each([
         expect(deletionKeys).toHaveLength(beforeOwnerDeletion);
 
         const wakeAfterClose = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
-            managedIds: [leavingRental.managedId], lease: leavingRental.input.lease }, [leavingEntry], leavingOwner);
+            managedIds: [leavingRental.managedId], lease: { ...leavingRental.input.lease, fenceToken: randomUUID() } }, [leavingEntry], leavingOwner);
         expect(await (await toBroker(BROKER_JOBS_PATH_V1, wakeAfterClose)).json()).toMatchObject({
             ok: false, errorCode: 'broker_credential_withdrawn',
         });
@@ -1863,7 +1868,7 @@ it.each([
             toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command, managedIds: [managedId] });
         const power = async (target: typeof manuallyStopped, endsAt: number) => toBroker(BROKER_JOBS_PATH_V1,
             await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
-                managedIds: [target.managedId], lease: { id: target.input.lease.id, endsAt } }, [sharedKey], teamRenter));
+                managedIds: [target.managedId], lease: { id: target.input.lease.id, endsAt, fenceToken: randomUUID() } }, [sharedKey], teamRenter));
         expect((await lifecycle('pause', expiredWake.managedId)).status).toBe(200);
         const wakeEnd = Date.now() + 30_000;
         expect((await power(expiredWake, wakeEnd)).status).toBe(200);
@@ -1964,7 +1969,7 @@ it.each([
                 const run = async (target: typeof rental, command: string, action: BrokerPressV1['actionId'], extra?: object) =>
                     toBroker(BROKER_JOBS_PATH_V1, await press(target, command, action, extra));
                 const present = initialPower === null ? keyRefused : result(rental.managedId, { availability: 'present', power: initialPower });
-                const lease = { id: rental.input.lease.id, endsAt: Date.now() + 30_000 };
+                const lease = { id: rental.input.lease.id, endsAt: Date.now() + 30_000, fenceToken: randomUUID() };
                 const commands = [
                     ['inspect', () => run(rental, 'inspect', MANAGED_INSPECT_ACTION_ID_V1), present],
                     ['lookup', () => run(rental, 'lookup', MANAGED_INSPECT_ACTION_ID_V1), present],
@@ -2338,7 +2343,7 @@ it.each([
                     expect(teamProvider.providers[0]?.entry.state).toBe(state);
                 };
                 const wake = async () => toBroker(BROKER_JOBS_PATH_V1, await signed(MANAGED_POWER_SET_ACTION_ID_V1,
-                    { kind: 'rental-control', command: 'wake', managedIds: [managedId], lease: allocated.input.lease }, [teamEntry], teamMember));
+                    { kind: 'rental-control', command: 'wake', managedIds: [managedId], lease: { ...allocated.input.lease, fenceToken: randomUUID() } }, [teamEntry], teamMember));
                 await setState('draining');
                 expect(await (await wake()).json()).toMatchObject({ ok: true, result: { rentals: [{ power: 'running' }] } });
                 const stopped = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'pause', managedIds: [managedId] });
@@ -2385,7 +2390,7 @@ it.each([
                     });
                     expect.soft(stopped.status, '(b) member can stop a moved rental').toBe(200);
                     const wake = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
-                        managedIds: [allocated.managedId], lease: allocated.input.lease }, [teamEntry], teamMember);
+                        managedIds: [allocated.managedId], lease: { ...allocated.input.lease, fenceToken: randomUUID() } }, [teamEntry], teamMember);
                     expect.soft((await sendRoutedJob(wake)).json(), '(b) member wakes with old grant').toMatchObject({
                         ok: true, result: { rentals: [{ power: 'running' }] },
                     });
@@ -2406,7 +2411,7 @@ it.each([
             const rejected = await tryTeam(403);
             expect(rejected.response.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
             const wake = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
-                managedIds: [allocated.managedId], lease: allocated.input.lease }, [teamEntry], teamMember);
+                managedIds: [allocated.managedId], lease: { ...allocated.input.lease, fenceToken: randomUUID() } }, [teamEntry], teamMember);
             expect.soft(await (await toBroker(BROKER_JOBS_PATH_V1, wake)).json(), '(b) withdrawn member grant cannot wake').toMatchObject({
                 ok: false, errorCode: 'broker_credential_withdrawn',
             });
@@ -2507,7 +2512,8 @@ it.each([
         revoked.add('Bearer key-of-rental-account-b2');
         expect.soft(await controlRotation(onA, firstKey.digest, 'inspect', MANAGED_INSPECT_ACTION_ID_V1), '(a) old account remains reachable')
             .toMatchObject({ ok: true, result: { rentals: [{ availability: 'present' }] } });
-        expect.soft(await controlRotation(onB, nextKey.digest, 'wake', MANAGED_POWER_SET_ACTION_ID_V1, { lease: onB.input.lease }), '(b) owner wakes with old pin')
+        const wakeLease = { ...onB.input.lease, fenceToken: onB.payload.rentalRouting.holdId };
+        expect.soft(await controlRotation(onB, nextKey.digest, 'wake', MANAGED_POWER_SET_ACTION_ID_V1, { lease: wakeLease }), '(b) owner wakes with old pin')
             .toMatchObject({ ok: true, result: { rentals: [{ power: 'running' }] } });
         expect.soft(await controlRotation(onB, nextKey.digest, 'extend', MANAGED_RETENTION_UPDATE_ACTION_ID_V1, { storageMs: 90_000_000 }),
             'old pin can extend storage').toMatchObject({ ok: true });
