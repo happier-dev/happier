@@ -328,7 +328,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
-  it('sets phone emulation before the first destination navigation on Open', async () => {
+  it.each(['closed', 'left open'] as const)('sets phone emulation before navigation and recovers a failed Open (%s)', async cleanup => {
     const accountId = 'browser-owner';
     const mock = createMockChrome();
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
@@ -390,8 +390,16 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       expect(Array.from(mock.tabs.keys())).toEqual(currentTabs);
       failAt = 'navigation';
       steps.length = 0;
+      if (cleanup === 'left open') mock.chrome.tabs.remove.mockRejectedValueOnce(new Error('Chrome refused to close the tab'));
       await expect(open('unreachable', true)).resolves.toMatchObject({ status: 'failed' });
       expect(steps.filter(step => step.startsWith('navigate:'))).toEqual(['navigate:' + url]);
+      if (cleanup === 'left open') {
+        expect(Array.from(mock.tabs.keys())).toHaveLength(currentTabs.length + 1);
+        const survivor = broker.listViews('browser-session', { requester }).find(view => !['plain', 'phone'].includes(view.viewId));
+        expect(survivor).toBeDefined();
+        await expect(broker.dispatchCommand({ kind: 'closeView', commandId: 'close-survivor',
+          browserSessionId: 'browser-session', viewId: survivor!.viewId }, { requester })).resolves.toMatchObject({ status: 'dispatched' });
+      }
       expect(Array.from(mock.tabs.keys())).toEqual(currentTabs);
       expect(broker.listViews('browser-session', { requester })).toMatchObject([
         { viewId: 'plain' }, { viewId: 'phone' },

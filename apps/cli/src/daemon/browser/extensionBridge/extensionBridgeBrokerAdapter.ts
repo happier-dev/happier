@@ -669,9 +669,11 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
             try {
               await input.bridge.closeTab({ ...scope, ...handle, signal: undefined, deadlineMs: undefined });
             } catch (cleanupError) {
-              logger.warn('[browser] Could not close a tab after emulated open failed', {
-                code: mapBridgeErrorToCommandFailure(command.commandId, cleanupError).error.code,
-              });
+              const { code } = mapBridgeErrorToCommandFailure(command.commandId, cleanupError).error;
+              if (code === 'tab_still_open') {
+                bindAttachedTab({ ...handle, browserSessionId: command.browserSessionId, platform: command.platform });
+              }
+              logger.warn('[browser] Could not close a tab after emulated open failed', { code });
             }
             throw error;
           }
