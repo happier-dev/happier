@@ -1,9 +1,9 @@
 import { resolveSecureFileWindowsAclBoundarySync, type SecureFileBoundarySync } from '../fs/writeSecureFileSync.js';
-import { createHappierTempDir as allocate } from '../../tempDirOwnership.mjs';
+import { createHappierTempDir as allocate } from '@happier-dev/cli-common/tempDirOwnership';
 
 export { getHappierTempRoot, getHappierTempDirOwnerPath, readHappierTempDirOwner, readHappierTempDirOwnerLiveness,
   prepareHappierTempDirOwnerCleanup, removeHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure,
-  type HappierTempDirOwnerV1, type HappierTempDirOwnerLiveness } from '../../tempDirOwnership.mjs';
+  type HappierTempDirOwnerV1, type HappierTempDirOwnerLiveness } from '@happier-dev/cli-common/tempDirOwnership';
 
 export type HappierTempDirInput = Parameters<typeof allocate>[0];
 
