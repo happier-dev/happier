@@ -11,5 +11,5 @@ export const WorkStartNotice = React.memo(function WorkStartNotice(props: Readon
     testID: string; notices: NonNullable<WorkStartPreferencesV1['notices']>;
 }>) {
     const { theme } = useUnistyles();
-    return <NoticeLine testID={props.testID} iconName="key" iconColor={theme.colors.text.secondary} title={describeWorkStartNotices(props.notices)} wrap />;
+    return <NoticeLine testID={props.testID} iconName="sliders-horizontal" iconColor={theme.colors.text.secondary} title={describeWorkStartNotices(props.notices)} wrap />;
 });
