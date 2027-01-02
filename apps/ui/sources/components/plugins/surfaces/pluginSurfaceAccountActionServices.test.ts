@@ -543,11 +543,12 @@ describe('Account Action targeted-contribution services', () => {
         try {
             const accountLifetime = captureActiveServerAccountScopeLifetime();
             if (!accountLifetime) throw new Error('Expected Account lifetime');
-            const review = { target: { ownerAccountId: 'alice', connectionId: 'project-database' }, machineId: 'shared-machine', teams: ['analytics', 'finance'] };
+            const review = { target: { ownerAccountId: 'alice', connectionId: 'project-database' }, machineId: 'shared-machine',
+                principals: ['analytics', 'finance'].map(teamId => ({ kind: 'team' as const, teamId })) };
             const bind = (stop?: true) => {
                 const service = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1.pluginId,
                     occurrenceId: 'database-account', accountLifetime, signal: new AbortController().signal, isCurrent: () => true,
-                    reviewedDatabaseReadOnlyShare: stop ? { ...review, teams: [], stop } : review, execute: async () => null });
+                    reviewedDatabaseReadOnlyShare: stop ? { ...review, principals: [], stop } : review, execute: async () => null });
                 services.push(service);
                 return service.services.secrets!.databaseReadOnlyShare!;
             };
@@ -698,7 +699,7 @@ describe('Account Action targeted-contribution services', () => {
                 const invoke = async () => {
                     const service = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_V1.pluginId,
                         occurrenceId: 'database-account', accountLifetime, signal: new AbortController().signal, isCurrent: () => true,
-                        reviewedDatabaseReadOnlyShare: { target, machineId: 'shared-machine', teams: ['analytics'] },
+                        reviewedDatabaseReadOnlyShare: { target, machineId: 'shared-machine', principals: [{ kind: 'team', teamId: 'analytics' }] },
                         reviewedDatabaseLoginShare: { ...target, teams: ['analytics'] }, execute: async () => null });
                     services.push(service);
                     return kind === 'read-only' ? await service.services.secrets!.databaseReadOnlyShare!.prepare(writer)
