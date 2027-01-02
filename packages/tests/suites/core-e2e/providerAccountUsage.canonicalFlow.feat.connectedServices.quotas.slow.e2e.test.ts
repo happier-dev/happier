@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -25,6 +26,7 @@ import {
 } from '../../src/testkit/codexAppServerRemoteHarness';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -125,7 +127,14 @@ describe('core e2e: provider account usage canonical flow', () => {
     const workspaceDir = resolve(join(testDir, 'workspace'));
     const codexHome = resolve(join(testDir, 'codex-home'));
     await mkdir(daemonHomeDir, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
+    await initGitRepo({ repoDir: workspaceDir });
+    const sourcePath = join(workspaceDir, 'README.md');
+    await writeFile(sourcePath, '# Provider usage fixture\n', 'utf8');
+    execGit(workspaceDir, ['add', 'README.md']);
+    execGit(workspaceDir, ['commit', '-m', 'Initial review baseline']);
+    const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: workspaceDir, encoding: 'utf8' }).trim();
+    await writeFile(sourcePath, '# Provider usage fixture\n\nReview this change.\n', 'utf8');
+    execGit(workspaceDir, ['commit', '-am', 'Add a change for Review']);
     await mkdir(codexHome, { recursive: true });
 
     const subjectId = `acct_daemon_${randomUUID()}`;
@@ -225,7 +234,7 @@ describe('core e2e: provider account usage canonical flow', () => {
             reviewers: [{ kind: 'engine', engineId: 'codex' }],
             instructions: 'Trigger Codex app-server account usage recording.',
             changeType: 'committed',
-            base: { kind: 'none' },
+            base: { kind: 'commit', baseCommit },
           },
         },
         schema: ExecutionRunStartResponseSchema,
