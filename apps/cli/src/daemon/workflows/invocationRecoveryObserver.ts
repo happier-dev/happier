@@ -722,7 +722,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
   restoreWorkflowRunWait?: import('./detachedRunRecovery').RestoreWorkflowRunWait;
   nativeActionOperations?: Readonly<{
     findAction?: (execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>,
-      signal?: AbortSignal) => Promise<Readonly<{
+      options: Readonly<{ readClaimMachineId?: () => Promise<string | undefined>; signal?: AbortSignal }>) => Promise<Readonly<{
         kind: 'found'; target: ActionCompletionOperation; operation: ActionOperationSnapshotV1;
       }> | Readonly<{ kind: 'absent' }> | null>;
     findStartup?: (identity: WorkflowStartupIdentity) => Promise<Readonly<{
@@ -755,6 +755,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     terminalParent: boolean;
     cancellationRequested: boolean;
     observationOnly?: boolean;
+    readClaimMachineId?: () => Promise<string | undefined>;
     frozenActionContract?: WorkflowMaterializedLeafV1['actionContract'];
     signal?: AbortSignal;
   }>): Promise<WorkflowInvocationRecoveryObservation> {
@@ -971,7 +972,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         && resolveActionExecutionPlacementForInput(getActionSpec(id.data), execution.input, { kind: 'workflowRun' }, 'agent') === 'machine' && !execution.awaitedOperations?.length
         && !execution.awaitedRuns?.length && !execution.awaitedWorkflows?.length && execution.output === undefined && params.nativeActionOperations?.findAction) {
         try {
-          const found = await params.nativeActionOperations.findAction(execution, input.signal);
+          const found = await params.nativeActionOperations.findAction(execution, { readClaimMachineId: input.readClaimMachineId, signal: input.signal });
           // Positive absence retires observation custody, never proves what
           // historical effects occurred or authorizes replaying the Action.
           if (found?.kind === 'absent') return { kind: 'outcome_uncertain', code: LOST_ACTION_OPERATION_CODE };

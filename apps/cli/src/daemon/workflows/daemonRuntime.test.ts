@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -1086,6 +1087,96 @@ describe('production daemon retained operation target', () => {
       expect(storage.rowById(childId)?.index.lifecycle).toBe('cancelled');
       expect(methods).toContain('actionOperation.cancel.v1');
     } finally { finish(); recovery.abort(); await caller.catch(() => undefined); }
+  });
+
+  it.each([
+    { observation: 'cancelled', recoveringMachineId: 'original-worker', lifecycle: 'cancelled' },
+    { observation: 'failed', recoveringMachineId: 'original-worker', lifecycle: 'failed' },
+    { observation: 'absent', recoveringMachineId: 'replacement-worker', lifecycle: 'outcome_uncertain' },
+    { observation: 'unreachable', recoveringMachineId: 'replacement-worker', lifecycle: 'cancel_requested' },
+    { observation: 'not-recorded', recoveringMachineId: 'replacement-worker', lifecycle: 'cancel_requested' },
+  ] as const)('recovers a stopped Browser open from its admitted machine ($observation)', async ({ observation, recoveringMachineId, lifecycle }) => {
+    const accountId = 'account-1', admittedMachineId = 'original-worker';
+    const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const rootId = '2aaf1a39-4c48-4904-83a4-7eae318dfc2c', childId = '33333333-3333-4333-8333-333333333333';
+    const actionId = BROWSER_VIEW_OPEN_ACTION_ID_V1;
+    const actionRequestId = `${runId}/${childId}/0`;
+    const input = { kind: 'openView', platform: 'web', engineOverride: 'managed', commandId: 'open-command',
+      browserSessionId: 'browser-session', viewId: 'browser-view',
+      target: { kind: 'externalUrl', targetId: 'page', url: 'https://example.test/' } };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'action', id: 'open', actionId, input: {} }] };
+    const acceptedEnvelope = observation === 'not-recorded' ? '{}'
+      : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
+          startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {}, materializedLeaves: [],
+          source: { kind: 'inline' }, inputs: {}, machineId: admittedMachineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId: admittedMachineId, directory: '/repo', checkoutRootPath: '/repo' } },
+          origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        } }));
+    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
+        rootRecordId: rootId, nextSequence: '2', frontier: { nextBlockOrdinal: 1, paused: false } } }));
+    const seal = (root: boolean) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: root ? rootId : childId,
+        sequence: root ? '0' : '1', parentRecordId: root ? null : rootId, memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: root ? 'root' : 'action',
+        invocationPath: { blockId: root ? '$root' : 'open', scope: [] }, attempt: '0', logicalInvocationRecordId: root ? rootId : childId,
+        ...(!root ? { execution: { kind: 'action' as const, actionId, actionRequestId, localInputId: 'open-input', input } } : {}) },
+    }));
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId: recoveringMachineId,
+      origin: { kind: 'direct' }, ...(acceptedEnvelope ? { acceptedEnvelope } : {}) });
+    await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope,
+      rootInvocation: { id: rootId, contentEnvelope: seal(true) } });
+    await storage.execute({ operation: 'invocations.admit', runId, expectedRevision: storage.run().revision, checkpointEnvelope,
+      invocations: [{ id: childId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', lifecycle: 'admitting', contentEnvelope: seal(false) }] });
+    storage.requestControl('cancelled');
+    expect(storage.rowById(childId)?.index.lifecycle).toBe('cancel_requested');
+    releaseHome = publishServerHttpRuntimeOrigin('http://127.0.0.1:43187', 'https');
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+      if (String(url).endsWith(managedMachineActionEndpointPathV1('machines.managed.list'))) {
+        expect(ManagedListInputV1Schema.parse(body)).toEqual({ homeId: 'home', enrolledMachineId: admittedMachineId });
+        return { status: 200, data: ManagedListOutputV1Schema.parse({ machines: [] }) };
+      }
+      if (!String(url).endsWith('/v3/automations/runs/workflow-storage') || !body || typeof body !== 'object' || !('operation' in body))
+        throw new Error('Unexpected Home write');
+      return { status: 200, data: body.operation === 'recovery.list'
+        ? { candidates: storage.run().workflowCustodyState === 'pending' ? [{ run: storage.run(), parentAttempt: 0 }] : [] }
+        : await storage.execute(body as WorkflowRunStorageTestkitOperation) };
+    });
+    const operations = createHostActionOperationRuntime({ machineId: admittedMachineId, resolveAccountId: async () => accountId,
+      generateOperationId: () => 'native-open' });
+    if (observation === 'cancelled' || observation === 'failed') {
+      const failureCode = observation === 'cancelled' ? 'cancelled' : 'browser_open_failed';
+      await operations.observeExecution({ actionId, actionRequestId, input, rpcContext: {},
+        execute: async () => ({ ok: false, errorCode: failureCode, error: failureCode }) });
+      expect(await operations.handlers.getV2({ operationId: 'native-open', waitForTerminal: true }))
+        .toMatchObject({ kind: 'found', operation: { state: observation } });
+    }
+    const lookups: { machineId: string; request: unknown }[] = [];
+    const invoke = async (machineId: string, method: string, request: unknown) => {
+      if (method === 'actionOperation.list.v2') {
+        lookups.push({ machineId, request });
+        if (observation === 'unreachable') throw new Error('Original daemon offline');
+        return await operations.handlers.listV2(request);
+      }
+      if (method === 'actionOperation.get.v2') return await operations.handlers.getV2(request);
+      throw new Error(`Unexpected native operation RPC: ${method}`);
+    };
+    vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(request => invoke(request.machineId, request.method, request.request));
+    const runtime = createProductionDaemonWorkflowRuntime({ credentials: { token: 'token', encryption: null }, accountId, serverId: 'home' });
+    const recover = runtime.createRecoveryForMachine({ machineId: recoveringMachineId,
+      machineAdmissionTransport: async () => { throw new Error('Recovery must not admit new work'); },
+      machineActionDirectTargetTransport: { machineId: recoveringMachineId,
+        invoke: (method, request) => invoke(recoveringMachineId, method, request) } });
+    await recover('startup');
+    expect(lookups).toEqual(observation === 'not-recorded' ? [] : [{ machineId: admittedMachineId,
+      request: { requestIdentity: { actionId, requestId: actionRequestId } } }]);
+    expect(storage.rowById(childId)?.index.lifecycle).toBe(lifecycle);
+    expect(storage.run()).toMatchObject({ state: 'cancelled',
+      workflowCustodyState: lifecycle === 'cancel_requested' ? 'pending' : 'settled' });
   });
 
   it.each(['absent', 'unavailable', 'deleted-target', 'no-managed-row', 'home-forbidden',

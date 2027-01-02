@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AxiosError, type AxiosResponse } from 'axios';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import fastify from 'fastify';
 import {
   ActionIdSchema,
   AutomationRunCauseSchema,
@@ -26,11 +27,18 @@ import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeClaimedRun, type ClaimableRunPayload } from '@/daemon/automation/automationRunExecutor';
-import type { WorkflowActionExecutor } from './coordinator';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, type WorkflowActionExecutor } from './coordinator';
+import { createProductionDaemonWorkflowRuntime } from './daemonRuntime';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
 import type { EnrolledRunAdmission } from './heldWorkflowAction';
 import { createProductionWorkflowRunCoordinator } from './production';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 
 const accountId = 'account-fin-defect';
 const machineId = 'machine-fin-defect';
@@ -146,6 +154,133 @@ function makeCoordinator(params: Readonly<{
 }
 
 describe('Workflow code/finish production execution and deterministic executor defect settlement', () => {
+  it.each([
+    { control: 'cancel', reply: 'dispatched', recovered: 'cancelled' },
+    { control: 'cancel', reply: 'cancelled', recovered: 'cancelled' },
+    { control: 'cancel', reply: 'browser_open_failed', recovered: 'failed' },
+    { control: 'cancel', reply: 'browser_effect_unknown', recovered: 'outcome_uncertain' },
+    { control: 'pause', reply: 'dispatched', recovered: 'completed' },
+  ] as const)('handles $control during a claimed Browser Action returning $reply', async ({
+    control, reply, recovered,
+  }) => {
+    const runId = '00000000-0000-4000-8000-00000000f005';
+    const { acceptedEnvelope } = await materializeWorkflow({ runId, blocks: [
+      { kind: 'action', id: 'before', actionId: 'machines.list', input: {} },
+      { kind: 'action', id: 'open', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: Object.fromEntries(Object.entries({
+        kind: 'openView', platform: 'web', engineOverride: 'managed', commandId: 'open-command',
+        browserSessionId: 'browser-stop', viewId: 'view-stop',
+        target: { kind: 'externalUrl', targetId: 'local-page', url: 'https://example.test/' },
+      }).map(([field, value]) => [field, { kind: 'literal', value }])) },
+      { kind: 'action', id: 'after', actionId: 'machines.list', input: {} },
+    ] });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const finish = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    const operations = createHostActionOperationRuntime({
+      machineId, resolveAccountId: async () => accountId, generateOperationId: () => 'native-open',
+    });
+    const page = vi.fn(async (signal: AbortSignal | undefined) => {
+      entered.resolve(signal);
+      await finish.promise;
+      if (reply === 'cancelled' || reply === 'browser_open_failed') {
+        return { ok: false as const, errorCode: reply, error: reply };
+      }
+      return { ok: true as const, result: reply === 'browser_effect_unknown'
+        ? { v: 1, commandId: 'open-command', status: 'failed', adapterKind: 'chromiumSidecar',
+          completion: 'unknown', error: { code: 'adapter_unavailable', message: 'Page effect unknown' } }
+        : { v: 1, commandId: 'open-command', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } };
+    });
+    const browser: NonNullable<Parameters<typeof createActionExecutor>[0]['runtimeActionExecute']> =
+      async ({ actionId, input, context }) => {
+        if (!context.actionRequestId) throw new Error('Claim did not assign a Browser Action request ID');
+        const result = await operations.observeExecution({ actionId, input, actionRequestId: context.actionRequestId,
+          rpcContext: context, execute: () => page(context.signal) });
+        return result.ok ? result.result : result;
+      };
+    const list = vi.fn(async () => ({ items: [] }));
+    const executor = createActionExecutor({ runtimeActionExecute: browser, machinesList: list });
+    const coordinate = makeCoordinator({ storage, executor, action: { buildContext: async execution => ({
+      ...buildWorkflowActionContext(execution), bypassApprovals: true,
+    }) } });
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+      definitions: { get: async () => { throw new Error('unexpected definition read'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      normalizeAbsolutePath: path => path,
+      randomBytes: () => { throw new Error('plain account does not need keys'); },
+    });
+    const running = executeClaimedRun({
+      machineId, signal: stop.signal, heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      claimed: { protocol: 'v3', accountCurrentness: encryption.witness, automation: null, run: {
+        id: runId, automationId: null, origin: { kind: 'direct' }, triggerId: null, attempt: 0, revision: 0,
+        leaseExpiresAt: Date.now() + 60_000, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+      } },
+      claimClient: { heartbeatRun: async ({ leaseDurationMs }) => Date.now() + leaseDurationMs,
+        failRun: async () => { throw new Error('unexpected claim failure'); } },
+      coordinateWorkflowRun: claim => coordinate({ ...claim, storageSignal: new AbortController().signal }),
+    });
+    const actionRow = () => storage.rows().find(row => row.index.sequence === '2');
+    try {
+      const actionSignal = await Promise.race([entered.promise,
+        running.then(() => { throw new Error('Claim ended before it called the Browser Action'); })]);
+      expect(actionRow()?.index.lifecycle).toBe('admitting');
+      await owner.execute({
+        actionId: control === 'cancel' ? 'workflow.run.cancel' : 'workflow.run.pause',
+        input: { runId, expectedRevision: storage.run().revision },
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          runtimeAccountId: accountId, callerPermissionMode: 'yolo' },
+      });
+      if (control === 'cancel') {
+        expect(actionRow()?.index.lifecycle).toBe('cancel_requested');
+        stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        expect(actionSignal?.aborted).toBe(true);
+      } else {
+        expect(actionSignal?.aborted).toBe(false);
+      }
+    } finally {
+      finish.resolve();
+      await running;
+    }
+
+    const recoverable = reply !== 'dispatched';
+    expect(actionRow()?.index.lifecycle).toBe(recoverable ? 'cancel_requested' : recovered);
+    expect(storage.run()).toMatchObject({ state: control === 'cancel' ? 'cancelled' : 'paused',
+      workflowCustodyState: recoverable || control === 'pause' ? 'pending' : 'settled' });
+    if (recoverable) {
+      await operations.handlers.getV2({ operationId: 'native-open', waitForTerminal: true });
+      const home = 'http://127.0.0.1:43188';
+      const serverId = 'server-fin-defect';
+      const app = fastify();
+      registerAccountHomeHttp(app, { accountId, serverId });
+      app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async request => {
+        const operation = request.body as WorkflowRunStorageTestkitOperation;
+        return operation.operation === 'recovery.list'
+          ? { candidates: storage.run().workflowCustodyState === 'pending' ? [{ run: storage.run(), parentAttempt: 0 }] : [] }
+          : await storage.execute(operation);
+      });
+      onTestFinished(() => app.close());
+      await app.ready();
+      onTestFinished(installAxiosFastifyAdapter({ app, origin: home }));
+      await runWithServerHttpBaseUrl(home, async () => {
+        const runtime = createProductionDaemonWorkflowRuntime({ credentials: { token: 'token', encryption: null }, accountId, serverId });
+        const recover = runtime.createRecoveryForMachine({
+          machineId, machineAdmissionTransport: async () => { throw new Error('Recovery must not admit new work'); },
+          machineActionDirectTargetTransport: { machineId, invoke: async (method, request) => {
+            if (method === 'actionOperation.list.v2') return await operations.handlers.listV2(request);
+            if (method === 'actionOperation.get.v2') return await operations.handlers.getV2(request);
+            throw new Error('Unexpected native Action RPC: ' + method);
+          } },
+        });
+        await recover('control');
+      });
+      expect(actionRow()?.index.lifecycle).toBe(recovered);
+      expect(storage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    }
+    expect(storage.rows().find(row => row.index.sequence === '1')?.index.lifecycle).toBe('completed');
+    expect(page).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it('omits a scoped terminal report when the kept Session read fails', async () => {
     const sessionId = 'asking-session';
     const runId = '00000000-0000-4000-8000-00000000f014';

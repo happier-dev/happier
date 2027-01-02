@@ -886,6 +886,7 @@ async function recoverInvocationCustody(params: Readonly<{
     index: WorkflowRunInvocationIndexV1;
     progress: WorkflowProgressEnvelopeV1;
     frozenActionContract?: WorkflowMaterializedLeafV1['actionContract'];
+    readClaimMachineId: () => Promise<string | undefined>;
     terminalParent: boolean;
     cancellationRequested: boolean;
     parentAttempt: number;
@@ -998,6 +999,10 @@ async function recoverInvocationCustody(params: Readonly<{
               ? completed.observed : await params.reconcileInvocation({
               run: params.run, index: exactIndex,
               progress,
+              readClaimMachineId: async () => {
+                const accepted = await readAcceptedSnapshot();
+                return accepted && accepted.workspaceTarget.project.machineId === accepted.machineId ? accepted.machineId : undefined;
+              },
               ...(progress.blockKind === 'action' ? { frozenActionContract } : {}),
               terminalParent: isTerminalAutomationRunStateV3(params.run.state),
               cancellationRequested: currentLifecycle === 'cancel_requested',

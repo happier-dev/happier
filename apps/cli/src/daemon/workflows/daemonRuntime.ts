@@ -1,4 +1,4 @@
-import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readConnectedWorkSuggestionActionId } from './sessionWorkSuggestion';
@@ -1228,7 +1228,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               signal: signal ?? new AbortController().signal });
           },
           nativeActionOperations: {
-            findAction: async (execution, signal) => {
+            findAction: async (execution, { readClaimMachineId, signal }) => {
               const id = ActionIdSchema.safeParse(execution.actionId);
               if (!id.success || !execution.input || typeof execution.input !== 'object' || Array.isArray(execution.input)) return null;
               const spec = getActionSpec(id.data);
@@ -1253,8 +1253,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 if (!selected.ok) return null;
                 ownerMachineId = selected.machineId;
               }
+              // Browser open registers its operation in the claim's daemon. The
+              // accepted snapshot pins that Machine even when recovery runs elsewhere.
+              const fallbackMachineId = id.data === BROWSER_VIEW_OPEN_ACTION_ID_V1 ? await readClaimMachineId?.() : undefined;
               const target = resolveExternalActionMachineTarget({ actionId: id.data, rawInput: execution.input, target: undefined,
                 ...(ownerMachineId ? { ownerMachineId } : {}),
+                ...(fallbackMachineId ? { fallbackMachineId } : {}),
                 context: { surface: 'agent' } });
               if (target?.kind !== 'ready') return null;
               try {
