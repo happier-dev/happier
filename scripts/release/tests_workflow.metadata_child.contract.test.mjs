@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import YAML from 'yaml';
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { planSelectedCoreSlowParts } from '../ci/planSelectedCoreSlowParts.mjs';
 import { planGateUnitMatrix } from '../ci/selectAffectedGatePackages.mjs';
 
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
@@ -77,6 +78,60 @@ test('a CLI part takes the core preparation\'s packages, and installs and builds
   // The CLI's own dependency closure leaves out this one, and its tests load the built files.
   const build = workflow.jobs['e2e-core-prepare'].steps.find(step => step.id === 'workspace-build');
   assert.match(build.run, /ensureWorkspacePackagesBuiltCli\.mjs @happier-dev\/support --for-component=apps\/cli/);
+});
+
+test('Core E2E keeps the fast shards and downstream journeys runnable within independent jobs', () => {
+  const job = workflow.jobs['e2e-core'];
+  const matrix = job.strategy?.matrix;
+  assert.ok(matrix, 'follow-up journeys need a job independent from the fast suite');
+  const regressions = { part: 'regressions', fast_shard: 0 };
+  const makeParts = (slowFiles, whole_tree) => {
+    const core_slow_parts = slowFiles ? JSON.stringify(planSelectedCoreSlowParts(slowFiles)) : '';
+    const needs = { ci_plan: { outputs: { whole_tree } }, 'journey-select': { outputs: { core_slow_parts } } };
+    const expression = matrix.include.replaceAll('needs.journey-select', "needs['journey-select']").replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+    const followUps = Function('needs', 'fromJSON', 'return (' + expression + ');')(needs, JSON.parse);
+    return [...matrix.fast_shard.map(fast_shard => ({ fast_shard })), ...followUps];
+  };
+  assert.deepEqual(makeParts(undefined, 'false').at(-1), regressions);
+  assert.equal(job.strategy['fail-fast'], false);
+  assert.equal(job['timeout-minutes'], 120);
+
+  const steps = job.steps.filter(step => step.name?.startsWith('Run '));
+  const select = (matrix, event_name, outputs = {}, whole_tree = 'false', result = 'success') => {
+    const needs = { 'journey-select': { result, outputs: { fast: '', ...outputs } }, ci_plan: { outputs: { whole_tree } } };
+    const github = { event_name };
+    return steps.filter(step => {
+      const condition = step.if?.replaceAll('needs.journey-select', "needs['journey-select']").replace(/^\$\{\{\s*|\s*\}\}$/g, '') ?? 'true';
+      return Function('matrix', 'needs', 'github', 'cancelled', 'return (' + condition + ');')(matrix, needs, github, () => false);
+    }).map(step => step.name);
+  };
+  const expectedFast = ['Run core e2e suite'];
+  const full = makeParts(undefined, 'true').filter(part => select(part, 'workflow_dispatch', {}, 'true').includes(expectedFast[0]));
+  assert.deepEqual(full.map(part => part.fast_shard), Array.from({ length: full.length }, (_, i) => i + 1));
+  assert.equal(Number(steps.find(step => step.name === expectedFast[0]).env.FAST_SHARD_COUNT), full.length);
+  for (const part of full) {
+    assert.deepEqual(select(part, 'workflow_dispatch', {}, 'true'), expectedFast);
+    assert.deepEqual(select(part, 'push', { fast: 'selected.test.ts' }), expectedFast);
+    assert.deepEqual(select(part, 'push'), []);
+    assert.deepEqual(select(part, 'push', {}, 'false', 'skipped'), expectedFast);
+  }
+  const summaries = (event, outputs, wholeTree = 'false') => makeParts(outputs.slow, wholeTree)
+    .filter(part => part.fast_shard === 0).flatMap(part => select(part, event, outputs, wholeTree));
+  const triage = 'Run Triage regression journeys (PostgreSQL)';
+  const telemetry = 'Run native deployment telemetry journey (Postgres, Plain and E2EE)';
+  const fin = 'Run FIN Workflow regression journeys (nightly)';
+  const slow = 'Run selected slow core e2e files';
+  assert.deepEqual(summaries('schedule', {}, 'true'), [telemetry, triage, fin]);
+  assert.deepEqual(summaries('push', { slow: ['selected.slow.e2e.test.ts'], dbw_native_deployment: 'true' }), [telemetry, triage, slow]);
+  assert.deepEqual(summaries('push', { slow: ['selected.slow.e2e.test.ts'] }, 'true'), [triage]);
+  const longFiles = [
+    'suites/core-e2e/session.encryptedGuestSignIn.slow.e2e.test.ts',
+    'suites/core-e2e/machines.restrictedAppStart.slow.e2e.test.ts',
+  ];
+  const selected = makeParts(longFiles, 'false').filter(part => part.slow_files);
+  assert.equal(selected.length, 2, 'over-budget selections get independent runners');
+  assert.deepEqual(selected.flatMap(part => part.slow_files.split(' ')).sort(), longFiles.sort());
+  assert.match(job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with.name, /matrix\.part/);
 });
 
 test('Core E2E provisions Chromium before starting the fast browser journeys', () => {

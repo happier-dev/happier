@@ -1171,7 +1171,7 @@ jobs:
       actions: read
     outputs:
       fast: ${{ steps.plan.outputs.fast }}
-      slow: ${{ steps.plan.outputs.slow }}
+      core_slow_parts: ${{ steps.plan.outputs.core_slow_parts }}
       dbw_native_deployment: ${{ steps.plan.outputs.dbw_native_deployment }}
       ui_matrix: ${{ steps.plan.outputs.ui_matrix }}
       agent_files: ${{ steps.plan.outputs.agent_files }}
@@ -1192,6 +1192,12 @@ jobs:
         id: plan
         env:
           BASE_SHA: ${{ needs.gate-prepare.outputs.base_sha }}
+          CORE_SLOW_EXTENDED_DB_FILES: &core-slow-extended-db-files >-
+            suites/core-e2e/cloudSubscriberCapacity.postgres.slow.e2e.test.ts
+            suites/core-e2e/serverLight.homeIsolation.slow.e2e.test.ts
+            suites/core-e2e/serverRole.brokerGrowth.postgres.redis.slow.e2e.test.ts
+            suites/core-e2e/serverRole.automationDurability.postgres.redis.slow.e2e.test.ts
+            suites/core-e2e/dataContinuity.02to03.slow.e2e.test.ts
         run: |
           set -euo pipefail
           base="$BASE_SHA"
@@ -1201,10 +1207,15 @@ jobs:
           plan="$(node --experimental-strip-types scripts/testing/runAffectedTests.ts --journeys --plan --base "$base" | grep '^{' | tail -1)"
           echo "$plan"
           node --input-type=module -e '
+            const { planSelectedCoreSlowParts } = await import("./scripts/ci/planSelectedCoreSlowParts.mjs");
             const plan = JSON.parse(process.argv[1]);
-            const strip = (files) => files.map((file) => file.replace(/^packages\/tests\//, "")).join(" ");
+            const relativeToTests = (file) => file.replace(/^packages\/tests\//, "");
+            const strip = (files) => files.map(relativeToTests).join(" ");
+            const extendedDbFiles = new Set(process.env.CORE_SLOW_EXTENDED_DB_FILES.split(/\s+/));
+            const slowFiles = plan.coreSlow.map(file => relativeToTests(file)).filter(file => !extendedDbFiles.has(file));
+            const coreSlowParts = planSelectedCoreSlowParts(slowFiles);
             (await import("node:fs")).appendFileSync(process.env.GITHUB_OUTPUT,
-              `fast=${strip(plan.coreFast)}\nslow=${strip(plan.coreSlow)}\ndbw_native_deployment=${plan.dbwNativeDeployment}\n`);
+              `fast=${strip(plan.coreFast)}\ncore_slow_parts=${JSON.stringify(coreSlowParts)}\ndbw_native_deployment=${plan.dbwNativeDeployment}\n`);
             const matrix = { include: plan.uiShards.map((specs, index) => ({ shard: index + 1, specs: specs.join(",") })) };
             (await import("node:fs")).appendFileSync(process.env.GITHUB_OUTPUT, `ui_matrix=${JSON.stringify(matrix)}\n`);
             (await import("node:fs")).appendFileSync(process.env.GITHUB_OUTPUT,
@@ -4134,7 +4145,12 @@ jobs:
     needs: [ci_plan, gate-prepare, journey-select, e2e-core-prepare, journey-home-prepare]
     # Ordinary and explicit calls have no journey plan. Manual candidates always run fast core.
     if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_e2e_core) }}
-    name: Core E2E (selected SQLite + Triage PostgreSQL)
+    name: Core E2E (selected SQLite + Triage PostgreSQL) / ${{ matrix.part || format('fast-{0}', matrix.fast_shard) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fast_shard: [1, 2, 3, 4, 5]
+        include: ${{ fromJSON(needs.ci_plan.outputs.whole_tree != 'true' && needs.journey-select.outputs.core_slow_parts || '[{"part":"regressions","fast_shard":0}]') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     permissions:
@@ -4151,12 +4167,7 @@ jobs:
       # One web export of the App alone took 534 s on such a machine, more than the default limit of 480 s.
       HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: "1080000"
       # These journeys run with their own services or release fixtures in Extended Database Tests.
-      CORE_SLOW_EXTENDED_DB_FILES: >-
-        suites/core-e2e/cloudSubscriberCapacity.postgres.slow.e2e.test.ts
-        suites/core-e2e/serverLight.homeIsolation.slow.e2e.test.ts
-        suites/core-e2e/serverRole.brokerGrowth.postgres.redis.slow.e2e.test.ts
-        suites/core-e2e/serverRole.automationDurability.postgres.redis.slow.e2e.test.ts
-        suites/core-e2e/dataContinuity.02to03.slow.e2e.test.ts
+      CORE_SLOW_EXTENDED_DB_FILES: *core-slow-extended-db-files
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4200,7 +4211,7 @@ jobs:
           working-directory: packages/tests
 
       - name: Run core e2e suite
-        if: ${{ needs.journey-select.result != 'success' || github.event_name == 'workflow_dispatch' || needs.journey-select.outputs.fast != '' }}
+        if: ${{ matrix.fast_shard > 0 && (needs.journey-select.result != 'success' || github.event_name == 'workflow_dispatch' || needs.journey-select.outputs.fast != '') }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
@@ -4212,18 +4223,29 @@ jobs:
           HAPPIER_DB_CONTRACT_TEMPLATE_URL: *core-postgres-url
           AFFECTED_ONLY: ${{ needs.journey-select.result == 'success' && github.event_name != 'workflow_dispatch' }}
           FILES: ${{ needs.journey-select.outputs.fast }}
+          FAST_SHARD: ${{ matrix.fast_shard }}
+          FAST_SHARD_COUNT: "5"
         run: |
           source scripts/ci/watch-runner-memory.sh
           read -r -a files <<< "$FILES"
           if [ "$AFFECTED_ONLY" = true ]; then
-            pnpm --dir packages/tests run test:core:fast "${files[@]}"
+            # Vitest refuses a shard count larger than the collected file count.
+            selected=$(pnpm --dir packages/tests exec vitest list --config vitest.core.fast.config.ts --filesOnly "${files[@]}")
+            if [[ -z "$selected" ]]; then
+              echo 'The selected fast paths collected no tests.' >&2
+              exit 1
+            fi
+            count=$(wc -l <<< "$selected")
+            if (( count < FAST_SHARD_COUNT )); then FAST_SHARD_COUNT="$count"; fi
+            if (( FAST_SHARD > FAST_SHARD_COUNT )); then exit 0; fi
+            pnpm --dir packages/tests run test:core:fast "--shard=$FAST_SHARD/$FAST_SHARD_COUNT" "${files[@]}"
           else
-            pnpm run test:e2e:core:fast
+            pnpm run test:e2e:core:fast "--shard=$FAST_SHARD/$FAST_SHARD_COUNT"
           fi
 
       - name: Run selected slow core e2e files
         # A whole-tree run has them all in the ten parts of e2e-core-slow.
-        if: ${{ !cancelled() && needs.journey-select.outputs.slow != '' && needs.ci_plan.outputs.whole_tree != 'true' }}
+        if: ${{ !cancelled() && matrix.slow_files && needs.ci_plan.outputs.whole_tree != 'true' }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
@@ -4234,19 +4256,11 @@ jobs:
           HAPPIER_TEST_POSTGRES_DATABASE_URL: *core-postgres-url
           HAPPIER_DB_CONTRACT_TEMPLATE_URL: *core-postgres-url
           HAPPIER_TEST_SANDBOX_IMAGE: happier-test-scm-devcontainer:git
-          HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS: ${{ contains(needs.journey-select.outputs.slow, 'suites/core-e2e/deployments.journey.slow.e2e.test.ts') && 'happier.machine.vercel,happier.deploy.vercel,happier.deploy.cloudflare,happier.deploy.neon' || '' }}
-          FILES: ${{ needs.journey-select.outputs.slow }}
+          HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS: ${{ contains(matrix.slow_files, 'suites/core-e2e/deployments.journey.slow.e2e.test.ts') && 'happier.machine.vercel,happier.deploy.vercel,happier.deploy.cloudflare,happier.deploy.neon' || '' }}
+          FILES: ${{ matrix.slow_files }}
         run: |
           source scripts/ci/watch-runner-memory.sh
-          read -r -a selected <<< "$FILES"
-          files=()
-          for file in "${selected[@]}"; do
-            if [[ " $CORE_SLOW_EXTENDED_DB_FILES " != *" $file "* ]]; then files+=("$file"); fi
-          done
-          if (( ${#files[@]} == 0 )); then
-            echo 'The selected slow journeys are owned by Extended Database Tests.'
-            exit 0
-          fi
+          read -r -a files <<< "$FILES"
           if (cd packages/tests && grep -q HAPPIER_TEST_SANDBOX_IMAGE "${files[@]}"); then
             docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
           fi
@@ -4256,7 +4270,7 @@ jobs:
           pnpm --dir packages/tests exec node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts "${files[@]}"
 
       - name: Run native deployment telemetry journey (Postgres, Plain and E2EE)
-        if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.journey-select.outputs.dbw_native_deployment == 'true') }}
+        if: ${{ !cancelled() && matrix.part == 'regressions' && (github.event_name == 'schedule' || needs.journey-select.outputs.dbw_native_deployment == 'true') }}
         env:
           HAPPIER_RUN_DBW_TELEMETRY_F14: "1"
         run: |
@@ -4269,6 +4283,7 @@ jobs:
       # Plugin Actions are loaded dynamically, so source-import selection alone
       # cannot select their regressions. Reuse the real DB runner, one file per call.
       - name: Run Triage regression journeys (PostgreSQL)
+        if: ${{ !cancelled() && matrix.part == 'regressions' }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
@@ -4284,7 +4299,7 @@ jobs:
           done
 
       - name: Run FIN Workflow regression journeys (nightly)
-        if: ${{ github.event_name == 'schedule' }}
+        if: ${{ !cancelled() && matrix.part == 'regressions' && github.event_name == 'schedule' }}
         env:
           CI: "1"
           DATABASE_URL: *core-postgres-url
@@ -4298,7 +4313,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-fast-sqlite
+          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-fast-sqlite-${{ matrix.part || format('fast-{0}', matrix.fast_shard) }}
           path: .project/logs/e2e
 
   e2e-core-slow:
