@@ -80,7 +80,7 @@ test('source preparation retains last-green assets while refreshing healthy plug
   const preflight = join(repoRoot, 'apps/stack/scripts/ui_asset_retention_preflight.mjs');
   await writeFile(preflight, String.raw`
   import assert from 'node:assert/strict';
-  import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+  import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
   import { join } from 'node:path';
   import { pathToFileURL } from 'node:url';
   import { SOURCE_UI_ASSET_OUTPUT_PATHS } from '../../ui/scripts/sourceUiAssetPaths.mjs';
@@ -94,8 +94,10 @@ test('source preparation retains last-green assets while refreshing healthy plug
   }
   await writeFile(cliManifestPath, JSON.stringify({ ...cliManifest, bundledDependencies: ['@happier-dev/plugins-inspector'] }));
   const pluginSource = join(repoRoot, 'packages/plugins/inspector/src/ui/renderSurface.tsx');
+  // The source capture preserves the worker's read-only input modes.
+  await chmod(pluginSource, 0o644);
   await writeFile(pluginSource, 'export function renderSurface() { return "healthy-plugin-before"; }\n');
-  const { ensureUiWorkspacePackagesBuilt, resolveUiWorkspaceStartupOutputs } = await import(pathToFileURL(join(uiPackageDir, 'scripts/ensureWorkspacePackagesBuilt.mjs')));
+  const { ensureUiWorkspacePackagesBuilt, prepareUiSourcePluginInventory, resolveUiWorkspaceStartupOutputs } = await import(pathToFileURL(join(uiPackageDir, 'scripts/ensureWorkspacePackagesBuilt.mjs')));
   const { hasUsableWorkspaceLastGreen } = await import('../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs');
   const env = { ...process.env,
     HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
@@ -136,6 +138,15 @@ test('source preparation retains last-green assets while refreshing healthy plug
   const originalInventory = await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
   assert.match(await pluginBytes(originalInventory), /healthy-plugin-before/);
 
+  await writeFile(pluginSource, 'export function renderSurface() { return ; INVALID_JSX< }\n');
+  const strictEnv = { ...env, HAPPIER_WORKSPACE_BUILD_MODE: 'strict' };
+  for (const selection of [{ pluginDirectories: [] }, { preparePlugins: false }, {}]) {
+    await assert.rejects(prepareUiSourcePluginInventory({ uiPackageDir, env: strictEnv, ...selection }),
+      /Bundled Plugin UI preparation failed for happier\.inspector/);
+    assert.equal(await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8'), originalInventory);
+  }
+
+  await chmod(join(repoRoot, 'packages/brand/atmosphere.mjs'), 0o644);
   await writeFile(join(repoRoot, 'packages/brand/atmosphere.mjs'), 'export const brokenAsset = ;\n');
   await writeFile(pluginSource, 'export function renderSurface() { return "healthy-plugin-after"; }\n');
   const isCompilerFailure = error => error.code === 1 && /atmosphere\.mjs[^\n]*Unexpected/.test(error.message);

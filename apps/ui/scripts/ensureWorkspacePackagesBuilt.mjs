@@ -6,7 +6,7 @@ import { WORKSPACE_BUILD_MODE_ENV, resolveWorkspaceBuildMode } from '../../../sc
 import { prepareUiBrowserBundles } from './prepareUiBrowserBundles.mjs';
 import { readMetroFileChanges } from './metroFileChanges.mjs';
 import localeAssetPaths from './localeAssetPaths.cjs';
-import { nativeBundledPluginUiInventoryPath } from './bundledPluginUiInventoryPaths.cjs';
+import { defaultSourcePluginUiInventoryPath, nativeBundledPluginUiInventoryPath } from './bundledPluginUiInventoryPaths.cjs';
 
 import { resolveDependencyRefreshMarkerPath, waitForDependencyRefresh } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
 import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
@@ -156,14 +156,13 @@ function readRequestedPluginUiInventoryPath(uiPackageDir, env) {
 }
 
 export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env = process.env, signal, metroServer, metroConfig, preparePlugins = true, pluginDirectories, prepareBrowserBundles = false } = {}) {
-  const requestedInventory = readRequestedPluginUiInventoryPath(uiPackageDir, env);
+  const outputPath = readRequestedPluginUiInventoryPath(uiPackageDir, env) || defaultSourcePluginUiInventoryPath(uiPackageDir);
   const repoRoot = resolve(uiPackageDir, '../..');
   // The compiler import itself reads installed modules, before its subprocess
   // can apply dependency admission. Wait at this owning entry point first.
   await waitForDependencyRefresh({ installDir: repoRoot, env, signal });
-  const parent = requestedInventory ? dirname(requestedInventory) : resolve(uiPackageDir, '.expo/hstack/plugin-ui-inputs');
+  const parent = dirname(outputPath);
   await mkdir(parent, { recursive: true });
-  const outputPath = requestedInventory || resolve(parent, 'inventory.js');
   const artifactStoreDir = resolve(parent, 'artifacts');
   return await withPluginUiPublication(artifactStoreDir, signal, () => prepareUiSourcePluginInventoryInStore({
     repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins, pluginDirectories, prepareBrowserBundles,
@@ -189,7 +188,8 @@ async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, art
     signal?.throwIfAborted();
     const buildMode = resolveWorkspaceBuildMode({ env, buildMode: env[WORKSPACE_BUILD_MODE_ENV] ?? 'source-dev' });
     await prepareSourcePluginUiInventory({ repoDir: repoRoot, outputDir, inventoryPath: candidatePath,
-      retainedInventoryPath: outputPath, artifactStoreDir, deferSourceAssetsPublication: true, preparePlugins, pluginDirectories, prepareBrowserBundles, env, signal,
+      retainedInventoryPath: outputPath, artifactStoreDir, deferSourceAssetsPublication: true, preparePlugins, pluginDirectories, prepareBrowserBundles,
+      env: { ...env, [WORKSPACE_BUILD_MODE_ENV]: buildMode }, signal,
       inputCacheDir: env.HAPPIER_UI_PLUGIN_INPUT_CACHE, devStartup: true, retainLastGreenWorkers: buildMode !== 'strict' });
     if (metroServer) await waitForMetroPluginUiInventory({ metroServer, metroConfig,
       inventoryPath: candidatePath, artifactStoreDir, sourceAssetsRecordPath, signal });

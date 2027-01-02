@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import { defaultSourcePluginUiInventoryPath } from '../../../apps/ui/scripts/bundledPluginUiInventoryPaths.cjs';
+import { WORKSPACE_BUILD_MODE_ENV } from '../../workspaces/workspaceChildBuildEnv.mjs';
 import { run as runForeground } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
 import { maybeUploadSentryExpoSourceMaps } from './sentry-upload-sourcemaps.mjs';
 import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
@@ -423,16 +425,24 @@ async function main() {
       if (preparedSourceSha !== checkedOutSha) fail('Prepared OTA source SHA does not match the checked-out candidate.');
     }
 
-    const candidateEnv = { ...easCommandEnv, EXPO_TOKEN: '' };
+    const candidateEnv = {
+      ...easCommandEnv,
+      EXPO_TOKEN: '',
+      HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: defaultSourcePluginUiInventoryPath(uiDir),
+    };
     run(opts, 'pnpm', ['exec', 'tsx', 'sources/scripts/parseChangelog.ts'], { cwd: uiDir, env: candidateEnv });
     run(opts, 'pnpm', ['exec', 'tsx', '--conditions=happier-source', 'sources/scripts/parseReleaseNotes.ts'], { cwd: uiDir, env: candidateEnv });
     if (process.env.HAPPIER_RELEASE_SOURCE_CI_RESULT !== 'success') {
       run(opts, 'pnpm', ['run', 'typecheck'], { cwd: uiDir, env: candidateEnv });
     }
-    run(opts, 'pnpm', ['run', 'build:browser-bundles'], { cwd: uiDir, env: candidateEnv });
+    run(opts, 'pnpm', ['run', 'ensure:workspace:built'], {
+      cwd: uiDir,
+      env: { ...candidateEnv, [WORKSPACE_BUILD_MODE_ENV]: 'strict' },
+    });
     run(opts, 'pnpm', ['exec', 'expo', 'export', '--platform', platform, '--output-dir', inputDir], {
       cwd: uiDir,
-      env: candidateEnv,
+      // A finite export must use the prepared inventory without starting the live Plugin UI publisher.
+      env: { ...candidateEnv, CI: '1' },
     });
     if (!dryRun && phase === 'prepare') {
       writePreparedUpdateMetadata({

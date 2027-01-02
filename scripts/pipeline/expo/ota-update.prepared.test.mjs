@@ -79,7 +79,7 @@ function createStubBin(root) {
     'set -euo pipefail',
     `printf 'pnpm token=%q args=' "\${EXPO_TOKEN:-}" >> ${JSON.stringify(logPath)}`,
     `printf '%q ' "$@" >> ${JSON.stringify(logPath)}`,
-    `printf '\n' >> ${JSON.stringify(logPath)}`,
+    `printf 'ci=%s mode=%s inventory=%s\n' "\${CI:-}" "\${HAPPIER_WORKSPACE_BUILD_MODE:-}" "\${HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY:-}" >> ${JSON.stringify(logPath)}`,
     'if [[ " $* " == *" expo export "* ]]; then',
     '  out=""',
     '  while [[ $# -gt 0 ]]; do',
@@ -131,7 +131,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
       ...process.env,
       PATH: `${stub.binDir}:${process.env.PATH ?? ''}`,
       npm_execpath: path.join(stub.binDir, 'pnpm'),
-      CI: 'true',
+      CI: '',
       GITHUB_ACTIONS: '',
       EXPO_TOKEN: '',
       SENTRY_AUTH_TOKEN: '',
@@ -176,10 +176,21 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     ], publishEnv);
 
     const log = fs.readFileSync(stub.logPath, 'utf8');
-    const preparedBeforeExport = log.split('\n').findIndex(line => line.includes('run build:browser-bundles'));
-    const exportStarted = log.split('\n').findIndex(line => line.includes('expo export'));
+    const commands = log.split('\n');
+    const preparedBeforeExport = commands.findIndex(line => line.includes('run ensure:workspace:built'));
+    const exportStarted = commands.findIndex(line => line.includes('expo export'));
     assert.ok(preparedBeforeExport >= 0 && preparedBeforeExport < exportStarted,
-      'OTA must generate the ignored browser bundles on the exporting host before Expo');
+      'OTA must prepare bundled Plugin UI on the exporting host before Expo');
+    const inventoryFrom = line => line.split(' inventory=')[1];
+    const inventory = inventoryFrom(commands[preparedBeforeExport]);
+    assert.ok(path.isAbsolute(inventory));
+    assert.equal(inventoryFrom(commands[exportStarted]), inventory);
+    assert.match(commands[preparedBeforeExport], / mode=strict inventory=/,
+      'OTA preparation must refuse a failed Plugin UI rebuild');
+    assert.match(commands[exportStarted], / ci=1 mode=[^ ]* inventory=/,
+      'Finite Expo exports must consume the prepared inventory without starting live Plugin UI publication');
+    assert.equal(commands.filter(line => line.includes('run ensure:workspace:built')).length, 1,
+      'Prepared publication must consume the exported bytes without preparing again');
     assert.match(log, /pnpm token='' args=.*expo export/);
     assert.match(log, /npx token=must-not-reach-candidate runtime=\S* args=.*eas-cli@18\.0\.1 update/);
     assert.match(log, /--skip-bundler/);

@@ -711,6 +711,12 @@ export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = r
 }
 
 async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, pluginDirectories, treesRoot, inputCacheDir, prepareBrowserBundles, retainLastGreenWorkers }) {
+  const { WORKSPACE_BUILD_MODE_ENV } = await import('../../../../scripts/workspaces/workspaceChildBuildEnv.mjs');
+  const strict = process.env[WORKSPACE_BUILD_MODE_ENV] === 'strict';
+  if (strict) {
+    preparePlugins = true;
+    pluginDirectories = undefined;
+  }
   const uiProjectDir = join(repoDir, 'apps/ui');
   // Keep the captured bundle compiler in the finite preparation process.
   // Its esbuild service exits with this process before Metro starts.
@@ -744,12 +750,15 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
     `import { copyFile, mkdir } from 'node:fs/promises';`,
     `import { dirname } from 'node:path';`,
     `const workspaces = await readWorkspacePackages(${JSON.stringify(repoDir)});`,
-    ...(preparePlugins ? [`await prepareSourcePluginUiArtifacts({repoRoot:${JSON.stringify(repoDir)},outputDir:${JSON.stringify(inputsDir)},outputPath:${JSON.stringify(inventoryPath)},retainedInventoryPath:${JSON.stringify(retainedInventoryPath)},artifactStoreDir:${JSON.stringify(artifactStoreDir)},inputCacheDir:process.argv[2],pluginDirectories:${JSON.stringify(pluginDirectories)},plugins:[${plugins.map(([name]) => (
+    ...(preparePlugins ? [`${strict ? "const { diagnostics } = " : ""}await prepareSourcePluginUiArtifacts({repoRoot:${JSON.stringify(repoDir)},outputDir:${JSON.stringify(inputsDir)},outputPath:${JSON.stringify(inventoryPath)},retainedInventoryPath:${JSON.stringify(retainedInventoryPath)},artifactStoreDir:${JSON.stringify(artifactStoreDir)},inputCacheDir:process.argv[2],pluginDirectories:${JSON.stringify(pluginDirectories)},plugins:[${plugins.map(([name]) => (
       `{directory:${JSON.stringify(name.slice('@happier-dev/plugins-'.length))},loadManifest:async()=> (await import(pathToFileURL(resolveWorkspaceSource(workspaces,${JSON.stringify(`${name}/manifest`)})).href)).PLUGIN_MANIFEST,uiArtifacts:${Boolean(uiPackage.dependencies?.[name] && listBundledPluginUiArtifactExports(packages.get(name).manifest).length > 0)}}`
     )).join(',')}]});`] : [
       `await mkdir(dirname(${JSON.stringify(inventoryPath)}), {recursive:true});`,
       `await copyFile(${JSON.stringify(retainedInventoryPath)}, ${JSON.stringify(inventoryPath)});`,
     ]),
+    ...(strict ? [
+      'if (diagnostics.length) throw new Error("Bundled Plugin UI preparation failed for " + diagnostics.map(({ pluginId }) => pluginId).join(", "));',
+    ] : []),
     `await prepareSourceUiAssets({uiPackageDir:${JSON.stringify(uiProjectDir)},outputDir:${JSON.stringify(inputsDir)},recordPath:resolveSourceUiAssetsRecordPath(${JSON.stringify(inventoryPath ?? join(inputsDir, 'inventory.js'))}),retainedRecordPath:resolveSourceUiAssetsRecordPath(${JSON.stringify(retainedInventoryPath ?? inventoryPath ?? join(inputsDir, 'inventory.js'))}),deferPublication:${Boolean(deferSourceAssetsPublication)},retainLastGreenWorkers:${Boolean(retainLastGreenWorkers)}});`,
   ].join('\n');
   await writeFile(preparationPath, source);
