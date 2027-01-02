@@ -236,6 +236,6 @@ describe('core layer: browser runtime-action dispatch and agent-egress redaction
       { ui, sessionId: SESSION_ID, runId: RUN_ID, secret, timeoutMs: 10_000 },
       'browser.diagnostics.snapshot',
       { browserSessionId: 'another_session', viewId: VIEW_ID },
-    )).rejects.toThrow(/execution_run_invalid_action_input/);
+    )).rejects.toThrow(/^RPC returned application error \(permission_denied\):/);
   });
 });
