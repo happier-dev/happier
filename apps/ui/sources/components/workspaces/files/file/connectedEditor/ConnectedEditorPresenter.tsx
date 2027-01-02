@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
+
 import type { ConnectedEditorFrameProps } from './connectedEditorFrameTypes';
 import { ConnectedEditorNewsLine } from './ConnectedEditorNewsLine';
 import { ConnectedEditorStageView } from './ConnectedEditorStageView';
@@ -47,16 +49,16 @@ export function ConnectedEditorPresenter(props: ConnectedEditorPresenterProps) {
                 {props.viewer(news && <ConnectedEditorNewsLine key={news.kind} news={news} onTryAgain={props.onTryAgain} onDownload={props.onDownload} />)}
             </View>
             {stage ? (
-                <View key="stage" style={styles.stage}>
+                <FloatingChromeClearedFrame key="stage" style={styles.stage}>
                     <ConnectedEditorStageView fileName={props.fileName} editor={editor} stage={stage}
                         awayComputer={props.awayComputer} canDownload={props.canDownload} onClose={props.onClose} onLeave={props.onLeave} onFrameEvent={props.onFrameEvent} />
-                </View>
+                </FloatingChromeClearedFrame>
             ) : null}
         </View>
     );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0, minWidth: 0 },
-    stage: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
-});
+    stage: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.surface.base },
+}));

@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -43,7 +44,7 @@ export function ConnectedEditorTwoVersions(props: Readonly<{
         </View>
     );
     return (
-        <View testID="connected-editor-two-versions" style={styles.root} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
+        <FloatingChromeClearedFrame testID="connected-editor-two-versions" style={styles.root} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
             <SurfaceFreshnessLine testID="connected-editor-not-saved" tone="warning" emphasis={what}
                 reason={[what, props.stopped ? t('files.pane.page.connectedEditorStoppedRefused') : '', t('files.pane.page.connectedEditorNotSaved')].filter(Boolean).join(' ')} />
             <View style={[styles.files, beside && styles.beside]}>
@@ -52,7 +53,7 @@ export function ConnectedEditorTwoVersions(props: Readonly<{
                 {file('newest', null,
                     <ToolbarButton testID="connected-editor-use-newest" label={t('files.pane.page.connectedEditorUseNewest')} busy={busy === 'newest'} disabled={busy !== null} onPress={run('newest', props.onUseNewest)} />, props.newest)}
             </View>
-        </View>
+        </FloatingChromeClearedFrame>
     );
 }
 
