@@ -25,11 +25,14 @@ it.each([
   { mode: 'encrypted', crash: 'computer' },
   { mode: 'plain', crash: 'computer' },
   { mode: 'encrypted', crash: 'host' },
+  { mode: 'encrypted', crash: 'host', answer: 'streaming' },
   { mode: 'encrypted', crash: 'two-takeovers-then-computer' },
   { mode: 'encrypted', crash: 'completed-takeover-then-computer' },
   { mode: 'encrypted', crash: 'update-then-computer' },
   { mode: 'encrypted', crash: 'host-and-agent' },
-] as const)('recovers an open turn after a $crash crash ($mode)', async ({ mode, crash }) => {
+] as const)('recovers an open turn after a $crash crash ($mode) $answer', async (scenario) => {
+  const { mode, crash } = scenario;
+  const streaming = 'answer' in scenario;
   onTestFinished(installPersonFirstUseAnswerBoundary());
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`computer-crash-${randomUUID()}`);
   const release = join(testDir, 'release-active-turn');
@@ -109,7 +112,7 @@ it.each([
     const page = await openSession(sessionId);
     try {
       await until('Home has acknowledged the first Session host', () => openedMutations().length > 0);
-      await send(opening);
+      await send(streaming ? opening + ' lsl 3 35 1000' : opening);
       const effect = await waitForFakeClaudeRuntimeContinuityEffect({ logPath: agent.logPath, promptMarker: opening, timeoutMs: 65_000 });
       await until('Home says the first turn is open', async () => (await read()).latestTurnStatus === 'in_progress');
       const openingTurnId = (await read()).latestTurnId;
@@ -163,6 +166,16 @@ it.each([
         await until('the retained Agent answers its original turn', async () => {
           const session = await read();
           return session.latestTurnId === openingTurnId && session.latestTurnStatus === 'completed';
+        }).catch(async error => {
+          const session = await read();
+          const wire = (await readFile(agent.logPath, 'utf8')).split('\n').filter(Boolean)
+            .map(line => JSON.parse(line) as { type?: string; messageType?: string; controlSubtype?: string });
+          throw new Error(`The retained answer did not finish: ${JSON.stringify({
+            sameTurn: session.latestTurnId === openingTurnId, turn: session.latestTurnStatus,
+            issue: session.lastRuntimeIssue?.code,
+            initializes: wire.filter(entry => entry.type === 'sdk_stdin' && entry.controlSubtype === 'initialize').length,
+            results: wire.filter(entry => entry.type === 'sdk_stdout' && entry.messageType === 'result').length,
+          })}`, { cause: error });
         });
       };
       const failedTurn = {
@@ -176,7 +189,15 @@ it.each([
         expect(await read()).toMatchObject(failedTurn);
       } else {
         const takesOver = crash === 'host' || crash.includes('takeover');
+        if (streaming) {
+          await releaseFakeClaudeRuntimeContinuityTurn(release);
+          await until('the open App sees the first answer before host loss', () => page.text().includes('item 0.0'));
+        }
         if (takesOver) hostPid = await takeover(hostPid);
+        if (streaming) {
+          await until('the open App sees the second answer after host replacement', () => page.text().includes('item 1.0'));
+          await until('the open App sees the end of the streamed answer', () => page.text().includes('item 2.24'));
+        }
         if (crash === 'two-takeovers-then-computer') hostPid = await takeover(hostPid);
         if (crash === 'update-then-computer') {
           await machine.restart('graceful');
@@ -221,6 +242,10 @@ it.each([
 
     const reopened = await openSession(sessionId);
     try {
+      if (streaming) {
+        await until('the reopened App sees the retained answer through its last block', () =>
+          reopened.text().includes('item 2.24'));
+      }
       await answer(reopened, `second-after-crash-${randomUUID()}`);
       const pending = await listPendingQueueV2({ baseUrl: fixture.server.baseUrl, token: owner.auth.token, sessionId });
       expect(pending.status).toBe(200);

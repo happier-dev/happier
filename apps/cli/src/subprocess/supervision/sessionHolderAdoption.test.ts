@@ -103,7 +103,10 @@ const send = record => process.stdout.write(JSON.stringify(record) + '\n');
 createInterface({ input: process.stdin }).on('line', line => {
   const record = JSON.parse(line);
   appendFileSync(process.env.T_LOG, JSON.stringify({ type: record.type, subtype: record.request?.subtype ?? null }) + '\n');
-  if (record.type === 'control_request') return send({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: { commands: [] } } });
+  if (record.type === 'control_request') return send({ type: 'control_response', response: {
+    subtype: 'success', request_id: record.request_id,
+    ...(process.env.T_EMPTY_INITIALIZE === '1' ? {} : { response: { commands: [] } }),
+  } });
   if (record.type !== 'user') return;
   let n = 0;
   const timer = setInterval(() => {
@@ -699,10 +702,13 @@ createInterface({ input: process.stdin }).on('line', async line => {
         await second.supervised.dispose('caller');
     }, 30_000);
 
-    it('Claude stream-json shape: the control initialize is answered locally and the replayed result reaches the adopter once', async () => {
-        const log = join(directory, 'stream-json.log');
+    it.each([false, true])('Claude stream-json shape: the adopter sees the same turn once after initialize (empty response: %s)', async (emptyResponse) => {
+        const log = join(directory, `stream-json-${emptyResponse}.log`);
         const socketPath = createSessionHolderSocketPath();
-        const launch = { command: process.execPath, args: [join(directory, 'stream-json.mjs')], env: { ...process.env, T_LOG: log } };
+        const launch = {
+            command: process.execPath, args: [join(directory, 'stream-json.mjs')],
+            env: { ...process.env, T_LOG: log, T_EMPTY_INITIALIZE: emptyResponse ? '1' : '0' },
+        };
         const open = (holder: Parameters<typeof spawnSupervisedPluginProcess>[0]['sessionHolder']) => {
             const supervised = spawnSupervisedPluginProcess({ ...launch, pipeStdout: true, sessionHolder: holder });
             const stream = createJsonStreamProcessClient({ process: adaptStablePluginExecLegacyProcessHandle(supervised),

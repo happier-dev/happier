@@ -181,7 +181,7 @@ export const JSON_STREAM_CONTROL_FRAME_CODEC: SessionHolderFrameCodec = Object.f
     readResponse(frame: Frame) {
         const response = asRecord(frame.response);
         if (frame.type !== 'control_response' || typeof response?.request_id !== 'string') return null;
-        return { id: response.request_id, answer: response.subtype === 'error' ? { error: response.error } : { result: response.response } };
+        return { id: response.request_id, answer: response.subtype === 'error' ? { error: response.error } : { result: response.response ?? null } };
     },
     withRequestId: (frame: Frame, id: WireId) => ({ ...frame, request_id: id }),
     withResponseId: (frame: Frame, id: WireId) => ({ ...frame, response: { ...asRecord(frame.response), request_id: id } }),
