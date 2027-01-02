@@ -297,12 +297,12 @@ function hasNoBrowsableEventPayload(when: TriggerWhenValue | null): boolean {
     return when !== null && (when.kind === 'schedule' || isSessionLifecycleWhen(when));
 }
 
-/** The opened folder source is private to this editor and bound to the saved trigger revision. */
-function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, lifetime: ServerAccountScopeLifetime | null) {
+/** Open private source labels for the saved trigger revisions shown in this editor. */
+function useSavedPluginEventEditSeeds(set: WorkflowTriggerSetV1 | null, lifetime: ServerAccountScopeLifetime | null) {
     const automationId = set?.automationId;
     const savedTriggers = set?.triggers;
     const candidates = React.useMemo(() => automationId === undefined ? [] : (savedTriggers ?? []).flatMap(trigger =>
-        trigger.kind === 'pluginEvent' && isFolderFileArrivedEventRefV1(trigger.eventRef)
+        trigger.kind === 'pluginEvent'
             ? [{ automationId, triggerId: trigger.id, triggerRevision: trigger.revision }] : []), [automationId, savedTriggers]);
     const [opened, setOpened] = React.useState<{
         lifetime: ServerAccountScopeLifetime;
@@ -313,7 +313,7 @@ function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, lifetime: Ser
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => { controller.abort(); setOpened(null); });
         void import('@/sync/sync').then(({ sync }) => sync.getAutomationPluginEventEditSeeds(candidates, controller.signal,
-            { accountLifetime: lifetime })).then(seeds => {
+            { accountLifetime: lifetime, allowPartial: true })).then(seeds => {
             if (seeds && !controller.signal.aborted) {
                 setOpened({ lifetime, seeds: new Map(seeds.map(seed => [seed.triggerId, seed])) });
             }
@@ -342,15 +342,15 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     }, [rows]);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = props.accountLifetime === undefined ? activeLifetime : props.accountLifetime;
-    const folderSeeds = useSavedFolderEditSeeds(props.set, lifetime);
-    const folderSeedForRow = (row: WorkflowTriggerRowModel) => {
-        if (row.kind !== 'saved' || row.changed || row.trigger.kind !== 'pluginEvent' || !('revision' in row.trigger)) return undefined;
-        const seed = folderSeeds?.get(row.triggerId);
+    const sourceSeeds = useSavedPluginEventEditSeeds(props.set, lifetime);
+    const sourceSeedForRow = (row: WorkflowTriggerRowModel) => {
+        if (row.kind !== 'saved' || row.trigger.kind !== 'pluginEvent' || !('revision' in row.trigger)) return undefined;
+        const seed = sourceSeeds?.get(row.triggerId);
         return seed && seed.automationId === props.set?.automationId && seed.expectedTriggerRevision === row.trigger.revision
             ? seed : undefined;
     };
-    const triggerWithFolderLabel = (row: WorkflowTriggerRowModel): TriggerSummarySource => {
-        const seed = folderSeedForRow(row);
+    const triggerWithSavedSourceLabel = (row: WorkflowTriggerRowModel): TriggerSummarySource => {
+        const seed = sourceSeedForRow(row);
         return seed && row.trigger.kind === 'pluginEvent'
             ? { ...row.trigger, displayLabel: seed.source.displayLabel } : row.trigger;
     };
@@ -662,7 +662,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         return <WorkflowTriggerRunHistory automationId={set.automationId} triggerId={row.triggerId}
             nextRunAt={set.enabled ? readNextRunAt(row) : null} accountLifetime={props.accountLifetime}
             hold={set.enabled ? readTriggerScheduleHold(set, row.triggerId) : undefined}
-            triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} />;
+            triggerName={formatTriggerSummary(triggerWithSavedSourceLabel(row))} trigger={row.trigger} />;
     };
     const eventSourceIssues = rows.map((row, index) => {
         const when = rowWhens[index];
@@ -699,8 +699,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <WorkflowTriggerBlock
                     key={row.key}
                     testID={testID}
-                    title={edited !== undefined ? startTitle(edited) : formatTriggerSummary(triggerWithFolderLabel(row))}
-                    initialEventEditSeed={edited === undefined ? folderSeedForRow(row) : undefined}
+                    title={edited !== undefined ? startTitle(edited) : formatTriggerSummary(triggerWithSavedSourceLabel(row))}
+                    initialEventEditSeed={edited === undefined && row.kind === 'saved' && !row.changed
+                        && row.trigger.kind === 'pluginEvent' && isFolderFileArrivedEventRefV1(row.trigger.eventRef)
+                        ? sourceSeedForRow(row) : undefined}
                     selectedStartLabel={readFolderTriggerHeadline(row.trigger, edited)}
                     when={when}
                     enabled={row.enabled}
@@ -853,7 +855,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 const startId = when === null ? null : readWorkflowTriggerStartId(when);
                 const outcome = eventSourceIssues[index] ? t('workflows.triggers.activity.history.sourceUnavailable') : (row.kind === 'saved' && !row.changed && edited === undefined
                     ? presentSpentOnceSchedule(row.trigger)?.line : undefined);
-                const trigger = triggerWithFolderLabel(row);
+                const trigger = triggerWithSavedSourceLabel(row);
                 const summary = formatTriggerSummary(trigger);
                 const attentionEvent = edited === undefined ? readWorkflowSessionAttentionEventDeclarationV1(row.trigger) : undefined;
                 const folderHeadline = readFolderTriggerHeadline(row.trigger, edited);

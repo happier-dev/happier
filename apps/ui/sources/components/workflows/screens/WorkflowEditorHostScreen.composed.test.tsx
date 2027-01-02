@@ -60,6 +60,7 @@ import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workf
 import { captureWorkflowDiscussionV1 } from '@happier-dev/protocol/workflows';
 import { DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { prepareWorkflowCaptureEditorEntry } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
+import type { ServerFetchOptions } from '@/sync/http/client';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createWeeklyStorageReviewWorkflowSeed } from '@/components/automations/storage/weeklyStorageReviewTemplate';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -752,14 +753,22 @@ beforeEach(async ({ onTestFinished }) => {
     const prepareRequest = apiSocket.createRequestForPreparedTarget.bind(apiSocket);
     const preparedRequestSpy = vi.spyOn(apiSocket, 'createRequestForPreparedTarget').mockImplementation((target) => {
         const request = prepareRequest(target);
-        return async (path, init) => {
+        async function readMemoryResponse(path: string, init?: RequestInit) {
             if (path === '/v1/account/encryption') return Response.json({ mode: preparedMemoryMode, updatedAt: 1 });
             if (path === '/v2/account/settings') return Response.json(preparedMemorySettings);
-            if (path.startsWith('/v1/account/authoring-memory')) {
-                return (await handlePersonalMemoryHttp(new URL(path, target.endpoint), init))!;
-            }
-            return request(path, init);
-        };
+            if (path.startsWith('/v1/account/authoring-memory')) return handlePersonalMemoryHttp(new URL(path, target.endpoint), init);
+            return undefined;
+        }
+        function requestWithMemory(path: string, init?: RequestInit, options?: ServerFetchOptions): Promise<Response>;
+        function requestWithMemory<T>(path: string, init: RequestInit | undefined, options: ServerFetchOptions | undefined,
+            consumeResponse: (response: Response) => Promise<T>): Promise<T>;
+        async function requestWithMemory<T>(path: string, init?: RequestInit, options?: ServerFetchOptions,
+            consumeResponse?: (response: Response) => Promise<T>): Promise<Response | T> {
+            const response = await readMemoryResponse(path, init);
+            if (consumeResponse) return response ? consumeResponse(response) : request(path, init, options, consumeResponse);
+            return response ?? request(path, init, options);
+        }
+        return requestWithMemory;
     });
     onTestFinished(() => {
         preparedRequestSpy.mockRestore();
@@ -3335,6 +3344,79 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(result).toMatchObject({ ok: true, result: { status: 'applied' } });
         expect(boundary.creates).toHaveLength(1);
         expect(boundary.automationCreates).toHaveLength(1);
+    });
+
+    it('keeps the selected Home on a configured backup Event after saving and reopening', async ({ onTestFinished }) => {
+        const { manifest, plugin } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
+        const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+        const { PluginJsonSchemaV2Schema } = await import('@happier-dev/protocol/plugins/contributions/public-types');
+        const { PluginEventAutomationSetupResultV1Schema } = await import('@happier-dev/protocol/automations/event-setup-result');
+        const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventJsonBoundsV1');
+        const { openAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+        const { buildConfiguredPluginEventAutomationTriggerInput } = await import('@/components/automations/editor/pluginEventAutomationDraft');
+        const localId = 'backup-failed';
+        const eventRef = { pluginId: manifest.id, localId };
+        const event = manifest.contributes.events?.find(candidate => candidate.id === localId);
+        if (!event || event.kind !== 'event') throw new Error('Expected the backup Event declaration');
+        const payloadSchema = PluginJsonSchemaV2Schema.parse(event.payloadSchema);
+        const homeId = 'srv_workflow-editor-test';
+        const sourceConfig = { v: 1, serverId: homeId };
+        const kit = await createPluginTestkit({ manifest, module: plugin });
+        onTestFinished(() => kit.dispose());
+        const setup = PluginEventAutomationSetupResultV1Schema.parse(await kit.invokeAction(localId + '/setup', sourceConfig, { surface: 'ui' }));
+        // The Home chooser supplies this label for the selected Home when the configured source is added.
+        const displayLabel = 'This Home';
+        const project = { machineId: 'machine-a', directory: '/repo' };
+        const trigger = buildConfiguredPluginEventAutomationTriggerInput({
+            eventRef, enabled: true, source: { ...setup, displayLabel }, filter: null, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'machine-services-installation',
+            } },
+        });
+        if (!trigger) throw new Error('Expected the configured backup Event');
+
+        const boundary = await serveMountedDraftActionHome(undefined, true, homeId, undefined, 'plain', [{ event: eventRef, payloadSchema }]);
+        setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
+        const editorSource = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={editorSource} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        const section = readBodyProps()?.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Expected Workflow trigger editing');
+        const clientId = 'backup-event';
+        await act(async () => {
+            readBodyProps()!.onChangeProjectTarget?.(project);
+            section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, { kind: 'add', clientId, trigger, payloadSchema }));
+            readBodyProps()!.onChangeView('sentence');
+        });
+        const readDetail = (view: typeof screen, rowKey: string) => view.findAll(node =>
+            node.props.testID === `workflow-editor-sentence-trigger:${rowKey}-detail`
+            && typeof node.props.label === 'string')[0]?.props.label;
+        const draftDetail = readDetail(screen, `new:${clientId}`);
+        expect(draftDetail).toBe('this Home');
+
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(boundary.automations.size).toBe(1));
+        const [automation] = boundary.automations.values();
+        const saved = automation?.triggers[0];
+        if (!automation || saved?.kind !== 'pluginEvent') throw new Error('Expected the persisted backup Event');
+        expect(openAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'plain', envelope: JSON.parse(saved.triggerDefinitionEnvelope ?? 'null'),
+            binding: { v: 1, automationId: automation.id, triggerId: saved.id, triggerRevision: saved.revision,
+                triggerKind: 'pluginEvent', eventRef: saved.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(saved.sourceSelectorId) },
+        })).toMatchObject({ kind: 'available', definition: { sourceConfig, displayLabel } });
+        const savedKey = `saved:${saved.id}`;
+        await vi.waitFor(() => expect(readDetail(screen, savedKey)).toBe(draftDetail));
+        await screen.unmount();
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={editorSource} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        await act(async () => readBodyProps()!.onChangeView('sentence'));
+        await vi.waitFor(() => expect(readDetail(reopened, savedKey)).toBe(draftDetail));
+        await act(async () => readBodyProps()!.onChangeView('steps'));
+        const findCard = () => reopened.findAllByType(WorkflowTriggerBlock)
+            .find(block => block.props.testID === `workflow-editor-trigger:${savedKey}`);
+        if (!findCard()) await reopened.pressByTestIdAsync('workflow-editor-when-toggle');
+        await vi.waitFor(() => expect(findCard()?.props.title).toContain(displayLabel));
     });
 
     it('retains an unconfigured sentence Event source for ordinary enrollment without writing', async () => {

@@ -11982,7 +11982,7 @@ class Sync {
     public async getAutomationPluginEventEditSeeds(
         candidates: readonly Readonly<{ automationId: string; triggerId: string; triggerRevision?: number }>[],
         signal?: AbortSignal,
-        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
+        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; allowPartial?: boolean }> = {},
     ): Promise<readonly PluginEventAutomationEditSeed[] | null> {
         return this.readAutomationPluginEventSeeds(candidates, (definition, id, reader) => reader.readEditSeed(definition, id),
             signal, options);
@@ -11993,7 +11993,7 @@ class Sync {
         readSeed: (definition: AutomationDefinition, triggerId: string,
             reader: ReturnType<typeof createPluginEventAutomationPrivateDetailReader>) => T | null | Promise<T | null>,
         signal?: AbortSignal,
-        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
+        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; allowPartial?: boolean }> = {},
     ): Promise<readonly T[] | null> {
         if (candidates.length === 0) return [];
         throwIfAborted(signal);
@@ -12058,8 +12058,8 @@ class Sync {
                 for (const { definition, triggerId } of reads) {
                     const seed = await readSeed(definition, triggerId, reader);
                     assertCanDisclose();
-                    if (!seed) return null;
-                    seeds.push(seed);
+                    if (seed) seeds.push(seed);
+                    else if (!options.allowPartial) return null;
                 }
                 return seeds;
             } finally {
