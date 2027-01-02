@@ -2,6 +2,7 @@ import { createElement, useLayoutEffect, useRef, useSyncExternalStore, type Comp
 import { createRoot, type Root } from 'react-dom/client';
 import type { DocxEditorProps, DocxEditorRef, DocxPluginDefinition } from '@betteroffice/docx-react';
 import type { Document } from '@betteroffice/docx/types/document';
+import type { DocxParagraphText } from '@betteroffice/docx/yrs';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import type { OfficePlace } from '../address.js';
@@ -29,7 +30,12 @@ type WordRange = WordReview['comments'][number]['anchors'][number];
 type RemarkThread = { remarks: readonly OfficeRemark[]; anchors: readonly Readonly<Record<'accepted' | 'original', WordRange>>[] };
 type WordRemarks = { version: string; threads: readonly RemarkThread[] };
 type PlacedRemarks = { thread: RemarkThread; rects: readonly OfficeRect[] };
-type WordFormatting = { document: Document; styles: WordStyleResolver; utils: WordUtils };
+type WordFormatting = {
+    document: Document;
+    styles: WordStyleResolver;
+    utils: WordUtils;
+    paragraphs: readonly DocxParagraphText[];
+};
 /** Room in the letter under a paragraph, in pixels at zoom 1: for its words from before, or for the field over it. */
 type KeptSpace = { kind: 'before' | 'field'; paragraph: number; sessionId: string; height: number };
 
@@ -514,8 +520,10 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             let formatting: Promise<WordFormatting> | undefined;
             const readOwnFormatting = (instance: DocxEditorRef) => formatting ??= Promise.all([
                 instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
-            ]).then(([{ document }, { createStyleResolver }, utils]) => ({
+                instance.readParagraphs({ story: 'body', view: 'accepted' }).catch(() => undefined),
+            ]).then(([{ document }, { createStyleResolver }, utils, read]) => ({
                 document, styles: createStyleResolver(document.package.styles), utils,
+                paragraphs: read?.ok ? read.paragraphs : [],
             }));
             async function select(paraId?: string | null) {
                 const instance = api;
@@ -535,7 +543,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 updateLayers({
                     ...layers, place,
                     paragraphLook: place && source ? paragraphLook(source.document, source.styles, source.utils, place.paragraph) : undefined,
-                    paragraphName: place && source ? wordParagraphName(source.document, source.styles, place.paragraph) : undefined,
+                    paragraphName: id && place && source ? wordParagraphName(source.paragraphs, id) : undefined,
                 });
                 if (!place) publish(null);
             }
@@ -675,8 +683,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         },
         async nameParagraph(place) {
             if (place.format !== 'docx' || !readFormatting) return undefined;
-            const { document, styles } = await readFormatting();
-            return wordParagraphName(document, styles, place.paragraph);
+            const { paragraphs } = await readFormatting();
+            return wordParagraphName(paragraphs, docxParagraphAt(place.paragraph).paraId);
         },
         async save() {
             const bytes = await editor().save();

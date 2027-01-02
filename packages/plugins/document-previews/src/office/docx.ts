@@ -101,8 +101,13 @@ function expectedParagraph(paragraphs: readonly RunParagraph[], place: Place, as
 
 /** What the question calls this paragraph: the count the page shows, under the same heading. */
 async function readShownAs(reader: WordReader, outline: Awaited<ReturnType<WordReader['outline']>>, paragraph: number): Promise<ReplaceTextOperation['shownAs']> {
-    const headings = new Set(outline.map(heading => heading.paragraph));
-    const first = Math.max(0, ...[...headings].filter(heading => heading <= paragraph));
+    const headings = new Set<number>();
+    let first = 0;
+    for (const heading of outline) {
+        if (!heading.text.trim() || heading.paragraph > paragraph) continue;
+        headings.add(heading.paragraph);
+        first = Math.max(first, heading.paragraph);
+    }
     const paragraphs: { paragraph: number; text: string; heading: boolean }[] = [];
     while (first + paragraphs.length <= paragraph) {
         const offset = first + paragraphs.length;

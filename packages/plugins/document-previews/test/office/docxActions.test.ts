@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { createYrsSession } from '@betteroffice/docx/yrs';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
@@ -13,17 +14,21 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate, manifest } from '../../src/manifest.js';
 import type { OfficeChange } from '../../src/office/contracts.js';
+import { docxParagraphAt, docxParagraphIndex } from '../../src/office/docxAddress.js';
+import { wordParagraphName } from '../../src/office/viewer/wordNames.js';
 import { OFFICE_ACTION_IDS } from '../../src/office/officeActionIds.js';
 
 const execute = promisify(execFile);
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const requesterAccount = { accountId: 'word-requester' };
 
-async function fixture(onCleanup: (callback: () => Promise<void>) => void, losesSectionNote: boolean, artifact = false, above: readonly string[] = []) {
+async function fixture(onCleanup: (callback: () => Promise<void>) => void, losesSectionNote: boolean, artifact = false, above: readonly string[] = [],
+    styleParts?: (styles: string) => string) {
     const root = await mkdtemp(join(tmpdir(), 'happier-office-word-'));
     onCleanup(() => rm(root, { force: true, recursive: true }));
     const source = { kind: 'workspaceFile', workspaceId: 'word-project', machineId: 'word-machine', path: 'example.docx' } as const;
     const zip = unzipSync(await readFile(new URL('./fixtures/word-section-marks.docx', import.meta.url)));
+    if (styleParts) zip['word/styles.xml'] = strToU8(styleParts(strFromU8(zip['word/styles.xml']!)));
     const xml = strFromU8(zip['word/document.xml']!);
     const paragraph = xml.match(/<w:p>.*?<\/w:p>/u)?.[0];
     if (!paragraph?.includes('Trial sentence ')) throw new Error('Word test fixture has changed');
@@ -203,25 +208,90 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         keptDirectory: join(root, 'office', digest(Buffer.from(requesterAccount.accountId))) };
 }
 
-test('gives the question the name the page has for a paragraph, and refuses a wrong or a missing one', async ({ onTestFinished }) => {
-    const paragraph = (text: string, style = '') => `<w:p>${style && `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>`}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+async function readPageParagraphs(bytes: Uint8Array) {
+    const session = await createYrsSession();
+    try {
+        session.seedFromDocx(bytes);
+        const result = session.readParagraphs({ story: 'body', view: 'accepted' });
+        if (!result.ok) throw new Error('Expected the page to read the letter');
+        return result.paragraphs;
+    } finally {
+        session.destroy();
+    }
+}
+
+function wordParagraph(text: string, style?: string, outline?: number) {
+    const properties = (style ? `<w:pStyle w:val="${style}"/>` : '') + (outline === undefined ? '' : `<w:outlineLvl w:val="${outline}"/>`);
+    return `<w:p>${properties ? `<w:pPr>${properties}</w:pPr>` : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+}
+
+test.for(['built-in headings without outline levels', 'ordinary Word outline levels'] as const)(
+    'gives the page and the question the same paragraph name with %s', async (headings, { onTestFinished }) => {
+    const ordinary = headings === 'ordinary Word outline levels';
     const file = await fixture(onTestFinished, false, false, [
-        paragraph('We are an old house by the river.'), paragraph('Opening hours', 'Heading1'), paragraph('1 March 2027'), paragraph('We open on Tuesday.'),
-    ]);
+        wordParagraph('We are an old house by the river.'),
+        wordParagraph('Our workshop', 'Heading1'),
+        wordParagraph('We fire on Tuesday.'),
+        wordParagraph('Packing orders', 'Heading2'),
+        wordParagraph('1 March 2027'),
+    ], ordinary ? undefined : styles => styles.replaceAll(/<w:outlineLvl\b[^>]*\/>/gu, ''));
     const read = await file.inspect();
-    // The sixth of the file; below the heading the date doesn't count.
-    expect(read).toMatchObject({ kind: 'inspected', operationPlace: { format: 'docx', paragraphNumber: 6, text: file.originalText,
-        shownAs: { paragraph: 3, under: 'Opening hours' } } });
     if (read.kind !== 'inspected' || read.operationPlace?.format !== 'docx') throw new Error('Expected the read paragraph');
     const place = read.operationPlace;
-    await expect(file.editAt({ ...place, shownAs: { paragraph: 2, under: 'Opening hours' } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
-    await expect(file.editAt({ ...place, shownAs: { paragraph: 3 } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    expect(place).toMatchObject({ paragraphNumber: 7, text: file.originalText, shownAs: { paragraph: 2, under: 'Packing orders' } });
+    const fromPage = wordParagraphName(await readPageParagraphs(file.original), docxParagraphAt(file.address.place.paragraph).paraId);
+    expect(fromPage).toEqual({ nth: 2, of: 2, heading: 'Packing orders' });
+    if (!fromPage) throw new Error('Expected a paragraph name from the page');
+    const shownAs = { paragraph: fromPage.nth, under: fromPage.heading };
+    expect(shownAs).toEqual(place.shownAs);
+    await expect(file.editAt({ ...place, shownAs: { ...shownAs, paragraph: 1 } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    await expect(file.editAt({ ...place, shownAs: { paragraph: 2 } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
     // The same words stand twice, so a place without its name would leave the person guessing which one is meant.
     const { shownAs: _, ...unnamed } = place;
     await expect(file.editAt(unnamed)).rejects.toMatchObject({ code: 'STALE_TARGET', message: expect.stringMatching(/name this paragraph the way the page does/u) });
     expect(file.opened()).toEqual(file.original);
-    expect(await file.editAt(place)).toMatchObject({ kind: 'edited', change: {
+    expect(await file.editAt({ ...place, shownAs })).toMatchObject({ kind: 'edited', change: {
         changes: [{ place: file.address.place, before: file.originalText, after: file.replacement }] } });
+}, 30_000);
+
+test('uses the same resolved heading styles in the page and the native outline', async ({ onTestFinished }) => {
+    const extra = (id: string, name: string, base?: string, outline?: number) =>
+        `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${base ? `<w:basedOn w:val="${base}"/>` : ''}${outline === undefined ? '' : `<w:pPr><w:outlineLvl w:val="${outline}"/></w:pPr>`}</w:style>`;
+    const targets = [
+        ...Array.from({ length: 9 }, (_, i) => wordParagraph(`Heading ${i + 1}`, `Heading${i + 1}`)),
+        wordParagraph('Title', 'Title'),
+        wordParagraph('Subtitle', 'Subtitle'),
+        wordParagraph('Based on Heading1', 'Based'),
+        wordParagraph('Direct 9 on Heading1', 'Heading1', 9),
+        wordParagraph('Localized ID named heading 1', 'Kop1'),
+        wordParagraph('Spaced style ID', 'Heading 1'),
+        wordParagraph('Case mix style ID', 'hEaDiNg2'),
+        wordParagraph('Heading10', 'Heading10'),
+        wordParagraph('Direct outline level 8', undefined, 8),
+        wordParagraph('Direct outline level 9', undefined, 9),
+        wordParagraph('Style outline level 1', 'CustomOutline'),
+        wordParagraph('Inherited outline level 1', 'InheritedOutline'),
+        wordParagraph('Direct 9 on inherited outline level 1', 'InheritedOutline', 9),
+        wordParagraph('Style outline 9 on builtin', 'Heading2'),
+        wordParagraph('Direct outline zero on Heading3', 'Heading3', 0),
+        wordParagraph('', 'Heading3'),
+        wordParagraph('A body paragraph after an empty heading.'),
+    ];
+    const file = await fixture(onTestFinished, false, false, targets, styles => styles
+        .replaceAll(/<w:outlineLvl\b[^>]*\/>/gu, '')
+        .replace(/(<w:style w:type="paragraph" w:styleId="Heading2">.*?<w:pPr>)/u, '$1<w:outlineLvl w:val="9"/>')
+        .replace('</w:styles>', extra('Based', 'Derived', 'Heading1') + extra('Kop1', 'heading 1') +
+            extra('Heading 1', 'Spaced') + extra('hEaDiNg2', 'Case mix') + extra('Heading10', 'Heading ten') +
+            extra('CustomOutline', 'Custom Outline', undefined, 1) + extra('InheritedOutline', 'Inherited Outline', 'CustomOutline') + '</w:styles>'));
+    const read = await file.inspect();
+    if (read.kind !== 'inspected') throw new Error('Expected word outline');
+    const browser = await readPageParagraphs(file.original);
+    expect(browser.flatMap(({ paraId, text, outlineLevel }) => outlineLevel == null ? [] : [{
+        paragraph: docxParagraphIndex(paraId), text, level: outlineLevel + 1,
+    }])).toEqual(read.outline);
+    const fromPage = wordParagraphName(browser, docxParagraphAt(file.address.place.paragraph).paraId);
+    expect(fromPage).toEqual({ nth: 3, of: 3, heading: 'Direct outline zero on Heading3' });
+    expect(read.operationPlace).toMatchObject({ shownAs: { paragraph: 3, under: 'Direct outline zero on Heading3' } });
 }, 30_000);
 
 test('inspects neighboring root paragraphs and edits the selected duplicate through the native engine', async ({ onTestFinished }) => {
