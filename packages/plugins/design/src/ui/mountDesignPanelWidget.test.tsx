@@ -170,13 +170,16 @@ beforeAll(() => {
 afterEach(() => act(async () => { for (const dispose of disposers.splice(0)) dispose(); }));
 
 
-it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s after redrawing, using the shown revisions and one Session message per selection', async (reach) => {
+it.each([false, true])('builds the named or inherited visitor test after redrawing (explicit: %s)', async (explicit) => {
     let refuseDesign = true;
     const home = await createDesignMixFixture({ targetSession: session });
     onTestFinished(home.dispose);
-    const visitorTest = { key: 'checkout_delivery', environment: {
+    const priorTest = { key: 'checkout_delivery', environment: {
         serverId: session.serverId, projectSourceId: 'storefront', environmentId: 'checkout-production',
-    }, ...(reach === 'page' ? { reach, pageAddress: 'https://storefront.example/checkout' } : {}) };
+    }, reach: 'page' as const, pageAddress: 'https://storefront.example/checkout', comparisonVersionId: 'a' };
+    const visitorTest = explicit ? { key: 'compare_plans', environment: {
+        serverId: session.serverId, projectSourceId: 'subscriptions', environmentId: 'plans-production',
+    }, reach: 'page' as const, pageAddress: 'https://plans.example/compare', comparisonVersionId: 'b' } : priorTest;
     const first = pinned('first');
     const second = pinned('second');
     const priorRunId = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac';
@@ -228,7 +231,7 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
         sessionTargetsV1: { targets: [session] }, services: { actions: { execute: executeAction } },
     } as unknown as PluginAccountActionContext;
     const start = {
-        runId: priorRunId, sessionId: session.sessionId, brief: 'Explain delivery', visitorTest,
+        runId: priorRunId, sessionId: session.sessionId, brief: 'Explain delivery', visitorTest: priorTest,
         target: { ref: first.ref, revision: first.revision, frames: [{ frameId, frameRevision: first.frameRevision }] },
         engines: ['codex', 'claude', 'opencode'].map(localId => ({
             agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${localId}`, localId } },
@@ -239,10 +242,9 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
         .rejects.toMatchObject({ code: 'session_target_unavailable' });
     await expect(startPanel({ ...start, sessionId: undefined })).rejects.toMatchObject({ code: 'session_target_unavailable' });
     await startPanel(start);
-    expect(accepted.get(priorRunId)?.visitorTest).toEqual(visitorTest);
-    await startPanel({ runId, sessionId: session.sessionId, previous: { runId: priorRunId, round: 1 } });
-    expect(accepted.get(runId)?.visitorTest).toEqual(visitorTest);
-    expect(designPanelRegenerationInput(accepted.get(runId), session.sessionId)).toMatchObject({ visitorTest });
+    expect(accepted.get(priorRunId)?.visitorTest).toEqual(priorTest);
+    await startPanel({ runId, sessionId: session.sessionId, previous: { runId: priorRunId, round: 1 },
+        ...(explicit ? { visitorTest } : {}) });
 
     const displayed = designDisplayedRevision({ deviceState });
     const refine = async (title: string) => {
@@ -284,12 +286,14 @@ it.each([undefined, 'page'] as const)('builds a visitor panel with reach=%s afte
     expect(new Set(home.messageWrites.map(write => write.idempotencyKey)).size).toBe(2);
     const [initial] = home.messageWrites;
     expect(initial?.idempotencyKey).toBeTruthy();
-    expect(initial?.message).toContain(reach === 'page' ? 'draft.pageEditor' : 'variant("checkout_delivery", original)');
-    expect(initial?.message).toContain('deployment.version.save');
     expect(await deliveredFrame(home)).toEqual({ intent: 'visitor_test', ...visitorTest, versions: [
-        { versionId: reach === 'page' ? 'a' : 'design-1', selection: refined },
-        { versionId: reach === 'page' ? 'b' : 'design-3', selection: second },
+        { versionId: explicit ? 'a' : 'b', selection: refined },
+        { versionId: 'c', selection: second },
     ] });
+    expect(initial?.message).toContain('draft.pageEditor');
+    expect(initial?.message).toContain(visitorTest.pageAddress);
+    expect(initial?.message).toContain('deployment.version.save');
+    expect(designPanelRegenerationInput(accepted.get(runId), session.sessionId)).toMatchObject({ visitorTest });
     const changed = await refine('Another shown delivery design');
     await act(async () => build()!.click());
     expect(home.messageWrites).toHaveLength(2);
@@ -415,9 +419,11 @@ it.each([
         expect(accepted).toMatchObject({ request: [brief, 'Retain the logo'].filter(Boolean).join('\n\n'), visitorTest });
     }
     accepted = originalImprovement;
+    const namedTest = { key: 'compare_checkout', environment: { ...visitorTest.environment, environmentId: 'production' },
+        pageAddress: 'https://storefront.example/checkout', reach: 'page', comparisonVersionId: 'b' };
     await start({ previous, improve, engines: [engine], judgeEngine: judge, brief: 'New brief',
-        system: { ref: improve.ref, revision: improve.revision } });
-    expect(accepted).toMatchObject({ request: 'New brief', visitorTest });
+        system: { ref: improve.ref, revision: improve.revision }, visitorTest: namedTest });
+    expect(accepted).toMatchObject({ request: 'New brief', visitorTest: namedTest });
     accepted = originalImprovement;
     const exploreRunId = globalThis.crypto.randomUUID();
     await start({ runId: exploreRunId, previous, mode: 'approaches', note, ...(note === '' ? { designs: 6 } : {}) });

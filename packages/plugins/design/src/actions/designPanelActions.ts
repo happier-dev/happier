@@ -112,7 +112,7 @@ export const designPanelStartAction = {
                     const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
                         { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                     const { acceptedContext } = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
-                    visitorTest = readDesignPanelVisitorTest(acceptedContext.inputs) ?? visitorTest;
+                    visitorTest ??= readDesignPanelVisitorTest(acceptedContext.inputs);
                     system ??= panelInputs.shape.system.parse(acceptedContext.inputs.system ?? undefined);
                     brief ??= readImprovementBrief(acceptedContext.inputs);
                     if (brief === undefined) {
@@ -156,7 +156,7 @@ export const designPanelStartAction = {
                 const inherited = Array.isArray(defaults.engines) && defaults.engines.length ? defaults.engines : undefined;
                 const engines = explicit.engines ?? (inherited && designs !== undefined
                     ? Array.from({ length: designs }, (_, index) => inherited[index % inherited.length]) : inherited);
-                fields = { ...defaults, ...explicit, engines, visitorTest: defaults.visitorTest ?? explicit.visitorTest };
+                fields = { ...defaults, ...explicit, engines, visitorTest: explicit.visitorTest ?? defaults.visitorTest };
                 const publication = observation.acceptedContext.inputs.publication;
                 if (isRecord(publication) && publication.runId === previous.runId) {
                     previousBoardItemId = previous.runId;
