@@ -160,6 +160,7 @@ const host = vi.hoisted(() => ({
     placementReadFailed: false,
     placementReads: 0,
     publicCreateGate: null as Promise<void> | null,
+    publicBeforeUpdateGate: null as Promise<void> | null,
     publicUpdateGate: null as Promise<void> | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
     previewReadRequests: 0,
@@ -514,6 +515,7 @@ async function serveHome(): Promise<void> {
                         ...(workflowCopyRevision ? { workflowCopyRevision } : {}) });
                 }
                 if (request.method === 'PATCH') {
+                    if (host.publicBeforeUpdateGate) await host.publicBeforeUpdateGate;
                     if (host.publicUpdateError) return Response.json({ error: host.publicUpdateError }, { status: 409 });
                     const { artifactId: _artifactId, ...settings } = request.body as Record<string, unknown>;
                     host.publicShare = { ...host.publicShare!, ...settings, updatedAt: host.publicShare!.updatedAt + 1 };
@@ -3621,7 +3623,7 @@ describe('DocumentShareSheet', () => {
 
     /** Opens the checkout Work's Share sheet through the plugin host, on the frozen preview and link the Home already holds. */
     async function withCheckoutWorkLink(preview: Readonly<Record<string, unknown>>, share: Partial<NonNullable<typeof host.publicShare>>,
-        check: (screen: Awaited<ReturnType<typeof renderScreen>>, name: string) => Promise<void>,
+        check: (screen: Awaited<ReturnType<typeof renderScreen>>, name: string, reopen: () => Promise<void>) => Promise<void>,
         previewCount = 1, sibling?: Partial<NonNullable<typeof host.publicShare>>) {
         const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
         const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
@@ -3669,12 +3671,17 @@ describe('DocumentShareSheet', () => {
             disposeDesign = await installDesignForShare();
             host.previewReadRequests = 0;
             host.countPreviewReads = true;
-            await act(async () => {
+            const open = async () => act(async () => {
                 await expect(built.handleRequest({ version: 1, requestId: 'share-checkout', method: 'openResource',
                     payload: repo, surface: surfaceContext })).resolves.toBeNull();
             });
+            await open();
             expect(screen.findByTestId('document-share-public-link-controls')).not.toBeNull();
-            await check(screen, repo.name);
+            await check(screen, repo.name, async () => {
+                const { Modal } = await import('@/modal');
+                await act(async () => { Modal.hideAll(); });
+                await open();
+            });
         } finally {
             host.countPreviewReads = false;
             built.dispose?.();
@@ -3770,6 +3777,87 @@ describe('DocumentShareSheet', () => {
                 host.publicUpdateGate = null;
                 host.publicUpdateError = null;
                 gate.resolve();
+            }
+        });
+    });
+
+    it.each(['first commits first', 'second commits first'] as const)(
+        'shows both saved Design link settings when the second answer arrives first and the %s', async order => {
+            await withCheckoutWorkLink({}, { commentMode: 'open', maxUses: 50, useCount: 2 }, async (screen, _name, reopen) => {
+                const comments = 'document-share-public-link-comments:view_only';
+                const limit = 'session-public-link-uses:10';
+                const gate = createDeferred<void>();
+                const limitLabel = (max: number) => t('shareSheet.publicLink.usesOfMax', { used: 2, max });
+                const checkSettings = () => {
+                    expect(shownLimit(screen, 'uses')).toBe(limitLabel(10));
+                    expect(screen.findHostByTestId(comments)?.props.accessibilityState.checked).toBe(true);
+                };
+                await waitForHomeGovernance(() => expect(shownLimit(screen, 'uses')).toBe(limitLabel(50)));
+                const patches = () => host.publicRequests.filter(request => request.method === 'PATCH').length;
+                const initialPatches = patches();
+                if (order === 'first commits first') host.publicUpdateGate = gate.promise;
+                else host.publicBeforeUpdateGate = gate.promise;
+                try {
+                    await screen.pressByTestIdAsync(limit);
+                    await waitForHomeGovernance(() => expect(patches()).toBe(initialPatches + 1));
+                    expect(host.publicShare?.maxUses).toBe(order === 'first commits first' ? 10 : 50);
+                    host.publicBeforeUpdateGate = null;
+                    host.publicUpdateGate = null;
+                    await screen.pressByTestIdAsync(comments);
+                    await waitForHomeGovernance(() => expect(screen.findHostByTestId(comments)?.props.accessibilityState.checked).toBe(true));
+                    await act(async () => { gate.resolve(); });
+                    await waitForHomeGovernance(() => expect(host.publicShare).toMatchObject({
+                        id: 'checkout-share', maxUses: 10, useCount: 2, commentMode: 'view_only',
+                        expiresAt: null, isConsentRequired: false, networkOff: false,
+                    }));
+                    await waitForHomeGovernance(checkSettings);
+                    await reopen();
+                    await waitForHomeGovernance(checkSettings);
+                    expect(patches()).toBe(initialPatches + 2);
+                } finally {
+                    host.publicBeforeUpdateGate = null;
+                    host.publicUpdateGate = null;
+                    gate.resolve();
+                }
+            });
+        },
+    );
+
+    it('shows both saved Design link settings when the first answer arrives first and the second commits first', async () => {
+        await withCheckoutWorkLink({}, { commentMode: 'open', maxUses: 50, useCount: 2 }, async (screen, _name, reopen) => {
+            const comments = 'document-share-public-link-comments:view_only';
+            const limit = 'session-public-link-uses:10';
+            const first = createDeferred<void>();
+            const second = createDeferred<void>();
+            const limitLabel = (max: number) => t('shareSheet.publicLink.usesOfMax', { used: 2, max });
+            const checkSettings = () => {
+                expect(shownLimit(screen, 'uses')).toBe(limitLabel(10));
+                expect(screen.findHostByTestId(comments)?.props.accessibilityState.checked).toBe(true);
+            };
+            await waitForHomeGovernance(() => expect(shownLimit(screen, 'uses')).toBe(limitLabel(50)));
+            const updates = () => host.publicRequests.filter(request => request.method === 'PATCH').length;
+            const initial = updates();
+            host.publicBeforeUpdateGate = first.promise;
+            try {
+                await screen.pressByTestIdAsync(limit);
+                await waitForHomeGovernance(() => expect(updates()).toBe(initial + 1));
+                host.publicBeforeUpdateGate = null;
+                host.publicUpdateGate = second.promise;
+                await screen.pressByTestIdAsync(comments);
+                await waitForHomeGovernance(() => expect(host.publicShare).toMatchObject({ maxUses: 50, commentMode: 'view_only' }));
+                host.publicUpdateGate = null;
+                await act(async () => { first.resolve(); });
+                expect(host.publicShare).toMatchObject({ maxUses: 10, commentMode: 'view_only' });
+                await act(async () => { second.resolve(); });
+                await waitForHomeGovernance(checkSettings);
+                await reopen();
+                await waitForHomeGovernance(checkSettings);
+                expect(updates()).toBe(initial + 2);
+            } finally {
+                host.publicBeforeUpdateGate = null;
+                host.publicUpdateGate = null;
+                first.resolve();
+                second.resolve();
             }
         });
     });

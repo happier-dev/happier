@@ -404,17 +404,12 @@ export function useDocumentPublicLinkController(input: Readonly<{
         if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
         const writing = ++revision.current;
         const current = () => isCurrent() && writing === revision.current;
+        let saved: StoredContentPublicShareV1;
         try {
             const value = await request('artifact.public_link.update', { artifactId: active.subject.id, shareId: active.id,
                 ...settings, ...(cloudDestination ? { cloudDestination } : {}) });
             if (value === null || !isCurrent()) return;
-            const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value);
-            if (issued.current?.shareId === publicShare.id && issued.current.observed?.addressRevision === undefined
-                && publicShare.addressRevision === undefined) {
-                issued.current.observed = { createdAt: publicShare.createdAt, updatedAt: publicShare.updatedAt };
-            }
-            if (!current()) return;
-            apply(publicShare);
+            saved = ArtifactActionOutputSchemasV1['artifact.public_link.update'].parse(value).publicShare;
         } catch (error) {
             if (current()) {
                 if (isPublicLinkGone(error)) await reconcileWithdrawnPublication(active.id);
@@ -423,7 +418,37 @@ export function useDocumentPublicLinkController(input: Readonly<{
             }
             throw error;
         }
-    }, [apply, cloudDestination, isCurrent, reconcileWithdrawnPublication, request]);
+
+        function showSettings(row: StoredContentPublicShareV1) {
+            if (issued.current?.shareId === row.id && issued.current.observed?.addressRevision === undefined
+                && row.addressRevision === undefined && row.updatedAt === saved.updatedAt) {
+                issued.current.observed = { createdAt: row.createdAt, updatedAt: row.updatedAt };
+            }
+            apply(row);
+        }
+        if (current() && publication.current === active) {
+            showSettings(saved);
+            return;
+        }
+
+        // A superseded response may have committed last. Read this link without taking over link selection.
+        while (isCurrent() && publication.current?.id === active.id) {
+            const selected = publication.current;
+            const response = await list({ artifactId: active.subject.id,
+                ...(audience === 'signed_in' ? { audience } : {}), ...(cloudDestination ? { cloudDestination } : {}) })
+                .catch((failure: unknown) => ({ failure }));
+            if (!isCurrent() || publication.current?.id !== active.id) return;
+            if (publication.current !== selected) continue;
+            if (response && 'failure' in response) {
+                setState(previous => ({ ...previous, error: true, failure: response.failure }));
+                return;
+            }
+            const row = response?.publicShares.find(row => row.id === active.id);
+            if (row) showSettings(row);
+            else if (response) await reconcileWithdrawnPublication(active.id);
+            return;
+        }
+    }, [apply, audience, cloudDestination, isCurrent, list, reconcileWithdrawnPublication, request]);
     const listAccessLog = React.useCallback(async () => {
         const current = publication.current;
         if (!current || !isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
