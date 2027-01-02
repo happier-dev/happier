@@ -335,6 +335,7 @@ export type ExecutionRunState = Readonly<{
   requesterReviewPorts?: ExecutionRunManagerStartParams['requesterReviewPorts'];
   /** Resolved host runtime engine, rather than a requested launch preference. */
   effectiveEngine?: Readonly<{ agentId: string; modelId?: string }>;
+  effectiveSpeed?: ExecutionRunPublicState['effectiveSpeed'];
   /** What the running Agent calls its effort option, from its own published options. */
   effortOptionId?: string;
   runId: string;

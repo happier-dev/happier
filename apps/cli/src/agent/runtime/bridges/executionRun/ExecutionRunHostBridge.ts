@@ -1336,6 +1336,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         } else if (event.kind === 'runtime-activity-snapshot') {
           if (controller.backend.getRuntimeLifetimeSignal().aborted) return;
           this.updateNativeRuntimeActivity(runId, controller, readNativeRuntimeActivity(event) === 'active' ? 'active' : undefined);
+        } else if ((event.kind === 'turn-complete' || event.kind === 'turn-failed') && event.effectiveSpeed) {
+          if (!isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })) return;
+          const run = this.runs.get(runId);
+          if (run?.status !== 'running' || run.effectiveSpeed === event.effectiveSpeed) return;
+          this.runs.set(runId, { ...run, effectiveSpeed: event.effectiveSpeed });
+          this.emitPublicStateUpdated(runId);
         } else if (event.kind === 'config-options') {
           const run = this.runs.get(runId);
           const effortOptionId = findReasoningEffortOption(event.configOptions)?.id;

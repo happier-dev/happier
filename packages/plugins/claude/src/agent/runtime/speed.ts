@@ -27,12 +27,16 @@ export function readClaudeSpeedCapabilities(initialize: unknown): ClaudeSpeedCap
   return supported;
 }
 
+export function readClaudeResultInferenceSpeed(usage: unknown): ClaudeSpeed | null {
+  return isRecord(usage) ? readClaudeSpeed(usage.speed) : null;
+}
+
 export function readClaudeSpeedObservation(message: unknown): { speed: ClaudeSpeed; reason?: string } | null {
   if (!isRecord(message)) return null;
   if (message.type !== 'result') return null;
   const reason = typeof message.fast_mode_disabled_reason === 'string' ? message.fast_mode_disabled_reason : undefined;
   // The mode can be on even when the answer used standard speed.
-  const speed = (isRecord(message.usage) ? readClaudeSpeed(message.usage.speed) : null)
+  const speed = readClaudeResultInferenceSpeed(message.usage)
     ?? (message.fast_mode_state === 'off' && reason?.trim() ? 'standard' : null);
   if (!speed) return null;
   return { speed, ...(reason?.trim() ? { reason } : {}) };

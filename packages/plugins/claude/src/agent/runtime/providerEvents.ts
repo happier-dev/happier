@@ -115,10 +115,12 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('turn-complete'),
     outputLimitReached: zOptional(zLiteral(true)),
+    effectiveSpeed: zOptional(zEnum(['standard', 'fast'])),
     summary: zOptional(zUnknown()),
   }),
   zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('turn-failed'),
+    effectiveSpeed: zOptional(zEnum(['standard', 'fast'])),
     issue: ClaudeSessionRuntimeIssueSchema,
   }),
   zExtend(ProviderTurnEventBaseSchema, {

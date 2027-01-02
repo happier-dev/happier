@@ -337,7 +337,7 @@ export type AgentSessionRuntimeEvent =
       interruptedAnswerMessageIds?: string[];
       /** Native terminal evidence that generation reached the provider's limit. */
       lengthStop?: PluginDiagnosticData;
-    }>
+    } & Pick<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'turn-complete' }>, 'effectiveSpeed'>>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -346,7 +346,7 @@ export type AgentSessionRuntimeEvent =
       agentTurnId?: string;
       kind: 'turn-failed';
       diagnostic: PluginDiagnosticData;
-    }>
+    } & Pick<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'turn-failed' }>, 'effectiveSpeed'>>
   | Readonly<{
       sequence: number;
       sessionId: string;

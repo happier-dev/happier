@@ -124,9 +124,10 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         let inventory = openInventory();
         const providerSessionId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
         const emit = (row: Record<string, unknown>) => sdk.emit({ session_id: providerSessionId, ...row });
-        const answer = async (text: string) => {
+        const answer = async (text: string, speedReported = false) => {
           await emit({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
-          await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: text, queued_turn_count: 0 });
+          await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: text, queued_turn_count: 0,
+            fast_mode_state: 'off', ...(speedReported ? { usage: { speed: 'standard' } } : {}) });
           await vi.waitFor(async () => expect(await readRun(fixture, runId)).toMatchObject({
             status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed', result: { kind: 'text', value: text } } },
           }));
@@ -145,16 +146,19 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           ] }, tool_use_result: { backgroundTaskId: taskId, stdout: '', stderr: '', interrupted: false } });
         };
         try {
+          expect(await readRun(fixture, runId)).not.toHaveProperty('effectiveSpeed');
           const first = await sendMessage('Answer without background work');
           expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
           if (scope === 'session') await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'SessionStart', source: 'startup',
             transcript_path: join(fixture.directory, 'native.jsonl') });
           await answer('No command');
+          expect(await readRun(fixture, runId)).not.toHaveProperty('effectiveSpeed');
           await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
 
           await expect(sendMessage('Leave a command running')).resolves.toMatchObject({ ok: true });
           await startCommand('reported-command');
-          await answer('Command is running');
+          await answer('Command is running', true);
+          expect(await readRun(fixture, runId)).toMatchObject({ requestedSpeed: 'not_set', effectiveSpeed: 'standard' });
           await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'busy', reasons: ['execution_run'] }));
           inventory.dispose();
           await fixture.restartDaemon();
@@ -163,6 +167,10 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
 
           await expect(sendMessage('Answer again while it runs')).resolves.toMatchObject({ ok: true });
           await answer('Still running');
+          expect(await readRun(fixture, runId)).toHaveProperty('effectiveSpeed', 'standard');
+          await vi.waitFor(async () => {
+            expect((await readRetainedExecutionRunRecord(runId))?.state.effectiveSpeed).toBe('standard');
+          });
           // The SDK announces command exit and a final tool result together. Home can acknowledge the result later.
           holdTranscriptAck = scope === 'session';
           await emit({ type: 'system', subtype: 'task_notification', uuid: 'command-completed',

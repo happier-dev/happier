@@ -111,7 +111,7 @@ import type {
     ClaudeUsageObservationSubscription,
 } from '../../../usage/types.js';
 import { isClaudeUltracodeSupportedModelId } from '../../reasoningEffort.js';
-import { CLAUDE_SPEED_OPTION_ID, readClaudeSpeed, type ClaudeSpeed, type ClaudeSpeedCapabilities, type ClaudeSpeedEvidence } from '../../speed.js';
+import { CLAUDE_SPEED_OPTION_ID, readClaudeResultInferenceSpeed, readClaudeSpeed, type ClaudeSpeed, type ClaudeSpeedCapabilities, type ClaudeSpeedEvidence } from '../../speed.js';
 import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
 import type {
     ClaudeProviderPromptDeliveryOutcomeCallback,
@@ -2699,12 +2699,13 @@ export function createClaudeAgentSdkTurnOperations(
                 }),
             }));
         };
-        const publishProviderFailureTerminal = (failure: ClaudeProviderFailureEvidence): void => {
+        const publishProviderFailureTerminal = (failure: ClaudeProviderFailureEvidence, effectiveSpeed?: ClaudeSpeed | null): void => {
             publishTerminal(ClaudeProviderEventSchema.parse({
                 sessionId: readRuntimeEventSessionId(),
                 emittedAtMs: Date.now(),
                 kind: 'turn-failed',
                 turnId: turnId ?? 'claude-agent-sdk-turn',
+                ...(effectiveSpeed ? { effectiveSpeed } : {}),
                 issue: buildClaudeSessionRuntimeIssue({
                     code: failure.code,
                     source: failure.source,
@@ -3249,6 +3250,8 @@ export function createClaudeAgentSdkTurnOperations(
                     continue;
                 }
                 const foregroundTurnId = readForegroundTurnId();
+                const effectiveSpeed = foregroundTurnId && settlement === 'complete' && isLiveMainMessage && message.isSynthetic !== true
+                    ? readClaudeResultInferenceSpeed(message.usage) : null;
                 if (isSuccessfulResultMessage && foregroundTurnId && foregroundAgents.size > 0
                     && providerActivityLedger.hasUnsettledProviderTasks(turnQuery, isForegroundAgent)) {
                     // The native Stop ends this inference while the accepted Session turn still
@@ -3301,7 +3304,7 @@ export function createClaudeAgentSdkTurnOperations(
                             preview: error.message,
                             failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
                                 providerErrorCode: 'claude_empty_provider_response' },
-                        });
+                        }, effectiveSpeed);
                         lastTurnCompletionFailure = error;
                         completion.reject(error);
                     } else {
@@ -3310,6 +3313,7 @@ export function createClaudeAgentSdkTurnOperations(
                             emittedAtMs: Date.now(),
                             kind: 'turn-complete',
                             turnId: resultTurn.turnId ?? 'claude-agent-sdk-turn',
+                            ...(effectiveSpeed ? { effectiveSpeed } : {}),
                             ...(outputLimitReached ? { outputLimitReached: true } : {}),
                             summary: { agentId: 'claude', result: message.result ?? null },
                         }), assistantMessageId);
@@ -3358,7 +3362,7 @@ export function createClaudeAgentSdkTurnOperations(
                     lastTurnCompletionFailure = keepQueryAfterResultRefusal
                         ? new ClaudeSdkRetainedProviderRefusalError(resultError.message) : resultError;
                     if (keepQueryAfterResultRefusal) keepReadingAfterRefusal();
-                    publishProviderFailureTerminal(resultFailure);
+                    publishProviderFailureTerminal(resultFailure, effectiveSpeed);
                     completion.reject(lastTurnCompletionFailure);
                     if (keepQueryAfterResultRefusal) {
                         rejectedAllowance = null;

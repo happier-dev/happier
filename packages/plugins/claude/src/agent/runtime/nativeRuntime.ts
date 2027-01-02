@@ -404,6 +404,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         ...(event.inputId ? { inputId: event.inputId } : {}) };
     case 'turn-complete':
       return { kind: event.kind, turnId: event.turnId, ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
+        ...(event.effectiveSpeed ? { effectiveSpeed: event.effectiveSpeed } : {}),
         ...(event.outputLimitReached ? { lengthStop: {
           code: 'claude_output_limit',
           severity: 'error',
@@ -418,6 +419,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         kind: event.kind,
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
+        ...(event.effectiveSpeed ? { effectiveSpeed: event.effectiveSpeed } : {}),
         diagnostic: {
           ...diagnostic(event.issue.code, event.issue.sanitizedPreview ?? event.issue.code),
           details: {

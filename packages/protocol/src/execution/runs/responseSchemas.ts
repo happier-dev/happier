@@ -428,6 +428,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     profileSourceCustody: z.ZodMiniOptional<typeof PluginSourceCustodyV1Schema>;
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
     requestedSpeed: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    effectiveSpeed: z.ZodMiniOptional<z.ZodMiniString<string>>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     permissionMode: z.ZodMiniString<string>;
     approvalProfileId: z.ZodMiniOptional<z.ZodMiniNullable<typeof ApprovalProfileIdV1Schema>>;
@@ -484,6 +485,8 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   /** The speed the start asked for, such as standard or fast; not_set when it named none. Beside
    *  requestedConfiguration, because released readers refuse that one without a model or effort. */
   requestedSpeed: z.optional(z.string().check(z.minLength(1))),
+  /** Latest inference speed reported for a turn of this Run. Missing when the runtime supplies no evidence. */
+  effectiveSpeed: z.optional(z.string().check(z.minLength(1))),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   // Policy/class fields are required for client surfaces (e.g. to decide if send/resume controls apply).
   permissionMode: z.string().check(z.minLength(1)),

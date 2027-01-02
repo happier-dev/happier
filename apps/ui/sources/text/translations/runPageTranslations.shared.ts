@@ -23,6 +23,10 @@ export type RunPageTranslations = Readonly<{
         runDetails: string;
         agent: string;
         permissions: string;
+        speed: string;
+        requestedSpeed: string;
+        speedStandard: string;
+        speedFast: string;
         kind: string;
         finishesOnItsOwn: string;
         selectionInherited: string;
@@ -154,6 +158,10 @@ export const runPageTranslationsEnglish = { en: {
             runDetails: 'Run details',
             agent: 'Agent',
             permissions: 'Permissions',
+            speed: 'Speed',
+            requestedSpeed: 'Requested speed',
+            speedStandard: 'Standard',
+            speedFast: 'Fast',
             kind: 'Kind',
             finishesOnItsOwn: 'Finishes on its own',
             selectionInherited: 'Inherit session',

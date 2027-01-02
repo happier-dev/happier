@@ -56,6 +56,27 @@ async function openRunMenu(screen: Awaited<ReturnType<typeof renderScreen>>): Pr
 }
 
 describe('SessionExecutionRunInfoCard', () => {
+    it.each([
+        [{ requestedSpeed: 'not_set', effectiveSpeed: 'standard' }, 'runPage.menu.speed', 'runPage.menu.speedStandard'],
+        [{ requestedSpeed: 'fast', effectiveSpeed: 'standard' }, 'runPage.menu.speed', 'runPage.menu.speedStandard'],
+        [{ requestedSpeed: 'standard' }, 'runPage.menu.requestedSpeed', 'runPage.menu.speedStandard'],
+        [{ requestedSpeed: 'not_set' }, null, null],
+    ] as const)('shows a single speed fact when the Run supplies one (%j)', async (speed, label, value) => {
+        const run = ExecutionRunPublicStateSchema.parse({
+            runId: 'run-speed', callId: 'call', sidechainId: 'side', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+            ...speed,
+        });
+        const screen = await renderScreen(<SessionExecutionRunInfoCard run={run} />);
+        const menu = await openRunMenu(screen);
+        expect(screen.findAllHostsByTestId('session-run-menu-fact-speed')).toHaveLength(label ? 1 : 0);
+        if (label) {
+            expect(menu).toContain(label);
+            expect(menu).toContain(value);
+        }
+    });
+
     it('replaces live status with Machine offline and stops the live clock until contact returns', async () => {
         const run = ExecutionRunPublicStateSchema.parse({
             runId: 'offline-run', callId: 'call', sidechainId: 'side', intent: 'delegate',

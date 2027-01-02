@@ -1,4 +1,4 @@
-import { AssistantMessagePhaseV1Schema, exactString, opaqueNonBlankString, HostIdSchema, ProviderIdSchema, SafeIntegerSchema } from './agentSessionScalarsV1.js';
+import { AssistantMessagePhaseV1Schema, exactString, opaqueNonBlankString, HostIdSchema, InferenceSpeedV1Schema, ProviderIdSchema, SafeIntegerSchema } from './agentSessionScalarsV1.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -265,8 +265,10 @@ const LifecycleSchemas = [
     ...TurnEventBaseShape,
     kind: z.literal('turn-complete'),
     interruptedAnswerMessageIds: z.optional(z.array(ProviderIdSchema)),
+    effectiveSpeed: z.optional(InferenceSpeedV1Schema),
   })),
-  lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-failed'), diagnostic: AgentRuntimeDiagnosticDataV1Schema })),
+  lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-failed'),
+    diagnostic: AgentRuntimeDiagnosticDataV1Schema, effectiveSpeed: z.optional(InferenceSpeedV1Schema) })),
   lazyZodSchema(() => z.strictObject({
     ...TurnEventBaseShape,
     kind: z.literal('turn-cancelled'),

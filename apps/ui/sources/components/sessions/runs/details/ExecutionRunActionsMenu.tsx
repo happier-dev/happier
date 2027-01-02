@@ -15,7 +15,7 @@ import { useLentHeaderMenuRows } from '@/components/navigation/stackHeaderAction
 const RUN_MENU_WIDTH = 340;
 
 export type ExecutionRunMenuFact = Readonly<{
-    id: 'agent' | 'account' | 'folder' | 'permissions' | 'kind' | 'started' | 'process' | 'run';
+    id: 'agent' | 'account' | 'folder' | 'permissions' | 'speed' | 'kind' | 'started' | 'process' | 'run';
     label: string;
     value: string;
 }>;

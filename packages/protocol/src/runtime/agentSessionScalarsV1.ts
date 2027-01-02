@@ -22,3 +22,5 @@ export const ProviderIdSchema = lazyZodSchema(() => opaqueNonBlankString(LIMITS.
 export const SafeIntegerSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(LIMITS.safeIntegerMax)));
 export const AssistantMessagePhaseV1Schema = lazyZodSchema(() => z.enum(['commentary', 'partial_answer', 'final_answer']));
 export type AssistantMessagePhaseV1 = z.infer<typeof AssistantMessagePhaseV1Schema>;
+/** Inference speed reported by the provider for a turn. */
+export const InferenceSpeedV1Schema = lazyZodSchema(() => z.enum(['standard', 'fast']));

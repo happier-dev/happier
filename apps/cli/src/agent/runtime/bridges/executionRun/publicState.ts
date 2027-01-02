@@ -126,6 +126,7 @@ export function projectExecutionRunPublicState(
     ...(run.profileSourceCustody ? { profileSourceCustody: run.profileSourceCustody } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(run.launch ? { requestedSpeed: readRequestedSpeed(run.launch.sessionConfigOptionOverrides) } : {}),
+    ...(run.effectiveSpeed ? { effectiveSpeed: run.effectiveSpeed } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
     ...(run.startContentOmissions ? { startContentOmissions: run.startContentOmissions } : {}),
     ...(run.signIn ? { signIn: run.signIn.map(({ label }) => ({ label })) } : {}),

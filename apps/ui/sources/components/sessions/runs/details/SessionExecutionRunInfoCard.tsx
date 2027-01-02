@@ -237,6 +237,16 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
         if (signInLabel) next.push({ id: 'account', label: t('connectedServices.authChip.popoverTitle'), value: signInLabel });
         if (props.folder) next.push({ id: 'folder', label: t('sessionPages.info.folder'), value: props.folder.path });
         if (permissionLabel) next.push({ id: 'permissions', label: t('runPage.menu.permissions'), value: permissionLabel });
+        const effectiveSpeed = props.run.effectiveSpeed;
+        const hasEffectiveSpeed = effectiveSpeed === 'standard' || effectiveSpeed === 'fast';
+        const speed = hasEffectiveSpeed ? effectiveSpeed : props.run.requestedSpeed;
+        if (speed === 'standard' || speed === 'fast') {
+            next.push({
+                id: 'speed',
+                label: t(hasEffectiveSpeed ? 'runPage.menu.speed' : 'runPage.menu.requestedSpeed'),
+                value: t(speed === 'standard' ? 'runPage.menu.speedStandard' : 'runPage.menu.speedFast'),
+            });
+        }
         if (props.run.runClass === 'bounded' || props.run.runClass === 'long_lived') {
             next.push({
                 id: 'kind',
@@ -256,7 +266,8 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
         if (props.daemonProcessLine) next.push({ id: 'process', label: t('runPage.menu.process'), value: props.daemonProcessLine });
         next.push({ id: 'run', label: t('runPage.menu.run'), value: props.run.runId });
         return next;
-    }, [menuAgent, permissionLabel, props.daemonProcessLine, props.folder, props.run.runClass, props.run.runId, signInLabel, startedAtMs, tookSeconds]);
+    }, [menuAgent, permissionLabel, props.daemonProcessLine, props.folder, props.run.effectiveSpeed, props.run.requestedSpeed,
+        props.run.runClass, props.run.runId, signInLabel, startedAtMs, tookSeconds]);
 
     // A walkthrough conversation is a talk with what wrote the walkthrough (lab WT3-D3): its own mark, then the
     // model and the machine. The route, permissions and origin stay in ⋯ with the Run's other facts.
