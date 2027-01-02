@@ -153,6 +153,7 @@ describe("Membership Session access effects (SQLite integration)", () => {
         });
         await expect(inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
             requestId: promotion.requestId, teamId: f.team.id, accountId: f.member.id, requestedRole: "member",
+            confirmedPlan: { paidSeats: 2, planEndsAt: null },
         }))).resolves.toMatchObject({ outcome: "confirmed", membershipId: f.membership.id });
         await expect(access()).resolves.toMatchObject({ level: "edit" });
         expect((await change())?.cursor).toBeGreaterThan(demoted.cursor);

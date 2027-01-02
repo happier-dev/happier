@@ -663,6 +663,7 @@ describe("OAuth pending finalization mutation boundary", () => {
             await db.teamSeatRequest.update({ where: { id: requests[0].id }, data: { status: "pending_confirmation" } });
             await inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
                 requestId: requests[0].id, teamId: team.id, accountId, requestedRole: "member",
+                confirmedPlan: { paidSeats: 1, planEndsAt: null },
             }));
             expect(await membership()).toMatchObject({ role: "member", status: "active" });
         } finally {

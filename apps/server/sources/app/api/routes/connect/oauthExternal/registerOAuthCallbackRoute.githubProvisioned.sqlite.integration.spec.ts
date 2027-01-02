@@ -202,6 +202,7 @@ describe("GitHub provisioned Team connect", () => {
                 await db.teamSeatRequest.update({ where: { id: requestId }, data: { status: "pending_confirmation" } });
                 const settle = () => inTx(tx => finalizeConfirmedTeamSeatRequestInTx(tx, {
                     requestId, teamId: team.id, accountId: account.id, requestedRole: "member",
+                    confirmedPlan: { paidSeats: 1, planEndsAt: null },
                 }));
                 const first = await settle();
                 expect(first.outcome).toBe("confirmed");
