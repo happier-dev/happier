@@ -46,7 +46,8 @@ export function useStoreListingEngagement(
     const engagementIdentity = destination && slug
         ? JSON.stringify([
             destination.id, destination.scope.serverId, destination.scope.accountId,
-            destination.kind === 'account_service' ? destination.endpoint : null, slug, creatorAccountId ?? null,
+            ...(destination.kind === 'account_service' ? [destination.endpoint, destination.publisherSubject ?? null] : [null, null]),
+            slug, creatorAccountId ?? null,
         ])
         : null;
     const [engagement, setEngagement] = React.useState<StoreListingEngagement | null>(null);

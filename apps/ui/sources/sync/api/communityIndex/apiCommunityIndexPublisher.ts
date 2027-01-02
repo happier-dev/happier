@@ -59,7 +59,7 @@ export type StorePublishDestination =
       scope: ServerAccountScope;
       endpoint: string;
       serverIdentityId: string;
-      /** Local sign-in identity for retaining or replacing a mounted publisher read. */
+      /** The sign-in this destination was offered for. Its reads and writes go on as this publisher or are refused. */
       publisherSubject?: string;
     }>;
 
@@ -361,7 +361,7 @@ export async function readStorePublisherActionRouting(
   if (destination.kind === 'home') return {};
   const { kind, endpoint, serverIdentityId } = destination;
   const accountId = await readPublisherSubject(captureAccountDirectoryCredentialCustody({ endpoint, serverIdentityId }));
-  return accountId ? { destination: { kind, endpoint, serverIdentityId, accountId } } : null;
+  return accountId ? { destination: { kind, endpoint, serverIdentityId, accountId: destination.publisherSubject ?? accountId } } : null;
 }
 
 export function publishCommunityListingToDestination(

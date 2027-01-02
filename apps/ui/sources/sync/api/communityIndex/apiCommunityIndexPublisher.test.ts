@@ -347,6 +347,17 @@ describe('Community Index publisher client', () => {
       await expect(run(COMMUNITY_INDEX_ACTION_IDS_V1.follow, { accountId: 'store-creator', following: true, ...routing }, context)).resolves.toMatchObject({ ok: true });
       await expect(recordCommunityIndexUse(destination!, pack.slug)).resolves.toEqual({ ok: true, value: { recorded: true } });
       await expect(readFollowedCommunityListings(destination!)).resolves.toEqual({ ok: true, value: { listings: [] } });
+      // A sheet that was opened for one publisher never goes on as the one who signed in meanwhile.
+      const openedFor = (publisherSubject: string) => resolveStorePublishDestinations({
+        scope, homeCommunityIndexEnabled: false, cloudCommunityPublishEnabled: true,
+        homeLabel: 'Home', accountServiceLabel: 'Community', accountServiceTarget: { ...target, publisherSubject },
+      })[0]!;
+      await expect(recordCommunityIndexUse(openedFor(directoryAccountId), pack.slug)).resolves.toMatchObject({ ok: true });
+      const issuedBefore = issued;
+      await expect(recordCommunityIndexUse(openedFor('previous-publisher'), pack.slug)).resolves.toMatchObject({
+        ok: false, code: 'action', failure: { errorCode: 'action_account_scope_changed' },
+      });
+      expect(issued).toBe(issuedBefore);
       await expect(scopedHomeActionExecutor(scope).confirmed(
         COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead, { slug: pack.slug, ...routing }, context,
       )).resolves.toMatchObject({ ok: true, result: { liked: true, following: true } });
