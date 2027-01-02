@@ -255,7 +255,9 @@ describe('entries listed in a worker report', () => {
     const report = { summary: 'Returned a result', deliverables: [sourceItem] };
     const expected = host === 'workflow' ? `${report.summary}
 ${sourceItem.title} (${sourceItem.address.url})` : report;
-    expect(await sendReport(host, report)).toEqual(expected);
+    const unconfirmed = host === 'workflow' ? `${expected}: It couldn’t be added to the results.`
+      : { ...report, deliverables: [{ ...sourceItem, notKept: { code: 'ECONNRESET' } }] };
+    expect(await sendReport(host, report)).toEqual(unconfirmed);
     expect(home.rows.size).toBe(1);
     const [id] = home.rows.keys();
     expect(createAttempts).toBe(1);
@@ -275,29 +277,35 @@ ${sourceItem.title} (${sourceItem.address.url})` : report;
 
   it.each(['session', 'run', 'workflow'] as const)('commits the %s report when its item cannot be kept', async host => {
     const report = { summary: 'Returned a result', deliverables: [pullRequest] };
-    const expected = host === 'workflow' ? `${report.summary}
-Pull request: ${pullRequest.url}` : report;
-    expect(await sendReport(host, report, 'unapproved-requester')).toEqual(expected);
+    const expected = (code: string) => host === 'workflow' ? `${report.summary}
+Pull request: ${pullRequest.url}: It couldn’t be added to the results.`
+      : { ...report, deliverables: [{ ...pullRequest, notKept: { code } }] };
+    const refused = await sendReport(host, report, 'unapproved-requester');
+    if (host === 'workflow') expect(refused).toEqual(expected('workflow_report_requester_account_mismatch'));
+    else expect(refused).toMatchObject({ deliverables: [{ ...pullRequest, notKept: { code: expect.any(String) } }] });
     expect(createAttempts).toBe(0);
     createDisposition = 'refuse';
-    expect(await sendReport(host, report)).toEqual(expected);
+    expect(await sendReport(host, report)).toEqual(expected('create_failed'));
     expect(createAttempts).toBe(1);
     expect(home.rows.size).toBe(0);
   });
 
-  it('keeps a file beside a pull request in one report', async () => {
+  it('keeps a file beside a pull request with its returned head in one report', async () => {
+    const pinned = { ...pullRequest, headSha: 'b'.repeat(40) };
+    const marked = { ...pinned, notKept: { code: 'old_failure' } };
     await writeFile(join(directory, 'result.md'), 'A report file');
     const report = { summary: 'Returned a result',
-      deliverables: [{ kind: 'workspace_file' as const, sessionId, path: 'result.md' }, pullRequest] };
+      deliverables: [{ kind: 'workspace_file' as const, sessionId, path: 'result.md' }, marked] };
     const committed = await sendReport('session', report);
     expect(home.rows.size).toBe(2);
     expect(committed).toMatchObject({ deliverables: [
       { kind: 'artifact', bodyVersion: 1, sourcePath: 'result.md' },
-      pullRequest,
+      pinned,
     ] });
+    expect(committed).not.toMatchObject({ deliverables: [{}, { notKept: expect.anything() }] });
     const opened = await Promise.all([...home.rows.keys()].map(reopen));
     expect(opened).toEqual(expect.arrayContaining([
-      expect.objectContaining({ header: expect.objectContaining({ kind: 'returned-item.v1', title: pullRequest.url, item: pullRequest }) }),
+      expect.objectContaining({ header: { kind: 'returned-item.v1', title: pullRequest.url, item: pinned } }),
     ]));
   });
 
@@ -351,7 +359,7 @@ Pull request: ${pullRequest.url}` : report;
     }
   });
 
-  it('keeps the Session report and logs only a code when the masked item address cannot open', async () => {
+  it('carries only the refusal code when the masked item address cannot be listed', async () => {
     const secret = 'fixture-private-host-606';
     const removeSecret = registerTranscriptSecret(secret);
     const log = vi.spyOn(logger, 'infoFile');
@@ -359,7 +367,8 @@ Pull request: ${pullRequest.url}` : report;
       const report = { summary: 'Returned a result', deliverables: [
         { ...sourceItem, address: { kind: 'url' as const, url: `https://${secret}.example/checklist` } },
       ] };
-      expect(await sendReport('session', report)).toEqual(report);
+      expect(await sendReport('session', report)).toEqual({ ...report,
+        deliverables: [{ ...report.deliverables[0], notKept: { code: 'invalid_arguments' } }] });
       expect(createAttempts).toBe(0);
       expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', { code: 'invalid_arguments' });
     } finally {

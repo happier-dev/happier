@@ -2,7 +2,30 @@ import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
-import { createDeclaredWorkflowStepReportPublication, createWorkflowStepReportPreparation } from './workflowStepReports';
+import { createDeclaredWorkflowStepReportPublication, createWorkflowStepReportPreparation, createWorkflowStepReportSettlement } from './workflowStepReports';
+
+describe('returned links in Workflow report text', () => {
+  it.each(['/workspace', undefined])('says both links could not be added with directory %s', async directory => {
+    const settle = createWorkflowStepReportSettlement(async () => ({
+      publish: async () => { throw new Error('Expected to publish a link'); },
+      publishItem: async () => ({ ok: false, errorCode: 'permission_denied', error: 'Denied' }),
+      recordReturn: async () => { throw new Error('Expected to publish a link'); },
+    }));
+    expect(await settle({
+      runId: 'run', recordId: 'step', directory, sessionId: 'worker',
+      step: { kind: 'step', id: 'step', name: 'Report', input: [], document: { text: 'Write a report', references: [], attachments: [] },
+        result: { kind: 'text' } },
+      result: JSON.stringify({ summary: 'Done', deliverables: [
+        { kind: 'pull_request', url: 'https://code.example.test/pull/42' },
+        { kind: 'source_item', title: 'Checklist', address: { kind: 'url', url: 'https://work.example.test/checklist' } },
+      ] }),
+    })).toBe([
+      'Done',
+      'Pull request: https://code.example.test/pull/42: It couldn’t be added to the results.',
+      'Checklist (https://work.example.test/checklist): It couldn’t be added to the results.',
+    ].join('\n'));
+  });
+});
 
 describe('declared cloud Workflow report', () => {
   it.each([

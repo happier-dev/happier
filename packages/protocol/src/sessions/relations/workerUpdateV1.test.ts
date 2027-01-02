@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '../../execution/runs/completionInputV1.js';
 import { WorkflowRunStateV1Schema } from '../../workflows/workflowProgressV1.js';
 import {
   renderSessionInputContextPromptV1,
@@ -150,6 +151,24 @@ describe('WorkerUpdateV1', () => {
       { ...pluginItem, address: { kind: 'plugin', open: { destination: 'inventory' } } },
     ]) expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, deliverables: [invalid] }).success).toBe(false);
     expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, nextStep: 'x'.repeat(8_000) }).success).toBe(false);
+  });
+
+  it('round-trips unlisted links and counts only the authored fields toward the report bound', () => {
+    const links = [
+      { kind: 'pull_request', url: 'https://code.example.test/pull/42', headSha: 'a'.repeat(40) },
+      { kind: 'source_item', title: 'Release checklist', address: { kind: 'url', url: 'https://work.example.test/checklist' } },
+    ];
+    const deliverables = links.map(link => ({ ...link, notKept: { code: 'permission_denied' } }));
+    const summary = 'x'.repeat(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH - JSON.stringify(links).length);
+    const report = { summary, deliverables };
+    expect(SessionUpdatePostInputV1Schema.parse(JSON.parse(JSON.stringify(report)))).toEqual(report);
+    expect(TranscriptRawRecordV1Schema.parse({ role: 'agent', content: { type: 'event', id: 'report',
+      data: { type: 'worker-report', ...report } } })).toMatchObject({ content: { data: report } });
+    expect(WorkerUpdateV1Schema.parse({ ...sessionUpdate, deliverables }).deliverables).toEqual(deliverables);
+    expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, summary: summary + 'x' }).success).toBe(false);
+    expect(SessionUpdatePostInputV1Schema.safeParse({ summary: 'Ready', deliverables: [
+      { ...links[0], headSha: 'abc123' },
+    ] }).success).toBe(false);
   });
 
   it('accepts each worker owner vocabulary and rejects states from another owner', () => {

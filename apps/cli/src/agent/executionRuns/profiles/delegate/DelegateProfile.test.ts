@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DelegateDeliverableV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+import { DelegateDeliverableV1Schema, parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 
 import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
 import { DelegateProfile } from './DelegateProfile';
@@ -53,6 +53,17 @@ describe('DelegateProfile', () => {
       nextStep: 'Review the patch',
     } });
     expect((res.toolResultMeta as any)?.happier?.kind).toBe('delegate_output.v1');
+
+    const links = [
+      { kind: 'pull_request', url: 'https://code.example.test/pull/42' },
+      { kind: 'source_item', title: 'Checklist', address: { kind: 'url', url: 'https://work.example.test/checklist' } },
+    ];
+    const linked = DelegateProfile.onBoundedComplete({
+      start,
+      rawText: JSON.stringify({ summary: 'Ready', deliverables: [], evidence: links.map(link => ({ ...link, notKept: { code: 'old_failure' } })) }),
+      finishedAtMs: 2,
+    });
+    expect(parseDelegateOutputV1(linked.structuredMeta?.payload)?.workerReport?.deliverables).toEqual(links);
 
     const detached = DelegateProfile.onBoundedComplete({
       start: { ...start, sessionId: null },

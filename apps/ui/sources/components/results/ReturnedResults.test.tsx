@@ -42,6 +42,19 @@ describe('ReturnedResults', () => {
         expect(onOpen).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+        { kind: 'pull_request', url: 'https://code.example.test/pull/42' },
+        { kind: 'source_item', title: 'Checklist', address: { kind: 'url', url: 'https://work.example.test/checklist' } },
+    ] as const)('shows that a $kind was not added and still opens the link', async item => {
+        const onOpen = vi.fn(() => true);
+        const reference = { ...item, notKept: { code: 'permission_denied' } };
+        const screen = await renderScreen(<ReturnedResults serverId="home" layout="cards" items={[{ key: 'link', testID: 'result', reference, onOpen }]} />);
+        const row = screen.findByTestId('result')!;
+        expect(screen.getTextContent(row)).toContain(t('sessionWork.cameBack.notKept.notListed'));
+        await pressTestInstanceAsync(screen.findHostByTestId('result'));
+        expect(onOpen).toHaveBeenCalledOnce();
+    });
+
     it('shows three of many results in a conversation, and all of them on a press', async () => {
         const items = (count: number) => Array.from({ length: count }, (_, index) => ({ key: `${index}`, testID: `result-${index}`,
             reference: { kind: 'preview_url', url: `https://preview-${index}.example.test/` } as const }));

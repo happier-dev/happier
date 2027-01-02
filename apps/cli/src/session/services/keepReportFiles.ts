@@ -104,11 +104,16 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     return { reference: { kind: 'artifact', artifactId, bodyVersion: revision.bodyVersion,
       ...(file.title ? { title: file.title } : {}), ...checked(file), ...(mime ? { mime } : {}), sourcePath: file.path } };
   };
-  const keepItem = async (item: ReturnedItemReferenceV1, returnPublication: ArtifactReturnPublicationV1) => {
+  const keepItem = async (item: ReturnedItemReferenceV1, checks: ReturnedCheckV1[] | undefined,
+    returnPublication: ArtifactReturnPublicationV1): Promise<KeptReference> => {
+    const { notKept: _earlier, ...candidate } = item;
+    const content = candidate.kind === 'source_item'
+      ? { ...candidate, ...redactTranscriptSecrets({ title: candidate.title, address: candidate.address }), ...checked({ checks }) }
+      : { ...candidate, url: redactTranscriptSecrets(candidate.url) };
     let code: string | undefined;
     try {
       publication?.throwIfAborted();
-      const result = await raceWithAbort(params.publishItem(item, returnPublication, publication), publication);
+      const result = await raceWithAbort(params.publishItem(content, returnPublication, publication), publication);
       signal?.throwIfAborted();
       code = readActionFailureEnvelope(result)?.errorCode;
     } catch (error) {
@@ -116,7 +121,11 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
       const cause = publication?.aborted ? publication.reason : error;
       code = readActionFailureEnvelope(cause)?.errorCode ?? readErrorCode(cause) ?? 'artifact_action_failed';
     }
-    if (code) logger.infoFile('[Artifacts] Could not record return', { code });
+    if (code) {
+      logger.infoFile('[Artifacts] Could not record return', { code });
+      return { reference: { ...candidate, notKept: { code } } };
+    }
+    return { reference: 'notKept' in item ? candidate : item };
   };
   const project = params.projectKey ? { projectKey: params.projectKey } : {};
   const record = async ({ artifactId, bodyVersion }: VersionedWorkerArtifactV1, content: Pick<VersionedWorkerArtifactV1, 'checks'>) => {
@@ -141,10 +150,8 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   };
   const kept = await Promise.all(deliverables.map(async (item, outputIndex): Promise<KeptReference> => {
     const originalChecks = 'checks' in item ? item.checks : undefined;
-    const { file, source, pullRequest, checkNames } = redactTranscriptSecrets({
+    const { file, checkNames } = redactTranscriptSecrets({
       file: item.kind === 'workspace_file' ? { path: item.path, title: item.title } : undefined,
-      source: item.kind === 'source_item' ? { title: item.title, address: item.address } : undefined,
-      pullRequest: item.kind === 'pull_request' ? { url: item.url } : undefined,
       checkNames: originalChecks?.map(check => check.name),
     });
     const checks = originalChecks && checkNames
@@ -155,8 +162,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
         const fileSourcePath = file.path === item.path ? {} : { fileSourcePath: file.path };
         return keep(item, { title: file.title, checks }, { ...returnPublication, ...fileSourcePath });
       }
-      if (item.kind === 'source_item' && source) await keepItem({ ...item, ...source, ...checked({ checks }) }, returnPublication);
-      if (item.kind === 'pull_request' && pullRequest) await keepItem({ ...item, ...pullRequest }, returnPublication);
+      if (isReturnedItemReferenceV1(item)) return keepItem(item, checks, returnPublication);
     }
     if (isVersionedArtifact(item)) {
       const { notKept: _earlier, ...candidate } = item;

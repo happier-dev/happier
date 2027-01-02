@@ -25,7 +25,7 @@ import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { projectWorkerTaskReturnV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import { keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
+import { isVersionedArtifact, keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
   createExecutionRunTranscriptCustodyError,
@@ -240,8 +240,9 @@ export async function finishExecutionRun(args: Readonly<{
         ...args.reportArtifacts(existing),
       });
       if (kept !== report) {
-        // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
-        if (!returningPublishedAnswer && args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
+        // Explicit Stop cancels unfinished file reports. A completed answer made of links survives the interrupted listing.
+        if (!returningPublishedAnswer && args.reportPublicationSignal?.reason === explicitExecutionRunReportStop
+          && report.deliverables.some(item => item.kind === 'workspace_file' || isVersionedArtifact(item))) return false;
         terminalEventId = eventId ?? terminalEventId;
         const keptReport = { ...kept, summary: kept.summary.slice(0, workerDeliverableResultMaxLengthV1(kept.deliverables, kept)) };
         if (delegate?.workerReport) {

@@ -16,6 +16,7 @@ import {
 import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js';
 import { AppFeaturePageV1Schema } from '../../qa/appFeaturePageV1.js';
 import { ReturnedCheckV1Schema } from '../../artifacts/artifactReturnedV1.js';
+import { ScmCommitOidSchema } from '../../scm/commitPublication.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
@@ -67,7 +68,12 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
     checks: DeliverableChecks, notKept: DeliverableNotKept }),
   z.strictObject({ kind: z.literal('screenshot'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
   z.strictObject({ kind: z.literal('check_outcome'), ...ReturnedCheckV1Schema.shape }),
-  z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),
+  z.strictObject({
+    kind: z.literal('pull_request'),
+    url: BrowserHttpUrlV1Schema,
+    headSha: z.optional(ScmCommitOidSchema),
+    notKept: DeliverableNotKept,
+  }),
   z.strictObject({ kind: z.literal('preview_url'), url: BrowserHttpUrlV1Schema }),
   z.strictObject({
     kind: z.literal('source_item'),
@@ -77,6 +83,7 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
       z.strictObject({ kind: z.literal('plugin'), open: PluginUiOpenSurfaceRequestV1Schema }),
     ]),
     checks: DeliverableChecks,
+    notKept: DeliverableNotKept,
   }),
 ]));
 export type WorkerDeliverableReferenceV1 = z.infer<typeof WorkerDeliverableReferenceV1Schema>;
@@ -102,7 +109,7 @@ const measureWorkerDeliverablesV1 = (refs: readonly WorkerDeliverableReferenceV1
     }
     return kept;
   }
-  if (ref.kind === 'workspace_file') {
+  if (ref.kind === 'workspace_file' || ref.kind === 'pull_request' || ref.kind === 'source_item') {
     const { notKept, ...authored } = ref;
     return authored;
   }

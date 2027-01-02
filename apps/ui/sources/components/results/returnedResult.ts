@@ -126,11 +126,12 @@ export function presentReturnedResult(reference: ReturnedResultReference | Retur
         case 'pull_request': {
             const { pullRequest } = readAddress(reference.url);
             return { icon: 'git-pull-request', title: pullRequest?.title ?? t('sessionWork.cameBack.kind.pullRequest'),
-                fact: describeReturnedItemSource(reference), open: t('sessionWork.cameBack.open.link'), problem: null };
+                fact: describeReturnedItemSource(reference), open: t('sessionWork.cameBack.open.link'),
+                problem: reference.notKept ? t('sessionWork.cameBack.notKept.notListed') : null };
         }
         case 'source_item':
             return { icon: 'link', title: reference.title, fact: joinHappierFacts(describeReturnedItemSource(reference, sourceName), t('sessionInstructions.currentVersion')),
-                open: t('sessionWork.cameBack.open.link'), problem: null };
+                open: t('sessionWork.cameBack.open.link'), problem: reference.notKept ? t('sessionWork.cameBack.notKept.notListed') : null };
         case 'preview_url':
             return { icon: 'browsers', title: readAddress(reference.url).host, fact: t('sessionWork.cameBack.kind.preview'),
                 open: t('sessionWork.cameBack.open.link'), problem: null };

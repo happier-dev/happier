@@ -108,9 +108,12 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
   const evidence = redactTranscriptSecrets(report?.evidence);
   const unkeptFiles: { id: string; title: string; details: string }[] = [];
   const deliverables = Array.isArray(evidence) ? evidence.flatMap((item: unknown, index) => {
-    if (!item || typeof item !== 'object' || !('kind' in item) || item.kind !== 'workspace_file') return [item];
+    if (!item || typeof item !== 'object' || !('kind' in item)
+      || (item.kind !== 'workspace_file' && item.kind !== 'pull_request' && item.kind !== 'source_item')) return [item];
+    const { notKept: _suppliedFailure, ...reference } = item as Record<string, unknown>;
+    if (item.kind !== 'workspace_file') return [reference];
     // The host binds a path to this Run's Session. A detached Run has none, so its file stays a line of the answer.
-    const { sessionId: _suppliedSession, notKept: _suppliedFailure, ...file } = item as Record<string, unknown>;
+    const { sessionId: _suppliedSession, ...file } = reference;
     if (params.sessionId) return [{ ...file, sessionId: params.sessionId }];
     if (typeof file.path === 'string' && file.path) {
       unkeptFiles.push({ id: `file-${index + 1}`, title: file.path.slice(0, 400), details: 'Not kept; it is still on that computer' });

@@ -454,7 +454,7 @@ describe('Stop while keeping a worker report', () => {
       });
       await settled;
       expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: {
-        ownerState: 'succeeded', deliverables: [pullRequest],
+        ownerState: 'succeeded', deliverables: [{ ...pullRequest, notKept: { code: 'cancelled' } }],
       } }]);
     } finally {
       homeReply.resolve();

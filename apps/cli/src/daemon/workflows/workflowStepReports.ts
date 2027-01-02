@@ -91,6 +91,12 @@ function renderUnconfirmed(names: readonly string[]): string[] {
   return [`Stopped before ${files} were confirmed. Those that were kept are under Came back.`];
 }
 
+const notAddedToResults = 'It couldn’t be added to the results.';
+
+function describeListing(address: string, notKept: boolean): string {
+  return notKept ? `${address}: ${notAddedToResults}` : address;
+}
+
 function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
   failureCode?: string;
   unconfirmedFiles?: ReadonlySet<number>;
@@ -112,8 +118,7 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
         const label = item.title ?? item.sourcePath ?? (item.kind === 'artifact' ? 'Artifact' : 'Picture');
         const version = item.bodyVersion === undefined ? '' : `, version ${item.bodyVersion}`;
         const address = options?.reportArtifacts ? `${label}${version}` : `${label}${version} (Artifact ${item.artifactId})`;
-        artifacts.push(item.kind === 'artifact' && item.bodyVersion !== undefined && item.notKept
-          ? `${address}: It couldn’t be added to the results.` : address);
+        artifacts.push(describeListing(address, item.kind === 'artifact' && item.bodyVersion !== undefined && Boolean(item.notKept)));
         break;
       }
       case 'workspace_file': {
@@ -126,9 +131,9 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
         filesNotKept.set(reason, [...filesNotKept.get(reason) ?? [], name]);
         break;
       }
-      case 'pull_request': pullRequests.push(`Pull request: ${item.url}`); break;
+      case 'pull_request': pullRequests.push(describeListing(`Pull request: ${item.url}`, Boolean(item.notKept))); break;
       case 'preview_url': previews.push(`Preview: ${item.url}`); break;
-      case 'source_item': sourceItems.push(formatWorkerSourceItemV1(item)); break;
+      case 'source_item': sourceItems.push(describeListing(formatWorkerSourceItemV1(item), Boolean(item.notKept))); break;
       case 'check_outcome': checks.push(`Check ${item.outcome}: ${item.name}`); break;
     }
   }
@@ -262,7 +267,7 @@ export function createDeclaredWorkflowStepReportPublication(input: Readonly<{
       const outcome = await input.publish({ runId, invocationId: recordId }, file.bytes, signal);
       recordReportOutcome?.(outcome);
       disposition = outcome.status === 'posted' ? name
-        : outcome.status === 'kept' ? `${name}: It couldn’t be added to the results.` : `${name}: ${notKept.generic.one}`;
+        : outcome.status === 'kept' ? `${name}: ${notAddedToResults}` : `${name}: ${notKept.generic.one}`;
     } catch (error) {
       signal?.throwIfAborted();
       disposition = `${name} (${readActionErrorCodeV1(error) ?? 'storage_unavailable'})`;
@@ -317,7 +322,7 @@ export function createWorkflowStepReportPreparation(openPublication: OpenPublica
       const kept = await settleReport(report, { runId, recordId, sessionId, origin, signal },
         () => openPublication({ sessionId, runId, recordId, directory, origin }, signal));
       return storeResult(directory ? renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles })
-        : renderReport(report, { failureCode: 'requester_account_context_unavailable' }));
+        : renderReport(kept.report, { failureCode: 'requester_account_context_unavailable' }));
     } };
   };
 }
