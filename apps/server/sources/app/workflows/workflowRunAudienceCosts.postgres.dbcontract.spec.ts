@@ -162,9 +162,14 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow audien
             .toEqual(new Set([f.sourceArtifactId, ...additionalIds, ...overflowIds]));
 
         const [runId] = await f.createRuns(1);
-        if (attention) await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId: runId!, sequence: 0n,
-            memberOrdinal: 0n, attempt: 0n, lifecycle: 'waiting_for_review', contentEnvelope: '{}' } });
         const visibleProjection = attention ? 'membership' : undefined;
+        if (attention) {
+            await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId: runId!, sequence: 0n,
+                memberOrdinal: 0n, attempt: 0n, lifecycle: 'waiting_for_review', contentEnvelope: '{}' } });
+            expect((await read(visibleProjection)).page.runs).toEqual([]);
+            await db.artifactGrant.updateMany({ where: { principalKind: 'team', artifactId: f.sourceArtifactId, teamId: f.team.id },
+                data: { accessLevel: 'edit' } });
+        }
         expect((await read(visibleProjection)).page.runs.map(run => run.id)).toEqual([runId]);
         // Source lifecycle remains part of the same access owner, even though a live Team grant remains.
         await db.artifact.update({ where: { id: f.sourceArtifactId }, data: { deletedAt: new Date() } });

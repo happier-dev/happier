@@ -193,6 +193,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
             return page.runs.map(run => run.id).sort();
         };
         try {
+            expect(await read()).toEqual([]);
+            await db.artifactGrant.updateMany({ where: { principalKind: 'team', artifactId: f.artifact.id,
+                teamId: { in: f.teamIds.slice(0, f.runIds.length) } }, data: { accessLevel: 'edit' } });
             expect(await read()).toEqual([...f.runIds].sort());
             await db.teamMembership.update({ where: { teamId_accountId: { teamId: f.teamIds[0]!, accountId: f.actor.id } }, data: { status: 'suspended' } });
             expect(await read()).toEqual([f.runIds[1]]);
