@@ -20,7 +20,7 @@ import { ACP_SESSION_HOLDER_HANDSHAKE } from '@/agent/acp/acpSessionHolderHandsh
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
-import { attachSessionHolderChild, createSessionHolderSocketPath, currentSessionHolderScope, SESSION_HOLDER_ADOPT_ENV_KEY, readSessionAgentTreeJobNames, readSessionAgentTreeScopes, sessionHolderWindowsJobName, SessionHolderChild } from './sessionHolder';
+import { adoptSessionHolderChild, attachSessionHolderChild, createSessionHolderSocketPath, currentSessionHolderScope, SESSION_HOLDER_ADOPT_ENV_KEY, readSessionAgentTreeJobNames, readSessionAgentTreeScopes, sessionHolderWindowsJobName, SessionHolderChild, spawnSessionHolderChild } from './sessionHolder';
 import { createSessionHolderAdoption, JSON_RPC_FRAME_CODEC, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES, JSON_STREAM_CONTROL_HANDSHAKE } from './sessionHolderAdoption';
 
 /**
@@ -360,6 +360,49 @@ describeHolder('per-Session holder adopt contract', () => {
     });
 
     const readLog = async (log: string) => (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { method: string; id: number | null });
+
+    it.skipIf(process.platform === 'win32').each([
+        { adopted: false, signal: 'SIGKILL' },
+        { adopted: false, signal: 'SIGTERM' },
+        { adopted: true, signal: 'SIGKILL' },
+        { adopted: true, signal: 'SIGTERM' },
+    ] as const)('ends the Agent stream once when the holder dies ($adopted, $signal)', async ({ adopted, signal }) => {
+        const socketPath = createSessionHolderSocketPath();
+        const original = spawnSessionHolderChild({
+            executablePath: holderExecutable,
+            socketPath,
+            role: 'primary',
+            command: process.execPath,
+            // A provider can still be running when the holder's connection closes.
+            args: ['-e', 'setInterval(() => {}, 1000)'],
+        });
+        let active = original;
+        const exits: unknown[][] = [];
+        original.on('exit', (...status) => exits.push(status));
+        try {
+            await once(original, 'spawn');
+            own(original);
+            const holderPid = original.holderPid!;
+            const agentPid = original.pid!;
+            if (adopted) {
+                await original.handOver();
+                active = adoptSessionHolderChild({ socketPath, role: 'primary', expected: { holderPid, agentPid } });
+                active.on('exit', (...status) => exits.push(status));
+                await once(active, 'spawn');
+                expect(active.pid).toBe(agentPid);
+                expect(exits).toEqual([]);
+            }
+
+            const streamsClosed = once(active, 'close');
+            process.kill(holderPid, signal);
+            await vi.waitFor(() => expect(exits).toEqual([[null, null]]), { timeout: 2_000 });
+            await expect(streamsClosed).resolves.toEqual([null, null]);
+            expect(exits).toEqual([[null, null]]);
+            expect(active.hasExitedAgent).toBe(true);
+        } finally {
+            active.detach();
+        }
+    }, 10_000);
 
     it('adopts the held Agent: no second handshake, the held request completes, and a new request with the same local id gets its own answer', async () => {
         const log = join(directory, 'jsonrpc.log');

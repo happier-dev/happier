@@ -46,7 +46,8 @@ import { setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent
  * leader), so the existing tree terminator ends the Agent exactly as before.
  *
  * State: a dropped channel means "state unknown, reattach" (`holderDisconnected`);
- * only the holder's exit frame means the Agent exited.
+ * the holder's exit frame reports the Agent's status. Confirmed loss of a local
+ * holder ends the stream with unknown Agent status.
  *
  * Replay: each output frame carries a holder sequence number. The client
  * acknowledges a frame after its bytes were delivered to the stdout/stderr
@@ -1134,6 +1135,10 @@ export class SessionHolderChild extends HolderProcess {
             this.pendingReplies.clear();
             if (this.closed) return;
             if (this.socketPath.endsWith('.ops')) this.endWorkspaceConnection();
+            if (!this.target && this.attachmentLive && this.pid !== undefined && this.holderPid !== undefined && !isPidPresent(this.holderPid)) {
+                this.observeLocalHolderEnd();
+                return;
+            }
             if (this.exitSeen && (!this.target || this.streamsEnded)) {
                 if (!this.streamsEnded) this.emit('holderDisconnected');
                 return;
@@ -1146,11 +1151,8 @@ export class SessionHolderChild extends HolderProcess {
                 this.emit('holderDisconnected');
                 return;
             }
-            // A dropped channel is not an exit: only the holder's exit frame says
-            // the Agent ended (a newer runner may have attached, or an exec
-            // channel broke). The one exception is a local fact: the holder and
-            // the Agent are both gone, so no exit frame can ever arrive. A target's
-            // pids are not this Machine's, so a target channel only reattaches.
+            // A live holder can lose its channel during handover. A target's pids
+            // are not this Machine's, so the target client reattaches instead.
             if (this.target) {
                 this.emit('holderDisconnected');
                 // One reattach per live channel that dropped; a channel that never
@@ -1165,12 +1167,6 @@ export class SessionHolderChild extends HolderProcess {
                         logger.debug('[SessionHolder] Target reattach failed; Agent state unknown', { error: String(error) });
                     });
                 }
-                return;
-            }
-            if (this.holderPid !== undefined && !isPidPresent(this.holderPid) && (this.pid === undefined || !isPidPresent(this.pid))) {
-                this.closed = true;
-                this.observeExit({ code: null, signal: null });
-                this.observeStreamsClosed();
                 return;
             }
             this.emit('holderDisconnected');
@@ -1436,6 +1432,17 @@ export class SessionHolderChild extends HolderProcess {
         socket.write(encodeFrame(kind, payload), (error) => callback(error ?? null));
     }
 
+    /** The local holder can no longer deliver Agent output or status. */
+    observeLocalHolderEnd(): void {
+        // Wait for socket EOF to give the holder's final frames priority. A
+        // detached client has already given custody to another attachment.
+        if (this.socket || this.closed || this.streamsEnded || !this.attachmentLive) return;
+        this.holderConnectionFailed = true;
+        this.closed = true;
+        this.observeExit({ code: null, signal: null });
+        this.observeStreamsClosed();
+    }
+
     private observeExit(status: Readonly<{ code: number | null; signal: number | null }>): void {
         if (this.exitSeen) return;
         this.exitSeen = true;
@@ -1572,7 +1579,13 @@ export function spawnSessionHolderChild(
     }
     const ended = () => fail(Object.assign(new Error(`Session holder ended before the Agent started${launcherError ? `: ${launcherError.trim()}` : ''}`), { code: 'session_holder_failed' }));
     // Only the short-lived Windows launcher can exit successfully with the holder still starting.
-    holder.once('exit', (code: number | null) => { if (!heldLaunchHelper || retainRunLauncher || code !== 0) ended(); });
+    holder.once('exit', (code: number | null) => {
+        if (!settled) {
+            if (!heldLaunchHelper || retainRunLauncher || code !== 0) ended();
+        } else if (!heldLaunchHelper) {
+            child.observeLocalHolderEnd();
+        }
+    });
     // The holder closes its stdout after the readiness line; only an end without one is a failure.
     let readinessReceived = false;
     holder.stdout.once('end', () => { if (!readinessReceived) ended(); });
