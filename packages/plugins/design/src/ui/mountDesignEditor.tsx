@@ -62,7 +62,7 @@ import {
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
-import { designParameterBatchUpdatesWork, fillDesignFrames, planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
+import { applyDesignParameters, designParameterBatchUpdatesWork, fillDesignFrames, planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
@@ -73,6 +73,7 @@ import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
   collectDesignSceneAssetIds,
+  deriveObservedDesignLayerUndoSteps,
   designLayerInversePassesLock,
   observeDesignParameterRenames,
   sameDesignFrameContent,
@@ -430,7 +431,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     diagnostics: opened.diagnostics,
     confirmedFiles: new Map<string, string>(),
     failure: undefined as DesignRepoEditorFailure | undefined,
-    pendingEdits: new Map<DesignLayerHistoryEntry, boolean>(),
+    pendingEdits: new Map<DesignLayerHistoryEntry & { pendingOnly?: true }, boolean>(),
     refreshing: false,
     /** The draft on the canvas after Undo brought it back: the checkout it was made on, and the open checkout's media. */
     draft: undefined as { previous: DesignWorkV1; checkoutMedia: Pick<NonNullable<DesignArtifactEditorOpened['media']>, 'assets' | 'fontFaces'> | undefined } | undefined,
@@ -3062,19 +3063,48 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function createFromTemplate(request: DesignFillCreateRequest) {
     const checkout = repo;
     if (checkout && designParameterBatchUpdatesWork(request)) {
-      await enqueueReopeningMutation(async refuse => {
+      const sourceWork = work;
+      const source = projectWork(sourceWork);
+      const batch = {
+        rows: [...request.rows],
+        ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
+        ...(request.viewportId ? { viewportId: request.viewportId } : {}),
+      };
+      let steps: DesignLayerHistoryStep[] = [];
+      try {
+        const [filled] = applyDesignParameters(source, media, batch, undefined, undefined, { inPlace: true });
+        if (!filled) return;
+        steps = deriveObservedDesignLayerUndoSteps({ ...source, parameters: filled.work.parameters }, filled.work) ?? [];
+        if (!pluginJsonValuesEqual(source.parameters, filled.work.parameters)) {
+          const inverse: DesignLayerEditV1 = { op: 'set_parameters', parameters: source.parameters ?? [] };
+          const first = steps[0];
+          if (first) first.inverse.push(inverse);
+          else steps.push({ frameId: filled.frames[0]!.frameId, inverse: [inverse] });
+        }
+      } catch (error) {
+        input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBeCreated', 'The design could not be created.')));
+        return;
+      }
+      const first = steps[0];
+      const entry = first && { ...first, group: steps, pendingOnly: true as const };
+      if (entry) checkout.pendingEdits.set(entry, false);
+      await enqueueReopeningMutation(async (refuse, snapshot) => {
         try {
+          if (entry && (checkout.pendingEdits.get(entry) || historyLost(entry, sourceWork, snapshot))) {
+            throw new PluginError({ code: 'version_mismatch' });
+          }
           const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
             ...mutationBasis(),
-            rows: request.rows as unknown as JsonValue,
-            ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
-            ...(request.viewportId ? { viewportId: request.viewportId } : {}),
+            ...batch,
+            rows: batch.rows as unknown as JsonValue,
           }, options);
           if (!awaitingApproval(result, 'design', refuse)) return { result };
         } catch (error) {
           if (!isPluginError(error) || error.code !== 'design_repo_markup_confirmation_required') throw error;
           refuse(error);
           if (!stopped()) input.onStatus(error.message);
+        } finally {
+          if (entry) checkout.pendingEdits.delete(entry);
         }
       }, ({ result }) => {
         if (isRecord(result)) {
@@ -3086,6 +3116,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           }
         }
         input.onStatus(say('plugins.design.ui.updated', 'Updated {title}.', { title }));
+      }).finally(() => {
+        if (entry) checkout.pendingEdits.delete(entry);
       });
       return;
     }
@@ -4714,7 +4746,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         message: code === 'version_mismatch' ? say('plugins.design.ui.theCheckoutChangedBeforeThis', 'The checkout changed before this edit was saved.') : errorMessage(error, fallback),
       };
       repo.failure = checkoutFailure;
-      for (const entry of repo.pendingEdits.keys()) layerHistory.record(entry);
+      for (const entry of repo.pendingEdits.keys()) {
+        if (!entry.pendingOnly) layerHistory.record(entry);
+      }
       repo.pendingEdits.clear();
       if (input.hostApi && isPluginError(error)) {
         void presentDesignActionFailure(input.hostApi, error, input.signal)?.then(presentation => {

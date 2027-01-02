@@ -5177,6 +5177,69 @@ it.each(['resize', 'phone to wide', 'scroll away', 'Escape', 'Enter', 'blur'] as
   expect(headlines).toContain('Second offer');
 });
 
+it.each(['target text', 'another field', 'another layer', 'another frame'] as const)(
+  'settles a waiting Single Fill after a page receipt includes peer changes to %s',
+  async change => {
+    const fixture = await mountCheckoutFill();
+    const pageSaved = Promise.withResolvers<void>();
+    const releasePage = Promise.withResolvers<void>();
+    onTestFinished(releasePage.resolve);
+    let fillSends = 0;
+    const studio = await fixture.mount(REPO.path, async (id, value) => {
+      if (id === DESIGN_ACTION_IDS.templateApply) fillSends++;
+      const result = await fixture.invoke(id, value);
+      if (id === DESIGN_ACTION_IDS.pages) {
+        pageSaved.resolve();
+        await releasePage.promise;
+      }
+      return result;
+    });
+    const path = (id: string) => join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames[id]!.file);
+    const file = path(change === 'another frame' ? 'checkout' : FRAME);
+    const original = await readFile(file, 'utf8');
+    const peer = change === 'target text' ? original.replace('Original', 'Peer')
+      : change === 'another field' ? original.replace('data-node-id="headline"', 'data-node-id="headline" title="Peer"')
+      : change === 'another layer' ? original.replace('data-node-id="next"', 'data-node-id="next" title="Peer link"')
+      : original.replace('Team plan', 'Peer plan');
+    expect(peer).not.toBe(original);
+    await writeFile(file, peer);
+
+    const press = (label: string) => act(async () => button(studio.root, label).click());
+    await press('New page');
+    await pageSaved.promise;
+    expect(mountedFillHeadline(studio.root)).toBe('Original');
+    await press('Fill');
+    await press('Single');
+    await setFillHeadline(studio.root, 'Local');
+    await press('Create design');
+    expect(fillSends).toBe(0);
+    await act(async () => releasePage.resolve());
+
+    if (change === 'target text') {
+      await vi.waitFor(() => {
+        expect(studio.root.querySelector('#work [role="alert"]')?.textContent ?? '')
+          .toContain('The checkout changed before this edit was saved.');
+      });
+      expect(fillSends).toBe(0);
+      expect(await readFile(file, 'utf8')).toBe(peer);
+      await press('Refresh');
+      await vi.waitFor(() => expect(studio.root.querySelector('#work [role="alert"]')?.textContent ?? '')
+        .not.toContain('The checkout changed before this edit was saved.'));
+      await press('Design');
+      await vi.waitFor(() => expect(mountedFillHeadline(studio.root)).toBe('Peer'));
+      await press('Fill');
+      await press('Single');
+      expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe('Local');
+    } else {
+      await vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('Local'));
+      expect(fillSends).toBe(1);
+      expect(await readFile(file, 'utf8')).toContain({
+        'another field': 'title="Peer"', 'another layer': 'Peer link', 'another frame': 'Peer plan',
+      }[change]);
+    }
+  },
+);
+
 it('fills one repository design and undoes the saved frame edits', async () => {
   const fixture = await mountCheckoutFill();
   const before = await fixture.open();
