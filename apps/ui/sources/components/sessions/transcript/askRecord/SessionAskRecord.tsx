@@ -3,6 +3,8 @@ import { View, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
+import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
+import { useParticipantRecipientLabel } from '@/components/sessions/participants/messages/ParticipantMessageCard';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -337,6 +339,14 @@ export function SessionAskTargetRow(props: Readonly<{
 function TargetMark(props: Readonly<{ target: SessionMessageInvocationTarget; serverId: string | null }>) {
   const identity = useTranscriptSessionIdentity(props.target.target.sessionId, props.target.target.serverId ?? props.serverId);
   return <AgentIcon agentId={identity.agentId} size={ICON_SIZE.sm} />;
+}
+
+function RunTargetName(props: Readonly<{ target: SessionMessageInvocationTarget; serverId: string | null; runId: string }>) {
+  const { sessionId, serverId } = props.target.target;
+  const recipient = React.useMemo(() => ({ kind: 'execution_run' as const, runId: props.runId }), [props.runId]);
+  const name = useParticipantRecipientLabel(recipient, props.target.target);
+  const href = buildSessionExecutionRunRouteHref({ sessionId, serverId, runId: props.runId });
+  return <TargetName target={props.target} serverId={props.serverId} destination={href ? { name, href } : undefined} />;
 }
 
 /** The target's name; opens the actual result message when it exists, else the Session. */
@@ -681,7 +691,9 @@ export function SessionAskRecordContent(
               >
                 {verb}
               </Text>
-              <TargetName target={first} serverId={props.serverId} />
+              {record.runRecipientId
+                ? <RunTargetName target={first} serverId={props.serverId} runId={record.runRecipientId} />
+                : <TargetName target={first} serverId={props.serverId} />}
             </>
           )}
         </View>

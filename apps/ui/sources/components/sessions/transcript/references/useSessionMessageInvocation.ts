@@ -31,7 +31,7 @@ export type SessionMessageInvocationTarget = Readonly<{
 export type InvocationReadState =
     | Readonly<{ status: 'inactive' | 'unavailable' }>
     | Readonly<{ status: 'ready'; invocation: SessionMessageInvocationV1; refreshing: boolean;
-        text: string; origin: 'composer' | 'agent_tool'; sourceRowId: string;
+        text: string; origin: 'composer' | 'agent_tool'; sourceRowId: string; runRecipientId?: string;
         targets: readonly SessionMessageInvocationTarget[]; refresh: () => void }>;
 const EMPTY_RETURNS: readonly SessionInputReturnedAnswerV1[] = Object.freeze([]);
 function hasAdmittedRequest(row: SessionMessageInvocationV1['targets'][number]): boolean {
@@ -169,5 +169,5 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
                 : reply?.status ?? (sameHome && row.localId ? 'loading' : 'unavailable') };
     });
     return { status: 'ready', invocation, targets, refreshing: input.refreshing, refresh: input.refresh,
-        text: input.entry?.text ?? '', origin: input.entry?.origin ?? 'composer', sourceRowId: input.sourceRowId };
+        text: input.entry?.text ?? '', origin: input.entry?.origin ?? 'composer', sourceRowId: input.sourceRowId, runRecipientId: input.entry?.runRecipientId };
 }

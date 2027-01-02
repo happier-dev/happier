@@ -1,3 +1,4 @@
+import { ParticipantRecipientV1Schema } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { Message } from '@happier-dev/session-core/messages';
 import { readSessionMessageInvocationV1, projectSessionMessageInvocationV1, type SessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -9,6 +10,7 @@ export type SessionMessageInvocationEntry = Readonly<{
     invocation: SessionMessageInvocationV1;
     text: string;
     origin: 'composer' | 'agent_tool';
+    runRecipientId?: string;
 }>;
 const SendResultSchema = withSessionTargetFanoutResultV1(SessionMessageSendResultV1Schema);
 
@@ -57,7 +59,9 @@ export function readSessionMessageInvocation(message: Message, source: Readonly<
                 ...(typeof input.localId === 'string' ? { requestLocalId: input.localId } : {}),
                 target: target.data, reply: input.reply === 'wait' || input.wait === true ? 'wait' : input.reply === 'return' ? 'return' : 'none', result });
             if (!invocation.targets.length && !invocation.resolutionError) continue;
-            return { invocation, text: typeof input.message === 'string' ? input.message : '', origin: 'agent_tool' };
+            const recipient = ParticipantRecipientV1Schema.safeParse(input.recipient).data;
+            return { invocation, text: typeof input.message === 'string' ? input.message : '', origin: 'agent_tool',
+                ...(recipient?.kind === 'execution_run' ? { runRecipientId: recipient.runId } : {}) };
         } catch {
             // Persisted provider input is untrusted: malformed shorthand or ids
             // cannot become a Session address or crash the surrounding transcript.

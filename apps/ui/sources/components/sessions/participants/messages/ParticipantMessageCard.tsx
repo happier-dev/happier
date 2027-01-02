@@ -3,7 +3,7 @@ import React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { ParticipantMessageV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import type { ParticipantMessageV1, ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { StructuredFindText, type StructuredFindTextBlock } from '@/components/sessions/transcript/structured/structuredFindText';
@@ -18,8 +18,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { t } from '@/text';
 
-function describeParticipantRecipient(payload: ParticipantMessageV1, messages: readonly Message[] = []): string {
-    const r = payload.recipient;
+function describeParticipantRecipient(r: ParticipantRecipientV1, messages: readonly Message[] = []): string {
     if (r.kind === 'execution_run') {
         if (!r.label) {
             const run = findTranscriptExecutionRunState(messages, r.runId);
@@ -35,7 +34,7 @@ function describeParticipantRecipient(payload: ParticipantMessageV1, messages: r
 }
 
 export function projectParticipantMessageFindText(payload: ParticipantMessageV1, messageText: string, messages?: readonly Message[]): readonly StructuredFindTextBlock[] {
-    return participantMessageBlocks(messageText, describeParticipantRecipient(payload, messages), payload.recipient.kind !== 'execution_run');
+    return participantMessageBlocks(messageText, describeParticipantRecipient(payload.recipient, messages), payload.recipient.kind !== 'execution_run');
 }
 
 function participantMessageBlocks(messageText: string, recipientLabel: string, teamMessage: boolean): readonly StructuredFindTextBlock[] {
@@ -48,45 +47,47 @@ function participantMessageBlocks(messageText: string, recipientLabel: string, t
 
 const EMPTY_PARTICIPANT_STORAGE_SCOPE = Object.freeze({ sessionMessages: Object.freeze([]), sessions: Object.freeze([]) });
 
-function useParticipantRecipientLabel(payload: ParticipantMessageV1): string {
+export function useParticipantRecipientLabel(recipient: ParticipantRecipientV1, target?: Readonly<{ sessionId: string; serverId: string | null }>): string {
     const source = useOptionalSessionTranscriptSource();
     const activeServerId = useActiveServerSnapshot(source?.kind === 'app').serverId;
     const language = usePreferredLanguage();
+    const sessionId = target?.sessionId ?? source?.sessionId ?? '';
+    const serverId = target?.serverId ?? source?.serverId ?? activeServerId;
+    const needsLiveLookup = source?.kind === 'app' && recipient.kind === 'execution_run' && !recipient.label;
     const selector = React.useMemo(() => {
-        const address = source ? normalizeSessionAddress(source.serverId ?? activeServerId, source.sessionId) : null;
+        const address = normalizeSessionAddress(serverId, sessionId);
         let version: number | undefined;
         let home: unknown;
         let present = false;
-        let label = describeParticipantRecipient(payload);
+        let label = describeParticipantRecipient(recipient);
         return (state: StorageState) => {
-            if (source?.kind !== 'app' || payload.recipient.kind !== 'execution_run' || payload.recipient.label) return label;
-            const transcript = state.sessionMessages[source.sessionId];
+            if (!needsLiveLookup) return label;
+            const transcript = state.sessionMessages[sessionId];
             const nextVersion = transcript?.subagentSourceVersion ?? transcript?.messagesVersion ?? 0;
-            const nextHome = state.sessions[source.sessionId]?.serverId;
-            const nextPresent = Boolean(transcript && state.sessions[source.sessionId]);
+            const nextHome = state.sessions[sessionId]?.serverId;
+            const nextPresent = Boolean(transcript && state.sessions[sessionId]);
             if (version !== nextVersion || home !== nextHome || present !== nextPresent) {
                 version = nextVersion; home = nextHome; present = nextPresent;
-                label = describeParticipantRecipient(payload, readStoredSessionMessagesForAddress(state, address, { activeServerId }));
+                label = describeParticipantRecipient(recipient, readStoredSessionMessagesForAddress(state, address, { activeServerId }));
             }
             return label;
         };
-    }, [source, payload, activeServerId, language]);
-    const needsLiveLookup = source?.kind === 'app' && payload.recipient.kind === 'execution_run' && !payload.recipient.label;
+    }, [recipient, activeServerId, language, needsLiveLookup, serverId, sessionId]);
     const storageScope = React.useMemo(
-        () => (needsLiveLookup && source?.kind === 'app'
-            ? { sessionMessages: [source.sessionId] as readonly string[], sessions: [source.sessionId] as readonly string[] }
-            : EMPTY_PARTICIPANT_STORAGE_SCOPE),
-        [needsLiveLookup, source?.kind, source?.kind === 'app' ? source.sessionId : null],
+        () => needsLiveLookup ? { sessionMessages: [sessionId], sessions: [sessionId] } : EMPTY_PARTICIPANT_STORAGE_SCOPE,
+        [needsLiveLookup, sessionId],
     );
     const label = useStorage(selector, storageScope);
     if (source?.kind !== 'readOnly') return label;
     const messages = source.useMessagesById({ textUpdates: false });
-    return describeParticipantRecipient(payload, Object.values(messages));
+    return source.sessionId === sessionId && (!target || source.serverId === serverId)
+        ? describeParticipantRecipient(recipient, Object.values(messages))
+        : label;
 }
 
 export function ParticipantMessageCard(props: Readonly<{ payload: ParticipantMessageV1; messageText: string }>) {
     const [recipient, body, forwarding] = participantMessageBlocks(
-        props.messageText, useParticipantRecipientLabel(props.payload), props.payload.recipient.kind !== 'execution_run',
+        props.messageText, useParticipantRecipientLabel(props.payload.recipient), props.payload.recipient.kind !== 'execution_run',
     );
 
     return (

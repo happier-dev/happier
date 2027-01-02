@@ -16,7 +16,8 @@ import {
     buildProtectedSessionInputTextRecordV1,
     buildTrustedHostSessionInputAdmissionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createPendingMessageFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -76,6 +77,36 @@ function answerReplies(serverId: string, outcomes: Readonly<Record<string, 'answ
 const label = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => screen.findHostByTestId(`${id}:label`)?.children.join('') ?? null;
 
 describe('Ask record row', () => {
+    it('names the specific helper in a Session send and keeps the Session name for a plain send', async () => {
+        await loadSyncSingletonForTests();
+        const serverId = await homes.addHome({ name: 'Helper sends', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionFixture } = await import('@/dev/testkit');
+        const binding = getActionSpec('session.message.send').bindings?.mcpToolName;
+        if (!binding) throw new Error('Session message Action requires its catalog binding');
+        storage.getState().applySessions([createSessionFixture({ id: 'source', serverId,
+            metadata: { name: 'Parent Session', path: '/repo', host: 'host' } })]);
+        const run: NormalizedMessage = {
+            id: 'helper-launch', localId: null, createdAt: 5, seq: 1, role: 'agent', isSidechain: false,
+            content: [{ type: 'tool-call', id: 'launch', name: 'SubAgentRun', description: null, uuid: 'launch', parentUUID: null,
+                input: { runId: 'run_birch', intent: 'delegate', display: { title: 'Birch sample' } } }],
+        };
+        await act(async () => { storage.getState().applyMessages('source', [run]); });
+        const send = (id: string, recipient?: { kind: 'execution_run'; runId: string }) =>
+            createToolCallMessageFixture({ id, createdAt: 10, tool: {
+                name: `mcp__happier__${binding}`, input: { sessionId: 'source', message: 'Hello', ...(recipient ? { recipient } : {}) },
+                result: accepted, state: 'completed', createdAt: 10, startedAt: 10, completedAt: 11, description: null,
+            } });
+        const render = (message: ReturnType<typeof send>) => <AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>;
+        const screen = await renderScreen(render(send('helper-send', { kind: 'execution_run', runId: 'run_birch' })));
+        expect(screen.getTextContent()).toContain('Birch sample');
+        await screen.update(render(send('session-send')));
+        expect(screen.getTextContent()).toContain('Parent Session');
+        await screen.unmount();
+    });
     it('withdraws only the recorded Ask and displays the canonical cancellation outcome', async () => {
         await loadSyncSingletonForTests();
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
