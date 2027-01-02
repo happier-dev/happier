@@ -100,6 +100,8 @@ vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harne
 vi.mock('expo-audio', () => ({ AudioModule: { setAudioModeAsync: vi.fn(async () => undefined) } }));
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+// Load the native review before a test arms its one-shot answer.
+await import('@/components/approvals/ActionConfirmationReview');
 
 // Supply only the human confirmation outcome; keep alert presentation real.
 beforeEach(async () => {
@@ -1255,6 +1257,8 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(screen.findByTestId('hub-setup.voice:setup.close')).not.toBeNull();
             expect(artifacts.readPlainBody(homeId)).toBeNull();
             await act(async () => { refused.resolve(false); });
+            expect(screen.findByTestId('hub-setup.voice:setup.close')).not.toBeNull();
+            expect(artifacts.readPlainBody(homeId)).toBeNull();
             const approved = createDeferred<boolean>();
             confirmation.mockImplementationOnce(() => approved.promise);
             await act(async () => { done(); });
