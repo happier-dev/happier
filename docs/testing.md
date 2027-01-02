@@ -9,8 +9,17 @@ apps/stack/bin/hstack-exec -- pnpm --dir apps/cli exec vitest run src/a.test.ts
 ```
 
 - Name the files. Write the test first, see it fail, repair the code, see it pass.
-- More than three named files go to another computer by themselves, with your open edits. `--local` keeps them here.
-- Submit independent runs together. Keep the handle of a queued run instead of submitting it again.
+- **Everything you ask about one state of the code goes into one run**, tests first, types last. Each part prints its result at once, and a red one doesn't stop the next. Separate runs each wait in line:
+
+  ```sh
+  apps/stack/bin/hstack-exec --worker --base=<commit> --patch=<file> -- sh -c '
+    pnpm --dir apps/cli exec vitest run src/session/actions/repositoryWorkflowDefinitions.test.ts; a=$?
+    pnpm --dir apps/ui exec vitest run sources/utils/assets/readBundledAssetBytes.test.ts; b=$?
+    node apps/cli/scripts/typesOfFiles.mjs apps/cli/src/session/actions/repositoryWorkflowDefinitions.ts apps/ui/sources/utils/assets/readBundledAssetBytes.ts
+    exit $((a | b | $?))'
+  ```
+
+- Name as many files as belong to the change; the run stays a small one. Only slow journeys (`*.slow.e2e.test.ts`) go one file per run: several together need a large place. The launcher chooses the computer; `--local` keeps a run here. Different states, such as with and without your repair, are separate runs: start them together. Keep the handle of a queued run instead of submitting it again.
 - CLI integration tests need `--config vitest.integration.config.ts`. They run from source; what a few of them read built is listed in `apps/cli/src/test-setup.integration.ts`.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `NOT RUN: <file>` or `NOT RUN: no test has a name that matches -t <text>`: the run is red, because Vitest left out something you named. The line says with which `--config` the file runs, where that is known.
