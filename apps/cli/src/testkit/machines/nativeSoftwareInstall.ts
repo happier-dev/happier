@@ -1,6 +1,6 @@
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
-import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
-import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { installationKeyPairFixture, installationKeysAnswerFixture, installationXWingPublicKeyFixture,
+  machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -61,7 +61,7 @@ import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runt
 import type { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { dispatchOriginalAccountAction, resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, readOwnContentRoot, resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
@@ -238,7 +238,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey, randomBytes })).toString('base64'),
   }), metadata: {
     host: 'worker', platform: 'linux', happyCliVersion: 'dev', homeDir: directory, happyHomeDir: configuration.happyHomeDir,
-    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(osStore.identity), 'base64url')),
+    ...machineMetadataKeysFixture(pair.publicKey),
     adminAccess: options.adminAccessMode === 'ask' ? { version: 1, mode: 'ask', administratorUsername: 'operator' }
       : { version: 1, mode: options.adminAccessMode ?? (scenario === 'apt' || firstPresence || excludedToSelected || nativeConfirmed ? 'preauthorized' : 'none') },
     ...(options.agentIsolation ? { agentIsolation: { enabled: true } } : {}),
@@ -329,9 +329,16 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       readFile: async () => { throw new Error('No managed sudoers fixture'); } },
     tailscale: { tailscaleBin: join(directory, 'bin', 'tailscale') },
   } }));
+  const ownAccount = readOwnContentRoot(credentials);
+  const installationKeySelfBindingV1 = ownAccount && sealMachineInstallationKeySelfBindingV1({
+    target: { homeId, accountId, machineId, installationId: osStore.identity.installationId,
+      installationMlDsa65PublicKey: pair.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(pair.publicKey) },
+    contentRoot: ownAccount.contentRoot, randomBytes,
+  });
   const readHomeMachine = () => ({ id: machineId, accountId, active: true, activeAt: Date.now(), revokedAt: null,
     replacedByMachineId: null, kind: 'persistent', installationId: osStore.identity!.installationId,
-    installationPublicKey: Buffer.from(pair.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(pair.publicKey).toString('base64url'),
+    installationPublicKey: Buffer.from(pair.ed25519PublicKey).toString('base64'), ...installationKeysAnswerFixture(pair),
+    ...(installationKeySelfBindingV1 ? { installationKeySelfBindingV1 } : {}),
     dataEncryptionKey: machine.dataEncryptionKey ?? (nativeConfirmed ? MACHINE_PLAIN_DATA_KEY_MARKER : null), storageMode: encryptionMode,
     ...(nativeConfirmed ? { access: { custodian: { accountId, displayName: accountId }, role: 'manage',
       resourceMode: encryptionMode, accessState: 'ready' } } : {}),
