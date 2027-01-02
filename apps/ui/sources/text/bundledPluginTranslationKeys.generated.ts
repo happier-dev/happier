@@ -5185,6 +5185,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.theExploreBadgeCouldNot'
     | 'plugins.design.ui.theExportCouldNotBe'
     | 'plugins.design.ui.theFeedbackWasNotSent'
+    | 'plugins.design.ui.theFieldsChangedWhileThis'
     | 'plugins.design.ui.theFigmaFileCouldNot'
     | 'plugins.design.ui.theFolderCouldNotBe'
     | 'plugins.design.ui.theFolderPickerCouldNot'
@@ -5385,6 +5386,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.undo'
     | 'plugins.design.ui.undoAndRedo'
     | 'plugins.design.ui.undoEdit'
+    | 'plugins.design.ui.undoWouldTakeOutNewer'
     | 'plugins.design.ui.undoZ'
     | 'plugins.design.ui.ungroup'
     | 'plugins.design.ui.unit'
@@ -18206,6 +18208,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.theExploreBadgeCouldNot",
   "plugins.design.ui.theExportCouldNotBe",
   "plugins.design.ui.theFeedbackWasNotSent",
+  "plugins.design.ui.theFieldsChangedWhileThis",
   "plugins.design.ui.theFigmaFileCouldNot",
   "plugins.design.ui.theFolderCouldNotBe",
   "plugins.design.ui.theFolderPickerCouldNot",
@@ -18406,6 +18409,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.undo",
   "plugins.design.ui.undoAndRedo",
   "plugins.design.ui.undoEdit",
+  "plugins.design.ui.undoWouldTakeOutNewer",
   "plugins.design.ui.undoZ",
   "plugins.design.ui.ungroup",
   "plugins.design.ui.unit",

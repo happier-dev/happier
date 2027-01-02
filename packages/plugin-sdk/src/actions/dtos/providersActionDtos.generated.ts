@@ -159,9 +159,9 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
+        application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
-        application?: ActionDtoShape_60aff03e69a6ecab;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
@@ -246,11 +246,11 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.visibility.bulk": {
-        action: 'bulkVisibility';
         changes: {
             ref: ActionDtoShape_a38ff1c41c256523;
             hidden: boolean;
         }[];
+        action: 'bulkVisibility';
         machineId?: string | undefined;
     };
     readonly "providers.models.source_visibility.set": {

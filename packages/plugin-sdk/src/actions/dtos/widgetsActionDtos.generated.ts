@@ -472,9 +472,9 @@ export type WidgetsActionResultById = {
             bodyKind: 'builtin' | 'declarative' | 'html' | 'installed';
             resources: ActionDtoShape_ced0351403049665[];
             description?: string | undefined;
+            connectedAccountPurposeBindings?: ActionDtoShape_b758a195ddc50cfb;
             publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
             sessionInputPath?: string | undefined;
-            connectedAccountPurposeBindings?: ActionDtoShape_b758a195ddc50cfb;
             networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
             author?: ActionDtoShape_effa6f255aef4879;
             createdAt?: number | undefined;
