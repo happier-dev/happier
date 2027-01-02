@@ -8,7 +8,7 @@ import { dispatchCli } from './dispatch';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import fs from 'fs/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -736,13 +736,23 @@ describe('foreground CLI runner authority scope', () => {
         }) } : {}),
       });
       const endCodes: number[] = [];
+      let hostedDiagnosticLogPath: string | undefined;
       const hosted = Boolean(fileStoreAgent || diagnosticDebug || memberTerminal);
       const run = hosted ? runAddedHostedSession({ environment: { ...process.env, NODE_ENV: 'test',
         ...(memberTerminal ? {
           HAPPIER_TERMINAL_SESSION_EXECUTION_TARGET: JSON.stringify({ serverId: 'foreground-fixture', machineId: 'signed-pty-machine' }),
         } : {}),
         ...(diagnosticDebug ? { DEBUG: diagnosticDebug.session } : {}) },
-        workingDirectory: directory, end: code => { endCodes.push(code); } }, invoke) : invoke();
+        workingDirectory: directory, end: code => { endCodes.push(code); } }, async () => {
+        try {
+          return await invoke();
+        } finally {
+          if (diagnosticLogger) {
+            hostedDiagnosticLogPath = diagnosticLogger.getLogPath();
+            diagnosticLogger.flushSync();
+          }
+        }
+      }) : invoke();
       if (unavailablePluginHome) {
         await run.catch(error => { expect(error).toEqual(new Error('foreground-command-exit')); });
         expect(boundaryErrors).toEqual([]);
@@ -847,8 +857,11 @@ describe('foreground CLI runner authority scope', () => {
         const hasRawStack = vi.mocked(console.error).mock.calls.some(call =>
           call.some(value => typeof value === 'string' && /\n\s+at /.test(value)));
         expect.soft(hasRawStack).toBe(Boolean(diagnosticDebug.session));
-        diagnosticLogger!.flushSync();
-        const diagnosticLog = readFileSync(diagnosticLogPath, 'utf8');
+        expect(hostedDiagnosticLogPath).toBeDefined();
+        expect(hostedDiagnosticLogPath).not.toBe(diagnosticLogPath);
+        const diagnosticLog = existsSync(hostedDiagnosticLogPath!) ? readFileSync(hostedDiagnosticLogPath!, 'utf8') : '';
+        const processLog = existsSync(diagnosticLogPath) ? readFileSync(diagnosticLogPath, 'utf8') : '';
+        expect(processLog).not.toContain('Starting happy CLI:');
         expect.soft(diagnosticLog.includes('Starting happy CLI:')).toBe(Boolean(diagnosticDebug.session));
         expect(diagnosticLog).not.toContain('session-diagnostic-fixture');
         expect(diagnosticLog).not.toContain('foreground-fixture-token');
