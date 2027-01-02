@@ -496,7 +496,8 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
         committedProjectionCleanup.current = publishCommittedAppShellPluginUiProjection(read, readCandidates,
             publication ? listener => publication.subscribe(listener, 'committed') : undefined, translationRuntime,
             providerId => valueRef.current.getVoiceProviderActivation?.(providerId) ?? null, readRegistrySourcesPending,
-            acquireOrigin && lifetime ? pluginId => {
+            acquireOrigin && lifetime ? (pluginId, scope) => {
+                if (!lifetime.isCurrent() || (scope && !areServerAccountScopesEqual(scope, lifetime.scope))) return undefined;
                 const releaseOrigin = acquireOrigin(pluginId);
                 const releaseAvailability = sync?.acquirePluginAccountAvailability?.(lifetime);
                 return () => { releaseOrigin(); releaseAvailability?.(); };

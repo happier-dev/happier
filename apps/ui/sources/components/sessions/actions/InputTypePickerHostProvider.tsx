@@ -270,7 +270,8 @@ export function InputTypePickerHostProvider(props: HostProps): React.ReactElemen
     }, [inherited, port, pick, props.enabled, props.pluginUiProjection, props.fieldTargets]);
     // Refresh affordances from the latest projection without retiring a request
     // whose Account, target and semantic input context are still the same.
-    const presented = React.useMemo(() => composed && { ...composed }, [composed, state.phase, state.inputs]);
+    const presented = React.useMemo(() => composed && { ...composed },
+        [composed, state.phase, state.inputs, props.pluginUiProjection, props.fieldTargets]);
     return <InputTypeProjectionDemandContext.Provider value={composed === inherited ? inheritedDemand : acquireProjectionDemand}>
         <HappierInputPickerProvider port={presented}>{props.children}</HappierInputPickerProvider>
     </InputTypeProjectionDemandContext.Provider>;

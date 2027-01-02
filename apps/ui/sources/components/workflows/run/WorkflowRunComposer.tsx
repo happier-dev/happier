@@ -1988,7 +1988,6 @@ export function WorkflowRunInputs(
     resolveOptions,
     state: optionsState,
     retry,
-    snapshot,
   } = useInputFieldOptions({
     requests,
     machineId: props.machineId,
@@ -2028,11 +2027,6 @@ export function WorkflowRunInputs(
       enabled={fields.some((field) => field.definition.inputType !== undefined)}
       {...resolveOptions.pickerContext}
       pickAgentParticipant={pickAgentParticipant}
-      contextKey={JSON.stringify([
-        props.optionsConsumer,
-        props.values,
-        snapshot,
-      ])}
     >
       <CoreCollectionScope>
         <View style={[styles.fields, props.flush ? styles.flushFields : undefined]}>

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readFileSync } from 'node:fs';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createRegistryHostV1, createPluginRegistrySourceDescriptorV1, projectPluginRegistrySourceDeclarationV1, RegistryFetchRequestV1Schema } from '@happier-dev/protocol/registries';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
@@ -8,6 +9,9 @@ import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/deployment-t
 import { CHANNELS_UI, PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '../../../../../../packages/plugins/channels/src/manifest';
 import { createServiceColumnSource } from '../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { WidgetSetupStep } from '@/components/widgets/add/WidgetSetupStep';
+import type { WidgetSetupStepModel } from '@/components/widgets/add/widgetSetupModel';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { NewAppScreen } from '@/components/projects/starters/NewAppScreen';
 import { AllDeploymentsView, type AllDeploymentsRead } from '@/components/projects/deployments/AllDeploymentsScreen';
@@ -30,7 +34,7 @@ import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProvid
 import { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -70,7 +74,7 @@ import { t } from '@/text';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { ScmComparisonScopePicker } from '@/components/sessions/files/comparison/ScmComparisonScopePicker';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { useHappierInputPickerPort, type HappierInputPickerPort } from '@happier-dev/plugin-ui/presentation';
+import { HappierInputField, useHappierInputPickerPort, type HappierInputPickerPort } from '@happier-dev/plugin-ui/presentation';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
 import { Modal, ModalProvider } from '@/modal';
 import { showStoreAppPreparation } from '@/components/store/StoreAppPreparation';
@@ -768,7 +772,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
 /** The measured 20-Machine cold fleet; only the Socket and HTTP transports are substituted. */
 async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; machineOnly?: boolean;
     channels?: boolean; writeAction?: boolean; reviewTask?: boolean; inventoryGate?: Promise<void>; projectionGate?: Promise<void>;
-    unrelatedStoreCatalog?: boolean; widgetPlacement?: boolean; firstMachineOffline?: boolean }> = {}) {
+    unrelatedStoreCatalog?: boolean; widgetPlacement?: boolean; firstMachineOffline?: boolean; browseMachines?: 1 | 2 }> = {}) {
     const { PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
     const accountId = 'source-fleet-account';
     const reviewRoot = buildReviewCommentFixture({ id: 'cold-task-root', threadId: 'cold-task-root',
@@ -779,16 +783,31 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     const pluginVersion = options.channels ? CHANNELS_MANIFEST.version : '1.0.0';
     const channelUiEntries = options.channels
         ? projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(CHANNELS_MANIFEST)) : {};
-    const machines = Array.from({ length: options.widgetPlacement ? 1 : 20 }, (_, index) => createMachineFixture({ id: `fleet-${String(index).padStart(2, '0')}`,
-        activeAt: options.channels ? Date.now() : 0, storageMode: 'plain',
+    const serverUrl = 'https://source-fleet.test';
+    const optionsReads: string[] = [];
+    const machines = Array.from({ length: options.browseMachines ?? (options.widgetPlacement ? 1 : 20) }, (_, index) => createMachineFixture({ id: `fleet-${String(index).padStart(2, '0')}`,
+        activeAt: options.browseMachines ? Date.now() - index * 1000 : options.channels ? Date.now() : 0, storageMode: 'plain',
         ...(options.firstMachineOffline && index === 0 ? { active: false } : {}) }));
-    const rows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId, machine }));
+    const optionsBoundary = options.browseMachines ? await createExternalActionAccountHttpBoundary({
+        serverUrl, serverIdentityId, accountId, machineId: machines[0]!.id,
+        machine: machines[0], actionId: 'action.options.resolve', tokenEpoch: 0,
+        execute: (_input, context) => {
+            optionsReads.push(context.target.machineId);
+            return { actionId: null, optionsSourceId: null, fieldPath: 'comparison',
+                options: [{ value: { pullRequest: 17 }, label: 'Pull request 17' }] };
+        },
+    }) : undefined;
+    const rows = machines.map(machine => machine.id === optionsBoundary?.machine.id
+        ? optionsBoundary.machine : createPlainMachineRowFixture({ id: machine.id, accountId, machine }));
     // The Channels keeper consumes the shipped declaration, through the same
     // canonical fixture projector as every installed widget host test.
     const channelWidget = CHANNELS_UI.views.find(view => view.container === 'widget' && view.target.kind === 'app')!;
     const widget = widgetProjectionEntry(options.channels ? { pluginId, localId: channelWidget.id, target: 'app',
         title: channelWidget.title.fallback, resources: channelWidget.resources, sizeDeclaration: channelWidget.sizeDeclaration,
-        homeDefault: 'available' } : { pluginId, localId: 'inbox', target: 'app' });
+        homeDefault: 'available' } : { pluginId, localId: 'inbox', target: 'app', ...(options.browseMachines ? {
+            title: 'Review status', inputs: { fields: [reviewStatusComparisonField(pluginId)] },
+            inputSchema: { type: 'object', properties: { comparison: { type: 'object' } }, required: ['comparison'] },
+        } : {}) });
     const projectionsByMachineId = new Map<string, ReturnType<typeof PluginProjectionV2Schema.parse>>();
     const rememberProjection = (id: string, projection: ReturnType<typeof PluginProjectionV2Schema.parse>) => {
         projectionsByMachineId.set(id, projection);
@@ -870,19 +889,20 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
             const content = { mode: 'plain' as const };
             const decoded = await socketRpcCodec.decodeRequestParams(content, packet.params, packet.method);
             const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(decoded.params);
-            if (!request.sectionRead) manifestReadsByMachineId.set(machineId!, (manifestReadsByMachineId.get(machineId!) ?? 0) + 1);
-            if (request.sectionDemand?.includes('familiesById.storeKinds')) unrelatedStoreReadCount++;
-            if (request.sectionRead) {
+            const sectionRead = 'sectionRead' in request ? request.sectionRead : undefined;
+            const sectionDemand = 'sectionDemand' in request ? request.sectionDemand : undefined;
+            if (!sectionRead) manifestReadsByMachineId.set(machineId!, (manifestReadsByMachineId.get(machineId!) ?? 0) + 1);
+            if (sectionDemand?.includes('familiesById.storeKinds')) unrelatedStoreReadCount++;
+            if (sectionRead) {
                 const storeDigests = [deferred.manifest.sections['familiesById.storeKinds'],
                     deferred.manifest.bindingSections?.['familiesById.storeKinds']].filter(Boolean);
-                if ([request.sectionRead.digest, ...(request.sectionRead.includeDigests ?? [])]
+                if ([sectionRead.digest, ...(sectionRead.includeDigests ?? [])]
                     .some(digest => storeDigests.includes(digest))) unrelatedStoreReadCount++;
                 const reads = sectionReadsByMachineId.get(machineId!) ?? [];
-                reads.push(request.sectionRead.digest);
+                reads.push(sectionRead.digest);
                 sectionReadsByMachineId.set(machineId!, reads);
             }
-            const result = request.sectionRead ? deferred.read(request.sectionRead.digest, request.sectionRead.offset,
-                request.sectionRead.includeDigests) : deferred.manifest;
+            const result = sectionRead ? deferred.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests) : deferred.manifest;
             return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, decoded.callId) };
         });
     });
@@ -897,9 +917,14 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
         body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
         ownerAccountId: accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     artifacts.replaceStoredRow(createPlainArtifactHttpFixture(reviewArtifact, accountId));
-    const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://source-fleet.test',
-        serverIdentityId, accountId, accountMode: 'plain' }], route: async request => {
-        const artifactResponse = options.reviewTask || options.widgetPlacement ? artifacts.handle(request.url.pathname + request.url.search, {
+    const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl,
+        serverIdentityId, accountId, accountMode: 'plain', currentAccount: !!optionsBoundary }], route: async request => {
+        if (optionsBoundary && request.path !== '/v1/machines' && request.path !== '/v1/machines/read-batch') {
+            const response = await optionsBoundary.handle(request.url, { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+            if (response) return response;
+        }
+        const artifactResponse = options.browseMachines || options.reviewTask || options.widgetPlacement ? artifacts.handle(request.url.pathname + request.url.search, {
             method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
         }) : null;
         if (artifactResponse) return artifactResponse;
@@ -921,7 +946,7 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
         return undefined;
     } });
     return { accountId, pluginId, machines, home, sectionReadsByMachineId, requestsByMachineId, manifestReadsByMachineId,
-        projectionsByMachineId, deferredByMachineId, widget, reviewRoot, getUnrelatedStoreReadCount: () => unrelatedStoreReadCount };
+        projectionsByMachineId, deferredByMachineId, widget, reviewRoot, optionsReads, getUnrelatedStoreReadCount: () => unrelatedStoreReadCount };
 }
 
 it.each(['home', 'usage', 'gallery'] as const)('places an installed outside-author widget on %s from a cold declaration', async target => {
@@ -1448,6 +1473,85 @@ it('describes a supplied cold picker and opens its exact producer with current d
     } finally {
         controller.abort();
         if (tree) await act(async () => tree.unmount());
+        await home.dispose();
+    }
+});
+
+function reviewStatusComparisonField(pluginId: string) {
+    return { path: 'comparison', title: 'Pull request', widget: 'select', required: true,
+        inputType: { pluginId, localId: 'comparison' } } as const;
+}
+
+it.each([1, 2] as const)('keeps Widget setup Browse open when the shell selects its installation with %i Computers', async count => {
+    const { accountId, pluginId, machines, home, optionsReads } = await serveSourceFleet({ browseMachines: count });
+    const serverId = home.homes.home!.id;
+    const definition = { kind: 'installed', surface: { pluginId, localId: 'inbox' } } as const;
+    const surface = { serverId, accountId, owner: { kind: 'home' } } as const;
+    const typeId = `${pluginId}/comparison`;
+    const field = reviewStatusComparisonField(pluginId);
+    const setup: WidgetSetupStepModel = {
+        title: 'Review status', submitLabel: 'Add', fields: [{ field }], initial: { bindings: {} },
+        optionsContext: draft => {
+            const draftInput: Record<string, JsonValue> = {};
+            const comparison = draft.bindings.comparison;
+            if (comparison?.kind === 'value') draftInput.comparison = comparison.value;
+            return { consumer: { kind: 'widget', surface, definition }, draftInput };
+        },
+        resolve: () => ({ status: 'ready', input: {} }), submit: async () => ({ ok: true }),
+    };
+    let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    let selectedMachineId: string | undefined;
+    const disposeModuleLoader = await installRealActionExecutorModuleLoader();
+    function CatalogReader({ machineId }: { machineId: string }) {
+        usePluginUiProjectionCurrentness({ machineId, serverId });
+        return null;
+    }
+    function Setup() {
+        const origin = useAppShellPluginUiProjection(value =>
+            readPluginUiContributionOrigin(value.pluginUiProjection?.inputTypesById[typeId]));
+        React.useEffect(() => { selectedMachineId = origin?.machineId ?? selectedMachineId; }, [origin]);
+        return <WidgetSetupStep setup={setup} phone={false} serverId={serverId} onDone={() => {}} testID="widget-browse" />;
+    }
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshPluginAccountAvailability();
+        tree = await renderWithAppProviders(<AppShellPluginUiProjectionProvider><ModalProvider>
+            {machines.map(machine => <CatalogReader key={machine.id} machineId={machine.id} />)}
+        </ModalProvider></AppShellPluginUiProjectionProvider>);
+        await waitForHomeGovernance(() => expect(readCurrentAppShellPluginUiProjection({ scope: surface, declarationsOnly: true })?.inputTypesById[typeId]).toBeDefined());
+        await tree.update(<AppShellPluginUiProjectionProvider><ModalProvider>
+            {machines.map(machine => <CatalogReader key={machine.id} machineId={machine.id} />)}
+            <Setup />
+        </ModalProvider></AppShellPluginUiProjectionProvider>);
+        const readField = () => tree!.tree.root.findAllByType(HappierInputField)
+            .find(node => node.props.field.path === field.path)!;
+        const browse = () => tree!.tree.root.findAllByProps({ testID: 'widget-browse.field.comparison.control-picker' })
+            .find(node => typeof node.props.onPress === 'function');
+        await waitForHomeGovernance(() => {
+            expect(readField().props.options).toEqual([expect.objectContaining({ label: 'Pull request 17' })]);
+            expect(browse()?.props.disabled).toBe(false);
+        });
+        expect(optionsReads).toEqual([machines[0]!.id]);
+        if (count === 1) expect(selectedMachineId).toBeUndefined();
+        let press: Promise<void> | undefined;
+        await act(async () => { press = browse()!.props.onPress(); });
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(selectedMachineId).toBe(machines[0]!.id);
+        });
+        const picker = tree.tree.root.findAll(node => node.props.surface?.occurrenceId
+            && node.props.surface?.contribution?.localId === 'comparison'
+            && typeof node.props.onSettle === 'function');
+        expect(picker).toHaveLength(1);
+        expect(optionsReads).toEqual([machines[0]!.id]);
+        await act(async () => picker[0]!.props.onSettle({ kind: 'completed', input: { pullRequest: 17 } }));
+        await press;
+        await waitForHomeGovernance(() => expect(readField().props.value).toEqual({ pullRequest: 17 }));
+    } finally {
+        await act(async () => { tree?.unmount(); });
+        disposeModuleLoader();
         await home.dispose();
     }
 });

@@ -123,10 +123,11 @@ export function useHappierInputPicker(input: Readonly<{
   const latest = useRef(input);
   latest.current = input;
   const currentValue = readActionInputOptionValue(input.value);
-  // Authors may replace Form hints without replacing the host port. Compare the
-  // bounded public values, not fresh field/option objects created during rendering.
+  // Authors may replace Form hints without replacing the host port.
+  // Resolved choices are supplied when opening and can refresh while the picker is in use.
   const contextSnapshot = [
     input.field.path,
+    input.field.widget,
     input.field.inputType && ('hostType' in input.field.inputType
       ? ['host', input.field.inputType.hostType, input.field.inputType.hostType === 'usageQuery' ? input.field.inputType.field : undefined]
       : ['plugin', input.field.inputType.pluginId, input.field.inputType.localId]),
@@ -135,10 +136,6 @@ export function useHappierInputPicker(input: Readonly<{
     input.field.optionsSourceId,
     input.field.connectedAccountOptions,
     input.field.allowCustomValue,
-    input.options?.flatMap(option => {
-      const value = readActionInputOptionValue(option.value);
-      return value === undefined ? [] : [[actionInputOptionValueKey(value), option.label, option.description, option.disabled === true]];
-    }),
   ];
   const contextSnapshotRef = useRef<{ rev: number; snapshot: unknown } | null>(null);
   if (

@@ -307,8 +307,7 @@ export function WidgetSetupStep(props: Readonly<{
     const [inputsNarrow, setInputsNarrow] = React.useState(false);
     const inputs = (
         <InputTypePickerHostProvider enabled={setup.fields.some(({ field }) => field.inputType !== undefined)}
-            {...options.resolveOptions.pickerContext}
-            contextKey={JSON.stringify([consumer, draft, options.snapshot])}>
+            {...options.resolveOptions.pickerContext}>
         <CoreCollectionScope>
         <ListPresentationProvider value="page" {...(pane ? { pageInsets: 'contained' as const } : {})}>
             {optionsFailed ? <WidgetSetupOptionsNotice label={setup.title} onRetry={options.retry} disabled={busy}

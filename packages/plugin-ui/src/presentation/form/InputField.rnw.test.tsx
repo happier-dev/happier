@@ -7,7 +7,7 @@ import {
   HappierInputField,
   type HappierInputFieldDescriptor,
 } from './InputField.js';
-import { HappierInputPickerProvider, type HappierInputPickerPort } from './inputPicker.js';
+import { HappierInputPickerProvider, type HappierInputPickerPort, type HappierInputPickerResult } from './inputPicker.js';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../../presentationHost/context.js';
 
 const theme = createSurfaceContext().theme;
@@ -268,6 +268,30 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
         expect(input.disabled).toBe(false);
         expect(view.container.querySelector('[aria-live="polite"]')).toBeNull();
       }
+    } finally { view.unmount(); }
+  });
+  it('keeps an admitted picker open while its field refreshes choices', async () => {
+    let finish!: (result: HappierInputPickerResult) => void;
+    const pending = new Promise<HappierInputPickerResult>(resolve => { finish = resolve; });
+    const port: HappierInputPickerPort = {
+      describe: () => ({ label: 'Browse…' }),
+      pick: vi.fn(() => pending),
+    };
+    const field = { ...metric, inputType: { pluginId: 'com.acme.inputs', localId: 'metric' } };
+    const onChange = vi.fn();
+    const render = (optionsStatus: 'ready' | 'loading', options: typeof two) =>
+      <HappierInputPickerProvider port={port}>
+        <HappierInputField field={field} value={undefined} options={options} optionsStatus={optionsStatus}
+          onChange={onChange} frame="none" theme={theme} testID="metric" />
+      </HappierInputPickerProvider>;
+    const view = mountThroughReactNativeWeb(render('ready', two));
+    try {
+      await act(async () => view.container.querySelector<HTMLElement>('[data-testid="metric-picker"]')!.click());
+      expect(port.pick).toHaveBeenCalledOnce();
+      await view.render(render('loading', []));
+      await view.render(render('ready', [...two, { value: 'time', label: 'Time' }]));
+      await act(async () => finish({ status: 'selected', value: 'tokens' }));
+      expect(onChange).toHaveBeenCalledExactlyOnceWith('tokens');
     } finally { view.unmount(); }
   });
   it('does not offer a picker whose choices failed to load: Browse waits for Retry', async () => {

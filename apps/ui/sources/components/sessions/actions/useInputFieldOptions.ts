@@ -13,6 +13,7 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 import type { HostedDeploymentTargetOptionsInput } from '@/sync/api/deployments/deploymentActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readInputTypeOptionsProducer } from '@/sync/domains/plugins/ui/inputTypeOptionsProducer';
 import type { PluginInputTypeContributionV1 } from '@happier-dev/protocol/plugins/contributions/inputTypes';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -176,7 +177,7 @@ export function useInputFieldOptions(params: Readonly<{
         const serverId = selected?.serverId ?? optionServerId;
         return sessionId && serverId ? resolveMachineTargetForSessionFromState(state, { sessionId, serverId })?.machineId ?? null : undefined;
     })), sessionMachinesScope);
-    const producerRoutes = requests.length === 0 ? NO_REQUESTS as unknown as readonly never[] : requests.map((request, index) => {
+    const producerRoutes = requests.length === 0 ? NO_REQUESTS as unknown as readonly never[] : requests.map((request, index): ReturnType<typeof readInputTypeOptionsProducer> | null => {
         if (params.hostedDeploymentTarget || params.machineId || !request.field.inputType || !('pluginId' in request.field.inputType)) return null;
         if (sessionMachines[index] !== undefined) return sessionMachines[index]
             ? { machineId: sessionMachines[index] } : { unavailableReasonCode: 'input_type_options_unavailable' };
@@ -184,6 +185,23 @@ export function useInputFieldOptions(params: Readonly<{
         const type = params.pluginUiProjection?.inputTypesById[buildQualifiedPluginContributionKey(request.field.inputType)];
         return readInputTypeOptionsProducer(type, optionServerId, params.pluginUiMachineId);
     });
+    const originDemand = params.pluginUiProjection && params.pluginUiMachineId === null
+        && !params.machineId && !params.hostedDeploymentTarget
+        ? JSON.stringify([...new Set(requests.flatMap((request, index) => {
+            const type = request.field.inputType;
+            return type && 'pluginId' in type && sessionMachines[index] === undefined
+                && params.pluginUiProjection?.inputTypesById[buildQualifiedPluginContributionKey(type)]
+                && needsOptionsRead(request.field, params.declaredInputTypes) ? [type.pluginId] : [];
+        }))].sort())
+        : '[]';
+    React.useEffect(() => {
+        if (originDemand === '[]' || !params.accountLifetime?.isCurrent()) return;
+        // Hold the shell's selection for as long as the form needs this Account union's choices.
+        const scope = params.accountLifetime.scope;
+        const releases = (JSON.parse(originDemand) as string[]).map(pluginId =>
+            subscribeCommittedAppShellPluginUiExecutionOriginCandidates(pluginId, () => {}, scope));
+        return () => releases.forEach(release => release());
+    }, [originDemand, params.accountLifetime]);
     const signature = requests.length === 0
         ? 'empty'
         : JSON.stringify([accountScope?.accountId, params.accountLifetime?.revision, optionServerId, machineId,
@@ -274,13 +292,14 @@ export function useInputFieldOptions(params: Readonly<{
                 ...hostedTarget, serverId, fieldPath: request.field.path, fields: input.draftInput,
                 query: request.query, cursor: request.cursor,
             } : undefined;
-            const key = JSON.stringify([input, context, params.accountLifetime?.revision, producer, hostedDeploymentTarget]);
+            const unavailableReasonCode = hostedTarget && (!hostedDeploymentTarget || !params.accountLifetime)
+                ? 'action_account_scope_changed' : producer?.unavailableReasonCode;
+            const key = JSON.stringify([input, context, params.accountLifetime?.revision,
+                producer?.occurrenceId, hostedDeploymentTarget, unavailableReasonCode]);
             reads.set(key, { key, input, context, initialCallerContext: params.initialCallerContext,
                 ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
                 ...(hostedDeploymentTarget ? { hostedDeploymentTarget } : {}),
-                ...(hostedTarget && (!hostedDeploymentTarget || !params.accountLifetime)
-                    ? { unavailableReasonCode: 'action_account_scope_changed' }
-                    : producer?.unavailableReasonCode ? { unavailableReasonCode: producer.unavailableReasonCode } : {}),
+                ...(unavailableReasonCode ? { unavailableReasonCode } : {}),
                 ...(params.retentionOwner ? { retention: { owner: params.retentionOwner, field: request.field.path, refreshKey: params.refreshKey } } : {}) });
             keys.set(fieldKey(request.field, request), key);
             defaultContexts.set(JSON.stringify([request.field.path, request.field.optionsSourceId, request.field.inputType]), request);
@@ -334,19 +353,26 @@ export function useInputFieldOptions(params: Readonly<{
     const retry = React.useCallback((callerContext?: ActionExecutorContext) => activeReads.forEach(read => retryInputFieldOptions(read, callerContext)), [activeReads]);
     const pickerMachineId = params.pluginUiProjection === undefined ? machineId ?? pickerRelays.find(id => id !== null) ?? null
         : params.machineId ?? params.pluginUiMachineId ?? null;
-    // Key by per-entry structural-sharing identities instead of JSON.stringify over every resolved option array.
-    const snapshotIdentityKey = snapshot.length === 0 ? '' : snapshot.map(readObjectIdentityId).join(',');
-    const pickerContextKey = JSON.stringify([signature, snapshotIdentityKey, requests[0]?.draftInput]);
+    const pickerDraftInput = requests[0]?.draftInput;
+    // The open picker owns the choices it was given. Only its inputs and admitted target retire it.
+    const pickerContextKey = JSON.stringify([
+        optionServerId, accountScope?.accountId, params.accountLifetime?.revision, params.sessionId,
+        pickerMachineId, params.hostedDeploymentTarget, fieldTargets, producerRoutes.map(route => route?.occurrenceId),
+        requests.map(request => [request.field.path, request.field.inputType, request.actionId, request.consumer,
+            projectInputOptionsDependencies(request.draftInput ?? {}, request.consumer, request.actionId, request.field.optionsDraftDependencies)]),
+        pickerDraftInput,
+    ]);
     const resolveOptions: ResolveSessionActionFieldOptions = React.useMemo(() => Object.assign(
         (field: Parameters<ResolveSessionActionFieldOptions>[0], context?: InputFieldOptionsContext) => state({ ...field, path: field.path ?? '' }, context).options,
         { state, retry, pickerContext: { machineId: pickerMachineId, sessionId: params.sessionId,
             fieldTargets,
             ...(params.pluginUiProjection === undefined ? {} : { pluginUiProjection: params.pluginUiProjection,
                 pluginUiMachineId: params.pluginUiMachineId }),
-            draftInput: requests[0]?.draftInput,
+            draftInput: pickerDraftInput,
             ...(params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),
-            serverId: params.serverId ?? accountScope?.serverId,
+            serverId: optionServerId,
             contextKey: pickerContextKey } },
-    ), [state, retry, signature, snapshot, pickerContextKey, params.accountLifetime]);
+    ), [state, retry, pickerContextKey, pickerMachineId, fieldTargets, pickerDraftInput, optionServerId,
+        params.sessionId, params.pluginUiProjection, params.pluginUiMachineId, params.accountLifetime]);
     return { resolveOptions, state, retry, loadMore, snapshot };
 }

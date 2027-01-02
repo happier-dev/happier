@@ -26,7 +26,7 @@ type CommittedProjectionBinding = Readonly<{
     prepareWidgetDeclarations?: (input: AppShellWidgetDeclarationRequest) => Promise<boolean>;
     prepareMachineAction?: (input: AppShellMachineActionRequest) => Promise<AppShellMachineActionPreparation | null>;
     readCandidates?: (pluginId: string, input?: AppShellPluginUiProjectionRead) => PluginUiExecutionOriginCandidateFacts | null;
-    acquireCandidates?: (pluginId: string) => () => void;
+    acquireCandidates?: (pluginId: string, scope?: ServerAccountScope) => (() => void) | undefined;
     translationRuntime?: PluginUiTranslationRuntime;
     getVoiceProviderActivation?: (providerId: string) => Promise<void> | null;
     readDeclarationsPending?: (input: AppShellPluginUiProjectionRead, accountProjection?: PluginUiProjectionModel) => boolean;
@@ -53,17 +53,20 @@ export function subscribeCommittedAppShellPluginUiProjection(listener: () => voi
 }
 
 /** A mounted reader follows only its plugin's facts and holds its demand for this binding. */
-export function subscribeCommittedAppShellPluginUiExecutionOriginCandidates(pluginId: string, listener: () => void): () => void {
+export function subscribeCommittedAppShellPluginUiExecutionOriginCandidates(
+    pluginId: string, listener: () => void, scope?: ServerAccountScope,
+): () => void {
+    const input = scope && { scope, declarationsOnly: true as const };
     let binding: CommittedProjectionBinding | null = null;
     let release: (() => void) | undefined;
-    let facts = readCurrentAppShellPluginUiExecutionOriginCandidates(pluginId);
+    let facts = readCurrentAppShellPluginUiExecutionOriginCandidates(pluginId, input);
     const update = () => {
         if (binding !== committed) {
             binding = committed;
             release?.();
-            release = binding?.acquireCandidates?.(pluginId);
+            release = binding?.acquireCandidates?.(pluginId, scope);
         }
-        const next = readCurrentAppShellPluginUiExecutionOriginCandidates(pluginId);
+        const next = readCurrentAppShellPluginUiExecutionOriginCandidates(pluginId, input);
         if (facts === next) return;
         facts = next;
         listener();
@@ -134,7 +137,7 @@ export function publishCommittedAppShellPluginUiProjection(
     translationRuntime?: PluginUiTranslationRuntime,
     getVoiceProviderActivation?: (providerId: string) => Promise<void> | null,
     readRegistrySourcesPending?: (input?: AppShellPluginUiProjectionRead) => boolean,
-    acquireCandidates?: (pluginId: string) => () => void,
+    acquireCandidates?: CommittedProjectionBinding['acquireCandidates'],
     readExecutionOriginSelectionPending?: (pluginId: string, input: AppShellPluginUiProjectionRead) => boolean,
     readDeclarationsPending?: CommittedProjectionBinding['readDeclarationsPending'],
     clientActionAdmission?: PluginUiClientActionAdmissionSource,
