@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { PanResponder, Pressable, View } from 'react-native';
+import { PanResponder, Platform, Pressable, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -17,7 +17,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import { Text } from '@/components/ui/text/Text';
-import { SheetGrabber } from '@/modal/components/card/sheetDragDismiss';
+import { SheetGrabberMark } from '@/modal/components/card/sheetDragDismiss';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -46,6 +46,8 @@ const RADIUS = FLOATING_OVERLAY_METRICS.radiusPx;
 const SHEET_CORNERS = Object.freeze({ borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS });
 const BOX_CORNERS = Object.freeze({ borderRadius: RADIUS });
 const SHEET_RIM_OFFSET = Object.freeze({ bottom: -2 * RADIUS });
+// Without this a phone browser takes the same finger for its own scroll and cancels the drag.
+const GRABBER_DRAG_STYLE = (Platform.OS === 'web' ? { touchAction: 'none', userSelect: 'none' } : {}) as ViewStyle;
 const EMPTY_ADDRESS = Object.freeze({ serverId: '', sessionId: '' });
 const noContextLabel = () => null;
 const noContextSubscription = () => () => {};
@@ -514,15 +516,18 @@ export const SideChatSheetGrabber = React.memo(function SideChatSheetGrabber(
     latest.current.onChange(latest.current.large ? 'medium' : 'large');
   }, []);
   return (
-    <Pressable
-      accessibilityRole="button"
-      testID="side-chat-sheet-grabber"
-      accessibilityLabel={t(props.large ? 'sideChat.shrink' : 'sideChat.expand')}
-      aria-expanded={props.large}
-      onPress={toggleDetent}
-    >
-      <SheetGrabber panHandlers={pan.panHandlers} />
-    </Pressable>
+    // The drag stands around the button: a pressed button gives a move only to what contains it.
+    <View {...pan.panHandlers} style={GRABBER_DRAG_STYLE}>
+      <Pressable
+        accessibilityRole="button"
+        testID="side-chat-sheet-grabber"
+        accessibilityLabel={t(props.large ? 'sideChat.shrink' : 'sideChat.expand')}
+        aria-expanded={props.large}
+        onPress={toggleDetent}
+      >
+        <SheetGrabberMark />
+      </Pressable>
+    </View>
   );
 });
 

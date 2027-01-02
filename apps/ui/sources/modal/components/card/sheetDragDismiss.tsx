@@ -175,17 +175,24 @@ export function SheetGrabber(props: Readonly<{
 }>): React.ReactElement {
     return (
         <View {...props.panHandlers}>
-            <View
-                testID={props.testID}
-                style={styles.zone}
-                accessible={false}
-                aria-hidden
-                importantForAccessibility="no-hide-descendants"
-                // Keep Chromium from retargeting a finger on the grabber to the nearby sheet body.
-                {...(Platform.OS === 'web' && props.panHandlers ? webGrabberClickTarget : undefined)}
-            >
-                <View style={[styles.grabber, props.panHandlers === null ? { opacity: 0 } : null]} />
-            </View>
+            <SheetGrabberMark testID={props.testID} draggable={props.panHandlers !== null} />
+        </View>
+    );
+}
+
+/** The drawn grabber alone, for an owner that puts its own button between the drag and the mark. */
+export function SheetGrabberMark({ testID, draggable = true }: Readonly<{ testID?: string; draggable?: boolean }>): React.ReactElement {
+    return (
+        <View
+            testID={testID}
+            style={styles.zone}
+            accessible={false}
+            aria-hidden
+            importantForAccessibility="no-hide-descendants"
+            // Keep Chromium from retargeting a finger on the grabber to the nearby sheet body.
+            {...(Platform.OS === 'web' && draggable ? webGrabberClickTarget : undefined)}
+        >
+            <View style={[styles.grabber, draggable ? null : { opacity: 0 }]} />
         </View>
     );
 }

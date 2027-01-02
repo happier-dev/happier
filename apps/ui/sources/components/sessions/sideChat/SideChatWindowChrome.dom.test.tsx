@@ -166,6 +166,44 @@ it('lets a tap or assistive technology step the phone sheet between its detents'
   }
 });
 
+it.each(['touch', 'mouse'] as const)('steps the phone sheet with a vertical %s drag on the grabber', async (kind) => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const changes: string[] = [];
+  const names = kind === 'touch' ? ['touchstart', 'touchmove', 'touchend'] : ['mousedown', 'mousemove', 'mouseup'];
+  const drag = async (large: boolean, distance: number) => {
+    await act(async () => root.render(
+      <SideChatSheetGrabber large={large} sheetHeightPx={400} onChange={(change) => changes.push(change)} />,
+    ));
+    const target = document.querySelector('[data-testid="side-chat-sheet-grabber"]')!.querySelector('[aria-hidden="true"]')!;
+    // A gesture reads its moves by their time, so each event gets its own.
+    const send = async (type: string, y: number) => {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const point = { clientX: 180, clientY: y, pageX: 180, pageY: y, identifier: 1, target, force: 0 };
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 180, clientY: y, button: 0, buttons: type === 'mouseup' ? 0 : 1 });
+      if (kind === 'touch') Object.defineProperties(event, {
+        touches: { value: type === 'touchend' ? [] : [point] }, targetTouches: { value: type === 'touchend' ? [] : [point] }, changedTouches: { value: [point] },
+      });
+      target.dispatchEvent(event);
+    };
+    await act(async () => {
+      await send(names[0]!, 300);
+      for (let step = 1; step <= 8; step += 1) await send(names[1]!, 300 + (distance * step) / 8);
+      await send(names[2]!, 300 + distance);
+    });
+  };
+  try {
+    await drag(false, -200);
+    await drag(true, 200);
+    await drag(false, 200);
+    expect(changes).toEqual(['large', 'medium', 'minimize']);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it('titles a window from the live Session row and keeps its content inside one floating surface', async () => {
   const home = 'side-chat-chrome-test-home';
   const address = { serverId: home, sessionId: 'session' };
