@@ -39,6 +39,9 @@ type Input<TValue extends Readonly<Record<string, JsonValue>>> = Readonly<{
   query: (request: PluginCollectionQuery) => Promise<PluginCollectionPage<TValue>>;
 }>;
 
+/** Page one again or the next page; `sort` only when the caller chose one, otherwise the one shown at its turn. */
+type Operation = Readonly<{ reset: boolean; sort?: PluginUiCollectionTableSort }>;
+
 function toWireOrder(direction: PluginUiCollectionTableSort['direction']): 'asc' | 'desc' {
   return direction === 'ascending' ? 'asc' : 'desc';
 }
@@ -56,7 +59,7 @@ export function createPluginCollectionTableQuery<
   let nextCursor: string | undefined;
   let status: PluginUiCollectionTableQuerySnapshot<TValue>['status'] = 'idle';
   let error: unknown;
-  let inFlight: Promise<void> | undefined;
+  let last: Readonly<{ operation: Operation; settled: Promise<void> }> | undefined;
 
   const indexFor = (field: string): string => {
     const index = indexByField.get(field);
@@ -64,34 +67,47 @@ export function createPluginCollectionTableQuery<
     return index;
   };
 
-  const fetch = async (reset: boolean, requestedSort = sort): Promise<void> => {
-    if (inFlight !== undefined) return inFlight;
-    const cursor = reset ? undefined : nextCursor;
-    if (!reset && cursor === undefined) return;
+  const run = async (operation: Operation): Promise<void> => {
+    // Read at the operation's turn: the one before it may have changed the sort or the cursor.
+    const requestedSort = operation.sort ?? sort;
+    const cursor = operation.reset ? undefined : nextCursor;
+    if (!operation.reset && cursor === undefined) return;
     status = 'loading';
     error = undefined;
-    inFlight = (async () => {
-      try {
-        const request: PluginCollectionQuery = {
-          index: indexFor(requestedSort.field),
-          order: toWireOrder(requestedSort.direction),
-          ...(cursor === undefined ? {} : { cursor }),
-          limit: input.pageSize,
-        };
-        const page = await input.query(request);
-        rows = reset ? page.rows : [...rows, ...page.rows];
-        nextCursor = page.nextCursor;
-        sort = requestedSort;
-        status = 'ready';
-      } catch (caught: unknown) {
-        error = caught;
-        status = 'error';
-        throw caught;
-      } finally {
-        inFlight = undefined;
-      }
-    })();
-    return inFlight;
+    try {
+      const request: PluginCollectionQuery = {
+        index: indexFor(requestedSort.field),
+        order: toWireOrder(requestedSort.direction),
+        ...(cursor === undefined ? {} : { cursor }),
+        limit: input.pageSize,
+      };
+      const page = await input.query(request);
+      rows = operation.reset ? page.rows : [...rows, ...page.rows];
+      nextCursor = page.nextCursor;
+      sort = requestedSort;
+      status = 'ready';
+    } catch (caught: unknown) {
+      error = caught;
+      status = 'error';
+      throw caught;
+    }
+  };
+
+  // Each request starts after the one before it has settled, in the order asked. Only a repeat of the last one joins it.
+  const request = (operation: Operation): Promise<void> => {
+    const before = last;
+    if (before !== undefined && before.operation.reset === operation.reset
+      && before.operation.sort?.field === operation.sort?.field
+      && before.operation.sort?.direction === operation.sort?.direction) return before.settled;
+    const settled = (before === undefined
+      ? run(operation)
+      : before.settled.catch(() => undefined).then(() => run(operation))
+    ).finally(() => {
+      if (last === entry) last = undefined;
+    });
+    const entry = { operation, settled };
+    last = entry;
+    return settled;
   };
 
   return {
@@ -102,14 +118,11 @@ export function createPluginCollectionTableQuery<
       sort,
       ...(error === undefined ? {} : { error }),
     }),
-    refresh: () => fetch(true),
-    loadMore: () => fetch(false),
+    refresh: () => request({ reset: true }),
+    loadMore: () => request({ reset: false }),
     setSort: async (field, direction) => {
       indexFor(field);
-      if (inFlight !== undefined) {
-        await inFlight.catch(() => undefined);
-      }
-      await fetch(true, { field, direction });
+      await request({ reset: true, sort: { field, direction } });
     },
   };
 }
