@@ -2069,6 +2069,19 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     }
   });
 
+  it('admits a text-only input again before it is sent', async () => {
+    const socket = createSocketStub();
+    axiosGetMock.mockResolvedValueOnce({ status: 200, data: { message: {
+      id: 'text-only-message', seq: 9, localId: 'text-only', messageRole: 'user', createdAt: 1000, updatedAt: 1000,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+        callerInputConstraints: { models: null, permissionModes: ['read-only'] } },
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Add a test' } } },
+    } } });
+    const api = createApi({ getSocket: () => socket as never, getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }) });
+    await expect(api.reconcileSessionInputForProviderDispatch({ localId: 'text-only', signal: new AbortController().signal }))
+      .resolves.toBe('admitted');
+  });
+
   it('refuses a retained input it cannot open instead of calling its outcome unknown', async () => {
     axiosGetMock.mockResolvedValueOnce({ status: 200, data: { message: {
       id: 'sealed-message', seq: 9, localId: 'sealed-local', messageRole: 'user', createdAt: 1000, updatedAt: 1000,

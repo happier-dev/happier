@@ -1921,6 +1921,38 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     );
   });
 
+  it.each([
+    { writer: 'with own settings', callerInputConstraints: { models: null, permissionModes: ['read-only'] }, ceiling: 'read-only' },
+    { writer: 'without own settings', callerInputConstraints: undefined, ceiling: undefined },
+  ] as const)('steers text alone from a writer $writer under ceiling $ceiling', async ({ callerInputConstraints, ceiling }) => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const canSteerPrompt = vi.fn((_candidate: unknown) => true);
+    const steerText = vi.fn(async (_text: string, _meta: unknown) => {});
+    registerPermissionModeMessageQueueBinding({
+      session, queue,
+      getCurrentPermissionMode: () => 'read-only',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true, canSteerPrompt, steerText,
+        registerProviderAcceptedEffect: () => undefined,
+        readStructuredInputDispatchServices: () => ({ reconcileSessionInputForProviderDispatch: async () => 'admitted' as const }),
+      },
+    } as any);
+
+    emitUserMessage({ content: { text: 'text alone' }, localId: 'text-alone', ...(callerInputConstraints ? { callerInputConstraints } : {}) });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(steerText).toHaveBeenCalledOnce();
+    for (const meta of [canSteerPrompt.mock.calls[0]?.[0], steerText.mock.calls[0]?.[1]]) {
+      if (ceiling) {
+        expect(meta).toMatchObject({ causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: ceiling } });
+      } else {
+        expect(meta).not.toHaveProperty('causalPermissionAuthority');
+      }
+    }
+  });
+
   it('steers when the message carries an ALIAS of the current mode (no semantic change; ported S-6)', async () => {
     // remote-dev UIMSG starvation: the current mode can be held in a provider-alias form
     // ('acceptEdits') while the message carries the canonical intent ('safe-yolo') of the SAME

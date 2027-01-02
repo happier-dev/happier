@@ -7,8 +7,10 @@ import { OTHER_DEVICE_HEADER, withAdmittedSessionRun } from '@/agent/runtime/bri
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 
 import { auth } from '../../../../server/sources/app/auth/auth';
-import { preparePlainAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
+import { enrollE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
 
+import { withClaudeEngine } from './claude';
 import { withCodexEngine } from './codex';
 import { openSession } from './host';
 
@@ -75,6 +77,23 @@ it('sends an unread addition in its own Session turn', () => withCodexEngine(asy
 
 const addToAnswer = { v: 1, kind: 'steer_if_active' } as const;
 
+type StoredSession = Awaited<ReturnType<Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>['createSession']>>;
+
+async function createToken({ accountId, credentials }: StoredSession, permissionModes: ['read-only'] | null) {
+  const tokenId = randomUUID();
+  const { encryption } = credentials;
+  // Home accepts an encrypted Account's token only with a label sealed for its enrolled key.
+  if (encryption?.type === 'legacy') await enrollE2eeFixtureAccount(accountId, encryption.secret);
+  const { token } = await auth.createApiToken({
+    accountId, tokenId,
+    label: encryption
+      ? await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Pending input')
+      : await preparePlainAccountApiTokenLabel(accountId, 'Pending input'),
+    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, permissionModes }),
+  });
+  return token;
+}
+
 function expectYoloStart(vendor: Vendor) {
   expect(vendor.permissionRequests('turn/start')).toEqual([
     expect.objectContaining({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } }),
@@ -102,13 +121,22 @@ async function expectReadOnlyTurn(vendor: Vendor) {
 it.each([
   { sender: 'limited sender', outcome: 'completion' },
   { sender: 'present owner', outcome: 'completion' },
+  { sender: 'present owner', outcome: 'completion', steerNow: true },
   { sender: 'limited sender', outcome: 'Stop' },
-] as const)('delivers a Session addition from a $sender with $outcome of the active turn', ({ sender, outcome }) =>
+  { sender: 'limited sender', outcome: 'completion', textOnly: true },
+  { sender: 'limited sender', outcome: 'Stop', textOnly: true },
+  { sender: 'limited sender', outcome: 'completion', textOnly: true, encrypted: true },
+  { sender: 'limited sender', outcome: 'Stop', textOnly: true, encrypted: true },
+  { sender: 'unlimited sender', outcome: 'completion', textOnly: true },
+  { sender: 'unlimited sender', outcome: 'completion', textOnly: true, encrypted: true },
+] as const)('delivers a Session addition from a $sender with $outcome of the active turn (text only: $textOnly, encrypted: $encrypted, Steer now: $steerNow)', ({ sender, outcome, ...variant }) =>
   withCodexEngine(async engine => {
     const { vendor } = engine;
     const home = await createProtectedFirstInputHomeHarness();
+    const textOnly = 'textOnly' in variant;
+    const encrypted = 'encrypted' in variant;
     try {
-      const stored = await home.createSession(firstInput, { enqueueViaAccountHttp: true, metadata: {
+      const stored = await home.createSession(firstInput, { enqueueViaAccountHttp: true, encrypted, metadata: {
         path: engine.cwd, flavor: 'codex', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
       } });
       try {
@@ -120,21 +148,26 @@ it.each([
           await session.choosePermission('read-only');
           await vi.waitFor(() => expect(session.readMetadata()?.permissionMode).toBe('read-only'));
           if (sender === 'present owner') {
-            await stored.enqueueOwnerInput(nextInput, undefined, undefined, addToAnswer);
+            const inputId = await stored.enqueueOwnerInput(nextInput, undefined, undefined, 'steerNow' in variant ? undefined : addToAnswer);
+            if ('steerNow' in variant) {
+              expect(vendor.steers).toEqual([]);
+              await stored.sendOwnerInputNow(inputId);
+            }
+            await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining(nextInput)]), { timeout: 5_000 });
+          } else if (sender === 'unlimited sender') {
+            const token = await createToken(stored, null);
+            const receipt = await stored.enqueueApiTokenInput(nextInput, token, addToAnswer, textOnly);
+            expect(receipt).toMatchObject({ actorAccountId: stored.accountId });
+            expect(receipt).not.toHaveProperty('callerInputConstraints');
             await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining(nextInput)]), { timeout: 5_000 });
           } else {
-            const { token } = await auth.createApiToken({
-              accountId: stored.accountId,
-              tokenId: randomUUID(),
-              label: await preparePlainAccountApiTokenLabel(stored.accountId, 'Pending input'),
-              grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'] }),
-            });
-            expect(await stored.enqueueApiTokenInput(nextInput, token, addToAnswer)).toMatchObject({
+            const token = await createToken(stored, ['read-only']);
+            expect(await stored.enqueueApiTokenInput(nextInput, token, addToAnswer, textOnly)).toMatchObject({
               actorAccountId: stored.accountId, callerInputConstraints: { permissionModes: ['read-only'] },
             });
+            // The first message keeps its own row here, so the addition is named by what was settled for it.
             await expectWaitingAddition(vendor, async () => (await stored.readPending()).some(row =>
-              row.requestedAction !== null && typeof row.requestedAction === 'object'
-                && 'kind' in row.requestedAction && row.requestedAction.kind === 'enqueue'));
+              row.deliveryState === null && row.deliveryBlockedReason === 'conditional_steer_unavailable'));
           }
           if (outcome === 'Stop') {
             await session.stop();
@@ -272,9 +305,9 @@ it.each([
     observeLiveTranscript: () => {},
     async run({ bridge, credentials, nativeOpen, requesterWorkAttributionV1, serverHttpBaseUrl, session, start }) {
       if (!bridge) throw new Error('Missing Run host');
-      nativeOpen.mockImplementation((request, context) => engine.runtime.sessions.open({
-        ...request, cwd: engine.cwd, launchEnvironment: { ...request.launchEnvironment, values: { ...engine.env } },
-      }, { ...context, services: { ...context.services, ...engine.services } }));
+      nativeOpen.mockImplementation(async (request, context) => engine.runtime.sessions!.open({
+        ...request, cwd: engine.cwd, launchEnvironment: { unset: request.launchEnvironment?.unset ?? [], values: { ...engine.env } },
+      }, { ...context, services: { ...context.services, ...engine.services } as typeof context.services }));
 
       const unsubscribe = session.subscribeExecutionRunPendingTarget(target => bridge.reconcilePendingExecutionRunTarget(target));
       const { runId } = await start({
@@ -346,3 +379,59 @@ it.each([
     },
   });
 }), 30_000);
+
+it('returns a text-only addition whose own settings do not include the Session mode', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const home = await createProtectedFirstInputHomeHarness();
+  try {
+    const stored = await home.createSession(firstInput, { enqueueViaAccountHttp: true, metadata: {
+      path: engine.cwd, flavor: 'codex', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+    } });
+    try {
+      const session = await openSession({ ...engine, nativePendingPresentOwner: true }, null, undefined, undefined, stored, 'yolo');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        expectYoloStart(vendor);
+        await stored.enqueueApiTokenInput(nextInput, await createToken(stored, ['read-only']), addToAnswer, true);
+        await vi.waitFor(async () => expect(JSON.stringify(await stored.readPending(),
+          (_key, value) => typeof value === 'bigint' ? String(value) : value)).toContain('permission_mode_not_granted'), { timeout: 5_000 });
+        await vendor.say(firstAnswer);
+        await vendor.finishTurn();
+        await vi.waitFor(async () => expect((await stored.client.readSessionTurnsProjection())?.turns.map(turn => turn.status))
+          .toEqual(['completed']), { timeout: 5_000 });
+        expect(vendor.steers).toEqual([]);
+        expect(vendor.prompts).toHaveLength(1);
+      } finally { await session.dispose(); }
+    } finally { await stored.close(); }
+  } finally { await home.close(); }
+}), 30_000);
+
+it.each([
+  { textOnly: false },
+  { textOnly: true },
+] as const)('keeps the writer\'s own settings for a Claude addition (text only: $textOnly)', ({ textOnly }) =>
+  withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const stored = await home.createSession(firstInput, { enqueueViaAccountHttp: true, metadata: {
+        path: engine.cwd, flavor: 'claude', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+      } });
+      try {
+        const session = await openSession({ ...engine, nativePendingPresentOwner: true }, null, undefined, undefined, stored, 'yolo');
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+          await session.choosePermission('read-only');
+          await vi.waitFor(() => expect(session.readMetadata()?.permissionMode).toBe('read-only'));
+          const token = await createToken(stored, ['read-only']);
+          await stored.enqueueApiTokenInput(nextInput, token, addToAnswer, textOnly);
+          await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining(nextInput)]), { timeout: 5_000 });
+          await session.choosePermission('yolo');
+          await vi.waitFor(() => expect(session.readMetadata()?.permissionMode).toBe('yolo'));
+          expect(await vendor.readToolApproval('Bash', { command: 'touch made.txt' })).toMatchObject({ behavior: 'deny' });
+          await vendor.say(nextAnswer);
+          await vendor.finishTurn();
+        } finally { await session.dispose(); }
+      } finally { await stored.close(); }
+    } finally { await home.close(); }
+  }), 30_000);

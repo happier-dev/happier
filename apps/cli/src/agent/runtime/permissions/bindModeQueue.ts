@@ -10,7 +10,7 @@ import { SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, type PreDispatchInputRe
 import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN, isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { assertSessionInputAdmissionReceiptForAuthorityV1, readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { assertSessionInputAdmissionReceiptForAuthorityV1, readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority, type SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
@@ -291,20 +291,27 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     // Work this turn starts goes on under this ceiling, so it holds the sender's highest mode too.
     const senderCeiling = storedAuthority
       && resolveSenderPermissionMode(storedAuthority.admittedPermissionCeiling, receipt.success ? receipt.data : undefined);
-    const causalPermissionAuthority = storedAuthority && senderCeiling && senderCeiling !== storedAuthority.admittedPermissionCeiling
+    const messageAuthority = storedAuthority && senderCeiling && senderCeiling !== storedAuthority.admittedPermissionCeiling
       ? narrowWorkAuthority(storedAuthority, senderCeiling) : storedAuthority;
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: opts.getCurrentPermissionMode(),
       messagePermissionModeRaw: resendMode ?? message.meta?.permissionMode,
       callerInputConstraints: message.callerInputConstraints,
       ...(receipt.success ? { inputAdmissionReceipt: receipt.data } : {}),
-      ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+      ...(messageAuthority ? { causalPermissionAuthority: messageAuthority } : {}),
     });
 
     if (!resolvedMode.ok) {
       rejectCallerInput('field' in resolvedMode ? SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE : resolvedMode.reason);
       return true;
     }
+    // Text alone carries no ceiling. A writer with settings of their own gets the one Home gives the same
+    // message with its details: the mode it was admitted in, not that of an answer already running.
+    const causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1 | null = messageAuthority
+      ?? (message.callerInputConstraints || receipt.data?.callerInputConstraints
+        ? { kind: 'admittedSessionInputV1',
+            admittedPermissionCeiling: normalizePermissionModeToIntent(resolvedMode.queuePermissionMode) ?? 'default' }
+        : null);
     opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
     // They stay with the Session, so another person, a limited credential or another Session can't set them.
     if (receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor

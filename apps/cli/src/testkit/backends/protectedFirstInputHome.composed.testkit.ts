@@ -381,13 +381,15 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 narrower?: 'read-only';
                 automation?: true;
                 apiToken?: string;
+                textOnly?: boolean;
                 messageMeta?: Record<string, unknown>;
                 requestedAction?: PendingRequestedActionV1;
                 runId?: string;
             }) => {
                 const actorUserId = options?.actorAccountId ?? account.id;
                 const requestedAction = options?.requestedAction ?? { v: 1, kind: 'enqueue' };
-                const payload = { role: 'user', content: { type: 'text', text: inputText }, meta: {
+                const prompt = { role: 'user', content: { type: 'text', text: inputText } } as const;
+                const payload = options?.textOnly ? prompt : { ...prompt, meta: {
                     ...options?.messageMeta, sentFrom: 'ui', [SESSION_INPUT_REQUEST_META_KEY]: options?.narrower
                         ? { ...admission.request, permission: { requestedPermissionCeiling: options.narrower } } : admission.request,
                     [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance,
@@ -744,10 +746,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await setRequestedAction(inputId, 'send_now');
                     await publishPendingChanged();
                 },
-                async enqueueApiTokenInput(inputText: string, apiToken: string, requestedAction?: PendingRequestedActionV1) {
+                async enqueueApiTokenInput(inputText: string, apiToken: string, requestedAction?: PendingRequestedActionV1, textOnly?: boolean) {
                     if (!enqueueViaAccountHttp) throw new Error('API token input requires HTTP authentication');
                     const inputId = randomUUID();
-                    await enqueue(inputId, inputText, { apiToken, requestedAction });
+                    await enqueue(inputId, inputText, { apiToken, requestedAction, textOnly });
                     const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: inputId } } });
                     await publishPendingChanged();
                     return row.inputAdmissionReceipt;

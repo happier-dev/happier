@@ -1698,8 +1698,10 @@ export function createSessionClientInteractionApi(
             // withdrawal is neither a provider failure nor a new settlement.
             if (result.status === 'rejected' && result.code === 'session_input_cancelled') return 'withdrawn';
             if (result.status === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) throw result.error;
+            // Text alone has no request to settle: it is in the transcript already, or the Home just admitted it.
+            if (result.status === 'legacy') return 'admitted';
             // Content this Session can't open is a plain refusal: nothing was sent.
-            return result.status === 'legacy' || result.status === 'undecryptable' ? 'rejected' : result.status;
+            return result.status === 'undecryptable' ? 'rejected' : result.status;
         },
 
         async popPendingMessage() {
