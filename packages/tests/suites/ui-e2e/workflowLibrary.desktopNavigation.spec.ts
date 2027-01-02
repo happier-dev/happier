@@ -51,6 +51,7 @@ test('opens the signed Workflow library from the default sidebar and the selecte
 
     await gotoDomContentLoadedWithRetries(page, `${baseUrl}/settings/appearance`);
     await page.getByTestId('settings-appearance-navigationPresentation:rail').click();
+    await expect(page.getByTestId('app-rail')).toBeVisible();
     await gotoDomContentLoadedWithRetries(page, baseUrl);
     await page.getByTestId('app-rail:workflows').click();
     await expect(page.getByTestId('workflows-home:view')).toBeVisible();
