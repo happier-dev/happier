@@ -77,6 +77,7 @@ import { Text } from '@/components/ui/text/Text';
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import type { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { findTranscriptExecutionRunState, readSessionAgentRunLaunchTask } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
@@ -104,6 +105,7 @@ import { getSessionDraftSnapshot, subscribeSessionDraft } from '@/sync/ops/sessi
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { SessionExchangeCheckInBanner, useSessionExchangeCheckInRoot } from '@/components/sessions/pending/ExchangeCheckInBanner';
 import { SessionParticipantComposer, type ParticipantComposerPreparedSubmission } from '@/components/sessions/participants/composer/SessionParticipantComposer';
+import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { useSessionRecipientState } from '@/components/sessions/agentInput/routing/useSessionRecipientState';
 import { resolveExecutionRunRequestedActionLabel } from '@/components/sessions/agentInput/routing/executionRunRequestedActionOptions';
 import { useSessionAgentInputRoutingControls } from '@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls';
@@ -368,6 +370,11 @@ const DetachedRunPendingPrompts = React.memo(function DetachedRunPendingPrompts(
         </ExecutionRunPromptSource>
     );
 });
+
+/** A line above the composer that shares its card's edges. */
+function ComposerColumn(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+    return <View style={{ paddingHorizontal: resolveAgentInputColumn({ screenWidth: useWindowWidth() }).paddingHorizontal }}>{props.children}</View>;
+}
 
 const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDetailsViewHandle, SessionExecutionRunDetailsViewProps>((props, ref) => {
     const source = useOptionalSessionTranscriptSource();
@@ -1523,7 +1530,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const conversationFoot = state.status !== 'loaded' ? null : (
         <View style={{ paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s10 }}>
             {exchangeCheckInRoot && pendingScopeServerId && session && hasSessionAgentInputAccess(session) ? (
-                <SessionExchangeCheckInBanner serverId={pendingScopeServerId} root={exchangeCheckInRoot} />
+                <ComposerColumn>
+                    <SessionExchangeCheckInBanner serverId={pendingScopeServerId} root={exchangeCheckInRoot} />
+                </ComposerColumn>
             ) : null}
             {composerShown ? (
                 <SessionParticipantComposer
