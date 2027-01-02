@@ -1,5 +1,5 @@
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { foregroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
+import { stopsClaimedForegroundInput } from '@/agent/runtime/session/input/foregroundInputStop';
 import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { logger } from '@/ui/logger';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -843,7 +843,7 @@ export function createSessionClientInteractionApi(
                         targetAuthorAccountId = result.authorAccountId;
                         return result;
                     }
-                    if (opts.admissionSignal?.reason === foregroundInputStop) return null;
+                    if (stopsClaimedForegroundInput(opts.admissionSignal)) return null;
                     const foregroundState = deps.getPendingClaimForegroundState();
                     // The terminal projection can become ready before the restart boundary receives
                     // its receipt. A pass admitted for the current turn cannot open another one.

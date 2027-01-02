@@ -407,6 +407,151 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     }));
   }
 
+  it.each([
+    'exhausted pool',
+    'single refused account',
+    'healthy answer',
+  ] as const)('handles waiting messages after foreground Stop of a Claude %s', async mode => {
+    const serviceId = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId;
+    const healthy = mode === 'healthy answer';
+    const pooled = mode === 'exhausted pool';
+    const groupId = randomUUID();
+    const marker = randomUUID();
+    const input = (label: string) => ({ localId: randomUUID(), text: `${marker}-${label}` });
+    const warm = input('warm');
+    const interrupted = input('interrupted');
+    const waiting = [input('waiting-one'), input('waiting-two')];
+    const ordinary = input('ordinary');
+    const release = Promise.withResolvers<void>();
+    const submissions: Array<{ profile: string; localId: string | undefined; status: number }> = [];
+    const key = (profile: string) => `sk-ant-synthetic-stop-${profile}`;
+    const profiles = pooled ? ['first', 'second', 'chosen'] : ['first', 'chosen'];
+
+    const vendor = tokenServer = await startConnectedServiceRecoveryTokenServer({
+      respond: async ({ path, body }) => {
+        if (path === '/v1/models') return { status: 200, body: { data: [{ id: 'claude-sonnet-4-6', display_name: 'Sonnet 4.6' }] } };
+        if (path !== '/v1/messages') return { status: 404, body: {} };
+        const { apiKey, userText } = JSON.parse(body);
+        const profile = profiles.find(candidate => key(candidate) === apiKey) ?? 'unknown';
+        const message = [warm, interrupted, ...waiting, ordinary].find(row => String(userText).includes(row.text));
+        const status = healthy || profile === 'chosen' || message === warm ? 200 : 401;
+        submissions.push({ profile, localId: message?.localId, status });
+        if (profile === 'first' && message === interrupted) await release.promise;
+        return { status, body: status === 401 ? { error: { type: 'authentication_error', message: 'Invalid authentication.' } } : {} };
+      },
+    });
+    const testDir = run.testDir(`claude-foreground-stop-${marker}`);
+    const fixture = claudeFixture = await startConnectedServicesClaudeDaemon({
+      testDir, testName: 'claude-foreground-stop', tokenUrl: vendor.tokenUrl,
+      fakeClaudePath: fakeClaudeFixturePath(), fakeClaudeLogPath: resolve(testDir, 'fake-claude.jsonl'),
+      fakeClaudeScenario: 'auth-refused-while-stale-key',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
+      serverExtraEnv: { HAPPIER_API_RATE_LIMITS_ENABLED: '0' },
+      extraEnv: { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: new URL('/v1/messages', vendor.tokenUrl).href },
+    });
+    for (const profileId of profiles) {
+      await createConnectedServiceProfile({
+        fixture, serviceId, profileId, providerEmail: `claude-${profileId}@example.test`, apiKey: key(profileId),
+      });
+    }
+    if (pooled) {
+      await createQualifiedConnectedAccountGroupWhenReadable({
+        serverBaseUrl: fixture.serverBaseUrl, authToken: fixture.auth.token, legacyServiceId: serviceId,
+        groupId, activeConnectedAccountId: 'first', memberConnectedAccountIds: ['first', 'second'], preTurnProbeMode: 'never',
+      });
+    }
+    const launch = { fixture, serviceId, profileId: 'first', sessionId: randomUUID(), modelId: 'claude-sonnet-4-6' };
+    const sessionId = pooled
+      ? await spawnConnectedClaudeGroupSessionWhenEligible({ ...launch, groupId })
+      : await spawnConnectedClaudeSession(launch);
+    const query = { baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId };
+    const snapshot = () => fetchSessionV2(query.baseUrl, query.token, sessionId);
+    const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
+    const send = async (message: typeof warm, kind: 'send_now' | 'enqueue' = 'send_now') =>
+      await sendUserMessage({ fixture, sessionId, ...message, requestedAction: { v: 1, kind } });
+    const waitingIds = waiting.map(row => row.localId);
+    const followerRequests = () => submissions.filter(row => waitingIds.some(id => row.localId === id));
+
+    await send(warm);
+    await waitFor(async () => (await snapshot()).latestTurnStatus === 'completed',
+      { context: 'Claude answers on the initial account', timeoutMs: 65_000 });
+    try {
+      await send(interrupted);
+      await waitFor(() => submissions.some(row => row.localId === interrupted.localId),
+        { context: 'Claude receives the turn to stop', timeoutMs: 45_000 });
+      for (const message of waiting) await send(message, 'enqueue');
+      expect((await pending()).map(row => row.localId)).toEqual(waitingIds);
+      if (healthy) {
+        expect((await snapshot()).latestTurnStatus).toBe('in_progress');
+        await stopForegroundTurn(fixture, sessionId);
+      }
+    } finally {
+      release.resolve();
+    }
+    if (healthy) {
+      await waitFor(async () => followerRequests().length >= waiting.length && (await pending()).length === 0,
+        { context: 'ordinary Stop drains waiting messages without another Send', timeoutMs: 45_000 });
+      expect(followerRequests().map(row => row.localId)).toEqual(waitingIds);
+      return;
+    }
+
+    const recovery = { fixture, sessionId, serviceId, profileId: pooled ? 'second' : 'first', groupId: pooled ? groupId : null };
+    await waitFor(async () => (await readRuntimeAuthRecoveryIntent(recovery))?.status === 'cancelled'
+      && (await snapshot()).latestTurnStatus === 'failed',
+    { context: 'the sign-in refusal is settled before Stop', timeoutMs: 65_000 });
+    expect(await readRuntimeAuthRecoveryIntent(recovery)).toMatchObject({
+      terminalReason: 'connected_service_credential_reconnect_required',
+    });
+    expect([...new Set(submissions.filter(row => row.status === 401).map(row => row.profile))])
+      .toEqual(pooled ? ['first', 'second'] : ['first']);
+    const refusedSession = await snapshot();
+    expect(refusedSession.active).toBe(true);
+    expect(followerRequests()).toEqual([]);
+    const waitingBeforeStop = await pending();
+    expect(waitingBeforeStop.map(row => row.localId)).toEqual(waitingIds);
+    const heldInPlace = waitingBeforeStop.map(({ localId, position }) => expect.objectContaining({
+      localId, position, deliveryStatus: expect.objectContaining({ status: 'blocked' }),
+    }));
+
+    await stopForegroundTurn(fixture, sessionId);
+    await waitFor(async () => {
+      const session = await snapshot();
+      return session.latestTurnId === refusedSession.latestTurnId && session.latestTurnStatus === 'cancelled';
+    }, { context: 'Home settles the refused turn as cancelled', timeoutMs: 45_000 });
+    expect.soft(await pending(), 'Stop holds both unread messages in place at Home').toEqual(heldInPlace);
+    expect.soft(followerRequests(), 'Stop sends no waiting message to the refused accounts').toEqual([]);
+
+    const qualifiedServiceId = buildQualifiedPluginContributionKey(
+      resolveQualifiedConnectedAccountServiceForLegacyServiceId(serviceId),
+    );
+    const switched = await daemonControlPostJson({
+      port: fixture.daemonPort, controlToken: fixture.controlToken, path: '/connected-service-auth/session/switch',
+      timeoutMs: 90_000, body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({
+        sessionId, agentId: 'claude', bindings: { v: 2, bindingsByServiceId: {
+          [qualifiedServiceId]: { source: 'connected', selection: 'profile', profileId: 'chosen' },
+        } },
+      }),
+    });
+    expect(switched.status, JSON.stringify(switched.data)).toBe(200);
+    expect(switched.data).toMatchObject({ ok: true, result: { ok: true } });
+    expect.soft(await pending(), 'choosing a working account leaves both unread messages held').toEqual(heldInPlace);
+    expect.soft(submissions.filter(row => row.profile === 'chosen'), 'account choice sends nothing on its own').toEqual([]);
+
+    // Ordinary composer Send joins the queue and releases the hold. Send now is a separate action.
+    await send(ordinary, 'enqueue');
+    await waitFor(async () => submissions.some(row => row.localId === ordinary.localId && row.status === 200)
+      && (await pending()).length === 0 && (await snapshot()).latestTurnStatus === 'completed',
+    { context: 'the next Send finishes the held messages and the new message', timeoutMs: 65_000 }).catch(async cause => {
+      const session = await snapshot();
+      const queue = (await pending()).map(({ localId, position, deliveryStatus }) => ({ localId, position, status: deliveryStatus?.status }));
+      throw new Error(JSON.stringify({ turn: session.latestTurnStatus, issue: session.lastRuntimeIssue?.code,
+        queue, submissions }), { cause });
+    });
+    expect(submissions.filter(row => row.profile === 'chosen')).toEqual(
+      [...waitingIds, ordinary.localId].map(localId => ({ profile: 'chosen', localId, status: 200 })),
+    );
+  }, 420_000);
+
   async function checkPoolContinuation({ emitsPartialAnswer, warmHost, queueWaiting, creditRefusal = false, stopAt, stopCreditRecoveryAt }: Readonly<{
     emitsPartialAnswer: boolean;
     warmHost: boolean;
@@ -1545,8 +1690,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           });
         });
         expect(resumed).toMatchObject({ ok: true });
-        await waitFor(async () => accepted().includes(ordinary.localId) && (await snapshot()).latestTurnStatus === 'completed',
-          { context: 'the ordinary message reopens and drains the older two inputs first', timeoutMs: 65_000 });
+        await waitFor(async () => accepted().includes(ordinary.localId)
+          && (await pending()).length === 0 && (await snapshot()).latestTurnStatus === 'completed',
+        { context: 'the ordinary message reopens and drains the older two inputs first', timeoutMs: 65_000 });
         const continued = accepted()[0];
         expect([interrupted.localId, 'native-continuation']).toContain(continued);
         expect(accepted()).toEqual([continued, waiting.localId, ordinary.localId]);

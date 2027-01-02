@@ -403,7 +403,7 @@ import type { MachinePendingEnqueueTransport } from '@/api/machine/enqueueSessio
 import { isPreDispatchInputRejectionCodeV1, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { SessionProviderInputConsumerSession } from '@/agent/runtime/session/input/_types';
-import { foregroundInputStop, stoppedProviderInputRejection } from '@/agent/runtime/session/input/foregroundInputStop';
+import { stoppedProviderInputRejection, stopsClaimedForegroundInput } from '@/agent/runtime/session/input/foregroundInputStop';
 import {
     isReversibleSessionProviderInputBlockReason,
     projectSessionProviderInputRuntimeIssue,
@@ -2660,7 +2660,7 @@ export class ApiSessionClient extends EventEmitter {
             markPendingQueueMaterializedLocalId: (localId, providerAction) =>
                 this.materializationRuntime.markPendingQueueMaterializedLocalId(localId, providerAction),
             settleUndispatchedPendingClaim: (localId, signal) => {
-                const stopped = signal?.reason === foregroundInputStop;
+                const stopped = stopsClaimedForegroundInput(signal);
                 if (!stopped && !this.providerInputClosing) return undefined;
                 this.materializationRuntime.markPendingQueueMaterializedLocalId(localId);
                 return stopped

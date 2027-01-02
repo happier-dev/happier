@@ -66,7 +66,7 @@ import {
 import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
 import { SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
-import { foregroundInputStop, stoppedProviderInputRejection } from '@/agent/runtime/session/input/foregroundInputStop';
+import { stoppedProviderInputRejection, stopsClaimedForegroundInput } from '@/agent/runtime/session/input/foregroundInputStop';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { isConnectedServicePoolAdmissionPending, isDirectCredentialWithdrawalAdmissionRefusal, isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
@@ -1161,7 +1161,7 @@ export async function runPermissionModePromptLoop(opts: {
     };
     const opener = message.opener ?? message.message;
     const stoppedClaim = opener[claimedPendingInputOriginal]?.some(original =>
-      original.localId === opener.localId && original.admissionSignal?.reason === foregroundInputStop);
+      original.localId === opener.localId && stopsClaimedForegroundInput(original.admissionSignal));
     if (inputAbortSignal.aborted || stoppedClaim) {
       await settleStoppedInput(message);
       continue;

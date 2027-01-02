@@ -2959,7 +2959,9 @@ async function runHostedSessionRuntime(
         groupId: classification.groupId ?? classification.profileId,
         epochId: `${outcome.localId}:${outcome.occurredAt}`,
       };
-      const clear = consumer ? holdProviderInputForRecovery(consumer, scope) : undefined;
+      const clear = consumer ? holdProviderInputForRecovery(
+        consumer, scope, classification.kind === 'auth_expired' ? signal : undefined,
+      ) : undefined;
       const refusedSession = session;
       const shared = Boolean(activeTarget?.readAppliedTeamCredentialModel?.() || (nativeSignIn && readDirectTeamSignInResourceId(
         runtimeOpts.launchControlMetadata.connectedServices,

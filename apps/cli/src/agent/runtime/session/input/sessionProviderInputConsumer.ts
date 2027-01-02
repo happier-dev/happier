@@ -1,4 +1,5 @@
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { ForegroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readNativeRuntimeActivity } from '../activity/createHostRuntimeActivityProjection';
 
@@ -252,10 +253,17 @@ export function usageLimitRecoveryInputScope(turnId: string) {
 export function holdProviderInputForRecovery<Mode, Message>(
   consumer: SessionProviderInputConsumer<Mode, Message>,
   scope: Readonly<{ serviceId: string; groupId: string; epochId: string }>,
+  signal?: AbortSignal,
 ): () => void {
   // The admission write is synchronous even when existing dispatches still have to settle.
   void consumer.enforceProviderInputAdmission({ kind: 'action_required', reason: 'generation_pending', ...scope });
-  return () => { void consumer.clearProviderInputAdmission(scope); };
+  const clear = () => { void consumer.clearProviderInputAdmission(scope); };
+  return () => {
+    // Native recovery stops immediately. Home takes custody of unread input with the exact Stop.
+    const stop = signal?.reason;
+    if (stop instanceof ForegroundInputStop && stop.publication) void stop.publication.then(clear);
+    else clear();
+  };
 }
 
 export function createSessionProviderInputConsumer<Mode, Message>(

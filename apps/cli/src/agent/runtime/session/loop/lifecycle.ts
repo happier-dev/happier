@@ -12,7 +12,7 @@ import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishS
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { attributeConnectedAccountSignInFailure, withConnectedAccountSignInFailure } from '@/daemon/connectedServices/runtimeAuth/attributeConnectedAccountSignInFailure';
-import { foregroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
+import { ForegroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
 import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, buildTurnSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { buildUndatedUsageLimitIssueFingerprint, buildUsageLimitIssueFingerprint, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -1064,7 +1064,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const recoveryScope = usageLimitRecoveryInputScope(event.turnId);
       const release = holdForFailureReport && !signal.aborted
         // Report custody and any later generation transition can overlap.
-        ? holdProviderInputForRecovery(inputConsumer, recoveryScope)
+        ? holdProviderInputForRecovery(inputConsumer, recoveryScope, directSignIn || pooledSignIn ? signal : undefined)
         : undefined;
       const waitForNewPersonMessage = (directSignIn || pooledSignIn) && release
         ? params.session.observeNewPendingPersonMessage(signal)
@@ -1825,7 +1825,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     permissionScope: 'foreground' | 'session', reason: RuntimeTurnCancelReason, replacementInputIds?: readonly string[],
     stopIntent: Promise<RetirementStopIntent> = permissionScope === 'foreground'
       ? Promise.resolve('other') : readRetirementStopIntent(),
-    abortReason?: typeof foregroundInputStop,
+    abortReason?: ForegroundInputStop,
   ) => {
     logger.debug(`${params.config.uiLogPrefix} Abort requested`);
     resetAssistantTextSnapshotTurnScope(params.session, 'abort');
@@ -1955,36 +1955,44 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         return false;
       }
     })() : undefined;
-    const [cancellation] = await Promise.allSettled([
-      cancelCurrentTurn(
-        'foreground', 'user', replacementInputIds, Promise.resolve(stoppedByPerson ? 'person' : 'other'),
-        stoppedByPerson && !stoppedTurnId ? foregroundInputStop : undefined,
-      ).completed
-        .then(async outcome => {
-          if (outcome === 'runtime_reports_outcome') return;
-          if (stoppedByPerson) await settleExplicitlyStoppedTurn(false, stoppedTurnId);
-          // Home must settle the refused turn and its pending queue before we release the wait.
-          // Keep its outbox independent of the Stop acknowledgement.
-          void (async () => {
-            const settleUsageLimitWait = stopNote && ((await stopNote) || stopsUsageLimitWait);
-            if (!settleUsageLimitWait) {
-              await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt);
-              return;
-            }
-            await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt, { awaitDelivery: true });
-            const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
-              sessionId: params.session.sessionId,
-              event: 'foreground_stop_settled',
-              stopRequestedAtMs: stoppedAt,
-            });
-            if (!('status' in result) || result.status !== 'foreground_stop_recorded') {
-              logger.warn('[connected-services] Daemon could not clear the settled foreground Stop wait');
-            }
-          })().catch(() => logger.warn('[session] Could not finish foreground Stop publication'));
-        }),
-      stopNote,
-    ]);
-    if (cancellation.status === 'rejected') throw cancellation.reason;
+    const admission = inputConsumer.readProviderInputAdmission();
+    // A published refusal may have already retired the local Turn. Its input hold
+    // still belongs to this Stop until Home has settled the unread queue.
+    const pendingStop = stoppedByPerson && admission.kind === 'action_required' && admission.reason === 'generation_pending'
+      ? Promise.withResolvers<void>() : undefined;
+    const cancellation = cancelCurrentTurn(
+      'foreground', 'user', replacementInputIds, Promise.resolve(stoppedByPerson ? 'person' : 'other'),
+      stoppedByPerson && (!stoppedTurnId || pendingStop)
+        ? new ForegroundInputStop(!stoppedTurnId, pendingStop?.promise) : undefined,
+    ).completed.then(async outcome => {
+      if (outcome !== 'runtime_reports_outcome' && stoppedByPerson) {
+        await settleExplicitlyStoppedTurn(false, stoppedTurnId);
+      }
+      return outcome;
+    });
+    // Home takes custody of the unread queue before releasing the recovery hold.
+    // Keep outbox delivery independent of the native Stop acknowledgement.
+    void cancellation.then(async outcome => {
+      if (outcome === 'runtime_reports_outcome' && !pendingStop) return;
+      const settleUsageLimitWait = stopNote && ((await stopNote) || stopsUsageLimitWait);
+      if (!settleUsageLimitWait && !pendingStop) {
+        await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt);
+        return;
+      }
+      await params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt, { awaitDelivery: true });
+      if (!settleUsageLimitWait) return;
+      const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
+        sessionId: params.session.sessionId,
+        event: 'foreground_stop_settled',
+        stopRequestedAtMs: stoppedAt,
+      });
+      if (!('status' in result) || result.status !== 'foreground_stop_recorded') {
+        logger.warn('[connected-services] Daemon could not clear the settled foreground Stop wait');
+      }
+    }, () => undefined).catch(() => logger.warn('[session] Could not finish foreground Stop publication'))
+      .finally(pendingStop?.resolve);
+    const [result] = await Promise.allSettled([cancellation, stopNote]);
+    if (result.status === 'rejected') throw result.reason;
     return stopWaitedRuns?.();
   };
   const settleExplicitlyStoppedTurn = async (
