@@ -1,4 +1,4 @@
-import { resolveHappierDistinguishingFolders } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierDistinguishingFolders } from '@happier-dev/plugin-ui/components';
 import type { OfficePlace, OfficeSource } from '../../office/address.js';
 import type { OfficeAnswerEntry } from '../../office/page/useOfficeAnswer.js';
 import type { OfficeParagraphName } from '../../office/viewer/adapter.js';

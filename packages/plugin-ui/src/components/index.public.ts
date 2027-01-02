@@ -367,6 +367,7 @@ export { resolveFloatingFrameRect, type FrameRect } from '../presentation/layout
 export { resolveFloatingFrameResizeRect } from '../presentation/layout/floatingFrameGeometry.js';
 export { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../presentation/text/middleEllipsis.js';
 export { HAPPIER_BALANCED_TEXT_WRAP } from '../presentation/text/balancedTextWrap.js';
+export { resolveHappierDistinguishingFolders } from '../presentation/text/distinguishingFolders.js';
 export {
   HAPPIER_TECHNICAL_DETAILS_METRICS, HappierTechnicalDetailsDisclosure,
   type HappierTechnicalDetailsContentProps, type HappierTechnicalDetailsDisclosureProps, type HappierTechnicalDetailsLine,
