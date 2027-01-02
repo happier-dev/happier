@@ -7,12 +7,13 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { sessionRespondToUserAction } from '@/sync/ops/sessions';
 import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 
 import { TranscriptEventRow } from './TranscriptEventRow';
 import { filterVisitorTranscriptMessageIds } from './visitorTranscriptRows';
 
-const boundary = vi.hoisted(() => ({ persist: vi.fn(), read: vi.fn() }));
+const boundary = vi.hoisted(() => ({ persist: vi.fn(), read: vi.fn(), respond: vi.fn() }));
 const viewer = vi.hoisted(() => ({ scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }));
 const { scope } = viewer;
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -20,6 +21,10 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 // The write that leaves for the Home.
 vi.mock('@/sync/api/session/sessionMessageInvocationApi', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/api/session/sessionMessageInvocationApi')>(), persistSessionEventMessage: boundary.persist }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')>(),
+    sessionRpcWithServerAccountScope: boundary.respond,
+}));
 // Reading a Session and the people the viewer knows are Home reads as well.
 vi.mock('@/sync/sync', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/sync')>(),
@@ -31,7 +36,7 @@ vi.mock('@/sync/domains/scope/activeServerAccountScope', async importOriginal =>
 }));
 
 const initial = storage.getState();
-beforeEach(() => { boundary.read.mockReset().mockResolvedValue({ kind: 'missing' }); boundary.persist.mockReset().mockResolvedValue(undefined); });
+beforeEach(() => { boundary.respond.mockReset(); boundary.read.mockReset().mockResolvedValue({ kind: 'missing' }); boundary.persist.mockReset().mockResolvedValue(undefined); });
 afterEach(() => { storage.setState(initial, true); standardCleanup(); });
 
 const question = (isSecret = false) => ({ completedRequests: { ask: { tool: 'AskUserQuestion', kind: 'user_action', status: 'approved', createdAt: 1, completedAt: 2,
@@ -51,6 +56,44 @@ async function show(event: Omit<SessionWorkEventV1, 'v' | 'kind'> & { kind: stri
     return screen;
 }
 const checkout = [{ name: 'Checkout', sessionId: 'checkout' }];
+
+it('credits the applied responder after a different person withdraws a kept answer and the lead reopens', async () => {
+    hold();
+    const retained = { ok: true, pendingAnswerLocalId: 'nora-kept' };
+    boundary.respond.mockResolvedValueOnce(retained).mockResolvedValueOnce(undefined);
+    // The Home stores a single message for each local id.
+    const stored = new Map<string, SessionWorkEventV1>();
+    boundary.persist.mockImplementation(async ({ localId, data }) => {
+        if (!stored.has(localId)) stored.set(localId, readSessionWorkEventV1(data)!);
+    });
+    const answer = { id: 'ask', turnId: 'turn-1', requestCreatedAt: 1, approved: true } as const;
+    expect(await sessionRespondToUserAction('checkout', { ...answer, answers: { kind: ['Digital only'] } },
+        { scope, retainNativeAnswer: true, workEventLifetime: viewer })).toEqual(retained);
+    await flushHookEffects();
+    expect(storage.getState().sessionPending.checkout?.messages.map(row => row.localId)).toContain('nora-kept');
+
+    // The next queue snapshot reflects withdrawal. Sam then answers the same occurrence.
+    storage.getState().applyPendingMessages('checkout', []);
+    const sam = { ...viewer, scope: { ...scope, accountId: 'sam' } };
+    await sessionRespondToUserAction('checkout', { ...answer, answers: { kind: ['Physical cards only'] } },
+        { scope: sam.scope, workEventLifetime: sam });
+    await flushHookEffects();
+    hold({ agentState: question() });
+    const [event] = stored.values();
+    expect(event).toBeDefined();
+    const reopened = await show(event!);
+    expect(reopened.getTextContent()).toMatch(/Another person answered Checkout ?: Physical cards only/);
+    expect([...stored.values()].map(row => row.accountId)).toEqual(['sam']);
+});
+
+it('does not write a lead history line for a refused answer', async () => {
+    hold();
+    boundary.respond.mockResolvedValueOnce({ ok: false, errorCode: 'permission_request_not_found' });
+    await expect(sessionRespondToUserAction('checkout', { id: 'ask', requestCreatedAt: 1, approved: true, answers: { kind: ['Digital only'] } },
+        { scope, workEventLifetime: viewer })).rejects.toMatchObject({ rpcErrorCode: 'permission_request_not_found' });
+    await flushHookEffects();
+    expect(boundary.persist).not.toHaveBeenCalled();
+});
 
 it('writes what happened with a helper into the chat with its lead, and the same answer only under one id', async () => {
     hold();

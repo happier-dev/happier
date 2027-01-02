@@ -1366,13 +1366,13 @@ export async function sessionRespondToUserAction(
             ...request, ...(serverId !== undefined ? { serverId } : {}),
         });
     assertSessionInteractionResponseApplied(result);
+    const retained = readRetainedSessionAnswer(result);
     const lifetime = options?.workEventLifetime;
-    if (lifetime && !('disposition' in params)) {
+    if (!retained && lifetime && !('disposition' in params)) {
         const kind = params.approved ? 'answered' : 'dismissed';
         fireAndForget(import('./sessions/sessionWorkEvents').then(({ recordHelperWorkEvent }) =>
             recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id, requestCreatedAt: params.requestCreatedAt })), { tag: 'sessionUserAction.workEvent' });
     }
-    const retained = readRetainedSessionAnswer(result);
     if (retained && !('disposition' in request.payload
         && (request.payload.disposition === 'pass_up' || request.payload.disposition === 'later'))) {
         showRetainedSessionAnswer(sessionId, retained, request.payload, options?.scope ?? getActiveServerAccountScope(),
