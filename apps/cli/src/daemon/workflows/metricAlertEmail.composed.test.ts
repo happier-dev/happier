@@ -1277,13 +1277,15 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         });
         const historyContext = { surface: 'cli' as const, authority: 'account_automation' as const,
           runtimeAccountId: accountId, serverId: serverIdentityId, actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+        const readRetainedAlertHistory = () =>
+          readPriorWorkflowAlertHistory({ automationId, triggerId, actionExecutor: historyExecutor, context: historyContext });
         const lookThroughHistory = async (label: string, offset: number) => {
-          const prior = await readPriorWorkflowAlertHistory({ automationId, triggerId, actionExecutor: historyExecutor, context: historyContext });
+          const prior = await readRetainedAlertHistory();
           if (prior.kind === 'unavailable') throw Object.assign(new Error(prior.reason), { code: prior.reason });
           alertConditionStates = prior.kind === 'found' ? prior.states : undefined;
           await look(label, offset);
         };
-        return { retainRoot, historyReads, lookThroughHistory };
+        return { retainRoot, historyReads, lookThroughHistory, readRetainedAlertHistory };
       };
       if (metricPrompt) {
         await look('healthy', 0);
@@ -1360,6 +1362,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
             await history.lookThroughHistory('repeat-first-day', 0);
             expect((await home.readInbox()).items).toHaveLength(0);
             await history.retainRoot('repeat-first-day', 'lost');
+            await history.retainRoot('first-reading', 'lost');
+            await expect.soft(history.readRetainedAlertHistory()).resolves.toEqual({ kind: 'comparison_unknown' });
+            await history.retainRoot('first-reading', 'available');
           }
           const lastOffset = scenario.streakLookOffsets.at(-1)!;
           for (const offset of scenario.streakLookOffsets.slice(1)) {

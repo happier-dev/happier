@@ -680,6 +680,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(progress.resultProvenance ? { resultProvenance: progress.resultProvenance } : {}),
       ...(progress.answerRecording ? { answerRecording: progress.answerRecording } : {}),
       ...(progress.outsideServiceOrigins ? { outsideServiceOrigins: progress.outsideServiceOrigins } : {}),
+      ...(progress.alertHistoryUnknown ? { alertHistoryUnknown: progress.alertHistoryUnknown } : {}),
       ...(progress.alertConditionStates ? { alertConditionStates: progress.alertConditionStates } : {}),
       ...(progress.checkReading === undefined ? {} : { checkReading: progress.checkReading }),
       runId: index.runId, blockId: progress.invocationPath.blockId,
@@ -3168,7 +3169,8 @@ function createPriorWorkflowHistoryReader({ automationId, triggerId, actionExecu
         const root = opened.ok ? WorkflowInvocationListResultV1Reader.parse(opened.result).invocationDetails?.find(detail =>
           detail.progress.blockKind === 'root') : undefined;
         if (root) yield { kind: 'available' as const, runId: priorRun.id, recordId: root.index.id,
-          alertConditionStates: root.progress.alertConditionStates, checkReading: root.progress.checkReading, earlierOccurrence };
+          alertConditionStates: root.progress.alertConditionStates, alertHistoryUnknown: root.progress.alertHistoryUnknown,
+          checkReading: root.progress.checkReading, earlierOccurrence };
         else yield { kind: 'unreadable' as const };
       }
       cursor = page.nextCursor;
@@ -3193,6 +3195,7 @@ export async function readPriorWorkflowAlertHistory(
 ): Promise<
   | { kind: 'found'; states: NonNullable<WorkflowProgressEnvelopeV1['alertConditionStates']> }
   | { kind: 'empty' }
+  | { kind: 'comparison_unknown' }
   | { kind: 'unavailable'; reason: string }
 > {
   let comparisonUnknown = false;
@@ -3204,7 +3207,10 @@ export async function readPriorWorkflowAlertHistory(
     }
     if (prior.kind === 'open_failed') return { kind: 'unavailable', reason: prior.failure.errorCode };
     const states = prior.alertConditionStates;
-    if (!states || Object.keys(states).length === 0) continue;
+    if (!states || Object.keys(states).length === 0) {
+      comparisonUnknown ||= prior.alertHistoryUnknown === true;
+      continue;
+    }
     if (!comparisonUnknown && prior.checkReading?.outcome !== 'failed') return { kind: 'found', states };
     return { kind: 'found', states: Object.fromEntries(Object.entries(states).map(([key, state]) => [key, {
       ...state,
@@ -3213,7 +3219,7 @@ export async function readPriorWorkflowAlertHistory(
       ...(state.reaction ? { reaction: { ...state.reaction, comparable: false } } : {}),
     }])) };
   }
-  return { kind: 'empty' };
+  return comparisonUnknown ? { kind: 'comparison_unknown' } : { kind: 'empty' };
 }
 
 export function createWorkflowRunPushNotificationClient(credentials: Pick<StoredCredentials, 'token' | 'encryption'>): PushNotificationClient {
@@ -3539,13 +3545,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const startAuthorization = restricted?.grant ? { restrictedRunGrant: restricted.grant }
       : claim.restrictedRunGrant ? { restrictedRunGrant: claim.restrictedRunGrant } : {};
     const initializeFreshRoot = async ({ accepted, encryption, revision, destinations, startsRunning,
-      priorAlertConditionStates }: Readonly<{
+      priorAlertProgress }: Readonly<{
         accepted: WorkflowAcceptedSnapshotV1;
         encryption: WorkflowRunEncryptionV1;
         revision: number;
         destinations: ReturnType<typeof deriveWorkflowDestinationsV1>['leaves'];
         startsRunning: boolean;
-        priorAlertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
+        priorAlertProgress?: Pick<WorkflowProgressEnvelopeV1, 'alertConditionStates' | 'alertHistoryUnknown'>;
       }>) => {
       const rootRecordId = randomUUID();
       const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
@@ -3557,7 +3563,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         stepProgress: { completed: 0, skipped: 0, total: countWorkflowStepsV1(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)), destinations },
         kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
         blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId,
-        ...(priorAlertConditionStates ? { alertConditionStates: priorAlertConditionStates } : {}),
+        ...priorAlertProgress,
       });
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId }, checkpoint,
@@ -5382,7 +5388,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     if (startsOnInitialize) await prepareRecipients(claim.signal, initial.keyCensus);
     // Cooldown can open prior root state during fresh initialization. An Action
     // opens its prior look only when a new invocation needs it, including on Resume.
-    let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    let priorAlertProgress: Pick<WorkflowProgressEnvelopeV1, 'alertConditionStates' | 'alertHistoryUnknown'> | undefined;
     const topLevel = accepted.authoredDefinition.blocks;
     const listProducers = new Set(topLevel.flatMap(block => block.kind === 'action'
       && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID && block.onlyWhen?.kind === 'list_changed'
@@ -5411,7 +5417,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     if (carriesAlertState && historyParams && history) {
       const prior = await readPriorWorkflowAlertHistory(historyParams, history);
       if (prior.kind === 'unavailable') return { state: 'failed', reason: prior.reason, preInitializationFailure: true };
-      if (prior.kind === 'found') priorAlertConditionStates = prior.states;
+      if (prior.kind === 'found') priorAlertProgress = { alertConditionStates: prior.states };
+      if (prior.kind === 'comparison_unknown') priorAlertProgress = { alertHistoryUnknown: true };
     }
     const priorLooks = new Map<string, Promise<WorkflowInvocationDetailV1 | undefined>>();
     const findPriorLook = async (blockId: string, memberOrdinal: string): Promise<WorkflowInvocationDetailV1 | undefined> => {
@@ -5444,7 +5451,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     };
     if (initial.checkpointEnvelope === null) {
       const initialized = await initializeFreshRoot({ accepted, encryption, revision, destinations,
-        startsRunning: startsOnInitialize, priorAlertConditionStates });
+        startsRunning: startsOnInitialize, priorAlertProgress });
       checkpoint = initialized.checkpoint;
       rootRecordId = initialized.rootRecordId;
       currentRun = initialized.run;

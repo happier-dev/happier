@@ -985,6 +985,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   outsideServiceOrigins: z.optional(z.array(BrowserHttpOriginV1Schema)),
   /** Evaluated Notify me conditions keyed by the exact physical result, retained only on the mutable root. */
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
+  /** Earlier Runs could not establish alert continuity when this Run was admitted. */
+  alertHistoryUnknown: z.optional(z.literal(true)),
   /** Private condition state copied from the preceding retained successful Run and updated on this root. */
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
   checkReading: z.optional(WorkflowCheckReadingV1Schema),
@@ -1058,6 +1060,10 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   if (value.resultProvenance !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['resultProvenance'],
       message: 'Result condition provenance belongs only to the root frame' });
+  }
+  if (value.alertHistoryUnknown !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['alertHistoryUnknown'],
+      message: 'Only the root invocation may retain unknown alert history.' });
   }
   if (value.alertConditionStates !== undefined && !isRoot) {
     context.addIssue({ code: 'custom', path: ['alertConditionStates'],

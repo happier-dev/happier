@@ -234,6 +234,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   review?: WorkflowProgressEnvelopeV1['review'];
   resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
   alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
+  alertHistoryUnknown?: WorkflowProgressEnvelopeV1['alertHistoryUnknown'];
   checkReading?: WorkflowCheckReadingV1;
   lifecycle: WorkflowInvocationLifecycleV1;
   result?: WorkflowJsonValue;
@@ -4190,7 +4191,8 @@ async function executeBlockBody(
           measured = lastObservation;
           evaluation = lastObservation?.evaluation;
           folded = foldWorkflowMetricAlertObservations(observations, { series, condition, prior, now, ...view,
-            scheduled: cause.triggerKind === 'schedule', priorComparable: prior?.reaction?.comparable });
+            scheduled: cause.triggerKind === 'schedule',
+            priorComparable: prior?.reaction?.comparable ?? (prior === null && root.alertHistoryUnknown ? false : undefined) });
           decision = folded;
           const reading = folded.noticeReading;
           if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {

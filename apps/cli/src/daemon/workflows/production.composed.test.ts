@@ -2706,6 +2706,236 @@ it.each(['plain', 'e2ee'] as const)('reserves the same Event reading separately 
   expect(reservations.size).toBe(3);
 });
 
+it.each([
+  ['plain', 'first', 1], ['plain', 'unreadable', 1], ['plain', 'older', 1],
+  ['e2ee', 'first', 1], ['e2ee', 'unreadable', 1], ['e2ee', 'older', 1],
+  ['plain', 'first', 2], ['plain', 'unreadable', 2],
+  ['e2ee', 'first', 2], ['e2ee', 'unreadable', 2],
+] as const)('keeps scheduled check continuity distinct in %s with %s history and %i consecutive readings', async (mode, predecessor, consecutiveReadings) => {
+  const { plugin } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+  const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1: ref } = await import('@happier-dev/protocol/actions/actionIds');
+  const { WorkflowInvocationListResultV1Reader, WorkflowRunListRequestV1Schema } =
+    await import('@happier-dev/protocol/workflows/actionsV1');
+  const { NOTIFICATION_NOTIFY_ME_ACTION_ID: notify } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+  const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+  const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+    await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+  const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+  const declared = manifest.contributes.actions.find(action => action.id === ref.localId);
+  if (!declared) throw new Error('Expected the Data View series Action');
+  const readSeries = projectDaemonContributedActionDefinition(manifest, declared);
+  const listActions = () => [readSeries];
+  const viewRef = { artifactId: 'orders-view', revision: { headerVersion: 1, bodyVersion: 1 } };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+      conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
+    }, blocks: [
+    { kind: 'action', id: 'reading', actionId: readSeries.id,
+      input: { viewRef: { kind: 'literal', value: viewRef },
+        range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } } },
+    { kind: 'action', id: 'notice', actionId: notify, input: {
+      title: { kind: 'literal', value: 'Orders' }, message: { kind: 'literal', value: 'The limit is 50.' },
+      open: { kind: 'literal', value: { kind: 'data_view', artifactId: viewRef.artifactId, revision: 1 } },
+    }, onlyWhen: { kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 50, cooldownMs: 0,
+      consecutiveReadings, series: { kind: 'result', producer: { blockId: 'reading', scope: { kind: 'current' } }, path: [] } } },
+    { ...onlyStep, id: 'answer', runWhen: 'always', metricReaction: { name: 'Orders', notifyBlockId: 'notice' } },
+  ] };
+  const machineKey = new Uint8Array(32).fill(7);
+  const contentRoot = new Uint8Array(32).fill(9);
+  const credentials = { token: 'token', encryption: mode === 'e2ee' ? {
+    type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot,
+  } : null };
+  const material = mode === 'e2ee' ? createCliAccountScopedCryptoMaterialSnapshot(credentials) : null;
+  const recipientPublicKey = material ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+  const resolveAccountEncryption: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveAccountEncryption'] = async () =>
+    material?.contentPublicKeyFingerprint ? { kind: 'available', material,
+      witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } }
+      : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+  const encryption = await resolveAccountEncryption();
+  if (encryption.kind !== 'available') throw new Error('Expected Account encryption');
+  const accountCurrentness = encryption.witness;
+  expect(accountCurrentness.mode).toBe(mode);
+  if (mode === 'e2ee') {
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+    const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
+    const { createEncryptedSessionContentFixture } = await import('@/testkit/backends/sessionFixtures');
+    const machineDataKey = new Uint8Array(32).fill(11);
+    const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine', suite: 'legacy', dataKey: machineDataKey,
+      recipientPublicKey: x25519.getPublicKey(machineKey), randomBytes: getRandomBytes,
+    }));
+    const sessionId = 'session-1';
+    const session = createSessionRecordFixture({ id: sessionId, active: true, machineId,
+      ...createEncryptedSessionContentFixture({ sessionId, machineKey, contentRoot, keyMadeByAccount: false,
+        metadata: { machineId, path: '/repo', claudeSessionId: 'native-session',
+          runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } } }),
+    });
+    const machine = createMachineContentCodec({ encryptionKey: machineDataKey, encryptionVariant: 'dataKey' });
+    installReadinessSocket({ mode: 'e2ee', cipher: {
+      encryptRaw: async value => machine.encodeStored(value), decryptRaw: async value => machine.decodeStored(value),
+    } });
+    const readinessGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: { ...accountCurrentness, signingKeyFingerprint: null, updatedAt: 1,
+          recipientEnvelopeReadiness: { status: 'available' } } };
+      }
+      if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: {
+        ...createAvailableSessionSpawnMachineSnapshot(machineId, { dataEncryptionKey }), storageMode: 'e2ee',
+      } } };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+      return readinessGet(url, config);
+    });
+  }
+  const payload = { inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } };
+  const definitionEnvelope = JSON.stringify(material
+    ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      kind: 'automation_template_payload', material: material.material,
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), payload, randomBytes: getRandomBytes,
+    }) } : { t: 'plain', v: payload });
+  const automationId = 'orders-check';
+  const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+  const day = 86_400_000;
+  const epoch = Date.UTC(2026, 11, 1);
+  const retained = new Map<string, ReturnType<typeof createWorkflowRunStorageTestkit>>();
+  const unreadable = new Set<string>();
+  const rootReads: string[] = [];
+  const fallback = createUnavailableActionTransportDeps();
+  const notifyPerson = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
+  const startAnswer = vi.fn<NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['enqueue']>(
+    async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+  );
+  const admissionLog = vi.spyOn(logger, 'debug');
+  onTestFinished(() => admissionLog.mockRestore());
+  const historyOwner = createWorkflowAccountRunActionOwner({
+    resolveAccountId: async () => accountId, resolveEncryption: resolveAccountEncryption,
+    definitions: { get: async () => { throw new Error('Expected retained Runs'); } },
+    normalizeAbsolutePath: path => path, randomBytes: getRandomBytes,
+    storage: { observeChanges: quietStorageChanges, async execute(operation, options) {
+      if (operation.operation === 'list') {
+        const { states } = WorkflowRunListRequestV1Schema.parse(operation.request);
+        return { projection: 'membership', runs: [...retained.values()].reverse()
+          .map(storage => storage.run()).filter(run => states?.includes(run.state)) };
+      }
+      const runId = typeof operation.runId === 'string' ? operation.runId : '';
+      const prior = retained.get(runId);
+      if (!prior) throw new Error('Expected retained Run');
+      if (operation.operation !== 'invocations.list') return prior.execute(operation, options);
+      rootReads.push(runId);
+      const page = await prior.execute(operation, options);
+      // Keep the real stored root and its index. The content store can no longer return its bytes.
+      return unreadable.has(runId) && page && typeof page === 'object' ? { ...page, progressEnvelopesByInvocationId: {} } : page;
+    } },
+  });
+  const noArtifact = async () => { throw new Error('Expected retained Runs'); };
+  const historyContext = { runtimeAccountId: accountId, serverId: 'srv_home',
+    actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+  const historyExecutor = createActionExecutor({ ...fallback, workflowAction: createWorkflowActionExecutor({
+    isWorkflowFeatureEnabled: () => true, runs: historyOwner,
+    definitions: createWorkflowDefinitionActions({
+      artifactStore: { read: noArtifact, list: noArtifact, create: noArtifact, update: noArtifact, delete: noArtifact },
+      encodeListCursor: row => row.artifactId, assertDefinitionWriteAllowed: noArtifact,
+    }),
+  }) });
+  const runAt = async (id: string, offset: number, value: number) => {
+    const due = epoch + offset * day;
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
+      triggerRevision: 1, occurredAt: due, evidence: { scheduledFor: due },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: due } }) });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId: id, machineId,
+      origin: { kind: 'automation', automationId, cause },
+      ...(recipientPublicKey ? { keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }),
+        ownerAccountCurrentness: accountCurrentness, encryptionMode: mode,
+        ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(recipientPublicKey),
+          bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) } } } : {}),
+    });
+    const executor = createActionExecutor({ ...fallback, listContributedActionDefinitions: listActions,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(listActions),
+      invokeContributedAction: async () => ({ ok: true, result: { periods: [{ period: { from: due - day, to: due }, value }],
+        provenance: { viewId: viewRef.artifactId, queryRef: { rowId: 'orders-query' }, completeness: { complete: true } } } }),
+      notificationsNotifyMe: notifyPerson,
+    });
+    const execution = productionExecution({ enqueue: startAnswer,
+      observe: async ({ sessionId, localId }) => ({
+        ok: true, sessionId, localId, result: { kind: 'final_text', text: 'Read the orders.' },
+      }),
+    });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId, machineId, storage,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption, isAcceptedAuthorizationCurrent: async () => true,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationHost: async input => {
+        const host = await productionMaterializationHost(input);
+        return { ...host, effects: { ...host.effects,
+          readActionContract: async id => freezeWorkflowActionContractV1(id === readSeries.id
+            ? readSeries : actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
+      },
+      execution: { ...execution, credentials, serverIdentityId: 'srv_home',
+        detachedRun: { ...execution.detachedRun, actionExecutor: {
+          execute: (actionId, input, context) => historyExecutor.execute(actionId, input, { ...context, ...historyContext }),
+        } },
+        action: { executor, buildContext: async source => ({ ...buildWorkflowActionContext(source), runtimeAccountId: accountId,
+          serverId: 'server-1', bypassApprovals: true }), observeRun: async () => { throw new Error('No detached Run expected'); } } },
+    });
+    const wireRun = AutomationV3WorkerClaimedRunSchema.parse({ id, automationId, attempt: 1, revision: 0,
+      leaseExpiresAt: due + day, recipeKind: 'workflow-v2', executionInputEnvelope: definitionEnvelope,
+      automationEvidenceEnvelope: null, triggerId, triggerRetired: false, cause, causeWorkDepth: 0 });
+    if (wireRun.automationId === null) throw new Error('Expected an Automation Run');
+    const claim = toWorkflowClaimForCoordination({ protocol: 'v3', accountCurrentness,
+      automation: { id: automationId, name: 'Orders', enabled: true },
+      run: { ...wireRun, resultDelivery: wireRun.resultDelivery ?? { kind: 'none' } },
+    });
+    const result = await coordinate(claim);
+    const refusal = admissionLog.mock.calls.findLast(([message]) => message === '[WORKFLOW] Trigger admission refused before initialization');
+    expect(result, JSON.stringify({ result, refusal })).toMatchObject({ state: 'succeeded' });
+    retained.set(id, storage);
+    const page = WorkflowInvocationListResultV1Reader.parse(await historyOwner.execute({ actionId: 'workflow.run.invocations.list',
+      input: { runId: id, parentRecordId: null, memberOrdinal: '0', includeContent: true }, context: {} }));
+    const root = page.invocationDetails?.find(detail => detail.progress.blockKind === 'root');
+    if (!root) throw new Error('Expected the persisted check root');
+    return root.progress;
+  };
+  if (predecessor === 'older') await runAt('older', 1, 80);
+  if (predecessor !== 'first') {
+    await runAt('unreadable', 2, 70);
+    unreadable.add('unreadable');
+  }
+  rootReads.length = 0;
+  notifyPerson.mockClear();
+  startAnswer.mockClear();
+  const current = await runAt('current', 3, 60);
+  if (consecutiveReadings === 2) {
+    expect(rootReads).toEqual(predecessor === 'first' ? ['current'] : ['unreadable', 'current']);
+    expect(notifyPerson).not.toHaveBeenCalled();
+    expect(startAnswer).not.toHaveBeenCalled();
+
+    rootReads.length = 0;
+    const confirming = await runAt('confirming', 4, 65);
+    expect(rootReads).toEqual(['current', 'confirming']);
+    expect(confirming.checkReading).toMatchObject({ value: 65, outcome: 'crossed' });
+    expect(notifyPerson).toHaveBeenCalledOnce();
+    expect(startAnswer).toHaveBeenCalledTimes(predecessor === 'first' ? 1 : 0);
+    return;
+  }
+  expect(current.checkReading).toMatchObject({ value: 60, outcome: 'crossed' });
+  if (predecessor === 'unreadable') expect.soft(current).toHaveProperty('alertHistoryUnknown', true);
+  else expect(current).not.toHaveProperty('alertHistoryUnknown');
+  expect(rootReads).toEqual(predecessor === 'first' ? ['current']
+    : predecessor === 'older' ? ['unreadable', 'older', 'current'] : ['unreadable', 'current']);
+  expect(notifyPerson).toHaveBeenCalledTimes(predecessor === 'older' ? 0 : 1);
+  expect(startAnswer).not.toHaveBeenCalled();
+  rootReads.length = 0;
+  if (predecessor === 'unreadable') retained.delete('unreadable');
+  const after = await runAt('after', 4, 45);
+  expect(after.checkReading).toMatchObject({ value: 45, outcome: 'good' });
+  expect(after).not.toHaveProperty('alertHistoryUnknown');
+  expect(rootReads).toEqual(['current', 'after']);
+  expect(startAnswer).not.toHaveBeenCalled();
+  await runAt('new-crossing', 5, 65);
+  expect(startAnswer).toHaveBeenCalledOnce();
+});
+
 it('continues a chosen counter reading only from the same trigger and operands', async () => {
   const { randomUUID } = await import('node:crypto');
   const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/invokeActionIdV1');
