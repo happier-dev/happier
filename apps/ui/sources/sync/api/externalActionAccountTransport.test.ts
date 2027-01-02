@@ -5892,7 +5892,7 @@ describe('captured Account Action response decoding', () => {
     it.each(['signed encrypted', 'saved secret fill', 'chosen Ask', 'chosen Allow', 'predecessor Account with a saved Session step and named model',
         'predecessor Account with a saved Session step and named model after a content key change',
         'predecessor Account with a background step', 'background step with requester content', 'encrypted replay',
-        'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'exact encrypted Test step', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay', 'repeat after a lost reply',
+        'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'exact encrypted Test step', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay', 'repeat after a lost reply', 'changed repeat after a lost reply',
         'replay away from the computer that ran it', 'signed plain', 'other installation key', 'another Run answered',
         'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
         'Workflow with an own saved secret only', 'Run again with a shared Preset', 'Workflow with a deleted secret Preset',
@@ -6000,7 +6000,8 @@ describe('captured Account Action response decoding', () => {
         const replayWithParticipant = variant === 'encrypted replay with a participant Preset';
         const replayWithReplacement = variant === 'encrypted replay with a replacement engine';
         const reviewReplay = variant === 'encrypted Review replay' || replayWithReplacement;
-        const lostReply = variant === 'repeat after a lost reply';
+        const changedRepeat = variant === 'changed repeat after a lost reply';
+        const lostReply = variant === 'repeat after a lost reply' || changedRepeat;
         const replay = variant === 'encrypted replay' || replayWithParticipant || replayWithNewInput
             || reviewReplay || variant === 'unreadable encrypted replay' || otherComputer || lostReply;
         const exactTestStep = variant === 'exact encrypted Test step';
@@ -6207,6 +6208,7 @@ describe('captured Account Action response decoding', () => {
         };
         const workflowStoragePath = 'POST /v3/automations/runs/workflow-storage';
         let sourceSnapshot: unknown;
+        let lostReplyInput: Pick<import('@happier-dev/protocol/workflows/actionsV1').WorkflowRunStartRequestV1, 'runId' | 'source' | 'inputs'> | undefined;
         const replayReads: string[] = [];
         if (hasReplaySource) {
             const snapshotRunId = lostReply ? input.runId : sourceRunId;
@@ -6258,6 +6260,17 @@ describe('captured Account Action response decoding', () => {
                 admission: { kind: 'user' },
             });
             if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+            if (lostReply) {
+                const { prepareWorkflowRunStartV1 } = await import('@happier-dev/protocol/workflows/workflowStartPreparationV1');
+                const prepared = prepareWorkflowRunStartV1({
+                    definition: accepted.snapshot.definition, acceptedContext: accepted.snapshot, replay: { runId: sourceRunId },
+                });
+                const definition = changedRepeat ? { ...prepared.source.definition,
+                    blocks: prepared.source.definition.blocks.map(block => block.kind === 'step'
+                        ? { ...block, document: { ...block.document, text: 'Review different work' } } : block),
+                } : prepared.source.definition;
+                lostReplyInput = { runId: input.runId, source: { ...prepared.source, definition }, inputs: prepared.inputs };
+            }
             if (occurrenceReplay) expect(accepted.snapshot).toMatchObject({ roleOverrides: sourceRoleOverrides });
             const contentRoot = deriveAccountContentRootV2(secret);
             const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
@@ -6373,7 +6386,7 @@ describe('captured Account Action response decoding', () => {
         } });
 
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-            binding: root, input, authority: 'present_user', workflowRequesterDisclosure: requesterDisclosure,
+            binding: root, input: lostReplyInput ?? input, authority: 'present_user', workflowRequesterDisclosure: requesterDisclosure,
             ...(reviewChild || reviewReplay ? { reviewDiscussionId: reviewId } : {}),
             machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         });
@@ -6416,7 +6429,11 @@ describe('captured Account Action response decoding', () => {
             return;
         }
         if (lostReply) {
-            expect(dispatched).toMatchObject({ ok: true, result: { admission: 'existing', run: { id: input.runId, ownerAccountId: captured.accountId } } });
+            if (changedRepeat) {
+                expect(dispatched).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+            } else {
+                expect(dispatched).toMatchObject({ ok: true, result: { admission: 'existing', run: { id: input.runId, ownerAccountId: captured.accountId } } });
+            }
             expect(replayReads).toEqual([sourceRunId, input.runId]);
             expect(received).not.toHaveBeenCalled();
             return;

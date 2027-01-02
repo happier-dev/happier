@@ -69,7 +69,7 @@ import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, type WorkflowRunStartRequestV1, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFilmV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import * as workflowStoredContent from '../../workflows/workflowStoredContentV1.js';
@@ -9458,10 +9458,12 @@ definition:
     const destinationRunId = '88888888-8888-4888-8888-888888888888';
     let sessionPresent = false;
     let sessionOnMachine = false;
+    let sourceReadable = true;
+    const admissions: string[] = [];
     let admitted: Readonly<Record<string, unknown>> | undefined;
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
-        if (operation.operation === 'get' && operation.runId === runId) return source;
+        if (operation.operation === 'get' && operation.runId === runId && sourceReadable) return source;
         if (operation.operation === 'get' && operation.runId === destinationRunId && admitted) {
           return { ...source, run: { ...source.run, id: destinationRunId }, acceptedEnvelope: String(admitted.acceptedEnvelope),
             keyCensus: { ...source.keyCensus, runId: destinationRunId } };
@@ -9470,8 +9472,9 @@ definition:
         if (operation.operation === 'invocations.list') return { invocations: [root.index, index], parentRevision: 0,
           ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId: { [root.index.id]: root.contentEnvelope, [id]: envelope } } : {}) };
         if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        admissions.push(operation.runId);
         admitted = operation;
-        return { kind: 'created', run: { ...runSnapshot().run, id: destinationRunId } };
+        throw new Error('lost response');
       } }),
       prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: {
         machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: projectTarget.directory,
@@ -9482,13 +9485,13 @@ definition:
           ? true : { code: 'target_unavailable', reason: 'session_unavailable' },
       } }),
     });
-    const execute = (directory?: string) => owner.execute({ actionId: 'workflow.run.start',
+    const execute = (directory?: string, sourceAttemptId = id) => owner.execute({ actionId: 'workflow.run.start',
       context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
         ...(directory ? { externalActionTarget: { kind: 'machine', machineId: 'machine-a',
           project: { machineId: 'machine-a', directory } } } : {}) },
       input: WorkflowRunStartRequestV1Schema.parse({ runId: destinationRunId,
         source: { kind: 'inline', sourceArtifactId: 'def-1', definition: draft,
-          testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: id } } },
+          testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId } } },
       }),
     });
 
@@ -9500,7 +9503,7 @@ definition:
       code: 'target_unavailable', details: { reason: 'target_binding_mismatch' },
     });
     expect(admitted).toBeUndefined();
-    await expect(execute('/source-project')).resolves.toMatchObject({ admission: 'created' });
+    await expect(execute('/source-project')).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
     expect(admitted).toMatchObject({ visibleTeamId: null });
     expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: destinationRunId },
@@ -9513,6 +9516,11 @@ definition:
     expect(reopened).toMatchObject({
       testStep: { fromOccurrencePath, seed: { seededFromRunId: runId, sourceAttemptId: id } },
     });
+    sourceReadable = false;
+    await expect(execute('/source-project')).resolves.toMatchObject({ admission: 'existing', run: { id: destinationRunId } });
+    await expect.soft(execute('/source-project', '99999999-9999-4999-8999-999999999999'), 'changed seed attempt')
+      .rejects.toMatchObject({ code: 'currentness_conflict' });
+    expect(admissions).toEqual([destinationRunId]);
   });
 
   it('matches the Code Test destination before opening its recorded Event', async () => {
@@ -9548,6 +9556,105 @@ definition:
     });
     await expect(execute()).resolves.toMatchObject({ admission: 'created' });
     expect(reads).toEqual([destinationRunId, runId]);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('rejoins only the accepted %s recorded Event Test after losing its reply', async mode => {
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const destinationRunId = '88888888-8888-4888-8888-888888888888';
+    const equalEventRunId = '99999999-9999-4999-8999-999999999999';
+    const differentEventRunId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const workspaceTarget = { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } };
+    const event = { pluginId: 'example.events', localId: 'check' };
+    const block = { kind: 'code', id: 'check', code: 'return input;', input: [
+      { kind: 'trigger_event', event, path: ['status'] }, { kind: 'input', name: 'label' },
+    ] };
+    const draft = { version: 1, defaults: {}, inputs: [{ name: 'label', valueType: 'string', required: true }], blocks: [block] };
+    const snapshots = new Map<string, ReturnType<typeof runSnapshot>>();
+    for (const [id, status] of [[runId, 'passed'], [equalEventRunId, 'passed'], [differentEventRunId, 'failed']] as const) {
+      const recorded = await materializeWorkflowAcceptedSnapshotV1({
+        definition: draft, effects: { resolveTargetAvailability: async () => true },
+        context: { source: { kind: 'inline' }, inputs: { label: 'original' }, machineId: 'machine-a',
+          executionTarget: { kind: 'session' }, workspaceTarget, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('unexpected_leaf_admission'); },
+          eventOccurrence: { event, payload: { status } } },
+      });
+      if (!recorded.ok) throw new Error(JSON.stringify(recorded.error));
+      const keyCensus = { ...census, runId: id };
+      const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census: keyCensus, randomBytes });
+      const dataEncryptionKey = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+      const snapshot = runSnapshot();
+      snapshots.set(id, { ...snapshot, run: { ...snapshot.run, id, state: 'succeeded' },
+        ...sealWorkflowRunAcceptedEnvelopesV1({ ...key.runCrypto, randomBytes, accountId: census.ownerAccountId,
+          runId: id, acceptedSnapshot: recorded.snapshot }),
+        keyCensus: { ...keyCensus, dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey } });
+    }
+    const admissions: string[] = [];
+    let sourceReadable = true;
+    const storage: WorkflowAccountRunActionDeps['storage'] = { execute: async operation => {
+      if (operation.operation === 'get') {
+        const snapshot = snapshots.get(operation.runId);
+        if (snapshot && (sourceReadable || operation.runId === destinationRunId)) return snapshot;
+        if (operation.prepareAdmission) return { run: null, keyCensus: { ...census, runId: operation.runId } };
+        throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      }
+      if (operation.operation !== 'admit') throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      admissions.push(operation.runId);
+      const dataEncryptionKey = operation.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? null;
+      const snapshot = runSnapshot();
+      snapshots.set(operation.runId, { ...snapshot, run: { ...snapshot.run, id: operation.runId },
+        acceptedEnvelope: String(operation.acceptedEnvelope),
+        keyCensus: { ...census, runId: operation.runId, dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey } });
+      throw new Error('lost response');
+    } };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps(storage), resolveEncryption: async () => encryption, randomBytes,
+      prepareWorkspace: async ({ projectTarget }) => ({
+        ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } },
+      }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const testStep = { fromOccurrencePath: { blockId: 'check', scope: [] }, eventSourceRunId: runId };
+    const source = { kind: 'inline' as const, definition: draft, testStep };
+    const request = { runId: destinationRunId, source, inputs: { label: 'original' } };
+    const execute = (candidate: typeof request & Pick<WorkflowRunStartRequestV1, 'roleOverrides'> = request,
+      directory = '/repo') => owner.execute({
+      actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(candidate),
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: 'machine-a' }, workflowStartProject: { machineId: 'machine-a', directory } },
+    });
+    const withEvent = (eventSourceRunId: string) => ({ ...request, source: { ...source, testStep: { ...testStep, eventSourceRunId } } });
+    const changedEvent = withEvent(equalEventRunId);
+    const changedScript = { ...request, source: { ...source, definition: { ...draft, blocks: [{ ...block, code: 'return 42;' }] } } };
+    const accepted = { admission: 'existing', run: { id: destinationRunId } };
+    const conflict = { code: 'currentness_conflict' };
+    await expect(execute()).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
+    expect(admissions).toEqual([destinationRunId]);
+    await expect(execute()).resolves.toMatchObject(accepted);
+    await expect(execute(changedEvent), 'distinct readable Event with equal values').resolves.toMatchObject(accepted);
+    await expect(execute(withEvent(differentEventRunId)), 'distinct readable Event with different values').rejects.toMatchObject(conflict);
+
+    sourceReadable = false;
+    await expect(execute()).resolves.toMatchObject(accepted);
+    await expect.soft(execute(changedScript), 'changed script').rejects.toMatchObject(conflict);
+    await expect.soft(execute({ ...request, inputs: { label: 'changed' } }), 'changed input').rejects.toMatchObject(conflict);
+    await expect.soft(execute(request, '/other-project'), 'changed Project').rejects.toMatchObject(conflict);
+    await expect(execute(changedEvent), 'source address alone does not change the Test').resolves.toMatchObject(accepted);
+    await expect.soft(execute({ ...request, roleOverrides: [{ roleId: 'writer', workspaceWrites: 'deny' }] }),
+      'changed Role').rejects.toMatchObject(conflict);
+
+    if (mode === 'e2ee') {
+      const prepare = (candidate: typeof request) => prepareWorkflowReplayStartV1({
+        runId: candidate.source.testStep.eventSourceRunId, targetMachineId: 'machine-a',
+        request: WorkflowRunStartRequestV1Schema.parse(candidate), destinationRunId,
+        requesterAccountId: census.ownerAccountId, encryption, storage,
+      });
+      await expect(prepare(request)).resolves.toMatchObject({ kind: 'existing', existing: accepted });
+      await expect.soft(prepare(changedScript), 'encrypted preparation of changed script').rejects.toMatchObject(conflict);
+      await expect(prepare(changedEvent)).resolves.toMatchObject({ kind: 'existing', existing: accepted });
+      await expect.soft(prepare({ ...request, inputs: { label: 'changed' } }), 'encrypted preparation of changed input')
+        .rejects.toMatchObject(conflict);
+    }
+    expect(admissions).toEqual([destinationRunId]);
   });
 
   it.each(['ordinary', 'repeat', 'event'] as const)(
@@ -9593,9 +9700,11 @@ definition:
           testStep: { fromOccurrencePath: { blockId: 'check', scope: [] }, eventSourceRunId: runId },
         } : {}) },
       });
-      const execute = (request = input, directory = '/repo') => owner.execute({ actionId: 'workflow.run.start', input: request,
+      const execute = (request = input, directory = '/repo', startDirectory = directory) => owner.execute({
+        actionId: 'workflow.run.start', input: request,
         context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
-          externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory } } },
+          externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory } },
+          workflowStartProject: { machineId: 'machine-a', directory: startDirectory } },
       });
 
       await expect(execute()).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
@@ -9619,6 +9728,11 @@ definition:
         await expect.soft(execute(input, '/other-project')).rejects.toMatchObject({ code: 'run_access_denied' });
         await expect(execute({ ...input, source: { ...input.source, replay: { runId: otherRunId } } }))
           .resolves.toMatchObject({ admission: 'existing', run: { id: destinationRunId } });
+        const differentSteps = { ...input.source, definition: draft, replay: { runId, steps: 'last' as const } };
+        await expect.soft(execute({ ...input, source: differentSteps }),
+          'changed Repeat steps and their submitted definition').rejects.toMatchObject({ code: 'currentness_conflict' });
+        await expect.soft(execute(input, '/repo', '/other-project'),
+          'changed Repeat Project within the same request scope').rejects.toMatchObject({ code: 'currentness_conflict' });
       }
       expect(admits).toBe(1);
     },

@@ -742,14 +742,14 @@ async function readStartSourceOrExisting<S, E>(source: () => Promise<S>, recover
       return { kind: 'existing' as const, existing };
     } catch (refusal) {
       signal?.throwIfAborted();
-      if (!parseActionExecuteFailure(refusal)) throw refusal;
+      const failure = parseActionExecuteFailure(refusal);
+      if (!failure || failure.errorCode === 'currentness_conflict') throw refusal;
       throw error;
     }
   }
 }
 
 function assertStartRunOwner(snapshot: ReturnType<typeof parseSnapshot>, runId: string, accountId: string | undefined) {
-  // The requester owns this admission by Run id even if the refused source id changed.
   const { run, keyCensus } = snapshot;
   if (run.id !== runId || keyCensus.runId !== runId || keyCensus.access !== 'owner'
     || run.ownerAccountId !== accountId || keyCensus.ownerAccountId !== accountId) throw workflowError('run_access_denied');
@@ -762,6 +762,91 @@ function readReviewReplayRound(accepted: WorkflowRunAcceptedContentV1) {
     && block.input.previousRoundContext.name === WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1
     && block.input.reviewRound?.kind === 'input' ? [block.input.reviewRound.name] : [])[0];
   return name === undefined ? undefined : { binding: ReviewRoundBindingV1Schema.safeParse(accepted.inputs[name]).data };
+}
+
+function assertExistingStartMatches(
+  accepted: WorkflowRunAcceptedContentV1,
+  choices: Partial<Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'roleOverrides' | 'newSessionPlacement' | 'executionTarget' | 'metadata'>> & Readonly<{
+    definition?: unknown;
+    ingressContext?: WorkflowIngressContextV1;
+    targetMachineId?: string;
+    project?: NonNullable<WorkflowMachineTarget['project']>;
+    normalizeAbsolutePath?: WorkflowAccountRunActionDeps['normalizeAbsolutePath'];
+    compareUnspecifiedPlacement?: boolean;
+    requester?: { accountId?: string; serverId?: string };
+    eventValues?: WorkflowRunAcceptedContentV1['triggerEventValues'];
+  }>,
+): void {
+  const { source, requester, project } = choices;
+  const inline = source?.kind === 'inline' ? source : undefined;
+  const test = inline?.testStep;
+  const replay = inline?.replay?.intent === 'from_occurrence' ? inline.replay : undefined;
+  const seed = source && readWorkflowOccurrenceSeedAddress(source);
+  const existingSeed = 'executionSeed' in accepted ? accepted.executionSeed : undefined;
+  const origin = 'origin' in accepted ? accepted.origin : undefined;
+  const admittedRequester = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
+  if (requester && admittedRequester && (
+    (requester.accountId !== undefined && admittedRequester.accountId !== requester.accountId)
+    || (requester.serverId !== undefined && admittedRequester.serverId !== requester.serverId))) {
+    throw workflowError('run_access_denied');
+  }
+  const definitionOptions = { context: choices.ingressContext, allowOutsideServiceRecording: inline?.sourceArtifactId !== undefined && !test };
+  if (choices.definition !== undefined
+    && !matchesWorkflowAcceptedDefinitionV1(accepted.authoredDefinition, choices.definition, definitionOptions)) {
+    const fullReplay = source && readWorkflowFullReplayRequestV1(source);
+    // Run again sends the displayed definition with the recorded step targets.
+    if (!fullReplay || fullReplay.intent !== undefined || fullReplay.steps !== undefined || accepted.machineId === null
+      || !matchesWorkflowAcceptedDefinitionV1(
+        prepareWorkflowRunStartV1({ definition: accepted.definition, acceptedContext: accepted }).definition,
+        choices.definition, definitionOptions)) {
+      throw workflowError('currentness_conflict');
+    }
+  }
+  if ((choices.targetMachineId !== undefined && accepted.machineId !== choices.targetMachineId)
+    || (source !== undefined && (existingSeed?.kind !== (test ? 'test_step' : replay ? 'replay' : undefined)
+      || !sameStrictJsonValue(existingSeed?.fromOccurrencePath, test?.fromOccurrencePath ?? replay?.fromOccurrencePath)
+      || existingSeed?.source?.seededFromRunId !== seed?.seededFromRunId
+      || existingSeed?.source?.sourceAttemptId !== seed?.sourceAttemptId
+      || !sameStrictJsonValue(existingSeed?.kind === 'test_step' ? existingSeed.mockOutputs : undefined, test?.mockOutputs)))
+    || (choices.roleOverrides !== undefined && !sameStrictJsonValue(accepted.roleOverrides ?? [], choices.roleOverrides))
+    || (choices.executionTarget !== undefined && !sameStrictJsonValue(accepted.executionTarget, choices.executionTarget))
+    || (choices.metadata !== undefined && !sameStrictJsonValue(accepted.metadata, choices.metadata))
+    || (choices.newSessionPlacement !== undefined && !sameStrictJsonValue(accepted.workspaceTarget?.newSessionPlacement, choices.newSessionPlacement))
+    || (choices.eventValues !== undefined && !sameStrictJsonValue(accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
+      [accepted.definition, ...Object.values(accepted.frozenChildren)], choices.eventValues)))) {
+    throw workflowError('currentness_conflict');
+  }
+  if (project && choices.normalizeAbsolutePath) {
+    if (!accepted.workspaceTarget || !accepted.machineId) throw workflowError('currentness_conflict');
+    const { directory, workspaceRefId } = accepted.workspaceTarget.project;
+    // Without a folder choice, the admitted workspace supplies the location.
+    const unchosen = project.directory === WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 && !project.workspaceRefId
+      ? { ...withoutUnchosenWorkflowCloneV1(project), directory } : undefined;
+    const requested = normalizeProjectTargetForComparison(unchosen ?? project, choices.normalizeAbsolutePath);
+    const placement = accepted.workspaceTarget.sessionPlacement;
+    const matchesPlacement = (!choices.compareUnspecifiedPlacement && project.sessionPlacement === undefined)
+      || sameStrictJsonValue(placement, project.sessionPlacement)
+      || (unchosen !== undefined && sameStrictJsonValue(placement, unchosen.sessionPlacement))
+      || (project.sessionPlacement === undefined && placement?.kind === 'in_place' && project.workspaceRefId === placement.workspace.workspaceId);
+    if (!matchesPlacement || !isAcceptedProjectPlace(requested, { machineId: accepted.machineId, directory, workspaceRefId })) {
+      throw workflowError('currentness_conflict');
+    }
+  }
+  if (choices.inputs !== undefined) {
+    const expected = { ...choices.inputs };
+    for (const field of accepted.authoredDefinition.inputs) {
+      const value = accepted.inputs[field.name];
+      if (!Object.hasOwn(expected, field.name) && field.defaultFrom === 'origin_session'
+        && value && typeof value === 'object' && 'sessionId' in value
+        && value.sessionId === origin?.originSessionId) expected[field.name] = value;
+    }
+    try {
+      if (!sameStrictJsonValue(accepted.inputs, resolveInputs(accepted.definition, expected))) throw workflowError('currentness_conflict');
+    } catch (error) {
+      if (!(error instanceof WorkflowInputErrorV1)) throw error;
+      throw workflowError('currentness_conflict');
+    }
+  }
 }
 
 function projectExistingStart({ run }: ReturnType<typeof parseSnapshot>, accepted: WorkflowRunAcceptedContentV1) {
@@ -794,6 +879,11 @@ export async function prepareWorkflowReplayStartV1(params: WorkflowReplaySourceR
     const snapshot = await getRequesterReplaySnapshot(params, params.destinationRunId);
     assertStartRunOwner(snapshot, params.destinationRunId, params.requesterAccountId);
     const { accepted } = await openRequesterReplayContent(params, params.destinationRunId, snapshot);
+    const request = params.request;
+    assertExistingStartMatches(accepted, {
+      ...request, definition: request?.source.kind === 'inline' ? request.source.definition : undefined,
+      targetMachineId: params.targetMachineId, requester: { accountId: params.requesterAccountId },
+    });
     return projectExistingStart(snapshot, accepted);
   }, params.signal);
 }
@@ -2346,6 +2436,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       assertRunResourceRestriction(args.context, { machineId: existing.accepted.machineId,
         project: existing.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
       if (combined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent)) throw workflowError('run_access_denied');
+      assertExistingStartMatches(existing.accepted, {
+        ...input, definition: rawSource.kind === 'inline' ? rawSource.definition : undefined, ingressContext,
+        project: requestedTarget, normalizeAbsolutePath: deps.normalizeAbsolutePath,
+        requester: args.context.actionRequestAttributionV1?.requester ?? { accountId: requester },
+      });
       return preparedExisting(existing);
     }
 
@@ -2677,12 +2772,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const event = await recordedTestEvent(() => projectOwnedExisting(existing.snapshot));
       if (event?.kind === 'existing') return event.existing;
-      const existingSeed = 'executionSeed' in existing.accepted ? existing.accepted.executionSeed : undefined;
-      const sameSeed = existingSeed?.kind === executionAdmission?.kind
-        && sameStrictJsonValue(existingSeed?.fromOccurrencePath, fromOccurrencePath)
-        && existingSeed?.source?.seededFromRunId === seedAddress?.seededFromRunId
-        && existingSeed?.source?.sourceAttemptId === seedAddress?.sourceAttemptId
-        && sameStrictJsonValue(existingSeed?.kind === 'test_step' ? existingSeed.mockOutputs : undefined, testStep?.mockOutputs);
       const sameSource = replaySource
         ? replayAccepted !== undefined
           && sameStrictJsonValue(existing.accepted.source, replayAccepted.source)
@@ -2693,9 +2782,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && sameStrictJsonValue(existing.accepted.workspaceTarget, replayAccepted.workspaceTarget)
         : inputSource.kind === 'inline'
         ? existing.accepted.source.kind === 'inline'
-          && existing.accepted.source.sourceArtifactId === inputSource.sourceArtifactId
-          && normalizedInline !== undefined
-          && matchesWorkflowAcceptedDefinitionV1(existing.accepted.authoredDefinition, normalizedInline)
+          && existing.accepted.source.sourceArtifactId === inputSource.sourceArtifactId && normalizedInline !== undefined
         : inputSource.kind === 'catalog'
           ? existing.accepted.source.kind === 'catalog' && existing.accepted.source.ref === inputSource.workflow
           : inputSource.kind === 'repo'
@@ -2712,46 +2799,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         sessionPlacement: { kind: 'machine' as const,
           target: { serverId: managedWorkspace.homeId, machineId: admittedTarget.machineId } },
       } : admittedTarget;
-      // A start without a folder works where admission put it, which only the accepted Run knows.
-      const unchosenTarget = !managedWorkspace && admittedTarget?.directory === WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 && !admittedTarget.workspaceRefId
-        ? { ...withoutUnchosenWorkflowCloneV1(admittedTarget), directory: existing.accepted.workspaceTarget.project.directory } : undefined;
-      const normalizedExpectedTarget = expectedTarget
-        ? normalizeProjectTargetForComparison(unchosenTarget ?? expectedTarget, deps.normalizeAbsolutePath)
-        : null;
-      const acceptedPlacement = existing.accepted.workspaceTarget.sessionPlacement;
-      const matchesPlacement = sameStrictJsonValue(acceptedPlacement, expectedTarget?.sessionPlacement)
-        || (unchosenTarget !== undefined && sameStrictJsonValue(acceptedPlacement, unchosenTarget.sessionPlacement))
-        || (expectedTarget?.sessionPlacement === undefined && acceptedPlacement?.kind === 'in_place'
-          && expectedTarget?.workspaceRefId === acceptedPlacement.workspace.workspaceId);
-      const acceptedProjectTarget = {
-        machineId: existing.accepted.machineId,
-        directory: existing.accepted.workspaceTarget.project.directory,
-        ...(existing.accepted.workspaceTarget.project.workspaceRefId
-          ? { workspaceRefId: existing.accepted.workspaceTarget.project.workspaceRefId }
-          : {}),
-      };
-      // Lost-Start rejoin uses the admitted source-context value, never a new
-      // metadata/default lookup. Omitting an explicit different target is not
-      // equivalent to the original request.
-      const expectedInputs = { ...(executionAdmission ? input.inputs ?? existing.accepted.inputs : startInputs) };
-      for (const field of existing.accepted.authoredDefinition.inputs) {
-        const value = existing.accepted.inputs[field.name];
-        if (!Object.hasOwn(expectedInputs, field.name) && field.defaultFrom === 'origin_session'
-          && value && typeof value === 'object' && 'sessionId' in value
-          && value.sessionId === existing.accepted.origin?.originSessionId) expectedInputs[field.name] = value;
-      }
-      if (!sameSource || !sameSeed
+      assertExistingStartMatches(existing.accepted, {
+        source: rawSource, definition: !replaySource && inputSource.kind === 'inline' ? normalizedInline : undefined,
+        inputs: (executionAdmission ? input.inputs ?? existing.accepted.inputs : startInputs) ?? {},
+        roleOverrides: roleOverrides ?? [], newSessionPlacement: input.newSessionPlacement,
+        requester: args.context.actionRequestAttributionV1?.requester ?? undefined,
+        project: expectedTarget, normalizeAbsolutePath: deps.normalizeAbsolutePath, compareUnspecifiedPlacement: true,
+        eventValues: executionAdmission?.kind === 'test_step' && seedAddress === undefined ? event?.source ?? [] : undefined,
+      });
+      if (!sameSource || !expectedTarget
         || existing.accepted.keepPassedTestFilms !== (input.keepPassedTestFilms ?? replayAccepted?.keepPassedTestFilms)
         || existing.snapshot.compareObservation !== (input.observationComparison === 'compare')
         || !sameStrictJsonValue(existing.accepted.testSelection?.request, replayAccepted?.testSelection?.request ?? input.testSelection)
         || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replayAccepted?.subject : input.subject?.entryRef)
         || (combined !== undefined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent))
         || existing.snapshot.managedCreationId !== (input.managedCreation?.managedId ?? null)
-        || !matchesPlacement
         || (visibleTeamId !== undefined && visibleTeamId !== existing.snapshot.keyCensus.visibleTeamId)
-        || !sameStrictJsonValue(existing.accepted.roleOverrides ?? [], roleOverrides ?? [])
         || (expectedMetadata !== undefined && !sameStrictJsonValue(existing.accepted.metadata, expectedMetadata))
-        || !sameStrictJsonValue(existing.accepted.inputs, resolveInputs(existing.accepted.definition, expectedInputs))
         || existing.accepted.executionTarget.kind !== executionTarget.kind
         || !('origin' in existing.accepted)
         || existing.accepted.origin === undefined
@@ -2759,8 +2823,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && existing.accepted.origin.originSessionId !== originSessionId)
         || !sameStrictJsonValue(existing.accepted.origin.discussion ? { kind: 'discussion',
           discussion: existing.accepted.origin.discussion.discussion, addressingMessageId: existing.accepted.origin.discussion.messageId } : undefined, requestedDiscussion)
-        || existing.accepted.resultDelivery?.kind !== resultDelivery?.kind
-        || !isAcceptedProjectPlace(normalizedExpectedTarget, acceptedProjectTarget)) {
+        || existing.accepted.resultDelivery?.kind !== resultDelivery?.kind) {
         throw workflowError('currentness_conflict');
       }
       if (requestedDiscussion && !sameStrictJsonValue(existing.accepted.origin.discussion, await resolveDiscussion())) {
@@ -2774,11 +2837,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!sameStrictJsonValue(witnessed.approvedOperation, existing.accepted.approvedOperation)) throw workflowError('run_access_denied');
       }
       await assertAcceptedAuthorizationCurrent(existing.accepted.authorization, args.context.signal, deps.isAcceptedAuthorizationCurrent);
-      if (executionAdmission?.kind === 'test_step' && seedAddress === undefined
-        && !sameStrictJsonValue(existing.accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
-          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], event?.source))) {
-        throw workflowError('currentness_conflict');
-      }
       return preparedExisting(existing);
     }
     function preparedExisting(existing: Awaited<ReturnType<typeof readAccepted>>): PreparedStart {
