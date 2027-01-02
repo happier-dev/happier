@@ -237,6 +237,7 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                         reply('result', wire({ kind: 'negotiated', apiVersion: version, methods: [
                             'context', 'watchContext', 'statOpenableContent', 'readOpenableContent',
                             'watchOpenableContent', 'executeAction', 'pickWorkspaceFile', 'writeClipboardImage',
+                            'saveOpenableContent', 'deviceState', 'setHead', 'onHeadPress',
                         ] }), envelope.sequence);
                         return;
                     }
@@ -248,11 +249,12 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                             Reflect.set(window, 'officeFileChanged', () => reply('hostApi', wire({
                                 kind: 'subscription', subscriptionId: message.subscriptionId, event: 'invalidated' })));
                             break;
-                        case 'watchContext': break;
+                        case 'watchContext': case 'setHead': case 'onHeadPress': break;
                         case 'statOpenableContent': result = { status: 'ready', sizeBytes, contentClass: 'binary', mimeType, extension: '.pptx', revision: now.revision }; break;
                         case 'readOpenableContent': result = { status: 'ready', revision: now.revision, content: { kind: 'base64', base64 } }; break;
                         case 'executeAction': result = now.review; break;
                         case 'pickWorkspaceFile': result = { status: 'cancelled' }; break;
+                        case 'deviceState': result = { status: 'ready', value: null }; break;
                         default: throw new Error('Unexpected viewer host request ' + message.method);
                     }
                     reply('result', wire({ kind: 'result', requestId: message.requestId, method: message.method,
@@ -400,6 +402,43 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                 expect(strip!.y + strip!.height).toBeLessThanOrEqual(bar!.y);
                 await page.setViewportSize({ width: 1440, height: 900 });
             }
+            if (fixture === 'deck-groups') {
+                // Somebody types into the title. With every letter the slide is laid out again, and the field stays as it is.
+                await page.waitForTimeout(500);
+                const title = (await mounted.locator('[data-office-shape="slide:0:256:shape:0"]').boundingBox())!;
+                await page.mouse.click(title.x + title.width / 2, title.y + 20);
+                await mounted.getByTestId('office-type').click();
+                const field = mounted.getByTestId('office-typing-field');
+                await field.evaluate(element => { element.dataset.first = 'true'; });
+                const typed = () => field.evaluate((element: HTMLTextAreaElement) =>
+                    [element.value, element.selectionStart, element.selectionEnd, element.dataset.first, element === document.activeElement]);
+                const input = await browserContext.newCDPSession(page);
+                for (const slower of [1, 6]) {
+                    await input.send('Emulation.setCPUThrottlingRate', { rate: slower });
+                    await page.keyboard.press('ControlOrMeta+A');
+                    await page.keyboard.type('Come by', { delay: 80 });
+                    expect(await typed()).toEqual(['Come by', 7, 7, 'true', true]);
+                    for (let steps = 0; steps < 3; steps++) await page.keyboard.press('ArrowLeft');
+                    await page.keyboard.type(' in', { delay: 80 });
+                    expect(await typed()).toEqual(['Come in by', 7, 7, 'true', true]);
+                    await page.keyboard.press('Shift+Home');
+                    await page.keyboard.type('Walk over', { delay: 80 });
+                    expect(await typed()).toEqual(['Walk over by', 9, 9, 'true', true]);
+                    await page.keyboard.press('End');
+                    // A word an input method composes before it is put in.
+                    for (const text of ['n', 'ni', 'nih', '\u4f60']) {
+                        await input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+                        await page.waitForTimeout(80);
+                    }
+                    await input.send('Input.insertText', { text: '\u4f60\u597d' });
+                    // The slide is drawn with these words by now.
+                    await page.waitForTimeout(1000);
+                    expect(await typed()).toEqual(['Walk over by\u4f60\u597d', 14, 14, 'true', true]);
+                }
+                await input.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+                await page.keyboard.press('Escape');
+                await expect.poll(() => field.count()).toBe(0);
+            }
             if (process.env.HAPPIER_DECK_SCREENSHOTS) {
                 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
                     await page.setViewportSize(viewport);
@@ -500,6 +539,18 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
         const slide = strFromU8(unzipSync(Uint8Array.from(mixed.bytes))['ppt/slides/slide1.xml']);
         expect(slide).toMatch(/<a:rPr\b[^>]*\bb="1"[^>]*(?:\/>|>.*?<\/a:rPr>)<a:t[^>]*>Trial <\/a:t>/u);
         expect(slide).toMatch(/<a:rPr\b[^>]*\bi="1"[^>]*(?:\/>|>.*?<\/a:rPr>)<a:t[^>]*>title <\/a:t>/u);
+        // The field somebody types in stands on the selection, so no letter may leave it without a place.
+        const places = await page.evaluate(async place => {
+            const { adapter } = window.deck;
+            await adapter.goTo(place);
+            const rects: number[] = [];
+            const stop = adapter.onSelect(selection => { rects.push(selection?.rects.length ?? 0); });
+            for (const text of ['C', 'Co', 'Com']) await adapter.edit({ kind: 'replaceText', place, text });
+            stop();
+            return rects;
+        }, title);
+        expect(places.length).toBeGreaterThan(0);
+        expect(places.filter(count => count !== 1)).toEqual([]);
         // A place that was let go stays so: not at another width, and not in the file's next edition.
         await page.evaluate(async place => {
             await window.deck.adapter.goTo(place);

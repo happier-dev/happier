@@ -91,12 +91,17 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         const part = selected && overlay.parts.get(selected);
         const rect = part ? relativeRect(part) : null;
         const zoom = active?.context?.geometry?.layout.zoom;
+        // With every letter typed the slide is laid out again, and until then nothing on it has a place. What is pointed
+        // at stays where it was, or the field somebody types in would go and come back with its caret at the start.
+        const before = !rect && part && selection?.place.format === 'pptx'
+            && selection.place.slide === current && selection.place.shapeId === part.id ? selection : null;
+        const look = part && part.look && rect && zoom !== undefined ? screenLook(part.look, rect, zoom) : before?.look;
         const next: OfficeSelection | null = part ? {
             // The logo of every slide sits in the layout, and people call it the logo.
             kind: part.kind === 'picture' && isInheritedPptxShape(part.id) && /\blogo/i.test(part.label) ? 'logo' : part.kind,
             place: { format: 'pptx', slide: current, shapeId: part.id, ...(part.text ? { text: part.text } : {}) },
-            rects: rect ? [onSlide(rect)] : [],
-            ...(part.look && rect && zoom !== undefined ? { look: screenLook(part.look, rect, zoom) } : {}),
+            rects: rect ? [onSlide(rect)] : before?.rects ?? [],
+            ...(look ? { look } : {}),
             ...(isInheritedPptxShape(part.id) ? { readOnlyReason: 'layout' } : {}),
         } : null;
         if (next === selection) return;
