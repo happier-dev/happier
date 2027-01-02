@@ -419,6 +419,8 @@ export type HappierWorkSummaryProps = Readonly<{
   trailingTime?: ReactNode;
   /** Something here has not been seen yet: the title reads strong (a Session row's unread weight) without an amber dot. */
   unread?: boolean;
+  /** The title names a card of its own, as its neighbours' titles do: it reads strong whatever has been seen. */
+  strongTitle?: boolean;
   /** The owner's state word at the trailing edge: the row then says where the work stands once. */
   trailingState?: Readonly<{ word: string; tone: HappierWorkStatusTone }> | null;
   /** The host's own status mark on the title line, in the column the time and the state word end in. */
@@ -473,6 +475,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
   const roles = props.cardHead === undefined ? TEXT_ROLES[density]
     : { ...TEXT_ROLES.page, title: props.cardHead === 'phone' ? 'cardHeadTitlePhone' : 'cardHeadTitle', line: 'cardHeadLine' } as const;
   const attentionMark = props.attentionMark !== false;
+  const strongTitle = props.unread === true || props.strongTitle === true;
   // A stacked row's title has the row's full width: it wraps whole rather than stopping at a line count.
   const stacked = useContext(HappierWorkRowStackedContext);
   const titleLines = stacked ? undefined : props.titleLines ?? 1;
@@ -498,7 +501,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
         style={INLINE_SUMMARY_STYLE}>
         {props.mark !== null && props.mark !== undefined ? <View style={INLINE_MARK_STYLE}>{props.mark}</View> : null}
         <View style={INLINE_TEXT_STYLE}>
-          <Text role={roles.title} strong={props.unread === true} numberOfLines={1}
+          <Text role={roles.title} strong={strongTitle} numberOfLines={1}
             testID={testID ? `${testID}:title` : undefined} style={[INLINE_TITLE_STYLE, titleColor]}>
             {props.title}
           </Text>
@@ -531,7 +534,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
         <View style={styles.splitTitle}>
           <Text
             role={roles.title}
-            strong={phase === 'attention' || props.unread === true}
+            strong={phase === 'attention' || strongTitle}
             numberOfLines={1}
             testID={testID ? `${testID}:title` : undefined}
             style={[TITLE_HEAD_STYLE, titleColor]}
@@ -540,7 +543,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
           </Text>
           <Text
             role={roles.title}
-            strong={phase === 'attention' || props.unread === true}
+            strong={phase === 'attention' || strongTitle}
             numberOfLines={1}
             testID={testID ? `${testID}:title-tail` : undefined}
             style={[TITLE_TAIL_STYLE, titleColor]}
@@ -550,7 +553,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
           </Text>
         </View>
       ) : (
-        <Text role={roles.title} strong={phase === 'attention' || props.unread === true} numberOfLines={titleLines}
+        <Text role={roles.title} strong={phase === 'attention' || strongTitle} numberOfLines={titleLines}
           testID={testID ? `${testID}:title` : undefined} style={titleColor}>
           {props.title}
         </Text>

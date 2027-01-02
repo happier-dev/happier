@@ -30,6 +30,8 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     wrapNoticeCopy?: true;
     /** The row heads a card with a picture under it (a number's notice); `phone` takes the smaller title. */
     cardHead?: HappierWorkSummaryProps['cardHead'];
+    /** The title names a card of its own and reads strong, also where nothing waits for the person. */
+    strongTitle?: HappierWorkSummaryProps['strongTitle'];
     /** The row's press opens and closes what stands under it; a caret at its end shows which. */
     expanded?: boolean;
     accessibilityLabel?: string; selected?: boolean; onPress: () => void; trailingAccessory?: React.ReactNode;
@@ -67,7 +69,7 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
         belowAccessory={props.belowAccessory ? <InboxRowControls>{props.belowAccessory}</InboxRowControls> : undefined} accessibilityActions={props.accessibilityActions}
         onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider}
         multiline={isHappierWorkSummaryMultiline({ facts, factsTail: props.narrow ? props.time : undefined, byline: props.byline })} theme={theme} host={WORK_HOST}>
-        <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} phase={props.phase ?? 'attention'}
+        <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} strongTitle={props.strongTitle} phase={props.phase ?? 'attention'}
             mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={(density === 'pane' || props.cardHead) && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
             titleLines={props.wrapNoticeCopy || (props.narrow && density === 'page') ? 2 : 1}

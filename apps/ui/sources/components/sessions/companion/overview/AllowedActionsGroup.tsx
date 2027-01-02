@@ -84,7 +84,7 @@ function gatherEqual(entries: readonly AllowedActionEntry[]): readonly Readonly<
 
 function AllowedActionRow({ entry, namesConversation, testID }: Readonly<{ entry: AllowedActionEntry; namesConversation: boolean; testID: string }>) {
     const facts = useAllowedActionFacts(entry, namesConversation);
-    return <InboxWorkRow testID={testID} narrow phase="finished" title={entry.title} facts={facts}
+    return <InboxWorkRow testID={testID} narrow phase="finished" strongTitle title={entry.title} facts={facts}
         mark={<ConversationAgentMark entry={entry} testID={`${testID}.agent`} />}
         time={<InboxRelativeTime timestamp={entry.settledAtMs} />} onPress={useOpenChatAt(entry)} />;
 }
@@ -100,7 +100,7 @@ function EqualAllowedActions({ entries, times, namesConversation, testID }: Read
     const cardID = `${testID}:equal:${entries.at(-1)!.rowId}`;
     return (
         <ExpandableItem testID={cardID} expanded={expanded} onExpandedChange={setExpanded} showDivider={false}
-            header={({ headerProps }) => <InboxWorkRow testID={`${cardID}-row`} narrow phase="finished" title={newest.title} facts={[times, ...facts]}
+            header={({ headerProps }) => <InboxWorkRow testID={`${cardID}-row`} narrow phase="finished" strongTitle title={newest.title} facts={[times, ...facts]}
                 mark={<ConversationAgentMark entry={newest} testID={`${cardID}-row.agent`} />}
                 time={<InboxRelativeTime timestamp={newest.settledAtMs} />} expanded={expanded} onPress={headerProps.onPress} />}>
             {/* The single times are a list inside the card: the compact row, not a page's. */}
