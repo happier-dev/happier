@@ -256,8 +256,8 @@ async function openMuseConversation<SessionId extends string | undefined>(
       ...(server.args === undefined ? {} : { args: [...server.args] }),
       ...(server.env === undefined ? {} : { env: { ...server.env } }),
       mode: request.mcpServersStrictMode === false ? 'optional' : 'required',
-      // Muse documents 86400 seconds as the maximum MCP call budget.
-      ...(hasMcpCallPolicy ? { toolTimeoutSec: 86400 } : {}),
+      // Only Happier's own tools wait for a person. 86400 seconds is the longest call Muse allows.
+      ...(hasMcpCallPolicy && name === 'happier' ? { toolTimeoutSec: 86400 } : {}),
     }]));
     const nativeMcpConfig: Readonly<Record<string, JsonValue>> = selectedMcp.length ? { config: { mcpServers: nativeMcpServers } } : {};
     modelsBinding = sessionServices?.models.bind(catalog);

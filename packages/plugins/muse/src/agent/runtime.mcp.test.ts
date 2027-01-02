@@ -44,12 +44,15 @@ it.each([
     : [{ requestRow: 5, receiveUntilRow: 9 }, { requestRow: 9, receiveUntilRow: 14 }, resume];
   if (kind === 'resume') playbackSteps.push({ requestRow: pendingRequestRow, receiveUntilRow: rows.length });
   const bridge = { command: '/fixture/happier-bridge' };
+  const personServer = { command: '/fixture/person-tools' };
   const fixture = await createAdmittedMuseSessionFixture({ native: {
     recording: { ...capture, rows }, playbackSteps,
-    expectedMcpServers: { happier: { transport: 'stdio', ...bridge, mode: 'required', ...(granted ? { toolTimeoutSec: 86400 } : {}) } },
+    expectedMcpServers: { happier: { transport: 'stdio', ...bridge, mode: 'required', ...(granted ? { toolTimeoutSec: 86400 } : {}) },
+      // A person's own server keeps Muse's ordinary call limit.
+      personTools: { transport: 'stdio', ...personServer, mode: 'required' } },
   } });
   try {
-    const base = { sessionId: fixture.context.session.id, cwd: process.cwd(), mcpServers: { happier: bridge } };
+    const base = { sessionId: fixture.context.session.id, cwd: process.cwd(), mcpServers: { happier: bridge, personTools: personServer } };
     await fixture.open(kind === 'create' ? { ...base, kind }
       : kind === 'resume' ? { ...base, kind, providerSessionId: sessionIdAt(15) }
       : { ...base, kind, source: { sessionId: 'fork-source-host', providerSessionId: sessionIdAt(4), cwd: base.cwd } });
