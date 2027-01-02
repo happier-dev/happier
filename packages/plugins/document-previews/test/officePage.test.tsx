@@ -963,10 +963,15 @@ async function setupKept(format: 'xlsx' | 'docx' | 'pptx', options: { writable?:
     });
     const source = { kind: 'artifact', artifactId: 'kept-file', revision: '2' } as const;
     page.options.file = { ref, source, format, ...(format === 'docx' ? { reviewRef } : {}), ...(options.writable === false ? {} : { inspectArtifactReview: true as const }) };
-    return { ...page, ref, source,
+    function advance(version: number, named: object = {}) {
+        newest = version;
+        review = named;
+        unreadable = undefined;
+    }
+    return { ...page, ref, source, advance,
         hold(version: number, bytes: Uint8Array) { versions.set(version, bytes); },
         /** What the App tells the page; `version` is what it reads then. */
-        async arrives(version: number, named: object = {}) { newest = version; review = named; unreadable = undefined; await page.notifyFile(); },
+        async arrives(version: number, named: object = {}) { advance(version, named); await page.notifyFile(); },
         async cannotRead(result: NonNullable<typeof unreadable>) { unreadable = result; await page.notifyFile(); },
         readable() { unreadable = undefined; },
         revision: (version: number) => `artifact:${version}:${hash(versions.get(version)!)}`,
@@ -976,6 +981,122 @@ async function setupKept(format: 'xlsx' | 'docx' | 'pptx', options: { writable?:
         }),
     };
 }
+
+it.each(['docx', 'xlsx'] as const)('offers Apply again for an unanswered kept %s change on reopen', async format => {
+    const page = await setupKept(format);
+    window.matchMedia = vi.fn(() => ({
+        matches: false, addEventListener() {}, removeEventListener() {},
+    }) as MediaQueryList);
+    const before = format === 'docx' ? zipSync({ 'word/document.xml': strToU8('<document>Before</document>') }) : workbook;
+    const after = format === 'docx' ? zipSync({ 'word/document.xml': strToU8('<document>After</document>') }) : workbookWithValue('19');
+    page.hold(2, before);
+    page.hold(3, after);
+    const delta = format === 'docx' ? { place: { format, paragraph: 0, text: 'Before' }, label: 'Paragraph 1', before: 'Before', after: 'After' }
+        : { place: places[0], label: 'Prices B4', before: 12, after: 19 };
+    const pending = page.changeTo(3, { changes: [delta] });
+    const published = { ...pending, after: { ...pending.after, revision: '3' } };
+    page.action.mockImplementation(async (_identity, input) => {
+        if (input && typeof input === 'object' && 'operation' in input) {
+            expect(input).toEqual({ changeId, operation: { kind: 'applyAgain' } });
+            page.advance(3, { change: published, beforeRef: { kind: 'artifact', handle: 'version-2' } });
+            return { kind: 'edited', change: published };
+        }
+        if (input && typeof input === 'object' && 'observedSha256' in input && input.observedSha256 === pending.before.sha256) {
+            return { kind: 'review', state: 'original', change: pending };
+        }
+        return { kind: 'review', state: 'prepared', change: published };
+    });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const file = readOfficeFile({ launchInput: { ...page.options.file, writable: true } });
+    if (!file) throw new Error('Expected the mounted kept Office page');
+    await act(async () => root.render(officeSurface({
+        file, loadAdapter: page.loadAdapter, watchFile: page.options.watchFile,
+    })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+        plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>(),
+            async watchContext() { return { async dispose() {} }; } } as RenderContext['hostApi'],
+    })));
+    const find = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+    await settle(() => expect(find('office-change-apply-again')).not.toBeNull());
+    expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
+        { source: page.source, observedSha256: pending.before.sha256 },
+    ]);
+
+    // A watch invalidation for the same edition is not another opening.
+    await page.notifyFile();
+    expect(page.action).toHaveBeenCalledTimes(1);
+
+    await act(async () => { find('office-change-apply-again')?.click(); });
+    await settle(() => {
+        expect(find('office-change-apply-again')).toBeNull();
+        expect(find('office-change-undo')).not.toBeNull();
+        expect(find('office-change-keep')).not.toBeNull();
+    });
+    expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
+        { source: page.source, observedSha256: pending.before.sha256 },
+        { changeId, operation: { kind: 'applyAgain' } },
+        { source: { ...page.source, revision: '3' }, observedSha256: pending.after.sha256 },
+    ]);
+});
+
+it('checks again after leaving an unanswered draft and reports a failed kept-file press', async () => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbook);
+    page.hold(3, workbookWithValue('19'));
+    const first = page.changeTo(3);
+    const second = { ...first, changeId: '4bef3a94-b26b-4d02-975d-8152aaf014f0' };
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'original', change: first });
+    await page.mount();
+    await settle(() => expect(page.view().review?.change?.changeId).toBe(first.changeId));
+    page.action.mockResolvedValueOnce({ kind: 'kept' }).mockResolvedValueOnce({ kind: 'review', state: 'original', change: second });
+    await act(async () => { await page.view().keep(); });
+    expect(page.view().review?.change?.changeId).toBe(second.changeId);
+
+    page.action.mockRejectedValueOnce(Object.assign(new Error('Timed out'), { code: 'timeout' }))
+        .mockResolvedValueOnce({ kind: 'review', state: 'original', change: second });
+    await act(async () => { await page.view().applyAgain(); });
+    expect(page.view().review).toMatchObject({ state: 'original', code: 'timeout' });
+});
+
+it.each(['returned', 'thrown'] as const)('shows Check again after a ready kept-file review failure is %s', async mode => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbook);
+    if (mode === 'returned') page.action.mockResolvedValueOnce({ kind: 'review', state: 'could_not_check', code: 'machine_offline' });
+    else page.action.mockRejectedValueOnce(Object.assign(new Error('Timed out'), { code: 'timeout' }));
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('could_not_check'));
+    page.action.mockResolvedValueOnce({ kind: 'no_review' });
+    await act(async () => { await page.view().checkReview(); });
+    expect(page.view().review).toBeNull();
+    expect(page.action).toHaveBeenCalledTimes(2);
+});
+
+it.each(['docx', 'xlsx'] as const)('checks a kept %s file once on opening and once after the computer returns', async format => {
+    const page = await setupKept(format);
+    const bytes = format === 'docx' ? zipSync({ 'word/document.xml': strToU8('<document>Words</document>') }) : workbook;
+    page.hold(2, bytes);
+    await page.cannotRead({ status: 'unavailable', errorCode: 'machine_offline' });
+    await page.mount();
+    expect(page.action).not.toHaveBeenCalled();
+    await page.arrives(2);
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+    expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
+        { source: page.source, observedSha256: computeSha256HexDigest(bytes) },
+    ]);
+    expect(page.view().review).toBeNull();
+
+    await page.cannotRead({ status: 'unavailable', errorCode: 'machine_offline' });
+    expect(page.action).toHaveBeenCalledTimes(1);
+    await page.arrives(2);
+    expect(page.action).toHaveBeenCalledTimes(2);
+    await page.notifyFile();
+    expect(page.action).toHaveBeenCalledTimes(2);
+    expect(page.view().review).toBeNull();
+});
 
 it('keeps Undo of a kept file at work until its restored version is drawn in the same viewer', async () => {
     const page = await setupKept('xlsx');
@@ -1127,13 +1248,15 @@ it('takes the change of each kept letter with its version: after Keep its copy s
     page.options.makeTrackedCopy = copied;
     await page.mount();
     await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
-    expect(page.action).not.toHaveBeenCalled();
+    expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
+        { source: page.source, observedSha256: computeSha256HexDigest(letter('First')) },
+    ]);
 
     const second = page.changeTo(3, { changes: [{ place: { format: 'docx', paragraph: 0, text: 'First' }, label: 'Paragraph 1', before: 'First', after: 'Second' }] });
     page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: second });
     await page.arrives(3, { change: second, beforeRef: { kind: 'artifact', handle: 'version-2' } });
     await settle(() => expect(page.view().review).toMatchObject({ state: 'prepared', change: { changes: [{ before: 'First' }] } }));
-    expect(page.action.mock.lastCall?.[1]).toMatchObject({ source: { ...page.source, revision: '3' }, changeId });
+    expect(page.action.mock.lastCall?.[1]).toEqual({ source: { ...page.source, revision: '3' }, observedSha256: second.after.sha256 });
     page.action.mockResolvedValueOnce({ kind: 'kept' });
     await act(async () => { await page.view().keep(); });
     expect(page.view().review).toBeNull();

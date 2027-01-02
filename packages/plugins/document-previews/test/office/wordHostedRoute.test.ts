@@ -54,3 +54,13 @@ test('kept Word uses the hosted page and opens the two exact editions with the a
     expect(readKeptWordReview({ change: { ...change, source: { ...source, artifactId: 'someone-else' } }, beforeRef }, source, ref)).toEqual({});
     expect(readKeptWordReview({}, source, ref)).toEqual({});
 });
+
+test.each(['docx', 'xlsx'] as const)('mounts a writable kept %s review without a change marker', format => {
+    const ref = { kind: 'artifact', handle: 'head' } as const;
+    const source = { kind: 'artifact', artifactId: 'kept-file', revision: '6' } as const;
+    const launchInput = { ref, source, format };
+    expect(readOfficeFile({ launchInput: { ...launchInput, writable: true } })).toEqual({
+        format, ref, source, inspectArtifactReview: true,
+    });
+    expect(readOfficeFile({ launchInput: { ...launchInput, writable: false } })).toEqual({ format, ref, source });
+});

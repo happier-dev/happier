@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -42,7 +42,10 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     const editions = new Map<number, Uint8Array>([[6, original]]);
     const headers = new Map<number, Record<string, unknown>>([[6, { title: 'Returned Word letter' }]]);
     let head = 6;
-    let loseUpdateReply = false;
+    let loseUpdateReply: 'before' | 'after' | undefined;
+    let preparedBytes: Uint8Array | undefined;
+    let refuseUpdate = false;
+    let abortUpdate: AbortController | undefined;
     const artifactSource = { kind: 'artifact', artifactId: 'letter-artifact', revision: '6' } as const;
     const artifactRevision = (bodyVersion: number) => ({ bodyVersion, headerVersion: 4 });
     const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -50,7 +53,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         ...(artifact ? { actions: { async execute(id: string, input: {
             artifactId: string; revision?: { bodyVersion: number }; expectedRevision?: { bodyVersion: number; headerVersion: number };
             uploadHandle?: string; bodyVersion?: number; header?: Record<string, unknown>;
-        }, options: { artifactBinaryTransfer?: { opened?: (id: string, bytes: Uint8Array) => void;
+        }, options: { signal?: AbortSignal; artifactBinaryTransfer?: { opened?: (id: string, bytes: Uint8Array) => void;
             consume?: (request: typeof input) => { bytes: Uint8Array; mime: string } | undefined } }) {
             expect(input.artifactId).toBe(artifactSource.artifactId);
             if (id === 'artifact.get') {
@@ -65,14 +68,28 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
                 throw new PluginError({ code: 'version_mismatch' });
             }
             if (id === 'artifact.update') {
+                if (refuseUpdate) throw new PluginError({ code: 'access_denied' });
                 const binary = options.artifactBinaryTransfer?.consume?.(input);
                 expect(binary?.mime).toBe(mime);
                 if (!binary) throw new Error('Artifact update requires the staged bytes');
+                if (abortUpdate) {
+                    preparedBytes = binary.bytes;
+                    const abort = abortUpdate;
+                    abortUpdate = undefined;
+                    abort.abort();
+                    options.signal?.throwIfAborted();
+                    throw new Error('Artifact update did not receive the Action cancellation');
+                }
+                const lost = loseUpdateReply;
+                loseUpdateReply = undefined;
+                if (lost === 'before') {
+                    preparedBytes = binary.bytes;
+                    throw new PluginError({ code: 'ECONNRESET', effectAttempted: true });
+                }
                 editions.set(++head, binary.bytes);
                 if (input.header) headers.set(head, input.header);
-                if (loseUpdateReply) {
-                    loseUpdateReply = false;
-                    throw new PluginError({ code: 'action_outcome_unknown', effectAttempted: true });
+                if (lost === 'after') {
+                    throw new PluginError({ code: 'version_mismatch', effectAttempted: true });
                 }
             } else if (id === 'artifact.revisions.restore') {
                 const bytes = editions.get(input.bodyVersion!);
@@ -157,9 +174,9 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     const inspect = (edition: Omit<typeof address, 'source' | 'sha256'> & { sha256?: string; source: typeof source | typeof artifactSource | (Omit<typeof artifactSource, 'revision'> & { revision: string }) } = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: edition }, { requesterAccount, surface: 'ui' });
     const edit = (edition: Parameters<typeof inspect>[0] = address, forAgent = true, changeId?: string, place: object = {
         format: 'docx', paragraphNumber: edition.place.paragraph + 1, text: edition.place.text, shownAs: { paragraph: edition.place.paragraph + 1 },
-    }) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+    }, signal?: AbortSignal) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
         address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', text: replacement, place }],
-    }, { requesterAccount, agentCaller: forAgent, surface: forAgent ? 'agent' : 'ui', sessionId: 'word-agent' });
+    }, { requesterAccount, agentCaller: forAgent, surface: forAgent ? 'agent' : 'ui', sessionId: 'word-agent', signal });
     const review = (changeId: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount, surface: 'ui' });
     const follow = (changeId: string, operation: object) => kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation }, { requesterAccount, surface: 'ui' });
     const reopenReview = (afterSha256: string, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect,
@@ -175,7 +192,11 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         return { ...artifactSource, revision: String(head) };
     }
     return { address, inspect, edit, editAt: (place: object) => edit(address, true, undefined, place), review, follow, original, originalText, replacement, addEdition,
-        artifactSource, editions, headers, loseNextUpdateReply() { loseUpdateReply = true; },
+        artifactSource, editions, headers,
+        loseNextUpdateReply(when: 'before' | 'after' = 'after') { loseUpdateReply = when; },
+        refuseNextUpdate() { refuseUpdate = true; },
+        abortNextUpdate(controller: AbortController) { abortUpdate = controller; },
+        preparedBytes: () => preparedBytes,
         reopen: (source: NonNullable<Parameters<typeof inspect>[0]>['source'], observedSha256: string) =>
             kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, { requesterAccount, surface: 'ui' }),
         opened: () => opened, reopenReview, copyPair,
@@ -378,15 +399,112 @@ test('recovers the exact edited edition after the Artifact update reply is lost'
     const file = await fixture(onTestFinished, false, true);
     file.loseNextUpdateReply();
     const address = { ...file.address, source: file.artifactSource };
-    await expect(file.edit(address)).rejects.toMatchObject({ code: 'action_outcome_unknown' });
+    await expect(file.edit(address)).rejects.toMatchObject({ code: 'version_mismatch' });
     const bytes = file.editions.get(7)!;
     const result = await file.reopen({ ...file.artifactSource, revision: '7' }, digest(bytes));
     expect(result).toMatchObject({ kind: 'review', state: 'prepared', change: {
         after: { revision: '7', sha256: digest(bytes) },
     } });
     if (result.kind !== 'review' || !result.change) throw new Error('Expected the recovered review');
+    await expect(file.follow(result.change.changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(file.editions.size).toBe(2);
     expect(await file.follow(result.change.changeId, { kind: 'undo' })).toMatchObject({ kind: 'undone' });
     expect(file.editions.get(8)).toEqual(file.original);
+}, 30_000);
+
+test.for(['keep', 'undo', 'leave'] as const)('keeps the lost Word draft for explicit recovery and cleans it up on %s', async (settle, { onTestFinished }) => {
+    const file = await fixture(onTestFinished, false, true);
+    const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
+    file.loseNextUpdateReply('before');
+    await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
+        .rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(file.reopen(file.artifactSource, file.address.sha256)).resolves.toMatchObject({
+        kind: 'review', state: 'original', change: { changeId },
+    });
+    expect([...file.editions.values()]).toEqual([file.original]);
+    const staged = join(file.keptDirectory, changeId, 'after');
+    const prepared = file.preparedBytes()!;
+    expect(prepared).not.toEqual(file.original);
+    expect(await readFile(staged)).toEqual(Buffer.from(prepared));
+    if (settle !== 'leave') {
+        await expect(file.follow(changeId, { kind: 'applyAgain' })).resolves.toMatchObject({
+            kind: 'edited', change: { after: { revision: '7', sha256: digest(prepared) } },
+        });
+        expect([...file.editions.values()]).toEqual([file.original, prepared]);
+        await expect(file.reopen({ ...file.artifactSource, revision: '7' }, digest(prepared)))
+            .resolves.toMatchObject({ kind: 'review', state: 'prepared', change: { changeId } });
+    }
+    await expect(file.follow(changeId, { kind: settle === 'undo' ? 'undo' : 'keep' }))
+        .resolves.toMatchObject({ kind: settle === 'undo' ? 'undone' : 'kept' });
+    await expect(readFile(staged)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect([...file.editions.values()]).toEqual(settle === 'leave' ? [file.original]
+        : settle === 'undo' ? [file.original, prepared, file.original] : [file.original, prepared]);
+}, 30_000);
+
+test.for(['before', 'after'] as const)('rechecks the kept edition when Apply again itself loses the reply %s the write', async (when, { onTestFinished }) => {
+    const file = await fixture(onTestFinished, false, true);
+    const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
+    file.loseNextUpdateReply('before');
+    await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
+        .rejects.toMatchObject({ code: 'ECONNRESET' });
+    const prepared = file.preparedBytes()!;
+
+    file.loseNextUpdateReply(when);
+    await expect(file.follow(changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: when === 'after' ? 'version_mismatch' : 'ECONNRESET' });
+    if (when === 'before') {
+        expect([...file.editions.values()]).toEqual([file.original]);
+        await expect(file.reopen(file.artifactSource, file.address.sha256))
+            .resolves.toMatchObject({ kind: 'review', state: 'original', change: { changeId } });
+        await expect(file.follow(changeId, { kind: 'applyAgain' })).resolves.toMatchObject({ kind: 'edited' });
+    }
+
+    await expect(file.reopen({ ...file.artifactSource, revision: '7' }, digest(prepared)))
+        .resolves.toMatchObject({ kind: 'review', state: 'prepared', change: { changeId } });
+    await expect(file.follow(changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect([...file.editions.values()]).toEqual([file.original, prepared]);
+    await expect(file.follow(changeId, { kind: 'keep' })).resolves.toMatchObject({ kind: 'kept' });
+    await expect(readFile(join(file.keptDirectory, changeId, 'after'))).rejects.toMatchObject({ code: 'ENOENT' });
+}, 30_000);
+
+test('keeps the original and the prepared Word bytes when the Artifact update is aborted', async ({ onTestFinished }) => {
+    const file = await fixture(onTestFinished, false, true);
+    const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
+    const controller = new AbortController();
+    file.abortNextUpdate(controller);
+    await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId, undefined, controller.signal)).rejects.toBeDefined();
+    expect(controller.signal.aborted).toBe(true);
+    expect([...file.editions.values()]).toEqual([file.original]);
+    await expect(file.reopen(file.artifactSource, file.address.sha256))
+        .resolves.toMatchObject({ kind: 'review', state: 'original', change: { changeId } });
+    await expect(file.follow(changeId, { kind: 'applyAgain' })).resolves.toMatchObject({ kind: 'edited' });
+    expect([...file.editions.values()]).toEqual([file.original, file.preparedBytes()]);
+}, 30_000);
+
+test('shows a newer Word edition as changed and refuses Apply again from the older page', async ({ onTestFinished }) => {
+    const file = await fixture(onTestFinished, false, true);
+    const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
+    file.loseNextUpdateReply('before');
+    await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
+        .rejects.toMatchObject({ code: 'ECONNRESET' });
+    // The competing edition has the same bytes as the original. Its revision still wins.
+    const newer = file.addEdition(file.original);
+    await expect(file.follow(changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: 'version_mismatch' });
+    await expect(file.reopen(newer, file.address.sha256)).resolves.toMatchObject({
+        kind: 'review', state: 'changed', change: { changeId },
+    });
+    expect([...file.editions.values()]).toEqual([file.original, file.original]);
+    await expect(file.follow(changeId, { kind: 'keep' })).resolves.toMatchObject({ kind: 'kept' });
+    await expect(readFile(join(file.keptDirectory, changeId, 'after'))).rejects.toMatchObject({ code: 'ENOENT' });
+}, 30_000);
+
+test('does not keep a prepared Word file when the update was refused before any effect', async ({ onTestFinished }) => {
+    const file = await fixture(onTestFinished, false, true);
+    file.refuseNextUpdate();
+    await expect(file.edit({ ...file.address, source: file.artifactSource }, true))
+        .rejects.toMatchObject({ code: 'access_denied' });
+    await expect(file.reopen(file.artifactSource, file.address.sha256)).resolves.toEqual({ kind: 'no_review' });
+    expect(await readdir(file.keptDirectory)).toEqual([]);
+    expect(file.editions.size).toBe(1);
 }, 30_000);
 
 test('does not recover a lost Word save from another change at the exact next revision with identical bytes', async ({ onTestFinished }) => {
@@ -394,7 +512,7 @@ test('does not recover a lost Word save from another change at the exact next re
     const changeId = 'c0d26c15-0154-4595-9d18-f0000e518733';
     file.loseNextUpdateReply();
     await expect(file.edit({ ...file.address, source: file.artifactSource }, true, changeId))
-        .rejects.toMatchObject({ code: 'action_outcome_unknown' });
+        .rejects.toMatchObject({ code: 'version_mismatch' });
     // Model the Artifact owner's winning update after our request lost its reply.
     const header = file.headers.get(7)!;
     expect(header.officeWordReview).toMatchObject({ changeId });
@@ -402,8 +520,8 @@ test('does not recover a lost Word save from another change at the exact next re
         changeId: '4a3c6b8f-b8d0-41f0-be6c-83859548bc75',
     }) });
     const sha256 = digest(file.editions.get(7)!);
-    await expect(file.reopen({ ...file.artifactSource, revision: '7' }, sha256)).resolves.toEqual({ kind: 'no_review' });
-    await expect(file.review(changeId)).resolves.toEqual({ kind: 'no_review' });
+    await expect(file.reopen({ ...file.artifactSource, revision: '7' }, sha256)).resolves.toMatchObject({ kind: 'review', state: 'changed' });
+    await expect(file.review(changeId)).resolves.toMatchObject({ kind: 'review', state: 'changed' });
     await expect(file.follow(changeId, { kind: 'undo' })).rejects.toMatchObject({ code: 'office_change_not_found' });
     expect(file.editions.size).toBe(2);
 }, 30_000);
@@ -411,10 +529,10 @@ test('does not recover a lost Word save from another change at the exact next re
 test('does not attach a lost reply to a later Word edition with identical bytes', async ({ onTestFinished }) => {
     const file = await fixture(onTestFinished, false, true);
     file.loseNextUpdateReply();
-    await expect(file.edit({ ...file.address, source: file.artifactSource })).rejects.toMatchObject({ code: 'action_outcome_unknown' });
+    await expect(file.edit({ ...file.address, source: file.artifactSource })).rejects.toMatchObject({ code: 'version_mismatch' });
     const editedBytes = file.editions.get(7)!;
     const later = file.addEdition(editedBytes);
-    await expect(file.reopen(later, digest(editedBytes))).resolves.toEqual({ kind: 'no_review' });
+    await expect(file.reopen(later, digest(editedBytes))).resolves.toMatchObject({ kind: 'review', state: 'changed' });
 }, 30_000);
 
 test('refuses Word Retry on a later edition whose bytes match Before', async ({ onTestFinished }) => {
@@ -425,3 +543,21 @@ test('refuses Word Retry on a later edition whose bytes match Before', async ({ 
     await expect(file.follow(edited.change.changeId, { kind: 'applyAgain' })).rejects.toMatchObject({ code: 'version_mismatch' });
     expect(file.editions.size).toBe(3);
 }, 30_000);
+
+test.for(['keep', 'undo'] as const)('settling a later Word edit with %s also clears an older unanswered draft', async (kind, { onTestFinished }) => {
+    const file = await fixture(onTestFinished, false, true);
+    const address = { ...file.address, source: file.artifactSource };
+    const draftId = 'c056af94-15e6-40d8-ac22-483482cb8675';
+    const savedId = 'c0fa0b0b-40cb-487d-bc74-bc66e33c935f';
+    file.loseNextUpdateReply('before');
+    await expect(file.edit(address, true, draftId)).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(file.edit(address, true, savedId)).resolves.toMatchObject({ kind: 'edited' });
+    const reopened = () => {
+        const version = Math.max(...file.editions.keys());
+        return file.reopen({ ...file.artifactSource, revision: String(version) }, digest(file.editions.get(version)!));
+    };
+    await expect(reopened()).resolves.toMatchObject({ kind: 'review', state: 'prepared', change: { changeId: savedId } });
+    await expect(file.follow(savedId, { kind })).resolves.toMatchObject({ kind: kind === 'undo' ? 'undone' : 'kept' });
+    await expect.soft(reopened()).resolves.toMatchObject({ kind: 'no_review' });
+    await expect(readFile(join(file.keptDirectory, draftId, 'after'))).rejects.toMatchObject({ code: 'ENOENT' });
+});

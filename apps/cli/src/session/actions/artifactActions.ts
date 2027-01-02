@@ -15,7 +15,7 @@ import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1, type LockedArtifactDocumentV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { ArtifactEncryptionMaterialUnavailableError, type createAccountArtifactStore, type ArtifactRequestAuthorizationHeaders, type ArtifactWriteContent } from '@/api/artifacts/accountArtifactStore';
+import { ArtifactEncryptionMaterialUnavailableError, type createAccountArtifactStore, type ArtifactRequestAuthorizationHeaders, type ArtifactUpdateWriteOutcome, type ArtifactWriteContent } from '@/api/artifacts/accountArtifactStore';
 import { getRandomBytes } from '@/api/encryption';
 import { logger } from '@/ui/logger';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
@@ -55,6 +55,15 @@ export function createCliArtifactActions(params: Readonly<{
   return async (args: ArtifactHostActionInvocationV1 & Readonly<{ context: ActionExecutorContext; signal?: AbortSignal;
     retainLockedArtifact?: (artifact: LockedArtifactDocumentV1) => void }>): Promise<unknown> => {
     const signal = args.signal ?? args.context.signal;
+    const projectThrownFailure = (error: unknown) => {
+      const failure = readActionFailureEnvelope(error);
+      if (failure) return failure;
+      const known: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+      const code = typeof known === 'string' ? known : 'artifact_action_failed';
+      if (typeof known !== 'string') logger.warnLocalFile('[ArtifactActions] Unexpected failure', { actionId: args.actionId, ...readUnexpectedActionErrorDiagnosticV1(error) });
+      return { ok: false as const, errorCode: code, error: code,
+        ...(code === 'quota_exceeded' && error && typeof error === 'object' ? { details: Reflect.get(error, 'details') } : {}) };
+    };
     const resolveAuthorization = args.actionId === 'doc.edit.accept' || args.actionId === 'doc.edit.decline'
       || args.context.externalActionCredential || args.context.externalActionExecutionAuthorization
       ? params.authorizationHeaders : undefined;
@@ -270,16 +279,31 @@ export function createCliArtifactActions(params: Readonly<{
             content = { body: input.body };
           }
           const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(args.context, content !== undefined);
+          const write: { outcome?: ArtifactUpdateWriteOutcome } = {};
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header, checks: input.checks, filing: input.filing,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
+            onWriteOutcome: outcome => { write.outcome = outcome; },
             restoredFromBodyVersion: 'restoredFromBodyVersion' in input ? input.restoredFromBodyVersion : undefined,
             authorityCeiling,
             ...(args.crewMutation ? { crewMutation: args.crewMutation } : {}),
             ...((params.signedPluginArtifact || args.crewMutation) && readAuthorization
               ? { authorizationHeaders: request => readAuthorization(args.context,
                 request.path.endsWith('/access/recipients') ? 'artifact.update' : 'artifact.get')(request) } : {}),
-            ...(effectAuthorization ? { mutationAuthorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
-          return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
+            ...(effectAuthorization ? { mutationAuthorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) })
+            .catch((error: unknown) => {
+              const { outcome } = write;
+              if (!outcome) throw error;
+              if (outcome.kind === 'acknowledged') {
+                logger.warnLocalFile('[ArtifactActions] Edit committed before recipient preparation failed',
+                  readUnexpectedActionErrorDiagnosticV1(error));
+                return { ok: true as const, revision: outcome.revision };
+              }
+              return projectThrownFailure(error);
+            });
+          if (result.ok) return { artifactId: input.artifactId, revision: result.revision };
+          return write.outcome?.kind === 'unknown'
+            ? { ...result, effectAttempted: true }
+            : result;
         }
         case 'artifact.delete': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
@@ -355,13 +379,7 @@ export function createCliArtifactActions(params: Readonly<{
       }
     } catch (error) {
       signal?.throwIfAborted();
-      const failure = readActionFailureEnvelope(error);
-      if (failure) return failure;
-      const known: unknown = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-      const code = typeof known === 'string' ? known : 'artifact_action_failed';
-      if (typeof known !== 'string') logger.warnLocalFile('[ArtifactActions] Unexpected failure', { actionId: args.actionId, ...readUnexpectedActionErrorDiagnosticV1(error) });
-      return { ok: false, errorCode: code, error: code,
-        ...(code === 'quota_exceeded' && error && typeof error === 'object' ? { details: Reflect.get(error, 'details') } : {}) };
+      return projectThrownFailure(error);
     }
   };
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ArtifactUpdateInputV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 
@@ -346,6 +347,7 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
         expectedRevision?: ReturnType<typeof revision>; uploadHandle?: string; bodyVersion?: number };
     type Transfer = NonNullable<Parameters<PluginServices['actions']['execute']>[2]>['artifactBinaryTransfer'];
     let pluginData = directory;
+    let loseNextUpdate = false;
     const reads: number[] = [];
     const services = {
         ...betterOfficePorts,
@@ -364,9 +366,9 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
             }
             expect(input.expectedRevision).toEqual(revision(head));
             if (id === 'artifact.update') {
-                header = ArtifactUpdateInputV1Schema.parse(input).header;
+                const nextHeader = ArtifactUpdateInputV1Schema.parse(input).header;
                 // The header is readable wherever the file is shared, so it never holds the words of a change.
-                expect(header).toEqual({ title: name, officeWordReview: {
+                expect(nextHeader).toEqual({ title: name, officeWordReview: {
                     changeId: expect.any(String), source: expect.objectContaining({ artifactId }),
                     before: { sha256: expect.any(String), revision: expect.any(String) }, after: { sha256: expect.any(String) },
                     changes: [], consequences: [], notices: [],
@@ -377,6 +379,11 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
                 expect(staged?.mime).toBe(mime);
                 if (!staged) throw new Error('Artifact update requires staged bytes');
                 expect(staged).not.toHaveProperty('previousPictureParts');
+                if (loseNextUpdate) {
+                    loseNextUpdate = false;
+                    throw new PluginError({ code: 'ECONNRESET', effectAttempted: true });
+                }
+                header = nextHeader;
                 editions.set(++head, staged);
             } else if (id === 'artifact.revisions.restore') {
                 editions.set(++head, editions.get(input.bodyVersion!)!);
@@ -409,18 +416,32 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     const title = { ...picture, shapeId: 'slide:0:256:shape:0' };
     const textEdits = process.env.HAPPIER_TEST_WORD_CLI
         ? [{ kind: 'replaceText', place: { ...title, text: (await inspectPptx(original, title) as { text: string }).text }, text: 'Updated outline' }] : [];
-    expect(await edit({ address: address(), joins: changeId, operations: [
+    const joinCaption = () => edit({ address: address(), joins: changeId, operations: [
         ...textEdits,
         { kind: 'replacePicture', place: picture, description: 'Final caption' },
-    ] })).toMatchObject({ kind: 'edited', change: { changeId, before: { revision: '6' }, after: { revision: '8' },
+    ] });
+    loseNextUpdate = true;
+    await expect(joinCaption()).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(head).toBe(7);
+    await expect.soft(inspect({ source: source(), observedSha256: address().sha256, changeId }))
+        .resolves.toMatchObject({ kind: 'review', state: 'prepared', change: { changeId, after: { revision: '7' } } });
+    await expect(edit({ changeId, operation: { kind: 'applyAgain' } })).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await joinCaption()).toMatchObject({ kind: 'edited', change: { changeId, before: { revision: '6' }, after: { revision: '8' },
         changes: expect.arrayContaining([expect.objectContaining({ place: picture, part: 'picture', after: 'Final caption' })]),
     } });
     expect(editions.get(head)?.previousPictureMayRemain).toBe(previousPictureMayRemain);
+    expect(editions.size).toBe(3);
     if (textEdits.length) {
         expect(await inspectPptx(editions.get(head)!.bytes, title)).toMatchObject({ kind: 'text', text: 'Updated outline' });
     }
     expect(await inspect({ changeId, pictureBefore: picture })).toEqual(before);
+    loseNextUpdate = true;
+    await expect(edit({ address: address(), joins: changeId, operations: [
+        { kind: 'replacePicture', place: picture, description: 'Unanswered before Undo' },
+    ] })).rejects.toMatchObject({ code: 'ECONNRESET' });
     expect(await edit({ changeId, operation: { kind: 'undo' } })).toMatchObject({ kind: 'undone' });
+    const reviews = join(directory, digest(Buffer.from(person.requesterAccount.accountId)));
+    await expect(readdir(join(reviews, changeId))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(editions.get(head)).toEqual({ bytes: original });
     expect(await inspect({ source: source(), observedSha256: address().sha256 })).toEqual({ kind: 'no_review' });
 
@@ -428,9 +449,14 @@ test.for(['a.pptx', 'b.pptx'])('edits and restores kept Artifact editions of %s 
     await edit({ address: address(), changeId: keptId, operations: [
         { kind: 'replacePicture', place: picture, image: { kind: 'sent', base64: image.toString('base64') } },
     ] });
+    loseNextUpdate = true;
+    await expect(edit({ address: address(), joins: keptId, operations: [
+        { kind: 'replacePicture', place: picture, description: 'Unanswered before Keep' },
+    ] })).rejects.toMatchObject({ code: 'ECONNRESET' });
     expect(await edit({ changeId: keptId, operation: { kind: 'keep' } })).toEqual({
         kind: 'kept', ...(previousPictureMayRemain ? { previousPictureMayRemain } : {}),
     });
+    expect(await readdir(join(reviews, keptId))).toEqual(['kept.json']);
     pluginData = join(directory, 'other-device');
     reads.length = 0;
     expect(await inspect({ source: source(), observedSha256: address().sha256 })).toEqual({

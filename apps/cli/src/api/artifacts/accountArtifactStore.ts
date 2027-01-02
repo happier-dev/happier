@@ -168,7 +168,7 @@ import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { MemoryDecisionSourceErrorCodeV1Schema, type MemoryDecisionSourceErrorCodeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { carryServerRetryAfter, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { carryServerRetryAfter, classifyActionTransportFailure, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, NOT_AUTHENTICATED_MESSAGE, readHomeGatewayPageError, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -357,13 +357,16 @@ function readNonnegativeSafeInteger(value: unknown): number | null {
     : null;
 }
 
-function readAcknowledgedRevision(value: unknown): AccountArtifactRevision {
+function parseAcknowledgedRevision(value: unknown): AccountArtifactRevision | null {
   const headerVersion = readNonnegativeSafeInteger(value && typeof value === 'object' ? Reflect.get(value, 'headerVersion') : undefined);
   const bodyVersion = readNonnegativeSafeInteger(value && typeof value === 'object' ? Reflect.get(value, 'bodyVersion') : undefined);
-  if (headerVersion === null || bodyVersion === null) {
-    throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-  }
-  return { headerVersion, bodyVersion };
+  return headerVersion === null || bodyVersion === null ? null : { headerVersion, bodyVersion };
+}
+
+function readAcknowledgedRevision(value: unknown): AccountArtifactRevision {
+  const revision = parseAcknowledgedRevision(value);
+  if (!revision) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+  return revision;
 }
 
 function readWriteFailure(response: Readonly<{ status: number; data: unknown }>) {
@@ -597,10 +600,15 @@ export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: nev
   binary: Readonly<{ bytes: Uint8Array; mime: string } & ArtifactBodyEditionFactsV1>; body?: never;
 }>;
 
+export type ArtifactUpdateWriteOutcome = Readonly<
+  { kind: 'unknown' } | { kind: 'acknowledged'; revision: AccountArtifactRevision }
+>;
+
 type UpdateInput = ArtifactVersionLocationWriteV1 & Readonly<{
   /** What the writer (`savedBy`) checked on the version this makes, or on the current one when only the header is saved. */
   checks?: readonly ReturnedCheckV1[];
   artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
+  onWriteOutcome?: (outcome: ArtifactUpdateWriteOutcome) => void;
   receiptEnvironmentOwner?: ArtifactOwnerV1;
   approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
   restoredFromBodyVersion?: number;
@@ -2224,6 +2232,20 @@ export function createAccountArtifactStore(params: Readonly<{
     const { stored, blob, header, body, kind, provenance, wire } = prepared;
     let attempt;
     let writeAttempts = 0;
+    const postWrite = async (path: string, body: unknown, headers: Record<string, string | undefined>) => {
+      const url = `${resolveServerHttpBaseUrl()}${path}`;
+      try {
+        return await axios.post(url, body, {
+          headers, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
+        });
+      } catch (error) {
+        if (input.onWriteOutcome
+          && classifyActionTransportFailure(error, { mutation: true, requestIssued: true, cancelled: false }) === 'outcome_unknown') {
+          input.onWriteOutcome({ kind: 'unknown' });
+        }
+        throw error;
+      }
+    };
     try {
       // Identical bytes and expected versions fence a replay after a lost acknowledgement.
       attempt = await retryArtifactUpdateRequest(async () => {
@@ -2247,9 +2269,8 @@ export function createAccountArtifactStore(params: Readonly<{
           requestHeaders = authorize
             ? await authorize({ method: 'POST', path: ARTIFACT_UPLOAD_PATH_V1, body: uploadBody })
             : headers();
-          result = await axios.post(`${resolveServerHttpBaseUrl()}${ARTIFACT_UPLOAD_PATH_V1}`, uploadBody, {
-            headers: { ...requestHeaders, ...authorityHeader, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
-            ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
+          result = await postWrite(ARTIFACT_UPLOAD_PATH_V1, uploadBody, {
+            ...requestHeaders, ...authorityHeader, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
           });
         } else {
           const endpoint = input.memoryDecisionSource ? '/memory-decision' : blob !== undefined ? '/content/binary' : '';
@@ -2264,9 +2285,7 @@ export function createAccountArtifactStore(params: Readonly<{
           requestHeaders = authorize
             ? await authorize({ method: 'POST', path, body: requestBody })
             : headers();
-          result = await axios.post(`${resolveServerHttpBaseUrl()}${path}`, requestBody, {
-            headers: { ...requestHeaders, ...authorityHeader }, ...(input.signal ? { signal: input.signal } : {}), validateStatus: () => true,
-          });
+          result = await postWrite(path, requestBody, { ...requestHeaders, ...authorityHeader });
         }
         const refusal = readWriteFailure(result);
         if ((result.status === 401 || result.status === 403) && authorize && !refusal) {
@@ -2275,6 +2294,8 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         if (result.status >= 500 && !refusal) {
           const storageError = result.status === 503 ? readArtifactStorageFailureCode(result.data?.error) : null;
+          // Only conflict exhaustion certifies that the transaction rolled back.
+          if (storageError !== 'database_transaction_conflict_exhausted') input.onWriteOutcome?.({ kind: 'unknown' });
           throw createHttpStatusError(result.status, storageError ?? 'artifact_update_unavailable', storageError ?? undefined);
         }
         return { response: result, refusal };
@@ -2308,10 +2329,20 @@ export function createAccountArtifactStore(params: Readonly<{
             bodyVersion: typeof currentBodyVersion === 'number' ? currentBodyVersion : null } },
         ...(writeAttempts === 1 ? { writeCommitted: false as const } : {}) } as const;
     }
-    if (response.data?.success === true) await prepared.afterCommit();
-    return response.data?.success === true
-      ? { ok: true, revision: readAcknowledgedRevision(response.data), prepared } as const
-      : { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed' } as const;
+    if (response.data?.success !== true) {
+      return { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed' } as const;
+    }
+    try {
+      await prepared.afterCommit();
+      return { ok: true, revision: readAcknowledgedRevision(response.data), prepared } as const;
+    } catch (error) {
+      // Recipient preparation can fail after Home has acknowledged the new revision.
+      if (input.onWriteOutcome) {
+        const revision = parseAcknowledgedRevision(response.data);
+        input.onWriteOutcome(revision ? { kind: 'acknowledged', revision } : { kind: 'unknown' });
+      }
+      throw error;
+    }
   };
   const update = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec,
     reuseAdmission = false): Promise<AccountArtifactUpdateResult> => {

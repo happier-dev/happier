@@ -281,11 +281,9 @@ async function editKeptArtifact(
         if (initial.changes[0]?.place.format !== 'pptx' || !sameOfficeFile(initial.source, source)) {
             throw new PluginError({ code: 'office_change_not_found' });
         }
-        const edition = await reviewEdition(root, initial, input.address.sha256, source.revision);
-        previous = recoverArtifactEdition(edition.change, source, opened.artifact.header.officeWordReview);
-        if (previous.after.sha256 !== input.address.sha256 || previous.after.revision !== source.revision) {
-            throw new PluginError({ code: 'version_mismatch' });
-        }
+        const edition = await reviewEdition(root, initial, input.address.sha256, { source, marker: opened.artifact.header.officeWordReview });
+        if (edition.state !== 'prepared') throw new PluginError({ code: 'version_mismatch' });
+        previous = edition.change;
     }
     const review = joins ? join(root, `joined-${randomUUID()}`) : root;
     const directory = await stage(base, context.signal);
@@ -326,19 +324,24 @@ async function editKeptArtifact(
             if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new PluginError({ code: 'office_change_exists' });
             throw error;
         }
-        // Keep only review metadata. Both document editions belong to Artifact History.
-        const metadata = join(review, 'change.json');
-        await writeFile(metadata, JSON.stringify(change), { mode: 0o600 });
+        await writeFile(join(review, 'change.json'), JSON.stringify(change), { mode: 0o600 });
+        let revision: string;
         try {
-            const revision = await updateWordArtifact(context, opened, prepared.bytes, change, deck);
-            retainReview = true;
-            const edited = withArtifactEdition(change, { ...source, revision });
-            await recordArtifactChange(review, edited);
-            return { kind: 'edited', change: edited };
+            revision = await updateWordArtifact(context, opened, prepared.bytes, change, deck);
         } catch (error) {
-            if (context.signal.aborted || error instanceof PluginError && error.data.effectAttempted) retainReview = true;
+            if (context.signal.aborted || error instanceof PluginError && error.data.effectAttempted) {
+                retainReview = true;
+                // History can supply the original. Only the unanswered write needs its prepared bytes here.
+                await rename(afterPath, join(review, artifactAfter)).catch(() => {
+                    context.services.logger.warn('Office could not keep the private staged file');
+                });
+            }
             throw error;
         }
+        retainReview = true;
+        const edited = withArtifactEdition(change, { ...source, revision });
+        await recordArtifactChange(review, edited);
+        return { kind: 'edited', change: edited };
     } finally {
         if (reserved && !retainReview) await discardStage(context, review);
         await discardStage(context, directory);
@@ -346,6 +349,11 @@ async function editKeptArtifact(
 }
 
 type ArtifactSource = Extract<OfficeSource, { kind: 'artifact' }>;
+type ReviewState = ReturnType<typeof reviewState>;
+type ClassifiedReview = { change: OfficeChange; state: ReviewState | undefined };
+type ReviewEdition = ClassifiedReview & { directory: string };
+type ArtifactReviewBasis = { source: ArtifactSource; marker: unknown };
+const artifactAfter = 'after';
 
 function withArtifactEdition(change: OfficeChange, source: ArtifactSource): OfficeChange {
     return { ...change, source, after: { ...change.after, revision: source.revision } };
@@ -365,33 +373,52 @@ async function recordArtifactChange(directory: string, change: OfficeChange) {
 }
 
 async function settleKeptArtifact(
-    input: Extract<OfficeSettleInput, { changeId: string }>, context: PluginInvocationContext, directory: string,
+    input: Extract<OfficeSettleInput, { changeId: string }>, context: PluginInvocationContext, base: string, directory: string,
     initial: OfficeChange, source: ArtifactSource,
 ): Promise<OfficeEditResult> {
     const { kind } = input.operation;
     if (kind === 'keep' && initial.after.revision && initial.changes[0]?.place.format !== 'pptx') {
         await rename(join(directory, 'change.json'), join(directory, 'kept.json'));
+        await discardStage(context, join(directory, artifactAfter));
+        await discardPassedArtifactDrafts(context, base, directory, source, initial.after.revision);
         return { kind: 'kept' };
     }
     const current = await readWordArtifact(context, source.artifactId);
     const currentSource = { ...source, revision: String(current.artifact.revision.bodyVersion) };
     const hash = sha256(current.bytes);
-    const selected = await reviewEdition(directory, initial, hash, currentSource.revision);
-    const change = recoverArtifactEdition(selected.change, currentSource, current.artifact.header.officeWordReview);
+    const selected = await reviewEdition(directory, initial, hash, { source: currentSource, marker: current.artifact.header.officeWordReview });
+    const { change, state } = selected;
     if (kind === 'keep') {
-        if (!change.after.revision) throw new PluginError({ code: 'office_change_not_found' });
-        await recordArtifactChange(directory, change);
-        await rename(join(directory, 'change.json'), join(directory, 'kept.json'));
-        await discardJoinedEditions(context, directory);
+        if (!change.after.revision) {
+            if (!state) throw new PluginError({ code: 'office_change_not_found' });
+            await discardStage(context, directory);
+        } else {
+            await recordArtifactChange(directory, change);
+            await rename(join(directory, 'change.json'), join(directory, 'kept.json'));
+            await discardStage(context, join(directory, artifactAfter));
+            await discardJoinedEditions(context, directory);
+            await discardPassedArtifactDrafts(context, base, directory, source, change.after.revision);
+        }
         return { kind: 'kept', ...readArtifactBodyEditionFactsV1(openedDeckEdition({ change }, hash, current.edition)) };
     }
-    if (!change.before.revision || !change.after.revision) throw new PluginError({ code: 'office_change_not_found' });
-    // An edition that was never saved has nothing to apply again: History holds only saved ones.
-    if (kind !== 'undo' || hash !== change.after.sha256 || currentSource.revision !== change.after.revision) {
-        throw new PluginError({ code: 'version_mismatch' });
+    if (kind === 'applyAgain') {
+        if (state !== 'original') throw new PluginError({ code: 'version_mismatch' });
+        const afterPath = join(selected.directory, artifactAfter);
+        const bytes = await readFile(afterPath).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') throw new PluginError({ code: 'office_change_not_found' });
+            throw error;
+        });
+        const revision = await updateWordArtifact(context, current, bytes, change, openedDeckEdition({ change }, change.after.sha256));
+        const edited = withArtifactEdition(change, { ...source, revision });
+        await recordArtifactChange(selected.directory, edited);
+        await discardStage(context, afterPath);
+        return { kind: 'edited', change: edited };
     }
+    if (!change.before.revision || !change.after.revision) throw new PluginError({ code: 'office_change_not_found' });
+    if (state !== 'prepared') throw new PluginError({ code: 'version_mismatch' });
     const revision = await restoreWordArtifact(context, current, change.before.revision);
     await discardStage(context, directory);
+    await discardPassedArtifactDrafts(context, base, directory, source, revision);
     return { kind: 'undone', change: { ...change, source: { ...source, revision } } };
 }
 
@@ -404,22 +431,60 @@ async function pictureBefore(bytes: Uint8Array, change: OfficeChange, place: Non
         base64: encodeBase64(picture.image.bytes, 'base64') } : { kind: 'no_review' };
 }
 
-function artifactReviewState(change: OfficeChange, source: ArtifactSource, hash: string): ReturnType<typeof reviewState> {
-    if (change.after.revision === source.revision && change.after.sha256 === hash) return 'prepared';
-    if (change.before.revision === source.revision && change.before.sha256 === hash) return 'original';
-    return 'changed';
+async function hasArtifactDraft(directory: string): Promise<boolean> {
+    return (await stat(join(directory, artifactAfter)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+    }))?.isFile() ?? false;
+}
+
+async function discardPassedArtifactDrafts(
+    context: PluginInvocationContext, base: string, settled: string, source: ArtifactSource, revision: string,
+) {
+    try {
+        for (const entry of await readdir(base, { withFileTypes: true })) {
+            if (!entry.isDirectory() || entry.name.startsWith('staged-')) continue;
+            const path = join(base, entry.name);
+            if (path === settled || !await hasArtifactDraft(path)) continue;
+            const draft = await readChange(path).catch((error: unknown) => {
+                if (missingChange(error)) return undefined;
+                throw error;
+            });
+            if (!draft || draft.after.revision || draft.source.kind !== 'artifact' || !sameOfficeFile(draft.source, source)
+                || Number(draft.source.revision) >= Number(revision)) continue;
+            // A joined edition was admitted only after the root's write was found in the Artifact.
+            if ((await readdir(path)).some(name => name.startsWith('joined-'))) continue;
+            await discardStage(context, path);
+        }
+    } catch {
+        context.services.logger.warn('Office could not clean up private staged files');
+    }
+}
+
+async function classifyArtifactReview(
+    initial: OfficeChange, directory: string, hash: string, { source, marker }: ArtifactReviewBasis,
+): Promise<ClassifiedReview> {
+    const change = recoverArtifactEdition(initial, source, marker);
+    if (change.after.revision === source.revision && change.after.sha256 === hash) return { change, state: 'prepared' };
+    if (!initial.after.revision && await hasArtifactDraft(directory)) {
+        // Joined slides take Before from the whole change and the input revision from the edit.
+        const original = !change.after.revision && change.source.kind === 'artifact' && change.source.revision === source.revision
+            && (change.before.revision !== source.revision || change.before.sha256 === hash);
+        return { change, state: original ? 'original' : 'changed' };
+    }
+    // A later change was taken back, or this unanswered edit has no local prepared file.
+    if (!initial.after.revision || change.after.sha256 === hash
+        || change.before.revision === source.revision && change.before.sha256 === hash) return { change, state: undefined };
+    return { change, state: 'changed' };
 }
 
 async function artifactReview(
-    context: PluginInvocationContext, initial: OfficeChange, source: ArtifactSource, hash: string, marker: unknown,
+    context: PluginInvocationContext, { change, state }: ClassifiedReview, source: ArtifactSource, hash: string,
     stored?: ArtifactBodyEditionFactsV1,
 ): Promise<OfficeInspectResult> {
-    const change = recoverArtifactEdition(initial, source, marker);
-    const state = artifactReviewState(change, source, hash);
     const edition = readArtifactBodyEditionFactsV1(openedDeckEdition({ change }, hash, stored));
-    if (state === 'original' || !initial.after.revision && state === 'changed') return { kind: 'no_review', ...edition };
-    // A later change was taken back: the file holds this change again, and what it replaced is in History.
-    if (state === 'changed' && change.after.sha256 === hash) return { kind: 'no_review', ...edition };
+    if (!state) return { kind: 'no_review', ...edition };
+    if (state === 'original' || !change.after.revision) return { kind: 'review', state, change, ...edition };
     const priorAvailable = change.before.revision
         && await hasWordArtifactRevision(context, source.artifactId, change.before.revision);
     return {
@@ -452,29 +517,44 @@ function reviewState(change: OfficeChange, hash: string): 'prepared' | 'original
 /** Stands beside a change once its write was answered. Without it, an original in place can mean that the write never arrived. */
 const ANSWERED = 'answered';
 
-async function reviewEdition(directory: string, initial: OfficeChange, observedSha256?: string, observedRevision?: string) {
-    const matches = (change: OfficeChange) => change.after.sha256 === observedSha256
-        && (observedRevision === undefined || change.after.revision === observedRevision
-            || !change.after.revision && change.source.kind === 'artifact'
-                && String(Number(change.source.revision) + 1) === observedRevision);
-    const root = { change: initial, directory };
-    if (initial.changes[0]?.place.format !== 'pptx' || matches(initial)) return root;
-    const entries = await readdir(directory, { withFileTypes: true });
-    let latest = { ...root, time: 0 };
-    for (const entry of entries) {
+/** Prefer an unanswered edit made on this kept version, then the review that wrote it. */
+function reviewPriority(state: ReviewState | undefined, preferOriginal: boolean): number {
+    if (preferOriginal && state === 'original') return 3;
+    if (state === 'prepared') return 2;
+    return state === undefined ? 0 : 1;
+}
+
+async function reviewEdition(
+    directory: string, initial: OfficeChange, observedSha256?: string, artifact?: ArtifactReviewBasis,
+): Promise<ReviewEdition> {
+    async function classify(change: OfficeChange, directory: string): Promise<ReviewEdition> {
+        const classified = artifact && observedSha256
+            ? await classifyArtifactReview(change, directory, observedSha256, artifact)
+            : { change, state: observedSha256 ? reviewState(change, observedSha256) : undefined };
+        return { ...classified, directory };
+    }
+
+    let selected = await classify(initial, directory);
+    if (initial.changes[0]?.place.format !== 'pptx' || !artifact && selected.state === 'prepared') return selected;
+    let selectedTime = 0;
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
         if (!entry.isDirectory() || !entry.name.startsWith('joined-')) continue;
         const path = join(directory, entry.name);
         try {
-            const change = await readChange(path);
-            if (matches(change)) return { change, directory: path };
+            const candidate = await classify(await readChange(path), path);
+            if (!artifact && candidate.state === 'prepared') return candidate;
+            const order = reviewPriority(candidate.state, false) - reviewPriority(selected.state, false);
+            if (order < 0) continue;
             const time = (await stat(join(path, 'change.json'))).mtimeMs;
-            if (time > latest.time) latest = { change, directory: path, time };
+            if (order > 0 || time > selectedTime) {
+                selected = candidate;
+                selectedTime = time;
+            }
         } catch (error) {
-            if (!(error instanceof PluginError && error.code === 'office_change_not_found')
-                && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            if (!missingChange(error) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
     }
-    return latest;
+    return selected;
 }
 
 async function discardJoinedEditions(context: PluginInvocationContext, directory: string) {
@@ -488,7 +568,8 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
         if (error.code === 'ENOENT') return [];
         throw error;
     });
-    let newest: { change: OfficeChange; time: number; state: ReturnType<typeof reviewState> } | undefined;
+    const artifact = source.kind === 'artifact' ? { source, marker } : undefined;
+    let newest: ClassifiedReview & { time: number } | undefined;
     let kept: OfficeChange | undefined;
     for (const entry of entries) {
         signal.throwIfAborted();
@@ -497,26 +578,19 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
         try {
             const initial = await readChange(path);
             if (!sameOfficeFile(initial.source, source)) continue;
-            const { change, directory } = await reviewEdition(path, initial, observedSha256,
-                source.kind === 'artifact' ? source.revision : undefined);
-            const hash = observedSha256 ?? '';
-            const state = source.kind === 'artifact'
-                ? artifactReviewState(recoverArtifactEdition(change, source, marker), source, hash) : reviewState(change, hash);
-            if (source.kind === 'artifact' && !change.after.revision && state === 'changed') continue;
+            const { change, state, directory } = await reviewEdition(path, initial, observedSha256, artifact);
+            if (artifact && observedSha256 && !state) continue;
             // The write had arrived and somebody put the original back since: that change is over.
             if (source.kind === 'workspaceFile' && observedSha256 && state === 'original'
                 && (await readdir(directory)).includes(ANSWERED)) continue;
-            // Prefer a change that produced the edition currently on the screen. Otherwise
-            // use the most recently prepared review for this file, including a lost reply.
-            if (newest?.state === 'prepared' && state !== 'prepared') continue;
+            const order = reviewPriority(state, !!artifact) - reviewPriority(newest?.state, !!artifact);
+            if (order < 0) continue;
             const time = (await stat(join(directory, 'change.json'))).mtimeMs;
             // Identical After bytes do not identify which Word review owns Before.
             if (state === 'prepared' && newest?.state === 'prepared' && workspaceWord(change) && workspaceWord(newest.change)) {
                 return { change: undefined, kept: undefined };
             }
-            if (!newest || (state === 'prepared' && newest.state !== 'prepared') || time > newest.time) {
-                newest = { change, time, state };
-            }
+            if (!newest || order > 0 || time > newest.time) newest = { change, time, state };
         } catch (error) {
             if (!missingChange(error) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             if (!kept) {
@@ -526,7 +600,7 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
             }
         }
     }
-    return { change: newest?.change, kept };
+    return { change: newest?.change, state: newest?.state, kept };
 }
 
 export async function inspectOffice(input: OfficeInspectInput, context: PluginInvocationContext): Promise<OfficeInspectResult> {
@@ -558,16 +632,18 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                 const directory = input.changeId && join(base, input.changeId);
                 const result = directory ? await (async () => {
                     try {
-                        const { change } = await reviewEdition(directory, await readChange(directory), observed,
-                            source.kind === 'artifact' ? source.revision : undefined);
+                        const initial = await readChange(directory);
+                        if (!sameOfficeFile(initial.source, source)) return { change: undefined, state: undefined, kept: undefined };
+                        const { change, state } = await reviewEdition(directory, initial, observed,
+                            source.kind === 'artifact' ? { source, marker } : undefined);
                         // The selected picture review can predate the text currently open.
                         const kept = source.kind === 'workspaceFile' && observed && observed !== change.after.sha256
                             && change.changes[0]?.place.format === 'pptx' && sameOfficeFile(change.source, source)
                             ? (await findReview(base, source, observed, context.signal)).kept : undefined;
-                        return { change, kept };
+                        return { change, state, kept };
                     } catch (error) {
                         if (!missingChange(error)) throw error;
-                        return { change: undefined, kept: await readKeptChange(directory) };
+                        return { change: undefined, state: undefined, kept: await readKeptChange(directory) };
                     }
                 })() : await findReview(base, source, observed, context.signal, marker);
                 const saved = result.change;
@@ -584,12 +660,12 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                 // still checks its expected revision or hash at the owner.
                 if (source.kind === 'artifact') {
                     if (!observed) return { kind: 'review', state: 'could_not_check', code: 'office_content_unavailable', change };
-                    return await artifactReview(context, saved, source, observed, marker, stored);
+                    return await artifactReview(context, { change: saved, state: result.state }, source, observed, stored);
                 }
                 // An Agent asks without a digest. The file itself answers, so a change that was put back never reads as done.
                 const held = observed ?? (await readFileVersion(await admit(context, source, 'read'), source.path)).sha256;
                 const trackedCopy = copyPointer(saved, held);
-                return { kind: 'review', state: reviewState(change, held), change, ...(trackedCopy ? { trackedCopy } : {}),
+                return { kind: 'review', state: result.state ?? reviewState(change, held), change, ...(trackedCopy ? { trackedCopy } : {}),
                     ...readArtifactBodyEditionFactsV1(openedDeckEdition({ change, kept: result.kept }, held)) };
             }
             const directory = join(base, input.changeId);
@@ -599,16 +675,14 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                 const current = await readWordArtifact(context, saved.source.artifactId);
                 const source = { ...saved.source, revision: String(current.artifact.revision.bodyVersion) };
                 const hash = sha256(current.bytes);
-                const selected = await reviewEdition(directory, saved, hash, source.revision);
-                const marker = current.artifact.header.officeWordReview;
+                const selected = await reviewEdition(directory, saved, hash, { source, marker: current.artifact.header.officeWordReview });
                 if ('pictureBefore' in input) {
-                    const edition = recoverArtifactEdition(selected.change, source, marker);
-                    if (!edition.before.revision || edition.after.revision !== source.revision
-                        || edition.after.sha256 !== hash) return { kind: 'no_review' };
+                    const edition = selected.change;
+                    if (selected.state !== 'prepared' || !edition.before.revision) return { kind: 'no_review' };
                     const before = await readWordArtifact(context, source.artifactId, edition.before.revision);
                     return await pictureBefore(before.bytes, edition, input.pictureBefore);
                 }
-                return await artifactReview(context, selected.change, source, hash, marker, current.edition);
+                return await artifactReview(context, selected, source, hash, current.edition);
             }
             const source = workspace(saved.source);
             const checkout = await admit(context, source, 'read');
@@ -706,7 +780,7 @@ export async function settleOffice(input: OfficeSettleInput, context: PluginInvo
     }
     const directory = join(base, input.changeId);
     const initial = await readChange(directory);
-    if (initial.source.kind === 'artifact') return settleKeptArtifact(input, context, directory, initial, initial.source);
+    if (initial.source.kind === 'artifact') return settleKeptArtifact(input, context, base, directory, initial, initial.source);
     const kind = input.operation.kind;
     if (kind === 'keep') {
         if (initial.changes[0]?.place.format === 'pptx') {

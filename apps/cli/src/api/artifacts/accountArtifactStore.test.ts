@@ -4339,7 +4339,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(write).not.toHaveProperty('provenanceDataEncryptionKey');
   });
 
-  it('initializes an admin’s managers key for the owner and delivers the independent admin wrap without replacing content custody', async () => {
+  it.each(['delivered', 'unavailable'])('saves an admin’s edit with recipient key delivery %s', async delivery => {
     const ownerSecret = randomBytes(32);
     const editorSecret = randomBytes(32);
     const dataKey = randomBytes(32);
@@ -4368,15 +4368,29 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       header: encodeBase64(encryptWithDataKey({ title: 'Legacy' }, dataKey)), body: encodeBase64(encryptWithDataKey({ body: 'old' }, dataKey)),
       dataEncryptionKey: editor.encryptedDataKey, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }));
     mockPost.mockImplementation(async (url: string, input: Record<string, unknown>) => {
-      if (url.endsWith('/key-envelopes')) return { status: 200, data: { appliedRecipientAccountIds: ['editor'], skippedRecipientAccountIds: [] } };
+      if (url.endsWith('/key-envelopes')) {
+        if (delivery === 'unavailable') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        return { status: 200, data: { appliedRecipientAccountIds: ['editor'], skippedRecipientAccountIds: [] } };
+      }
       privateOwnerEnvelope = String(input.provenanceDataEncryptionKey);
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
     homeNamesItself();
     const store = createAccountArtifactStore({ credentials: { token: accountToken('editor'), encryption: deviceCustody(editorSecret) },
       getAccountEncryptionMode: async () => 'e2ee' });
-    await expect(store.update({ artifactId: 'legacy', expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'New' }, body: 'new', savedBy: actor }))
-      .resolves.toMatchObject({ ok: true });
+    const input = { artifactId: 'legacy', expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'New' }, body: 'new' };
+    if (delivery === 'unavailable') {
+      const execute = createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null });
+      await expect(execute({ actionId: 'artifact.update', input,
+        context: { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'editor', defaultSessionId: 'editor-session' } }))
+        .resolves.toMatchObject({ artifactId: 'legacy', revision: { headerVersion: 2, bodyVersion: 2 } });
+      expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/key-envelopes'))).toHaveLength(1);
+      const writes = mockPost.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/artifacts/legacy');
+      expect(writes).toHaveLength(1);
+      expect(decryptWithDataKey(decodeBase64(writes[0]![1].body), dataKey)).toEqual({ body: 'new' });
+      return;
+    }
+    await expect(store.update({ ...input, savedBy: actor })).resolves.toMatchObject({ ok: true });
     const mutation = mockPost.mock.calls.find(([url]) => !String(url).endsWith('/key-envelopes'))![1];
     const key = await openEnvelopeAs(deviceCustody(ownerSecret), mutation.provenanceDataEncryptionKey, 'artifact-provenance');
     expect(key).not.toBeNull();

@@ -2257,6 +2257,65 @@ describe('createCliApprovalsArtifactStore', () => {
     expect(decryptedBody).toEqual({ body: JSON.stringify(request) });
   });
 
+  it.each(['500', 'cut'])('keeps consent usable when every execution claim write gets %s', async outage => {
+    const artifactId = 'c0bbdc09-ee6b-4168-aad7-f806b79ec309';
+    const approved = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 },
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', summary: 'Set goal',
+      actionId: 'session.goal.set', actionArgs: { sessionId: 'manager-1', objective: 'Ship', resumeInactiveWithInitialGoal: false },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+        serverId: 'home', sessionId: 'manager-1', machineId: 'origin-machine', actionId: 'session.goal.set', requestId: 'request' },
+    });
+    let row = {
+      id: artifactId, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(approved)),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(approved) }),
+    };
+    fixtureArtifacts.set(artifactId, row);
+    mockGet.mockImplementation(async () => ({ status: 200, data: row }));
+    const selectedRead = mockPost.getMockImplementation()!;
+    let available = false;
+    let claimWrites = 0;
+    mockPost.mockImplementation(async (url: string, wire: { header: string; body: string }, config: unknown) => {
+      if (new URL(url).pathname === '/v1/artifacts/read') return selectedRead(url, wire, config);
+      const envelope = decodePlainArtifactStoredContent(wire.body);
+      if (!envelope || typeof envelope !== 'object' || !('body' in envelope) || typeof envelope.body !== 'string')
+        throw new Error('Expected approval write');
+      const request = ApprovalRequestV2Schema.parse(JSON.parse(envelope.body));
+      if (request.status === 'executing') {
+        claimWrites += 1;
+        if (!available) {
+          if (outage === 'cut') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+          return { status: 500, data: { error: 'internal_error' } };
+        }
+      }
+      const version = row.bodyVersion + 1;
+      row = { ...row, header: wire.header, body: wire.body, headerVersion: version, bodyVersion: version };
+      fixtureArtifacts.set(artifactId, row);
+      return { status: 200, data: { success: true, headerVersion: version, bodyVersion: version } };
+    });
+    const store = createStore({ token: ACCOUNT_TOKEN, encryption: null }, 'plain');
+    const run = vi.fn(async () => ({ ok: true as const }));
+    const executor = createActionExecutor({
+      ...store,
+      isApprovalExecutionOriginCurrent: async () => true,
+      resolveSessionReference: async ({ sessionId, context }) => ({ kind: 'unique', address: { serverId: context.serverId!, sessionId: sessionId! } }),
+      sessionGoalSet: run,
+    });
+
+    const failed = await executor.replayApprovedApprovalRequest({ artifactId });
+    expect(claimWrites).toBe(8);
+    expect(run).not.toHaveBeenCalled();
+    await expect(store.approvalsGet({ artifactId })).resolves.toMatchObject({ status: 'approved' });
+    expect(failed).toMatchObject({ ok: false, effectAttempted: false });
+
+    available = true;
+    await expect(executor.replayApprovedApprovalRequest({ artifactId })).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(run).toHaveBeenCalledOnce();
+    await expect(store.approvalsGet({ artifactId })).resolves.toMatchObject({ status: 'executed' });
+  }, 30_000);
+
   it('admits the executing claim only for current V2 approvals and only through the artifact revision CAS', async () => {
     const credentials = createCredentials();
     const store = createStore(credentials);

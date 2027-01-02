@@ -110,16 +110,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const { locale, colorScheme } = useSurfaceContext();
     const narrow = useNarrowOfficePage();
     const [container, setContainer] = useState<HTMLElement | null>(null);
-    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), remarksLabel: copy('word.comments'), loadAdapter, makeTrackedCopy, watchFile, locale });
-    // A kept file opens without a computer; which change waits in it is asked again once one can answer.
-    const { revision: computerReturns } = usePluginHostReadiness();
-    const keptFile = file.source?.kind === 'artifact';
-    const askedAt = useRef(computerReturns);
-    useEffect(() => {
-        if (askedAt.current === computerReturns) return;
-        askedAt.current = computerReturns;
-        if (keptFile) void office.checkReview();
-    }, [computerReturns]);
+    const reviewReadiness = usePluginHostReadiness();
+    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), remarksLabel: copy('word.comments'),
+        loadAdapter, makeTrackedCopy, watchFile, locale, reviewReadiness: file.inspectArtifactReview ? reviewReadiness : undefined });
     const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
     const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
     // The viewer reports the same place anew whenever it moves on the screen: a place stays dismissed until somebody points again.
@@ -225,13 +218,15 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
     const { computerAway } = office;
     const typeable = useOfficeTypingState(ready ? office.typing : null);
-    const typed = review || computerAway ? null : typeable;
+    const reviewBlocksTyping = review !== null && !(file.source?.kind === 'artifact'
+        && review.state === 'could_not_check' && !review.change && !review.checkingChangeId);
+    const typed = reviewBlocksTyping || computerAway ? null : typeable;
     const { typing } = office;
     // While a workbook's next version opens, its cells can't be searched.
     const find = ready && !(file.format === 'xlsx' && viewer.opening) ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
     const wordMenu = useWordMenu(office, say);
-    const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, ownAnswers: narrow, say, waits: review !== null, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
+    const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, ownAnswers: narrow, say, waits: reviewBlocksTyping, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
     } : undefined, wordMenu);
@@ -398,7 +393,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         {/* The card of a change says it too, where the change can no longer be undone. */}
         {changedSince && review?.state !== 'changed' ? <p role="status" className="office-note" data-testid="office-changed-since-edit">{copy('officePage.changedSinceEdit')}</p> : null}
         {review?.refusal ? <p role="status" className="office-note">{review.refusal}</p>
-            : review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
+            : review ? <OfficeChangeCard readOnly={office.reviewReadOnly} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
             notes={paragraph ? [
                 ...notices.includes('table_of_contents_present') ? [copy('word.contents')]
                     : review.change?.changes.length === 1 && !earlierInCopy ? [copy('officePage.restAsWas')] : [],

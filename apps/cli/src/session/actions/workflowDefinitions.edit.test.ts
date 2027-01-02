@@ -11,6 +11,7 @@ import {
   type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
 import { freezeWorkflowActionContractV1, actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
@@ -35,7 +36,8 @@ import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/cat
 // HTTP is the system boundary; codecs, Artifact CAS, policy and both executors stay real.
 const http = vi.hoisted(() => ({ defaults: {}, interceptors: { request: { use: vi.fn() } }, get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
 vi.mock('axios', async original => ({ default: Object.assign(http,
-  { getUri: (await original<typeof import('axios')>()).default.getUri }) }));
+  { getUri: (await original<typeof import('axios')>()).default.getUri,
+    isAxiosError: (await original<typeof import('axios')>()).default.isAxiosError }) }));
 
 const definitionId = '11111111-1111-4111-8111-111111111111';
 const expectedRevision = { headerVersion: 2, bodyVersion: 3 };
@@ -368,6 +370,21 @@ describe('workflow.definition.edit through the real Action and Artifact owners',
       .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict', details: { currentRevision: expectedRevision } });
     expect(http.post).not.toHaveBeenCalled();
   });
+
+  it('preserves the Workflow store transport error for Action normalization', async () => {
+    const { definitions, saved } = harness();
+    const cut = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    const post = http.post.getMockImplementation()!;
+    http.post.mockImplementation(async (url: string, payload: Record<string, unknown>, config: unknown) => {
+      if (new URL(url).pathname === '/v1/artifacts/' + definitionId) throw cut;
+      return post(url, payload, config);
+    });
+    const write = definitions.edit({ definitionId, expectedRevision, ops }, undefined, human);
+    await expect(write).rejects.toBe(cut);
+    await expect(write.catch(error => normalizeActionExecutorThrownError(error)))
+      .resolves.toMatchObject({ errorCode: 'server_unreachable' });
+    expect(saved().bodyVersion).toBe(3);
+  }, 30_000);
 
   it('refuses a lost CAS race without replay or retry', async () => {
     const { executor, saved } = harness();

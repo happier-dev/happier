@@ -47,6 +47,8 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
             : state === 'prepared' ? 'officePage.isPrepared' : 'officePage.couldNotCheck';
         return <section className="office-card" data-testid="office-review-state" data-state={state} role="status">
             <div className="office-card-words"><p className="office-card-line">{copy(words)}</p></div>
+            {review.code && change?.source.kind === 'artifact' && state !== 'could_not_check'
+                ? <p className="office-card-problem">{copy('officePage.notUndone')}</p> : null}
             <div className="office-card-answers">
                 {state === 'original' ? <Button title={copy('officePage.leaveIt')} variant="secondary" busy={busy === 'keep'} disabled={busy !== null || readOnly} onPress={onKeep} /> : null}
                 {state === 'original' ? <Button title={copy('officePage.applyAgain')} variant="primary" busy={busy === 'applyAgain'} disabled={busy !== null || readOnly} onPress={onApplyAgain} testID="office-change-apply-again" />

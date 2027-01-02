@@ -17,6 +17,7 @@ const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format:
 const place = { format: 'xlsx', sheet: 'Prices', range: 'B4' } as const;
 // The viewer fixture encodes its single cell directly. The typing owner passes these bytes to Files.
 const workbook = (value: string) => new Uint8Array(Buffer.from(value, 'utf8'));
+const artifactRevision = (version: number, bytes: Uint8Array) => `artifact:${version}:${computeSha256HexDigest(bytes)}`;
 const lost = { id: 2, author: 'Ada', date: null, text: 'Nobody finds my place.', reply: false, resolved: false };
 const roots = new Map<ReturnType<typeof createRoot>, HTMLElement>();
 
@@ -40,11 +41,12 @@ type Waiting = { change: object | null; opened: Promise<void> };
 /** `review` is what the App answers about the kept letter's change. */
 type Letter = Readonly<{ bytes: Uint8Array; review?: object; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
 
-function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept = false) {
+function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept: boolean | { changeId: string } = false, versioned = false) {
     const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const, inspectArtifactReview: true as const,
-        ref: { kind: 'artifact', handle: 'kept-file' } as const } : file;
-    let revision = 'rev1';
+        ref: { kind: 'artifact', handle: 'kept-file' } as const, ...(typeof kept === 'object' && kept) } : file;
     let bytes = letter?.bytes ?? workbook('12');
+    const revisionAt = (version: number) => versioned ? artifactRevision(version, bytes) : 'rev' + version;
+    let revision = revisionAt(1);
     let value = '12';
     let select: ((selection: OfficeSelection | null) => void) | undefined;
     let comment: ((pressed: OfficeRemarks | null, allPlaceless: boolean) => void) | undefined;
@@ -56,7 +58,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
         expect(request.expectedRevision).toBe(revision);
         bytes = new Uint8Array(Buffer.from(request.base64, 'base64'));
-        revision = 'rev2';
+        revision = revisionAt(2);
         return { status: 'saved', revision };
     });
     const host: OfficeDocumentOptions['host'] = {
@@ -103,13 +105,14 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         returnToPlace: () => act(async () => { if (at) select?.(at); }),
         /** The viewer names a pointed paragraph with the words it holds by now. */
         selectParagraph: () => act(async () => { select?.({ kind: 'paragraph', place: { format: 'docx', paragraph: 0, text: value }, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }); }),
-        async open(head: Partial<RenderContext['hostApi']> = {}) {
+        async open(head: Partial<RenderContext['hostApi']> = {},
+            surface = createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } })) {
             const container = document.body.appendChild(document.createElement('div'));
             const root = createRoot(container);
             roots.set(root, container);
             const element = <T extends HTMLElement = HTMLElement>(id: string) => container.querySelector<T>('[data-testid="' + id + '"]');
             await act(async () => root.render(officeSurface({ file: openedFile, loadAdapter, watchFile(listener) { changed = listener; return () => { changed = undefined; }; }, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
-                surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
+                surface,
                 plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
                 hostApi: { ...host, ...head, async readResource() { throw new Error('Unexpected Resource read'); } } as RenderContext['hostApi'],
             })));
@@ -439,22 +442,122 @@ it('keeps Find and Edit in the file head while a change waits and while its Undo
     expect(page.element('office-kept')?.textContent).toBe('As it was before');
 });
 
-it('shows the change that waits in a kept sheet once a computer can answer again', async () => {
+it.each([
+    { format: 'docx', ready: false, pending: false },
+    { format: 'docx', ready: true, pending: true },
+    { format: 'xlsx', ready: false, pending: false },
+    { format: 'xlsx', ready: true, pending: true },
+] as const)('saves a kept $format with computer ready=$ready, pending=$pending and checks the saved version on return', async ({ format, ready, pending }) => {
+    const letter = format === 'docx';
+    const original = letter ? 'Send us your order.' : '12';
+    const typed = letter ? 'Send us your order by Friday.' : '19';
+    const ref = { kind: 'artifact', handle: 'kept-file' } as const;
+    const source = { kind: 'artifact', artifactId: 'kept-file', revision: '1' } as const;
+    const file = fileFixture(undefined, letter ? { bytes: workbook(original), makeTrackedCopy: undefined,
+        file: { source, ref, format: 'docx', inspectArtifactReview: true },
+    } : undefined, undefined, true, true);
+    const surface = createSurfaceContextFixture({ target: { kind: 'app' }, machineExecutionReady: ready, machineConnectionPending: pending });
+    let publish: ((next: typeof surface) => void) | undefined;
+    const executeAction = vi.fn(async () => ({ kind: 'no_review' }));
+    const page = await file.open({ executeAction,
+        async watchContext(listener: NonNullable<typeof publish>) { publish = listener; return { async dispose() {} }; },
+    }, surface);
+    const select = letter ? file.selectParagraph : file.select;
+    expect(executeAction).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(page.element('office-edit')).not.toBeNull());
+    await page.press('office-edit');
+    await select();
+    await vi.waitFor(() => expect(page.element<HTMLInputElement | HTMLTextAreaElement>('office-typing-field')?.value).toBe(original));
+    await page.type(typed);
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(page.element('office-edit')).not.toBeNull());
+    expect(file.saveOpenableContent).toHaveBeenCalledTimes(1);
+    expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({
+        ref, expectedRevision: artifactRevision(1, workbook(original)),
+        base64: Buffer.from(typed).toString('base64'),
+    }), expect.anything());
+    expect(executeAction).not.toHaveBeenCalled();
+
+    await act(async () => { publish!({ ...surface, machineExecutionReady: true, machineConnectionPending: false }); });
+    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledWith(expect.anything(), {
+        source: { ...source, revision: '2' }, observedSha256: computeSha256HexDigest(workbook(typed)),
+    }, expect.anything()));
+    await page.press('office-edit');
+    await select();
+    await vi.waitFor(() => expect(page.element<HTMLInputElement | HTMLTextAreaElement>('office-typing-field')?.value).toBe(typed));
+    expect(executeAction).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+    { state: 'prepared', answers: ['office-change-keep', 'office-change-undo'] },
+    { state: 'original', answers: ['office-change-apply-again'] },
+] as const)('keeps a waiting $state review read-only when its computer goes away', async ({ state, answers }) => {
     const source = { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const;
     const surface = createSurfaceContextFixture({ target: { kind: 'app' }, machineExecutionReady: false });
     let publish: ((next: typeof surface) => void) | undefined;
-    const executeAction = vi.fn().mockRejectedValueOnce(Object.assign(new Error('The computer is away'), { code: 'machine_offline' }))
-        .mockResolvedValue({ kind: 'review', state: 'prepared', change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source,
-            before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
-            changes: [{ place, label: 'Prices', before: 11, after: 12 }], consequences: [], notices: [] } });
-    const page = await fileFixture(undefined, undefined, undefined, true).open({ executeAction,
-        context: async () => surface, async watchContext(listener: NonNullable<typeof publish>) { publish = listener; return { async dispose() {} }; },
-    } as Partial<RenderContext['hostApi']>);
-    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const executeAction = vi.fn().mockResolvedValue({ kind: 'review', state, change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source,
+        before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+        changes: [{ place, label: 'Prices', before: 11, after: 12 }], consequences: [], notices: [] } });
+    const page = await fileFixture(undefined, undefined, undefined, true).open({ executeAction, setHead,
+        async onHeadPress(listener) { receive = listener; return { dispose() {} }; },
+        async watchContext(listener: NonNullable<typeof publish>) { publish = listener; return { async dispose() {} }; },
+    }, surface);
+    expect(executeAction).not.toHaveBeenCalled();
     expect(page.element('office-change-card')).toBeNull();
+
     await act(async () => { publish!({ ...surface, machineExecutionReady: true }); });
-    await vi.waitFor(() => expect(page.element('office-change-card')?.textContent).toContain('12'));
-    expect(executeAction).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+        for (const answer of answers) expect(page.element<HTMLButtonElement>(answer)?.disabled).toBe(false);
+    });
+    expect(executeAction).toHaveBeenCalledTimes(1);
+
+    await act(async () => { publish!(surface); });
+    for (const answer of answers) {
+        expect(page.element<HTMLButtonElement>(answer)?.disabled).toBe(true);
+        await page.press(answer);
+    }
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true }));
+    await act(async () => { receive!({ press: 'edit' }); });
+    expect(page.element('office-said')?.textContent).toBe('Keep or undo the last change first');
+    expect(page.element('office-typing-field')).toBeNull();
+    expect(executeAction).toHaveBeenCalledTimes(1);
+});
+
+it('leaves a kept sheet editable when an automatic check times out without a known change', async () => {
+    const file = fileFixture(undefined, undefined, undefined, true);
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const executeAction = vi.fn().mockRejectedValue(Object.assign(new Error('Timed out'), { code: 'timeout' }));
+    const page = await file.open({
+        executeAction, setHead, async onHeadPress(listener) { receive = listener; return { dispose() {} }; },
+    });
+    await vi.waitFor(() => expect(page.element('office-review-state')?.dataset.state).toBe('could_not_check'));
+    expect(page.element('office-review-state')?.textContent).toContain('Check again');
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true }));
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await page.type('19');
+    await act(async () => { receive!({ press: 'save' }); });
+    expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({ base64: Buffer.from('19').toString('base64') }), expect.anything());
+});
+
+it('blocks typing when checking a known kept-sheet change times out', async () => {
+    const changeId = '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11';
+    const file = fileFixture(undefined, undefined, undefined, { changeId });
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const executeAction = vi.fn().mockRejectedValue(Object.assign(new Error('Timed out'), { code: 'timeout' }));
+    const page = await file.open({
+        executeAction, setHead: async () => {}, async onHeadPress(listener) { receive = listener; return { dispose() {} }; },
+    });
+    await vi.waitFor(() => expect(page.element('office-review-state')?.dataset.state).toBe('could_not_check'));
+    expect(executeAction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ changeId }), expect.anything());
+    expect(page.element('office-review-state')?.textContent).toContain('Check again');
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    expect(page.element('office-typing-field')).toBeNull();
+    expect(page.element('office-said')?.textContent).toBe('Keep or undo the last change first');
 });
 
 it("puts a letter's copy with tracked changes into the file's menu and says how each try went", async () => {
