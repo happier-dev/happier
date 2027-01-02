@@ -65,6 +65,15 @@ describe('installSkills (Add to library)', () => {
         const refused = home(() => ({ ok: false, errorCode: 'skill_too_large', error: 'This skill is larger than the Home accepts.' }));
         expect(describeSkillInstallIncomplete(await installSkills(refused.execute, request))).toBe('This skill is larger than the Home accepts.');
     });
+    it.each(['internal_error', 'content_write_failed'])('says a connection lost after the first skill was added in words (%s)', async errorCode => {
+        const lost = home(action => action === 'skills.install' ? { ok: false, errorCode, error: 'Failed to fetch',
+            details: { skillIds: ['skill-1'], incomplete: [{ skillId: 'skill-1', step: 'rules' }] } } : { ok: false, errorCode, error: errorCode });
+        const shown = describeSkillInstallIncomplete(await installSkills(lost.execute, { source: POINTER }));
+        expect(shown).toBe(`${t('capabilities.skillAdd.partial.rules')} · ${t('errors.networkError')}`);
+        const unexplained = describeSkillInstallIncomplete({ ok: true, skillIds: ['skill-1'], rulesMissing: [], incomplete: [],
+            failures: [{ code: errorCode, message: errorCode }] });
+        expect(unexplained).not.toContain(errorCode);
+    });
     for (const missingRules of [false, true]) it(`retains and recovers the real batch owner's content failure without duplicating held content (missing rules: ${missingRules})`, async () => {
         const { createSkillInstallActionHarness } = await import('@/dev/testkit/harness/skillInstallActionHarness');
         const { skillFileFromBytesV1 } = await import('@happier-dev/protocol/prompts/library/skills/skillZipV1');

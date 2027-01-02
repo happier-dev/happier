@@ -88,7 +88,9 @@ function failure(result: Readonly<{ errorCode?: string; error: string; details?:
 export function describeSkillActionFailure(error: unknown): string {
   const { code, message } = readSkillActionFailure(error);
   const failureCause = error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined;
-  return resolveActionExecutionErrorMessage({ errorCode: code, error: message, failureCause }, t('common.requestFailed'));
+  // The Skill owners give a failure that came without a code one of these. Its own text then says what happened.
+  const unnamed = message !== code && (code === 'internal_error' || code === 'content_write_failed');
+  return resolveActionExecutionErrorMessage({ ...(unnamed ? {} : { errorCode: code }), error: message, failureCause }, t('common.requestFailed'));
 }
 
 /**
