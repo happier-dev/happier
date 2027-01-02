@@ -3443,10 +3443,13 @@ describe('Environment Telemetry capability views', () => {
         await screen.pressByTestIdAsync(`${testId}.trend.release.${id}`);
       };
       await chooseRelease(previous.id);
-      expect(router.spies.push).toHaveBeenLastCalledWith({ pathname: '/deployments/[projectSourceId]', params: {
-        serverId, projectSourceId: hostedDetail.environment.projectSourceId,
-        deploymentEnvironment: hostedDetail.environment.id, deployment: previous.id,
-      } });
+      // The dropdown dismisses before committing the chosen receipt.
+      await waitForHomeGovernance(() => {
+        expect(router.spies.push).toHaveBeenLastCalledWith({ pathname: '/deployments/[projectSourceId]', params: {
+          serverId, projectSourceId: hostedDetail.environment.projectSourceId,
+          deploymentEnvironment: hostedDetail.environment.id, deployment: previous.id,
+        } });
+      });
       exposePrevious = false;
       await chooseRelease(receipt.id);
       await waitForHomeGovernance(() => {
