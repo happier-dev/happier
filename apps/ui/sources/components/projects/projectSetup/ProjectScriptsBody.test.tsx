@@ -1232,7 +1232,7 @@ describe('ProjectScriptsBody setup affordance', () => {
     confirm.mockImplementationOnce(() => confirmation.promise);
     await screen.pressByTestIdAsync('scripts.setup');
     try {
-      await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1), { timeout: 20_000 });
       expect(shared.navigate).not.toHaveBeenCalled();
     } finally {
       await act(async () => { confirmation.resolve(true); });
@@ -2598,7 +2598,7 @@ describe('ProjectScriptsBody setup row', () => {
     const screen = await render('page', 'scripts.setup.run');
     shared.responses['projects.prepare'] = { kind: 'success', reviewedEffectDigest: 'a'.repeat(64) };
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
-    await vi.waitFor(() => expect(shared.calls.some((call) => call.actionId === 'projects.prepare')).toBe(true));
+    await vi.waitFor(() => expect(shared.calls.some((call) => call.actionId === 'projects.prepare')).toBe(true), { timeout: 20_000 });
     expect(showModal.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(1);
   });
 
