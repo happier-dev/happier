@@ -673,6 +673,7 @@ export function WorkflowRunComposer(
   const roleDraft = useWorkflowRunRolePrefill(
     !acceptedRepeat && roleIds.length > 0 ? props.sourceArtifactId : null,
     { overrides: props.roleOverrides, onChange: props.onChangeRoleOverrides },
+    props.definition?.roles,
   );
   const roleOverrides = retained
     ? (retained.input.roleOverrides ?? props.roleOverrides ?? [])

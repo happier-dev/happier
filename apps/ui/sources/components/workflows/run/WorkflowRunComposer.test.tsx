@@ -1065,9 +1065,13 @@ describe('workflow composer admission', () => {
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(onRun).toHaveBeenCalledWith(undefined, []);
     });
-    it.each([false, true])('prefills only the starter’s newest accepted run of the saved workflow (contextual=%s)', async contextual => {
-        const roleOverrides = [{ roleId: 'builder', workspaceWrites: 'deny' as const,
-            engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }];
+    it.each([
+        { contextual: false, shownOnly: false },
+        { contextual: true, shownOnly: false },
+        { contextual: false, shownOnly: true },
+    ])('prefills only what the starter changed in the newest accepted run of the saved workflow (contextual=$contextual, Agent only shown=$shownOnly)', async ({ contextual, shownOnly }) => {
+        const shownAgent = { roleId: 'builder', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } };
+        const roleOverrides = [shownOnly ? shownAgent : { ...shownAgent, workspaceWrites: 'deny' as const }];
         const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'builder' } });
         const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition, roleOverrides,
             roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
@@ -1116,7 +1120,9 @@ describe('workflow composer admission', () => {
             inputs={[]} values={{}} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        expect(onRun).toHaveBeenCalledWith(undefined, roleOverrides);
+        // A start records the Agent it showed for an open Role: nobody chose it, so the next start shows New Session's Agent again.
+        expect(onRun).toHaveBeenCalledWith(undefined, shownOnly
+            ? [{ roleId: 'builder', engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }] : roleOverrides);
         expect(home.requestsFor(route).filter(request => request.input && typeof request.input === 'object'
             && 'operation' in request.input && request.input.operation === 'get').map(request => request.input)).toEqual([
             { operation: 'get', runId: 'own-run', retainedHistory: true },

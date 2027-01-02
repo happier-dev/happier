@@ -4,6 +4,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readWorkflowRunRolePrefill } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { workflowRunChangedRoles, type WorkflowRoleDefinition } from './WorkflowRunRoles';
 
 const EMPTY_OVERRIDES: readonly RoleOverrideV1[] = Object.freeze([]);
 
@@ -11,7 +12,9 @@ const EMPTY_OVERRIDES: readonly RoleOverrideV1[] = Object.freeze([]);
 export function useWorkflowRunRolePrefill(sourceArtifactId: string | null | undefined, custody?: Readonly<{
     overrides?: readonly RoleOverrideV1[];
     onChange?: (overrides: readonly RoleOverrideV1[]) => void;
-}>) {
+}>, workflowRoles?: WorkflowRoleDefinition['roles']) {
+    const workflowRolesRef = React.useRef(workflowRoles);
+    workflowRolesRef.current = workflowRoles;
     const onChangeRef = React.useRef(custody?.onChange);
     onChangeRef.current = custody?.onChange;
     const retained = custody?.overrides !== undefined;
@@ -41,7 +44,8 @@ export function useWorkflowRunRolePrefill(sourceArtifactId: string | null | unde
         void readWorkflowRunRolePrefill({ sourceArtifactId, signal: abort.signal, accountLifetime: lifetime })
             .then((overrides) => {
                 if (!abort.signal.aborted && lifetime.isCurrent()) {
-                    const value = overrides ?? EMPTY_OVERRIDES;
+                    // The Agent a start only showed for an open Role is not a choice to carry into the next one.
+                    const value = (overrides ?? EMPTY_OVERRIDES).filter(override => workflowRunChangedRoles([override], workflowRolesRef.current));
                     setState({ identity, lifetime, status: 'ready', overrides: value });
                     onChangeRef.current?.(value);
                 }
