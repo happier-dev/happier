@@ -1,13 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import {
+  EXECUTION_RUN_GET_ACTION_ID_V1,
+  EXECUTION_RUN_START_ACTION_ID_V1,
+  EXECUTION_RUN_STOP_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
   SESSION_STOP_ACTION_ID_V1,
   SESSION_TRANSCRIPT_GET_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { readSessionRunnerLockStatus } from '../../../../apps/cli/src/daemon/sessionRunnerLock';
@@ -22,9 +27,10 @@ import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNative
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+const connectedServices = { v: 2, bindingsByServiceId: {} } as const;
 const nativeRecord = z.object({ event: z.string(), port: z.number(), pid: z.number().int().positive(), sessionId: z.string().optional(), text: z.string().optional() });
 const transcriptItem = z.object({ semanticRole: z.string(), text: z.string().optional() });
 
@@ -32,7 +38,7 @@ it('drains waiting turns after one Session ends while the computer service is aw
   const testDir = createRunDirs({ runLabel: 'hosted-session-offline-wake' }).testDir('managed-agent-exit');
   const bin = join(testDir, 'opencode');
   await mkdir(bin, { recursive: true });
-  await writeOpenCodeResponsesBoundary(bin, { echo: true, stopOpenRequest: true });
+  await writeOpenCodeResponsesBoundary(bin, { echo: { advertiseModel: true }, stopOpenRequest: true });
   const claude = await createIsolatedFakeClaudeControlShim({
     testDir: join(testDir, 'claude'), captureEnvironmentKeys: [], scenario: 'echo-user-text', logFullStdin: true,
   });
@@ -53,7 +59,7 @@ it('drains waiting turns after one Session ends while the computer service is aw
     const start = await joinSessionStart(owner, machine.target.serverId, await owner.executeAsPerson(SESSION_SPAWN_NEW_ACTION_ID_V1, {
       executionTarget: machine.target, directory: { kind: 'path', path: directory },
       agentTarget, permissionMode: 'default', approvalProfileId: null,
-      connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+      connectedServices, terminal: { mode: 'plain' },
     }));
     if (!start.ok) throw new Error('OpenCode Session start was refused');
     const result = SessionSpawnNewActionResultV1Schema.parse(start.result);
@@ -70,8 +76,11 @@ it('drains waiting turns after one Session ends while the computer service is aw
   expect(typeof sharedHost).toBe('number');
   expect((await owner.readSessionMetadata(sibling)).hostPid).toBe(sharedHost);
   expect(separate.metadata.hostPid).not.toBe(sharedHost);
-  const targetTurns = ['wake-initial', 'wake-queued-one', 'wake-queued-two', 'wake-after-service', 'wake-next', 'wake-reopened'];
+  const targetTurns = ['wake-initial', 'wake-queued-one', 'wake-queued-two', 'wake-after-service', 'wake-next', 'wake-reopened', 'wake-again'];
+  const stoppedTurn = 'target-in-flight next reply';
   const siblingTurn = 'sibling-turn-survived';
+  const runTurn = 'sibling-run-turn next reply';
+  const runContext = { executionRunTargetMachineId: machine.target.machineId, defaultSessionId: sibling };
 
   await owner.withPersonActionClient(async (execute, compose, openSession) => {
     const send = async (sessionId: string, words: string) => {
@@ -79,6 +88,11 @@ it('drains waiting turns after one Session ends while the computer service is aw
       expect(result).toMatchObject({ type: 'success' });
       if (!result.localId) throw new Error('Send did not return its Pending identity');
       return result.localId;
+    };
+    const releaseNativeGate = async (native: z.infer<typeof nativeRecord>, gate: 'answer' | 'abort') => {
+      expect((await fetch(`http://127.0.0.1:${native.port}/fixture/${gate}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: native.sessionId }),
+      })).ok).toBe(true);
     };
     const transcript = async (sessionId: string) => {
       const response = await execute(SESSION_TRANSCRIPT_GET_ACTION_ID_V1, { sessionId, scope: 'all', includeEvents: true });
@@ -133,12 +147,19 @@ it('drains waiting turns after one Session ends while the computer service is aw
         expect(pending.data.pending?.map(row => [row.localId, row.status])).toEqual([[first, 'queued'], [second, 'queued']]);
       });
       expect((await owner.readSessionMetadata(sibling)).hostPid).toBe(sharedHost);
-      expect((await fetch(`http://127.0.0.1:${nativeSibling.port}/fixture/answer`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: nativeSibling.sessionId }),
-      })).ok).toBe(true);
+      await releaseNativeGate(nativeSibling, 'answer');
       await expectAnswers(sibling, ['sibling-initial', siblingTurn]);
       await send(target, targetTurns[3]!);
+      const queuedAcrossRestart = targetTurns.slice(1, 3);
+      await until('the Agent answers both waiting messages after the service returns', async () => {
+        const nativeAnswers = (await nativeHistory()).filter(row => row.event === 'answer')
+          .flatMap(row => queuedAcrossRestart.filter(marker => row.text?.includes(marker)));
+        return nativeAnswers.length === queuedAcrossRestart.length
+          && nativeAnswers.every((answer, index) => answer === queuedAcrossRestart[index]);
+      });
+      // Read the stored assistant messages as the person who sent the waiting inputs.
       await expectAnswers(target, targetTurns.slice(0, 4));
+      expect((await owner.readSessionMetadata(target)).hostPid).toBe(sharedHost);
       await send(target, targetTurns[4]!);
       await expectAnswers(target, targetTurns.slice(0, 5));
       expect(await execute(SESSION_STOP_ACTION_ID_V1, { sessionId: target })).toMatchObject({ ok: true });
@@ -148,12 +169,76 @@ it('drains waiting turns after one Session ends while the computer service is aw
     const reopened = await openSession(target);
     try {
       await send(target, targetTurns[5]!);
-      await expectAnswers(target, targetTurns);
+      await expectAnswers(target, targetTurns.slice(0, 6));
+      expect((await owner.readSessionMetadata(target)).hostPid).toBe(sharedHost);
     } finally { reopened.close(); }
 
+    const launchOrigin = { kind: 'session', sessionId: sibling, draftCorrelationId: randomUUID() } as const;
+    const runInputId = randomUUID();
+    const runStarted = await execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+      sessionId: sibling, intent: 'delegate', backendTarget: agentTarget, modelId: 'fixture/echo',
+      connectedServices, permissionMode: 'default',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
+      instructions: runTurn, localInputId: runInputId,
+    }, { ...runContext, executionRunLaunchOrigin: launchOrigin });
+    if (!runStarted.ok) throw new Error(`Could not start the sibling Session Run: ${runStarted.errorCode}`);
+    const { runId } = ExecutionRunStartResponseSchema.parse(runStarted.result);
+    const readRun = async () => {
+      const response = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { sessionId: sibling, runId }, runContext);
+      if (!response.ok) throw new Error(`Could not read the sibling Session Run: ${response.errorCode}`);
+      return ExecutionRunGetResponseSchema.parse(response.result).run;
+    };
+    const readNativePrompt = async (marker: string) =>
+      (await nativeHistory()).find(row => row.event === 'prompt' && row.text?.includes(marker));
+    try {
+      await send(target, stoppedTurn);
+      await until('the target turn reaches its Agent', async () => !!await readNativePrompt(stoppedTurn));
+      const targetPrompt = await readNativePrompt(stoppedTurn);
+      if (!targetPrompt) throw new Error('The target Session has no native prompt');
+
+      let runPrompt: z.infer<typeof nativeRecord> | undefined;
+      await waitForApi(async () => {
+        runPrompt = await readNativePrompt(runTurn);
+        if (runPrompt) return true;
+        const run = await readRun();
+        if (run.status === 'failed') {
+          throw new Error(`Sibling Run failed after the target reached its Agent (${run.error?.code ?? 'no error code'}): ${run.error?.message ?? 'no message'}`);
+        }
+        return false;
+      }, { timeoutMs: 65_000, failFast: true, context: 'the sibling Run reaches its Agent' });
+      if (!runPrompt) throw new Error('The sibling Run has no native prompt');
+
+      const stop = execute(SESSION_STOP_ACTION_ID_V1, { sessionId: target });
+      let stopResponded = false;
+      void stop.then(() => { stopResponded = true; }, () => { stopResponded = true; });
+      await until('Stop reaches the target Agent or completes', async () => stopResponded
+        || (await nativeHistory()).some(row => row.event === 'abort' && row.sessionId === targetPrompt.sessionId));
+      if (!stopResponded) await releaseNativeGate(targetPrompt, 'abort');
+      expect(await stop).toMatchObject({ ok: true });
+      await until('Stop settles the target while its turn is in flight', async () => !(await readSession(target)).active);
+
+      await send(target, targetTurns[6]!);
+      const reopenedAgain = await openSession(target);
+      try {
+        await expectAnswers(target, targetTurns);
+        expect((await owner.readSessionMetadata(target)).hostPid).toBe(sharedHost);
+        expect((await owner.readSessionMetadata(sibling)).hostPid).toBe(sharedHost);
+      } finally { reopenedAgain.close(); }
+
+      expect((await readRun()).status).toBe('running');
+      await releaseNativeGate(runPrompt, 'answer');
+      await until('the sibling Run completes its original turn', async () => {
+        const last = (await readRun()).inputTurns?.last;
+        return last?.state === 'completed' && last.inputIds.includes(runInputId);
+      });
+    } finally {
+      await execute(EXECUTION_RUN_STOP_ACTION_ID_V1, { sessionId: sibling, runId }, runContext);
+    }
+
+    const expectedPrompts = [...targetTurns.slice(0, 6), stoppedTurn, targetTurns[6]!];
     const nativePrompts = (await nativeHistory()).filter(row => row.event === 'prompt').flatMap(row =>
-      targetTurns.filter(marker => row.text?.includes(marker)));
-    expect(nativePrompts).toEqual(targetTurns);
+      expectedPrompts.filter(marker => row.text?.includes(marker)));
+    expect(nativePrompts).toEqual(expectedPrompts);
     expect((await nativeHistory()).filter(row => row.event === 'prompt' && row.text?.includes(siblingTurn)).map(row => row.pid))
       .toEqual([nativeSiblingPid]);
     await expectSeparateAnswer('separate-after-outage');

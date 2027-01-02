@@ -15,7 +15,7 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   rateLimitedPrompt?: string;
   accountLimit?: { exhaustedPrompts: readonly string[]; message: string; retryAfterMs?: number };
   /** Answers every message with its own words, streams them, and keeps the conversations in a file across restarts. */
-  echo?: boolean;
+  echo?: boolean | { advertiseModel: true };
   /** With `echo`: a message containing `words` is answered after `ms`. */
   slowAnswer?: { words: string; ms: number };
   /** With `echo`: a message containing `words` makes the Agent ask this question and answer with the chosen option. */
@@ -41,7 +41,7 @@ if (process.argv.includes('--version')) {
 }
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const v2 = ${options?.dialect === 'v2'};
-const echo = ${options?.echo === true};
+const echo = ${Boolean(options?.echo)};
 const keeps = echo || ${options?.keepConversations === true};
 const store = new URL('./native-opencode-store.json', import.meta.url);
 const sessions = new Map();
@@ -101,7 +101,7 @@ const accountLimit = ${JSON.stringify(options?.accountLimit ?? null)};
 const auditNativeSessions = ${options?.auditNativeSessions === true};
 const nativeReply = ${JSON.stringify(options?.nativeReply ?? null)};
 const nativeVendor = ${JSON.stringify(options?.nativeVendor ?? null)};
-const declaredModel = nativeReply?.modelId ?? nativeVendor?.modelId ?? rateLimitedModelId;
+const declaredModel = nativeReply?.modelId ?? nativeVendor?.modelId ?? rateLimitedModelId${typeof options?.echo === 'object' ? " ?? 'fixture/echo'" : ''};
 const nativeModelSeparator = declaredModel?.indexOf('/') ?? -1;
 const nativeProviderId = declaredModel?.slice(0, nativeModelSeparator);
 const nativeModelId = declaredModel?.slice(nativeModelSeparator + 1);
