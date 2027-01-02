@@ -928,6 +928,8 @@ test('cold CLI test preparation includes the hosted guest in the UI declaration 
     [`${hosted}/buildHostedHtmlDocument.ts`]:
       'export const loadGuest = async () => (await import("./guestBootstrap.generated")).HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT;',
     'packages/plugin-sdk/src/ui/hostedHtmlGuestEntry.ts': 'window.guest = true;',
+    'packages/plugin-sdk/src/ui/hostedHtmlPageClient.ts':
+      'export function installHostedHtmlPageClient(target) { target.pageClient = true; }',
     'packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts': 'export function installHappierHtmlKit(target) { target.presentation = true; }',
   };
   const projects = ['foundation', 'services', 'core', 'source', 'test', 'test-ui'].map(name => {
@@ -943,5 +945,7 @@ test('cold CLI test preparation includes the hosted guest in the UI declaration 
   const guest = join(root, hosted, 'guestBootstrap.generated.ts');
   assert.ok(inventory.foreignProjects.some(project => project.files.includes(guest)),
     'the imported module must resolve before the first CLI check derives UI membership');
-  assert.match(await readFile(guest, 'utf8'), /presentation/);
+  const bootstrap = await readFile(guest, 'utf8');
+  assert.match(bootstrap, /HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT: string = .*presentation/);
+  assert.match(bootstrap, /HOSTED_HTML_GUEST_BOOTSTRAP_WITH_CLIENT_SCRIPT: string = .*pageClient/);
 });
