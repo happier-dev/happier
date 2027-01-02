@@ -4,6 +4,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import usageOverviewAccountingCapture from '@/dev/testkit/fixtures/usageOverviewAccountingCapture.json';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageAnalyticsQueryBatchRequestSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -92,6 +93,7 @@ const scope = {
 const clauses = readUsageWidgetQueryOverrides(normalizeUsageQuery({ granularity: 'day', timeZoneOffsetMinutes: 0 }));
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
+let launchCurtain: ReturnType<typeof startTestLaunchCurtain> | undefined;
 afterEach(async () => {
   standardCleanup();
   setReducedMotionPreferenceOverride(null);
@@ -99,6 +101,8 @@ afterEach(async () => {
   invalidateUsageQueryResources();
   await home?.dispose();
   home = undefined;
+  launchCurtain?.dispose();
+  launchCurtain = undefined;
   vi.restoreAllMocks();
 });
 
@@ -960,14 +964,14 @@ describe('Usage page batch', () => {
     } finally { await screen.unmount(); }
   });
 
-  it.each(['visible', 'folded'] as const)('recovers %s Work witnesses after a daemon failure and authenticated Machine recovery without Refresh', async (placement) => {
+  it.each(['visible', 'folded'] as const)('recovers %s Work witnesses after the Machine route fails and authenticated Machine recovery without Refresh', async (placement) => {
     const [{ installSessionActionRpcBoundary }, { createHydratedPlainMachineFixture, createPlainMachineReadHttpResponseFixture },
-      { publishMachineInventoryForTest }, { clearMachineRequestReachabilityForMachine },
-      { ScmWorkEvidenceReadRequestSchema, ScmWorkEvidenceReadResponseSchema }, { RetryableServerResponseError },
+      { publishMachineInventoryForTest }, { clearMachineRequestReachabilityForMachine, readMachineRequestReachabilityObservation },
+      { ScmWorkEvidenceReadRequestSchema, ScmWorkEvidenceReadResponseSchema }, { createRpcCallError },
       { UsageOutcomesWidget }, { UsageOutcomesBody }] = await Promise.all([
       import('@/dev/testkit/harness/sessionActionRpcBoundary'), import('@/dev/testkit/fixtures/machineFixtures'),
       import('@/dev/testkit/harness/machinePresence'), import('@/sync/domains/machines/reachability/machineReachability'),
-      import('@happier-dev/protocol/scm'), import('@/sync/runtime/connectivity/transientConnectivityErrors'),
+      import('@happier-dev/protocol/scm'), import('@happier-dev/protocol/rpcErrors'),
       import('./UsageOutcomesWidget'), import('@happier-dev/plugin-ui/presentation'),
     ]);
     const nowMs = Date.UTC(2026, 10, 7, 12);
@@ -985,7 +989,7 @@ describe('Usage page batch', () => {
     // routing, SCM parsing, Work collection and aggregation all remain real.
     installSessionActionRpcBoundary(request => {
       daemonReads++;
-      if (!daemonAvailable) throw new RetryableServerResponseError(503, 'Unavailable');
+      if (!daemonAvailable) throw createRpcCallError({ error: 'Machine unavailable', errorCode: 'target_unavailable' });
       const input = ScmWorkEvidenceReadRequestSchema.parse(request.params);
       return ScmWorkEvidenceReadResponseSchema.parse({ sessions: input.sessions.map(session => ({
         sessionId: session.sessionId, status: 'partial', evidence: [witness], branchEvidence: [],
@@ -1036,7 +1040,10 @@ describe('Usage page batch', () => {
     const screen = await renderScreen(page(true));
     try {
       await expect.poll(() => daemonReads > 0 && observed?.slice != null && observed.pending === false).toBe(true);
-      expect(observed?.slice?.sources).toContainEqual(expect.objectContaining({ source: 'work', errorCode: 'work_evidence_failed' }));
+      expect(readMachineRequestReachabilityObservation(accountScope, machineId)?.outcome).toBe('failed');
+      expect(observed?.slice?.sources).toContainEqual(expect.objectContaining({
+        source: 'work', status: 'unknown', unreadSessions: { machine_unavailable: 1 },
+      }));
       expect(observed?.slice?.work?.outcomes ?? []).toHaveLength(0);
       if (placement === 'folded') {
         await screen.update(page(false));
@@ -1571,6 +1578,8 @@ describe('Usage page batch', () => {
         tokens: accounting.totals.tokens, cost: accounting.totals.cost,
       } satisfies NonNullable<UsageAnalyticsQueryResponse['contributions']>[number])),
     };
+    // Keep independently deferred App startup work outside the widget's first render.
+    launchCurtain = startTestLaunchCurtain();
     home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-river-settlement.test', accountId: 'account-a' }],
       route: request => request.path === '/v2/usage/query' ? Response.json(riverAccounting)
         : request.path === '/v1/features' || request.path === '/v1/features/authenticated'
@@ -1583,10 +1592,6 @@ describe('Usage page batch', () => {
     storage.setState({ profileScope: { serverId, accountId: 'account-a' }, profile: AccountProfileSchema.parse({ id: 'account-a' }) });
     const { sync } = await import('@/sync/sync');
     await sync.awaitBootstrapForegroundAcquisition();
-    await sync.resumeSync('server-reachable');
-    // Account restoration has its own Session-list acquisition. The contract
-    // below measures the subsequent accounting-only widget mount.
-    await sync.refreshSessions({ awaitSessionListHydration: true });
     const beforeMount = home.requests.length;
     const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><UsageWidgetBatchProvider clauses={clauses}>
       <UsageWidgetBody id="usage_flow" serverId={serverId} testID="river" input={{ ...scope, metric, style: 'agentRiver',
