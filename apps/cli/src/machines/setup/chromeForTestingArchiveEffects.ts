@@ -3,6 +3,8 @@ import {
     installChromiumForTesting, resolveChromeStableVersion, resolveInstalledChromiumForTesting,
 } from '@/packagedRuntime/installables/sourceAdapters/chromiumForTesting';
 
+import { throwArchiveInstallFailure } from './archiveInstallFailure';
+
 type Effects = NonNullable<NonNullable<Parameters<typeof createMachineSetupNativeBackend>[0]>['chromeForTestingArchive']>;
 type Step = Parameters<Effects['observe']>[0];
 
@@ -34,7 +36,7 @@ export function createChromeForTestingArchiveEffects(target: Readonly<{
         },
         async apply(step) {
             const result = await installChromiumForTesting({ ...target, updateTo: step.updateTo });
-            if (!result.ok) throw new MachineSetupEffectError(result.errorCode === 'verification-failed' ? 'validation_failed' : 'native_effect_failed');
+            if (!result.ok) throwArchiveInstallFailure(result);
         },
     };
 }

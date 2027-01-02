@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { MANAGED_TOOLS_ROOT_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime';
 import { assertProtectedNativeTarget, inspectNativeAncestors, isMissingNativeFile, machineStateRootStep, MachineSetupEffectError } from '@happier-dev/cli-common/machineSetup';
 import { RAILPACK_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
-import { installPinnedArchive, readPinnedArchiveManagedVersion, resolveInstalledPinnedArchiveExecutable } from './pinnedArchive';
+import { installPinnedArchive, readPinnedArchiveManagedVersion, resolveInstalledPinnedArchiveExecutable, type PinnedArchiveInstallResult } from './pinnedArchive';
+import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
 import { resolveStableGitHubReleaseArchive } from './stableGitHubReleaseArchive';
 
 const installId = RAILPACK_RECIPE_REF_V1.recipeId;
@@ -45,7 +46,7 @@ export async function resolveRailpackExecutable(input: RailpackMachine = {}): Pr
 }
 
 /** Only the reviewed, administrator-owned Machine Setup step calls this installer. */
-export async function installRailpackArchive(input: RailpackMachine & Readonly<{ version: string; updateTo?: string; signal?: AbortSignal }>) {
+export async function installRailpackArchive(input: RailpackMachine & Readonly<{ version: string; updateTo?: string; signal?: AbortSignal }>): Promise<PinnedArchiveInstallResult> {
   if (input.version !== 'latest') throw new MachineSetupEffectError('required_fact_unavailable');
   const platform = input.platform ?? process.platform;
   const arch = input.arch ?? process.arch;
@@ -59,7 +60,17 @@ export async function installRailpackArchive(input: RailpackMachine & Readonly<{
   const created = await mkdir(root, { mode: machineStateRootStep.mode, recursive: true });
   if (created) await chmod(root, machineStateRootStep.mode);
   input.signal?.throwIfAborted();
-  const asset = await resolveRailpackStableRelease(arch, input.signal);
+  let asset: Awaited<ReturnType<typeof resolveRailpackStableRelease>>;
+  try {
+    asset = await resolveRailpackStableRelease(arch, input.signal);
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    if (error instanceof GitHubReleaseRateLimitError) {
+      return { ok: false, errorCode: 'rate-limited', errorMessage: error.message, cause: error };
+    }
+    return { ok: false, errorCode: 'download-failed', errorMessage: 'Railpack stable release lookup failed' };
+  }
   if (input.updateTo && asset.version !== input.updateTo) throw new MachineSetupEffectError('validation_failed');
   return installPinnedArchive({ installId, version: `${asset.version}-${arch}`,
     asset: { ...asset, executableSubpath }, platform, env: machineInstallEnvironment(root), signal: input.signal });

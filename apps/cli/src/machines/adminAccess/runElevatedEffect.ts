@@ -62,6 +62,7 @@ export type RunElevatedEffectInput = Readonly<{
     onRebootDispatch?: () => void | Promise<void>;
     /** Successful root settlement, including an already-satisfied no-op. Host-only. */
     onSetupApplied?: (result: MachineSetupApplyResultV1) => void;
+    onSetupFailed?: (result: MachineSetupApplyResultV1) => void;
     /** Retain the receiving transport lifetime at dispatch for an admitted tailnet effect. */
     onTailnetMembershipDispatch?: () => Promise<void>;
 }>;
@@ -825,6 +826,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
         // A confirmed failure stays actionable even when earlier steps applied.
         const missingPrerequisite = (result.status === 'unavailable' || result.status === 'unsupported') && result.failure !== undefined;
         if (result.status === 'failed' || missingPrerequisite) {
+            if (result.status === 'failed') input.onSetupFailed?.(result);
             return { ...nativeRefused(rememberNativeFailure('native_effect_failed', result.reason, requiredFact, undefined, failureContext)),
                 ...(result.restoration ? { restoration: result.restoration } : {}) };
         }

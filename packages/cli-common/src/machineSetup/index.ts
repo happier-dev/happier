@@ -140,6 +140,7 @@ export type MachineSetupApplyResultV1 = Readonly<{
     status: 'applied' | 'plan_changed' | 'unsupported' | 'unavailable' | 'failed' | 'cancelled' | 'outcome_unknown';
     completedStepIds: readonly string[]; daemonRestartRequired: boolean; stepId?: string; reason?: string; requiredFact?: string;
     failure?: MachineElevationFailureV1;
+    errorMessage?: string;
     restoration?: MachineSetupFirewallRestorationV1;
     /** Executing-process presence, in admitted plan order, before any mutation. */
     initialPresence?: readonly ('present' | 'absent' | 'unknown')[];
@@ -576,7 +577,10 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                     if (isUnconfirmedNativeProcessStop(error)) throw error;
                     if (input.signal?.aborted) return result('outcome_unknown', step.id, 'cancelled');
                     if (step.kind === 'reboot') return result('outcome_unknown', step.id, 'native_effect_failed');
-                    if (error instanceof MachineSetupEffectError) return result('failed', step.id, error.reasonCode, error.failure?.requiredFact, error.failure);
+                    if (error instanceof MachineSetupEffectError) return {
+                        ...result('failed', step.id, error.reasonCode, error.failure?.requiredFact, error.failure),
+                        ...(error.errorMessage ? { errorMessage: error.errorMessage } : {}),
+                    };
                     // A native exception does not prove that its effect did not occur.
                     // Keep completed effects and raw diagnostics inside this boundary.
                     return result('outcome_unknown', step.id, 'native_effect_failed');

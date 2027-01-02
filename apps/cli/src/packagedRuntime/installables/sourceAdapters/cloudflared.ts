@@ -38,6 +38,7 @@ export async function installCloudflaredArchive({ version, updateTo, signal, pla
         return {
             ok: false,
             errorMessage: error instanceof Error ? error.message : 'Cloudflared stable release lookup failed',
+            ...(error instanceof GitHubReleaseRateLimitError ? { cause: error } : {}),
             errorCode: error instanceof AgentCliDownloadError ? error.errorCode
                 : error instanceof GitHubReleaseRateLimitError ? 'rate-limited' : 'download-failed',
         };

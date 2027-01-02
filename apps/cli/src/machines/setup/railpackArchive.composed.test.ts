@@ -120,6 +120,16 @@ it.skipIf(process.platform !== 'linux').each([
     expect(unavailable.result).toMatchObject({ status: 'unavailable', reason: 'needs_admin_to_check' });
     expect(boundary.download).not.toHaveBeenCalled();
 
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect.soft(await applyReviewedInstall(plan, input)).toMatchObject({ code: 1, result: { status: 'failed', reason: 'download-failed' } });
+    const resetAtSeconds = Math.ceil(Date.now() / 1000) + 60;
+    fetch.mockResolvedValueOnce(new Response(null, { status: 403, headers: {
+        'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetAtSeconds),
+    } }));
+    expect.soft(await applyReviewedInstall(plan, input)).toMatchObject({ code: 1, result: { status: 'failed', reason: 'rate-limited',
+        errorMessage: expect.stringContaining(new Date(resetAtSeconds * 1000).toISOString()) } });
+    vi.stubGlobal('fetch', () => fetch());
+
     boundary.download.mockRejectedValueOnce(new AgentCliDownloadError('verification-failed', 'Archive bytes did not match'));
     expect(await applyReviewedInstall(plan, input)).toMatchObject({ code: 1, result: { status: 'failed', reason: 'validation_failed' } });
     expect(await resolveRailpackExecutable(input)).toEqual({ ok: false, errorCode: 'railpack_setup_required' });

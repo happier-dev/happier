@@ -1,5 +1,7 @@
 import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
-import { MachineSetupEffectError, type createMachineSetupNativeBackend, type MachineSetupStepObservationV1 } from '@happier-dev/cli-common/machineSetup';
+import type { createMachineSetupNativeBackend, MachineSetupStepObservationV1 } from '@happier-dev/cli-common/machineSetup';
+
+import { throwArchiveInstallFailure } from './archiveInstallFailure';
 
 type ArchiveEffects = NonNullable<NonNullable<Parameters<typeof createMachineSetupNativeBackend>[0]>['cloudflaredArchive']>;
 
@@ -23,7 +25,7 @@ export function createCloudflaredArchiveEffects(input: Readonly<{ platform?: str
         async apply(step) {
             const { installCloudflaredArchive } = await import('@/packagedRuntime/installables/sourceAdapters/cloudflared');
             const installed = await installCloudflaredArchive({ ...input, version: step.version, updateTo: step.updateTo });
-            if (!installed.ok) throw new MachineSetupEffectError(installed.errorCode === 'verification-failed' ? 'validation_failed' : 'native_effect_failed');
+            if (!installed.ok) throwArchiveInstallFailure(installed);
         },
     };
 }

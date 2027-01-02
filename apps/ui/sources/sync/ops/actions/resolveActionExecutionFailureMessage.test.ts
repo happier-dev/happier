@@ -1531,3 +1531,13 @@ it('presents a lost Collection transport as an unreachable Home and keeps the re
     const unavailable = { ...failure, details: undefined, message: 'Plugin Account Collection is unavailable for the current Account' };
     expect(presentActionExecutionFailure(unavailable).reason).toBe(unavailable.message);
 });
+
+it.each([
+    { code: 'rate-limited', error: 'rate-limited' },
+    { code: 'rate-limited', error: 'GitHub release API rate limit exceeded (resets at 2089-02-01T10:00:00.000Z)' },
+    { code: 'download-failed', error: 'download-failed' },
+])('describes the archive installer failure $error', async ({ code, error }) => {
+    const { installableFailureReason } = await import('@/components/machines/installables/installableFailureReason');
+    expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error }, 'Fallback'))
+        .toBe(installableFailureReason({ code, message: error }));
+});

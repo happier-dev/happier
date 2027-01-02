@@ -1,5 +1,7 @@
 import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
-import { MachineSetupEffectError, type createMachineSetupNativeBackend, type MachineSetupStepObservationV1 } from '@happier-dev/cli-common/machineSetup';
+import type { createMachineSetupNativeBackend, MachineSetupStepObservationV1 } from '@happier-dev/cli-common/machineSetup';
+
+import { throwArchiveInstallFailure } from './archiveInstallFailure';
 
 type ArchiveEffects = NonNullable<NonNullable<Parameters<typeof createMachineSetupNativeBackend>[0]>['railpackArchive']>;
 
@@ -28,7 +30,7 @@ export function createRailpackArchiveEffects(input: Readonly<{
         async apply(step) {
             const { installRailpackArchive } = await import('@/packagedRuntime/installables/sourceAdapters/railpack');
             const result = await installRailpackArchive({ ...input, version: step.version, updateTo: step.updateTo });
-            if (!result.ok) throw new MachineSetupEffectError(result.errorCode === 'verification-failed' ? 'validation_failed' : 'native_effect_failed');
+            if (!result.ok) throwArchiveInstallFailure(result);
         },
     };
 }

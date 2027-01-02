@@ -136,6 +136,7 @@ const Result = z.object({
     daemonRestartRequired: z.boolean(),
     stepId: z.string().optional(),
     reason: z.string().optional(),
+    errorMessage: z.string().min(1).optional(),
     requiredFact: z.string().min(1).optional(),
     failure: z.optional(MachineElevationFailureV1Schema),
     initialPresence: z.array(z.enum(['present', 'absent', 'unknown'])).optional(),

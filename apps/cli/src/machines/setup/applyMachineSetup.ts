@@ -19,6 +19,7 @@ import { runElevatedEffect, runElevatedMachineSetupIntent, type MachineElevation
 import { resolveMachineSetupNativeEffects } from './machineSetupNativeEffects';
 import { createSetupOperationSnapshot, machineSetupScriptStepId } from './setupOperationSnapshot';
 import { createChromeForTestingArchiveEffects } from './chromeForTestingArchiveEffects';
+import { readArchiveInstallFailure } from './archiveInstallFailure';
 import { createCloudflaredArchiveEffects } from './cloudflaredArchiveEffects';
 import { readMachineSetupSessionRefreshRequirement, describeMachineSetupSessionRefresh, readSetupJournalRestartExpectation,
   type DaemonGroupRefreshNative } from '@/daemon/service/userManagerGroups';
@@ -386,10 +387,12 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
           elevation.emit?.(typeof data?.planIndex === 'number' && part[data.planIndex]
             ? { ...event, data: { ...data, planIndex: plans.indexOf(part[data.planIndex]!) } } : event);
         } };
+      let archiveFailure: ActionExecuteFailure | undefined;
       const elevated = ordinaryPlans.length ? await runElevatedEffect({ machineId: input.machineId, operationId, signal,
         effect: { kind: 'setupOperation', plans: ordinaryPlans },
         ...(input.onTailnetMembershipDispatch ? { onTailnetMembershipDispatch: input.onTailnetMembershipDispatch } : {}),
         onSetupApplied: result => { applied.push({ entries: ordinaryPlans, result }); },
+        onSetupFailed: result => { archiveFailure = readArchiveInstallFailure(result); },
       }, elevationFor(ordinaryPlans)) : { outcome: 'applied' as const };
       if (elevated.outcome === 'applied' && firewallPlans.length) {
         // The firewall is kept only while the Home reaches this computer, so it starts on a working connection.
@@ -408,6 +411,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
         }
       }
       if (elevated.outcome !== 'applied') {
+        if (archiveFailure) return archiveFailure;
         return refusedAdministrator(elevated.outcome === 'not_applied' ? elevated.reasonCode : elevated.outcome,
           'failure' in elevated ? elevated.failure : undefined);
       }
@@ -435,6 +439,8 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       if (result.status === 'applied') applied.push({ entries: localPlans, result });
       if (result.status !== 'applied') {
         if (signal.aborted) return fail('cancelled');
+        const archiveFailure = readArchiveInstallFailure(result);
+        if (archiveFailure) return archiveFailure;
         const code = result.status === 'plan_changed' ? 'plan_changed' : result.failure?.kind ?? result.reason ?? result.status;
         return { ok: false, errorCode: code, error: code,
           ...(result.failure ? { details: { kind: 'machineSetup', failure: result.failure } } : {}) };

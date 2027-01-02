@@ -66,6 +66,18 @@ it.skipIf(process.platform !== 'linux' || process.arch !== 'x64')('installs only
                 async run() { throw new Error('The pinned installer must not run a package manager'); },
             },
         });
+        fetchVendor.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        expect.soft(await apply()).toMatchObject({ ok: false, errorCode: 'download-failed' });
+        fetchVendor.mockResolvedValueOnce(new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }));
+        expect.soft(await apply()).toMatchObject({ ok: false, errorCode: 'rate-limited' });
+        const resetAtSeconds = Math.ceil(Date.now() / 1000) + 60;
+        fetchVendor.mockResolvedValueOnce(new Response(null, { status: 403, headers: {
+            'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetAtSeconds),
+        } }));
+        expect.soft(await apply()).toMatchObject({ ok: false, errorCode: 'rate-limited',
+            error: expect.stringContaining(new Date(resetAtSeconds * 1000).toISOString()) });
+        // Use a fresh requester for the success path because release lookups cache a known reset.
+        vi.stubGlobal('fetch', () => fetchVendor());
         download.mockRejectedValueOnce(new AgentCliDownloadError('verification-failed', 'Wrong vendor bytes'));
         expect(await apply()).toMatchObject({ ok: false });
         expect(await resolveCloudflaredExecutable()).toEqual({ ok: false, errorCode: 'cloudflared_setup_required' });

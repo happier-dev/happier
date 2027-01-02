@@ -1,3 +1,4 @@
+import { installableFailureReason } from '@/components/machines/installables/installableFailureReason';
 import { isProjectCopyDestinationOccupied } from '@/components/projects/activation/projectCopyDestinationOccupied';
 import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -150,7 +151,11 @@ export function describeSessionInputHeldCause(code: unknown): string | null {
  * A Machine's native setup refusal, in words. Action results and recorded Workflow failures (a Setup step's
  * reported code) read the same sentence; the raw code stays with the caller's technical detail.
  */
-export function describeMachineNativeFailureCode(code: unknown, details?: unknown, failure?: unknown): string | null {
+export function describeMachineNativeFailureCode(code: unknown, details?: unknown, failure?: unknown, message?: unknown): string | null {
+    if (typeof code === 'string') {
+        const archiveFailure = installableFailureReason({ code, message: typeof message === 'string' ? message : '' });
+        if (archiveFailure) return archiveFailure;
+    }
     const nativeDetails = MachineReachabilityNativeFailureDetailsV1Schema.safeParse(details);
     if (nativeDetails.success) return nativeDetails.data.remedy;
     const restartBlocked = describeMachineRestartBlockedFailure(code, details);
@@ -952,7 +957,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'terminal_busy') return t('terminalEmbedded.errors.busy');
     const sshFailure = resolveSshSignInFailureCopy(code, record.error ?? record.message);
     if (sshFailure) return sshFailure;
-    const nativeFailure = describeMachineNativeFailureCode(code, record.details, record.failure);
+    const nativeFailure = describeMachineNativeFailureCode(code, record.details, record.failure, record.error ?? record.message);
     if (nativeFailure) return nativeFailure;
     if (code === 'invalid_setting_value' || code === 'account_settings_mutation_invalid'
         || code === 'plugin_settings_invalid_value') return t('settings.writeValueRefused');
