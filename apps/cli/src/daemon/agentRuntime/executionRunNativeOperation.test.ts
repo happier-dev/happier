@@ -1,8 +1,43 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
 import { admitAgentNativeMcpPlacementForHost } from '@/plugins/runtime/invocation/services/exec';
+import { logger } from '@/ui/logger';
+
+it.each([false, true])('logs only the launch provenance of a refused Provider input (preparation: %s)', async prepared => {
+    const lifetime = new AbortController();
+    const key = 'ANTHROPIC_AUTH_TOKEN';
+    const warning = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const owner = createExecutionRunNativeOperationOwner({
+        ingress: { signal: lifetime.signal },
+        agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        providerEnvironmentKeys: [key],
+        ...(prepared ? { providerLaunch: { agentId: 'claude', read: async () => ({ providerAccountId: 'guest', environment: {} }) } } : {}),
+        async resolveRequesterIdentity() { throw new Error('Provider input refused before identity lookup'); },
+        machine: {
+            async readMemberFolderOwner() { throw new Error('Provider input refused before placement'); },
+            async prepareNativeOperation() { throw new Error('Provider input refused before OS preparation'); },
+        },
+    });
+    try {
+        await expect(owner.prepareNativeOperation('/project', lifetime.signal, 'run', {
+            env: { [key]: 'synthetic-private-launch-value' }, ...(prepared ? { sessionEnvironmentKeys: [key] } : {}),
+        })).rejects.toMatchObject({
+            code: 'credential_scope_denied',
+            message: 'Run Provider input has no matching host preparation',
+        });
+        expect(warning.mock.calls).toEqual([['execution_run_provider_input_unprepared', {
+            environmentKey: key,
+            inHostPolicy: false,
+            inSessionEnvironment: prepared,
+            hasProviderPreparation: prepared,
+        }]]);
+    } finally {
+        await owner.disposeNativeOperation();
+        warning.mockRestore();
+    }
+});
 
 it('keeps a refused native preparation distinct from disposal of admitted Run material', async () => {
     const lifetime = new AbortController();

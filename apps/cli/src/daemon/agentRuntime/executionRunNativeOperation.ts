@@ -17,6 +17,7 @@ import { resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunc
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { projectMemberProviderNativeHome } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
 import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { logger } from '@/ui/logger';
 
 type SelectedMemberRunLaunch = Readonly<{
     connectedAccount?: AgentLaunchMaterialization;
@@ -99,9 +100,18 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                     usesSessionValue = true;
                     continue;
                 }
-                if (!provider || !declaredPaths.includes(value)) throw new PluginError({
-                    code: 'credential_scope_denied', retryable: false,
-                    message: 'Run Provider input has no matching host preparation' });
+                if (!provider || !declaredPaths.includes(value)) {
+                    logger.warn('execution_run_provider_input_unprepared', {
+                        environmentKey: key,
+                        inHostPolicy: launch.hostPolicyEnvKeys?.includes(key) ?? false,
+                        inSessionEnvironment: launch.sessionEnvironmentKeys?.includes(key) ?? false,
+                        hasProviderPreparation: provider !== undefined,
+                    });
+                    throw new PluginError({
+                        code: 'credential_scope_denied', retryable: false,
+                        message: 'Run Provider input has no matching host preparation',
+                    });
+                }
             }
             // A Session's own value reaches only its person's Runs.
             if (usesSessionValue) {
