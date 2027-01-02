@@ -1685,6 +1685,7 @@ export const es = {
     deployment_version_keep: "Conservar la versión probada",
     deployment_version_turnOff: "Desactivar una versión del despliegue",
     deployment_version_setAudience: "Cambiar la audiencia de una versión del despliegue",
+    deployment_version_moveStep: "Avanzar o retroceder un paso de la versión del despliegue",
     deployment_version_ask: "Preguntar a quien puede cambiar un feature flag o una prueba",
     deployment_version_list: "Listar las versiones del despliegue",
     deployments_domains_add: "Añadir o actualizar un dominio del despliegue",

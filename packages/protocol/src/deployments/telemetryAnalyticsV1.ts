@@ -291,6 +291,43 @@ export const AnalyticsVersionComparisonLimitV1Schema = z.strictObject({
     measure: versionMeasure, permittedWorsening: z.number().check(z.nonnegative()),
 });
 export const AnalyticsVersionComparisonLimitJudgmentV1Schema = z.enum(['within', 'worse', 'uncertain']);
+const flagComparisonScope = { key: text, firstRevision: positive, lastRevision: positive };
+export const DeploymentVersionFlagStepComparisonV1Schema = z.strictObject({
+    ...flagComparisonScope, publishedAtMs: integer, baselineVersionId: text, challengerVersionId: text,
+    gaps: z.array(AnalyticsVersionComparisonGapV1Schema),
+}).check(z.refine(step => step.firstRevision <= step.lastRevision && step.baselineVersionId !== step.challengerVersionId));
+export type DeploymentVersionFlagStepComparisonV1 = z.infer<typeof DeploymentVersionFlagStepComparisonV1Schema>;
+const flagStepJudgment = z.enum(['worse', 'notEnough', 'good']);
+const flagComparisonInput = z.strictObject({
+    ...address, step: DeploymentVersionFlagStepComparisonV1Schema,
+    limits: z.array(AnalyticsVersionComparisonLimitV1Schema).check(z.minLength(1),
+        z.refine(limits => new Set(limits.map(limit => limit.measure.id)).size === limits.length)),
+});
+const flagMeasure = {
+    id: text, versions: z.array(z.strictObject({ version: text, n: integer, value: z.nullable(z.number()) })),
+};
+const flagComparisonResult = z.strictObject({
+    flag: z.strictObject(flagComparisonScope), readAt: integer, gaps: z.array(AnalyticsVersionComparisonGapV1Schema),
+    versions: z.array(z.strictObject({ version: text, displayed: integer, couldntShow: integer })),
+    goals: z.array(z.strictObject(flagMeasure)),
+    limits: z.array(z.strictObject({ ...flagMeasure, judgment: AnalyticsVersionComparisonLimitJudgmentV1Schema })),
+    judgment: flagStepJudgment,
+});
+
+export function judgeDeploymentVersionFlagStepV1(
+    versions: readonly string[], measureIds: readonly string[],
+    evidence: Omit<z.infer<typeof flagComparisonResult>, 'judgment'> | undefined,
+): { judgment: z.infer<typeof flagStepJudgment>; worseLimitId: string | undefined;
+    hold: 'evidence_unavailable' | 'evidence_gap' | 'no_reading' | 'uncertain' | null } {
+    const judgments = measureIds.map(id => evidence?.limits.find(limit => limit.id === id)?.judgment);
+    const worseLimitId = measureIds[judgments.indexOf('worse')];
+    const hold = !evidence ? 'evidence_unavailable'
+        : evidence.gaps.length ? 'evidence_gap'
+        : versions.some(id => !evidence.versions.find(version => version.version === id)?.displayed) ? 'no_reading'
+        : judgments.some(judgment => judgment === undefined || judgment === 'uncertain') ? 'uncertain' : null;
+    return { judgment: worseLimitId !== undefined ? 'worse' : hold ? 'notEnough' : 'good', worseLimitId, hold };
+}
+
 const comparisonOperands = {
     versions: z.array(z.strictObject({ version: text, share: positive, needed: z.nullable(positive) })).check(z.minLength(2)),
     goal: versionMeasure, furtherGoals: z.array(versionMeasure),
@@ -485,6 +522,8 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         input: AnalyticsVersionComparisonInputV1Schema,
         hostedInput: projectZodProtocolSchema(hostedVersionComparisonInput),
         result: projectZodProtocolSchema(z.union([comparisonResult, versionDetailResult])),
+        collectorInput: projectZodProtocolSchema(z.union([versionComparisonInput, flagComparisonInput])),
+        collectorResult: projectZodProtocolSchema(z.union([comparisonResult, versionDetailResult, flagComparisonResult])),
     },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };

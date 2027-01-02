@@ -1685,6 +1685,7 @@ export const pl = {
     deployment_version_keep: "Zachowaj przetestowaną wersję",
     deployment_version_turnOff: "Wyłącz wersję wdrożenia",
     deployment_version_setAudience: "Zmień odbiorców wersji wdrożenia",
+    deployment_version_moveStep: "Przejdź do następnego lub poprzedniego kroku wdrożenia wersji",
     deployment_version_ask: "Zapytaj osobę, która może zmienić flagę lub test",
     deployment_version_list: "Wyświetl wersje wdrożenia",
     deployments_domains_add: "Dodaj lub zaktualizuj domenę wdrożenia",

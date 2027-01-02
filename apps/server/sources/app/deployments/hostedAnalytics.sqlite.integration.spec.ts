@@ -41,7 +41,7 @@ import {
   type DeploymentTransitionInputV1,
 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionStoredStepsV1Schema, DeploymentVersionTestV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import type { ProjectSourcesCreateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -565,7 +565,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'allowance refused', 'allowance available', 'allowance refused without visitor',
         'allowance refused for third version', 'allowance refused for another flag', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share',
         'encrypted automatic guard', 'encrypted filtered guard', 'guard with its own event gap',
-        'guard with measured zeroes', 'guard with a different event gap'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
+        'guard with measured zeroes', 'guard with a different event gap', 'moved by hand'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
@@ -584,7 +584,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const captureHeaders: Record<string, string> = encryptedAutomatic ? {} : { origin };
         const other = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
         const otherToken = await createAccountTokenForTests(other.id, { kind: 'account', authority: 'present_user' });
-        const saver = scenario === 'restore' ? other.id : f.ownerId;
+        const saver = scenario === 'restore' || scenario === 'moved by hand' ? other.id : f.ownerId;
         if (saver !== f.ownerId) {
             vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
             const team = await db.team.create({ data: { name: 'Guarded rollout team', paidSeats: 2, memberships: { create: [
@@ -677,7 +677,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const guardGap = scenario === 'guard with its own event gap' || scenario === 'guard with measured zeroes'
                 || scenario === 'guard with a different event gap';
             const automaticGuarded = scenario === 'automatic guarded with one failed display' || encryptedAutomatic || guardGap;
-            const automatic = scenario === 'automatic' || scenario === 'gap' || automaticGuarded || checksAllowance;
+            const automatic = scenario === 'automatic' || scenario === 'moved by hand' || scenario === 'gap' || automaticGuarded || checksAllowance;
             const percents = scenario === 'guard at final share' ? [10] : encryptedAutomatic ? [10, 50] : [10, 50, 100];
             const goalEvent = guardGap ? 'purchase' : encryptedAutomatic || encryptedFiltered ? 'order_confirmed' : 'failed';
             const guard = { permittedWorsening: 0, measure: { id: 'errors',
@@ -716,6 +716,24 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(stopped.statusCode, stopped.body).toBe(200);
                 expect((await list(true))?.steps).toBeUndefined();
                 expect(await runAt(startAt + hour)).toBeUndefined();
+                return;
+            }
+            if (scenario === 'moved by hand') {
+                const move = async (direction: 'back' | 'on', expectedRevision: number) => {
+                    const moved = await write('move-step', { expectedRevision, direction });
+                    expect(moved.statusCode, moved.body).toBe(200);
+                    const row = await db.deploymentVersion.findFirstOrThrow({ where: { key, environmentId: f.environmentId } });
+                    return DeploymentVersionStoredStepsV1Schema.parse(row.steps);
+                };
+                // Whoever goes on has it looked after from then on, as with a new audience.
+                expect(await move('on', readRevision)).toMatchObject({ requesterAccountId: f.ownerId, look: { nextLookAtMs: startAt + hour } });
+                // Gone back by hand, it stays there until somebody goes on again.
+                expect((await move('back', readRevision + 1)).look).toBeUndefined();
+                expect(await runAt(startAt + hour)).toBeUndefined();
+                vi.setSystemTime(startAt + 3 * hour);
+                expect((await move('on', readRevision + 2)).dueAtMs).toBe(startAt + 27 * hour);
+                expect(await runAt(startAt + 3 * hour + 1_000)).toBeUndefined();
+                expect((await list(true))?.serving?.rules).toEqual([rollout(50)]);
                 return;
             }
             if (scenario === 'delete' || scenario === 'encrypt') {

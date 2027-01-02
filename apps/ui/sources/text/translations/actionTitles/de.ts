@@ -1685,6 +1685,7 @@ export const de = {
     deployment_version_keep: "Getestete Version behalten",
     deployment_version_turnOff: "Deployment-Version ausschalten",
     deployment_version_setAudience: "Zielgruppe einer Deployment-Version ändern",
+    deployment_version_moveStep: "Deployment-Version einen Schritt weiter- oder zurücksetzen",
     deployment_version_ask: "Fragen, wer ein Feature-Flag oder einen Test ändern kann",
     deployment_version_list: "Deployment-Versionen auflisten",
     deployments_domains_add: "Deployment-Domain hinzufügen oder aktualisieren",

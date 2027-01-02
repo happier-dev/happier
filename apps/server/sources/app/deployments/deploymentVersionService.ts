@@ -2,7 +2,7 @@ import { hasCurrentWorkflowStepRunInTx, type VerifiedWorkflowStepRun } from '@/a
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_STEP_UNAVAILABLE_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import { canAffectFlagVersionComparison, type FlagVersionComparisonInput, type FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
@@ -16,7 +16,7 @@ import {
     type DeploymentVersionAudienceFactsV1, type DeploymentVersionExplanationInputV1Schema,
     type DeploymentVersionAnswerInputV1, type DeploymentVersionAnswerV1, type DeploymentVersionListResultV1Schema, type DeploymentVersionServingV1,
     type DeploymentVersionKeepInputV1Schema, type DeploymentVersionListInputV1Schema, type DeploymentVersionSaveInputV1Schema,
-    type DeploymentVersionPauseInputV1Schema, type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema, type DeploymentVersionTurnOffInputV1Schema,
+    type DeploymentVersionPauseInputV1Schema, type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionMoveStepInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema, type DeploymentVersionTurnOffInputV1Schema,
 } from '@happier-dev/protocol';
 import type { DeploymentVisitorVersionCandidateV1, DeploymentVisitorVersionEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, isDeploymentVersionCountedMeasureUnitV1,
@@ -39,7 +39,7 @@ import { createHostedAnalyticsService, type HostedVersionComparisonReader } from
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDeployers';
 import {
-    DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, type DeploymentVersionWriteResultV1Schema, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1, projectDeploymentVersionAudienceGroupsV1,
+    DEPLOYMENT_VERSION_STEP_WAIT_MS_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, type DeploymentVersionWriteResultV1Schema, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1, projectDeploymentVersionAudienceGroupsV1,
     DeploymentVersionStoredStepsV1Schema, DeploymentVersionStepHistoryKindV1Schema, DeploymentVersionAskerV1Schema,
     DeploymentVersionStepGuardReadingV1Schema, type DeploymentVersionStepGuardReadingV1,
     type DeploymentVersionAskerV1, type DeploymentVersionDecisionAudienceV1, type DeploymentVersionHistoryKindV1,
@@ -47,7 +47,7 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { activeDeploymentVersionTest, copyDeploymentVersionAudienceGroupsInTx, deploymentVersionObservationReset, stopDeploymentVersionTest, turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
 import { armDeploymentVersionStep, changeDeploymentVersionSteps, deploymentVersionStepRules, projectDeploymentVersionSteps,
-    readDeploymentVersionStepJudgment, retainsDeploymentVersionSteps } from './deploymentVersionSteps';
+    readActiveDeploymentVersionStepComparison, readDeploymentVersionStepJudgment, retainsDeploymentVersionSteps } from './deploymentVersionSteps';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
@@ -74,7 +74,8 @@ export type DeploymentVersionChange =
     | { kind: 'stop'; input: z.infer<typeof DeploymentVersionStopInputV1Schema> }
     | { kind: 'turnOff'; input: z.infer<typeof DeploymentVersionTurnOffInputV1Schema> }
     | { kind: 'keep'; input: z.infer<typeof DeploymentVersionKeepInputV1Schema> }
-    | { kind: 'setAudience'; input: z.infer<typeof DeploymentVersionSetAudienceInputV1Schema> };
+    | { kind: 'setAudience'; input: z.infer<typeof DeploymentVersionSetAudienceInputV1Schema> }
+    | { kind: 'moveStep'; input: z.infer<typeof DeploymentVersionMoveStepInputV1Schema> };
 
 type HostedCountedPlan = z.infer<typeof hostedCountedPlan>;
 type VersionTest = NonNullable<DeploymentVersionServingV1['test']>;
@@ -225,7 +226,7 @@ function sameGroupIds(a: readonly string[], b: readonly string[] | undefined): b
     return b !== undefined && a.every(id => b.includes(id)) && b.every(id => a.includes(id));
 }
 
-function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | 'setAudience' }>,
+function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | 'setAudience' | 'moveStep' }>,
     serving: DeploymentVersionServingV1, nowMs: number, lastRound: number,
     running: VersionTest | undefined, reweights: boolean, scheduledStart: number | undefined): DeploymentVersionServingV1 | null {
     const { test } = serving;
@@ -452,6 +453,15 @@ export async function withdrawWorkflowDeploymentAllocationInTx(tx: Tx, actor: st
         new DeploymentWriteEffect(), new DeploymentWriteEffect(), new AbortController().signal, undefined, undefined, afterWithdrawal);
 }
 
+const latestStepTransition = {
+    where: { kind: { in: [...DeploymentVersionStepHistoryKindV1Schema.options, 'turnedOff'] } },
+    orderBy: { revision: 'desc' }, take: 1, select: { revision: true, kind: true, createdAt: true },
+} satisfies Prisma.DeploymentVersion$historyArgs;
+
+function isStepRestore(kind: string | undefined) {
+    return kind === 'stepRestored' || kind === 'stepGuardRestored';
+}
+
 async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
     change: DeploymentVersionChange, nowMs: number, fileEffect: DeploymentWriteEffect<void>,
     roundReading: DeploymentWriteEffect<CountedRoundReading>, signal: AbortSignal,
@@ -467,7 +477,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     // Keep unavailable Environment details undisclosed to a caller without Source access.
     if (!loaded.ok || loaded.row.deletedAt || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
     if (!publishesPage) await lockDeploymentEnvironmentInTx(tx, environmentId);
-    if (workflowOrigin && (change.kind === 'start' || change.kind === 'keep')
+    if (workflowOrigin && (change.kind === 'start' || change.kind === 'keep' || change.kind === 'moveStep')
         && !await hasCurrentWorkflowStepRunInTx(tx, workflowOrigin, true)) {
         return { ok: false, error: 'credential_scope_denied', authorizationRefusal: 'effect_family' } as const;
     }
@@ -545,6 +555,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     const storedSteps = previous?.steps == null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(previous.steps);
     let steps: DeploymentVersionStoredStepsV1 | null | undefined;
     let stepHistory: DeploymentVersionStepHistoryKindV1 | undefined;
+    let restoringPublicationRevision: number | undefined;
     let preparedContent: PreparedVersionContent | undefined;
     let publicationAccountIds: readonly string[] | undefined;
     const refuseHostedFilter = async (comparison: Parameters<typeof hasHostedVersionComparisonFilter>[0]) => {
@@ -585,15 +596,41 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     } else {
         if (!retained.success) return deploymentFailure('deployment_content_unavailable');
         const lastRound = Math.max(retained.data.test?.round ?? 0, history.at(-1)?.result.round ?? 0);
-        if (change.kind === 'setAudience') {
-            const stepChange = changeDeploymentVersionSteps(retained.data, change.input.rules, storedSteps, change.input.steps);
+        let audienceRules: DeploymentVersionRuleV1[] | undefined;
+        let backToNobody = false;
+        if (change.kind === 'moveStep') {
+            const unavailable = () => ({ ...deploymentFailure('deployment_conflict'), errorCode: 'deployment_conflict' as const,
+                details: { reason: DEPLOYMENT_VERSION_STEP_UNAVAILABLE_REASON_V1 } });
+            if (activeDeploymentVersionTest(retained.data.test)) {
+                return { ...deploymentFailure('deployment_conflict'), errorCode: 'deployment_conflict' as const,
+                    details: { reason: DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } };
+            }
+            const back = change.input.direction === 'back';
+            const rules = storedSteps && deploymentVersionStepRules(storedSteps, retained.data, back ? 'restore' : 'advance');
+            if (!rules || !previous) return unavailable();
+            if (back && workflowOrigin) {
+                const [transition] = await tx.deploymentVersionHistory.findMany({ ...latestStepTransition,
+                    where: { ...latestStepTransition.where, versionId: previous.id } });
+                if (isStepRestore(transition?.kind)) return unavailable();
+                restoringPublicationRevision = transition?.kind === 'stepAdvanced' ? transition.revision : previous.revision;
+            }
+            audienceRules = rules;
+            backToNobody = back && rules.every(rule => rule.off || rule.versionId === retained.data.originalVersionId);
+        } else if (change.kind === 'setAudience') {
+            audienceRules = change.input.rules;
+        }
+        if (audienceRules) {
+            const stepChange = changeDeploymentVersionSteps(retained.data, audienceRules, storedSteps,
+                change.kind === 'setAudience' ? change.input.steps : undefined);
             if (!stepChange) return deploymentFailure('deployment_invalid');
             ({ steps, kind: stepHistory } = stepChange);
+            if (backToNobody) steps = null;
         }
         const stoppingStepsOnly = change.kind === 'stop' && storedSteps && !activeDeploymentVersionTest(retained.data.test);
         if (stoppingStepsOnly) stepHistory = 'stepsEnded';
-        const updated = change.kind === 'setAudience'
-            ? changeOrdinaryServing(retained.data, { ...retained.data, rules: change.input.rules })
+        const updated = backToNobody ? turnOffDeploymentVersionServing(retained.data, nowMs, 'tested')
+            : audienceRules ? changeOrdinaryServing(retained.data, { ...retained.data, rules: audienceRules })
+            : change.kind === 'moveStep' || change.kind === 'setAudience' ? null
             : change.kind === 'start' && running && !reweights && (active || running.endsAtMs !== undefined)
                 ? moveVersionDates(change.input, retained.data, running, active, nowMs)
                 : stoppingStepsOnly ? retained.data : applyChange(change, retained.data, nowMs, lastRound, running, reweights, scheduledStart);
@@ -608,7 +645,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
         steps = null;
         stepHistory = 'stepsEnded';
     }
-    if (storedSteps && current && serving && change.kind !== 'setAudience') {
+    if (storedSteps && current && serving && change.kind !== 'setAudience' && change.kind !== 'moveStep') {
         if (change.kind === 'stop' || change.kind === 'turnOff') steps = null;
         else if (!retainsDeploymentVersionSteps(storedSteps, current, serving)) {
             steps = null;
@@ -616,9 +653,11 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
         }
     }
     const revision = (previous?.revision ?? 0) + 1;
-    if (steps && serving && change.kind === 'setAudience') {
+    if (steps && serving && (change.kind === 'setAudience' || change.kind === 'moveStep')) {
+        const submittedSteps = change.kind === 'setAudience' ? change.input.steps : undefined;
         const protectedStep = steps.advance === 'automatic' || !!steps.guards?.length;
-        if (protectedStep && change.input.steps) {
+        const goesOn = change.kind === 'moveStep' && change.input.direction === 'on';
+        if (protectedStep && (submittedSteps || goesOn)) {
             const filterRefusal = await refuseHostedFilter({ limits: steps.guards ?? [] });
             if (filterRefusal) return filterRefusal;
             if (!loaded.row.telemetryEventsEnabled || loaded.row.telemetryMachineId !== null
@@ -627,11 +666,14 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
                 return { ...deploymentFailure('deployment_conflict'), errorCode: 'deployment_conflict' as const,
                     details: { reason: DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } };
             }
-            if (steps.advance === 'automatic' && steps.dueAtMs! <= nowMs) return deploymentFailure('deployment_invalid');
+            // Gone back by hand, the step has no time to wait left from its last publication.
+            if (goesOn && steps.advance === 'automatic' && !storedSteps?.look) steps = { ...steps, dueAtMs: nowMs + DEPLOYMENT_VERSION_STEP_WAIT_MS_V1 };
+            if (submittedSteps && steps.advance === 'automatic' && steps.dueAtMs! <= nowMs) return deploymentFailure('deployment_invalid');
             steps = { ...steps, requesterAccountId: actor };
         }
         steps = stepHistory === 'stepRestored' ? { ...steps, look: undefined }
-            : armDeploymentVersionStep(steps, serving, key, revision, nowMs, change.input.steps ? undefined : storedSteps);
+            : armDeploymentVersionStep(steps, serving, key, revision, nowMs, submittedSteps ? undefined : storedSteps);
+        if (stepHistory) delete steps.collectorGaps;
         if (steps.look?.baselineVersionId === steps.versionId) return deploymentFailure('deployment_invalid');
     }
     if (steps !== undefined && storedSteps?.look?.nextLookAtMs != null) {
@@ -759,6 +801,10 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     if (publishes && serving) {
         await writeVersionHistoryInTx(tx, { environmentId, versionId, revision, actor, nowMs, serving,
             kind: stepHistory ?? historyKind(change.kind, current, serving) });
+    }
+    if (restoringPublicationRevision !== undefined) {
+        await writeVersionNoticeInTx(tx, actor, { serverId, projectSourceId: loaded.admission.source.id, environmentId, key },
+            restoringPublicationRevision, { kind: 'stepGuardRestored', type: 'update' });
     }
     const knownAudience = preparedContent?.publicationAccountIds ?? publicationAccountIds;
     if (afterWithdrawal) {
@@ -953,9 +999,9 @@ export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: 
     // Successful release settlement already holds the Environment lock.
     if (!visitorVersions) await lockDeploymentEnvironmentInTx(tx, environmentId);
     const evidence = visitorVersions && Map.groupBy(visitorVersions, report => report.key);
-    await updateHostedVersionEvidenceGapsInTx(tx, environmentId, ({ key, serving }, gaps, plan, steps) => {
+    await updateHostedVersionEvidenceGapsInTx(tx, environmentId, ({ key, serving }, gaps, plan, steps, collectorStep) => {
         if (evidence) {
-            const compared = new Set(releaseComparedVersionIds(serving, plan, steps));
+            const compared = new Set(releaseComparedVersionIds(serving, plan, steps, collectorStep));
             const active = evidence.get(key)?.filter(report => compared.has(report.versionId)) ?? [];
             if (!active.length) return undefined;
             if (active.every(report => report.contained)) {
@@ -963,43 +1009,61 @@ export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: 
                 return open && gaps.map(existing => existing === open ? { ...existing, until: gap.since } : existing);
             }
         }
-        const since = plan?.enrollmentStartsAt ?? steps?.look?.publishedAtMs ?? Infinity;
+        const since = plan?.enrollmentStartsAt ?? steps?.look?.publishedAtMs ?? collectorStep?.publishedAtMs ?? Infinity;
         return gap.since < (plan?.evidenceEndsAt ?? Infinity) && (gap.until ?? Infinity) > since
             ? addVersionEvidenceGap(gaps, gap) : undefined;
     });
 }
 
-/** Changes the gaps of each counted test and each step that still waits for a look. */
+function readCollectorStep(row: { key: string; revision: number; serving: unknown;
+    history: Array<{ revision: number; kind: string; createdAt: Date }>; environment: { telemetryMachineId: string | null } },
+    steps: DeploymentVersionStoredStepsV1 | undefined) {
+    const [publication] = row.history;
+    if (!row.environment.telemetryMachineId || !steps || !publication || publication.kind !== 'stepAdvanced') return;
+    const { data: serving } = DeploymentVersionServingV1Schema.safeParse(row.serving);
+    if (serving) return readActiveDeploymentVersionStepComparison(steps, serving, row, publication);
+}
+
+/** Changes the gaps of a counted test, a Home look, or a step watched on its collector. */
 async function updateHostedVersionEvidenceGapsInTx(tx: Tx, environmentId: string, change: (
     row: Readonly<{ key: string; revision: number; serving: unknown }>, gaps: VersionEvidenceGaps,
     plan?: HostedCountedPlan['comparison'], steps?: DeploymentVersionStoredStepsV1,
+    collectorStep?: ReturnType<typeof readCollectorStep>,
 ) => VersionEvidenceGaps | undefined): Promise<void> {
     const rows = await tx.deploymentVersion.findMany({
         where: { environmentId, ...withVersionEvidence },
-        select: { id: true, key: true, revision: true, serving: true, countedPlan: true, steps: true },
+        select: { id: true, key: true, revision: true, serving: true, countedPlan: true, steps: true,
+            history: latestStepTransition, environment: { select: { telemetryMachineId: true } } },
     });
     for (const row of rows) {
         const plan = row.countedPlan === null ? undefined : hostedCountedPlan.parse(row.countedPlan);
         const steps = row.steps === null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(row.steps);
         const look = steps?.look?.nextLookAtMs == null ? undefined : steps.look;
+        const collectorStep = look ? undefined : readCollectorStep(row, steps);
         const testGaps = plan && change(row, plan.comparison.gaps, plan.comparison);
         const stepGaps = look && change(row, look.gaps, undefined, steps);
-        if (testGaps || stepGaps) await updateDeploymentVersionInTx(tx, row, {
+        const collectorGaps = collectorStep && change(row, collectorStep.gaps, undefined, undefined, collectorStep);
+        if (testGaps || stepGaps || collectorGaps) await updateDeploymentVersionInTx(tx, row, {
             countedPlan: testGaps && plan ? { ...plan, comparison: { ...plan.comparison, gaps: [...testGaps] } } : undefined,
-            steps: stepGaps && steps && look ? { ...steps, look: { ...look, gaps: [...stepGaps] } } : undefined,
+            steps: steps && stepGaps && look ? { ...steps, look: { ...look, gaps: [...stepGaps] } }
+                : steps && collectorGaps ? { ...steps, collectorGaps: [...collectorGaps] } : undefined,
         });
     }
 }
 
 /** Versions built into a release that a running test or a waiting step compares. */
 function releaseComparedVersionIds(storedServing: unknown, comparison: HostedCountedPlan['comparison'] | undefined,
-    steps: DeploymentVersionStoredStepsV1 | undefined): string[] {
+    steps: DeploymentVersionStoredStepsV1 | undefined, collectorStep?: ReturnType<typeof readCollectorStep>): string[] {
     const { data: serving } = DeploymentVersionServingV1Schema.safeParse(storedServing);
     if (!serving) return [];
     const { test } = serving;
     const compared = new Set(comparison && test?.state === 'running' && comparison.testId === test.id && comparison.round === test.round
         ? test.shares.filter(share => share.percent > 0).map(share => share.versionId) : []);
     if (steps?.look?.nextLookAtMs != null) compared.add(steps.versionId);
+    if (collectorStep) {
+        compared.add(collectorStep.baselineVersionId);
+        compared.add(collectorStep.challengerVersionId);
+    }
     return serving.versions.filter(version => version.id !== serving.originalVersionId
         && version.value.kind === 'branch' && compared.has(version.id)).map(version => version.id);
 }
@@ -1008,13 +1072,16 @@ function releaseComparedVersionIds(storedServing: unknown, comparison: HostedCou
 export async function readDeploymentVisitorVersionCandidatesInTx(tx: Tx, environmentId: string): Promise<DeploymentVisitorVersionCandidateV1[]> {
     const rows = await tx.deploymentVersion.findMany({
         where: { environmentId, ...withVersionEvidence },
-        select: { key: true, serving: true, countedPlan: true, steps: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+        select: { key: true, revision: true, serving: true, countedPlan: true, steps: true,
+            contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
+            history: latestStepTransition, environment: { select: { telemetryMachineId: true } } },
     });
     return rows.flatMap(row => {
         if (row.contentArtifactId === null || row.contentHeaderVersion === null || row.contentBodyVersion === null) return [];
         const content = { artifactId: row.contentArtifactId, headerVersion: row.contentHeaderVersion, bodyVersion: row.contentBodyVersion };
+        const steps = DeploymentVersionStoredStepsV1Schema.safeParse(row.steps).data;
         return releaseComparedVersionIds(row.serving, hostedCountedPlan.safeParse(row.countedPlan).data?.comparison,
-            DeploymentVersionStoredStepsV1Schema.safeParse(row.steps).data).map(versionId => ({ key: row.key, versionId, content }));
+            steps, readCollectorStep(row, steps)).map(versionId => ({ key: row.key, versionId, content }));
     });
 }
 
@@ -1214,6 +1281,7 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         select: {
             id: true, deletedAt: true, protection: true, deployerMode: true, principals: deploymentEnvironmentPrincipalSelect,
             contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true,
+            telemetryMachineId: true,
             versionAudienceGroups: { select: { id: true, name: true } },
         },
         orderBy: { id: 'asc' },
@@ -1243,6 +1311,13 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
     const groupNames = new Map(admitted.map(environment => [environment.id,
         new Map(environment.versionAudienceGroups.map(group => [group.id, group.name]))]));
     const withServing = rows.map(row => ({ row, serving: DeploymentVersionServingV1Schema.safeParse(row.serving) }));
+    const includeSteps = input.includeSteps || input.includeStepGuards;
+    const collectors = includeSteps ? rows.filter(row => row.steps !== null && admittedById.get(row.environmentId)?.telemetryMachineId)
+        .map(row => row.id) : [];
+    const stepTransitions = new Map(collectors.length === 0 ? [] : (await tx.deploymentVersion.findMany({
+        where: { id: { in: collectors } }, select: { id: true, history: latestStepTransition },
+    })).map(row => [row.id, row.history[0]] as const));
+    const collectorIds = new Set(collectors);
     const closes = await readHostedVersionClosesInTx(tx, withServing.flatMap(({ row, serving }) => {
         const test = serving.data?.test;
         return test?.state === 'running' && test.resultOnMs !== null && test.newVisitorsUntilMs !== null
@@ -1266,8 +1341,14 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         const visibleTest = published?.test && projectDeploymentVersionTest(published.test);
         const namesByGroup = groupNames.get(environment.id) ?? new Map<string, string>();
         const testGroups = visibleTest?.groupIds && projectDeploymentVersionAudienceGroupsV1(visibleTest.groupIds, namesByGroup);
-        const steps = (input.includeSteps || input.includeStepGuards) && published && row.steps !== null
-            ? projectDeploymentVersionSteps(DeploymentVersionStoredStepsV1Schema.parse(row.steps), published, input.includeStepGuards) : undefined;
+        const storedSteps = includeSteps && published && row.steps !== null ? DeploymentVersionStoredStepsV1Schema.parse(row.steps) : undefined;
+        const steps = storedSteps && published ? projectDeploymentVersionSteps(storedSteps, published, input.includeStepGuards) : undefined;
+        const transition = stepTransitions.get(row.id);
+        const stepPublication = transition?.kind === 'stepAdvanced' ? transition : latest;
+        if (steps && storedSteps && published && collectorIds.has(row.id) && stepPublication && !isStepRestore(transition?.kind)) {
+            const comparison = readActiveDeploymentVersionStepComparison(storedSteps, published, row, stepPublication);
+            if (comparison) steps.comparison = comparison;
+        }
         const item: DeploymentVersionReadableItemV1 = {
             ...address, mayChange: true, revision: row.revision,
             serving: published ? { ...published, test: visibleTest ?? null } : null,

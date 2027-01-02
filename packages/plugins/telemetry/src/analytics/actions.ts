@@ -9,7 +9,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { localCaptureBackground } from '../background.js';
 import { readCapturedBotTraffic } from '../store/botTraffic.js';
 import type { CaptureSourceAdmission } from '../actions.js';
-import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
+import { judgeDeploymentVersionFlagStepV1, resolveDeploymentTelemetryFunnelsV1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { readAnalyticsOverview } from './overview.js';
 import { readAnalyticsFunnel, readVersionAnalytics, resolveFunnelPatch, selectFunnel } from './funnels.js';
 import { analyticsReadActionIds, type AnalyticsCaptureReadActionId, type AnalyticsReadActionId } from './actionIds.js';
@@ -27,6 +27,7 @@ export function requireProductEvents(capabilities: { events?: boolean } | undefi
 }
 
 export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Record<string, PluginActionDefinition> {
+    const comparison = TELEMETRY_ANALYTICS_SCHEMAS_V1.versionComparison;
     type ReadId = database.DatabaseActionIdV1 | AnalyticsCaptureReadActionId;
     function admit({ serverId, environmentId }: Address, context: PluginInvocationContext, id: ReadId) {
         return admitSource({ source: { kind: 'environment', serverId, environmentId } }, context, id);
@@ -197,10 +198,23 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     return localCaptureBackground.analyticsStore(context).deleteActor(partition, input.actorId);
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1)]:
-            read(database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1, schemas.versionComparison, [],
+            read(database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
+                { input: comparison.collectorInput, result: comparison.collectorResult }, [],
                 async (input, { store, partition, product }, context) => {
+                    const readAt = Date.now();
+                    if ('step' in input) {
+                        const { key, firstRevision, lastRevision, publishedAtMs, baselineVersionId, challengerVersionId, gaps } = input.step;
+                        const versionIds = [baselineVersionId, challengerVersionId];
+                        const result = await store.queryVersionComparison({
+                            partition, readAt, signal: context.signal, flag: { key, firstRevision, lastRevision },
+                            enrollmentStartsAt: publishedAtMs, enrollmentEndsAt: readAt, evidenceEndsAt: readAt,
+                            versions: versionIds.map(version => ({ version })), furtherGoals: [], limits: input.limits, gaps,
+                        });
+                        const { judgment } = judgeDeploymentVersionFlagStepV1(versionIds, input.limits.map(limit => limit.measure.id), result);
+                        return { ...result, judgment };
+                    }
                     if (input.detail?.kind === 'way' && !product) throw new PluginError({ code: 'deployment_target_role_unavailable' });
-                    return readVersionAnalytics(store, { ...input, partition, readAt: Date.now(), signal: context.signal }, product?.funnel ?? null);
+                    return readVersionAnalytics(store, { ...input, partition, readAt, signal: context.signal }, product?.funnel ?? null);
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1)]:
             read(database.TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1, schemas.goalRate, windowFields,

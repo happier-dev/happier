@@ -8,7 +8,7 @@ import {
     type DeploymentVersionWriteActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
-import type { DeploymentVersionAnswerV1, DeploymentVersionListResultV1Schema, DeploymentVersionPinV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { type DeploymentVersionAnswerV1, DeploymentVersionListResultV1Schema, type DeploymentVersionPinV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -321,4 +321,97 @@ describe('Deployment versions with a tested 10% and another audience', () => {
             }
         }, { authentication: 'real' });
     }, 120_000);
+});
+
+describe.each(['plain', 'e2ee'] as const)('moving a saved flag step for a %s Account', encryptionMode => {
+    it('uses the saved rules and refuses both stale and fresh moves after Off', async () => {
+        const sqlite = await createLightSqliteHarness({
+            tempDirPrefix: 'deployment-version-step-move-', initEncrypt: true, initAuth: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
+        });
+        try {
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+                const owner = await db.account.create({ data: { encryptionMode } });
+                const bearer = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+                const project = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                    serverId, requestKey: randomUUID(), name: 'Flag steps', audience: [], repository,
+                }));
+                if (!project.ok) throw new Error(project.error);
+                const collector = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+                const environment = await db.deploymentEnvironment.create({ data: {
+                    projectSourceId: project.source.id, createdByAccountId: owner.id,
+                    protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                    contentHeaderVersion: 0, contentBodyVersion: 0, telemetryMachineId: collector.id,
+                } });
+                const url = '/v1/deployments/environments/' + environment.id + '/versions/';
+                const write = (path: string, expectedRevision: number | null, fields: object = {}) => app.inject({
+                    method: 'POST', url: url + path, headers: { authorization: `Bearer ${bearer}` },
+                    payload: { serverId, environmentId: environment.id, key: answerKey, expectedRevision, ...fields },
+                });
+                const ok = async (response: ReturnType<typeof write>, revision: number) => {
+                    const result = await response;
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(result.json()).toMatchObject({ revision });
+                };
+                const rule = { id: 'rollout', kind: 'share', versionId: 'b', percent: 10, off: false };
+                await ok(write('save', null, { serving: { originalVersionId: 'a', allowedOrigins: [], rules: [],
+                    versions: [
+                        { id: 'a', value: { kind: 'text', text: 'a' } },
+                        { id: 'b', value: { kind: 'branch', name: 'b' } },
+                    ] } }), 1);
+                await ok(write('set-audience', 1, { rules: [rule], steps: { ruleId: rule.id, versionId: 'b', percents: [10, 50, 100] } }), 2);
+                const comparison = async () => {
+                    const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                        serverId, projectSourceId: project.source.id, includeSteps: true,
+                    });
+                    const response = await app.inject({ method: 'POST', url: bound.path, headers: { authorization: `Bearer ${bearer}` },
+                        payload: bound.body as object });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const flag = DeploymentVersionListResultV1Schema.parse(response.json()).items[0];
+                    return flag?.mayChange ? flag.steps?.comparison : undefined;
+                };
+                expect(await comparison()).toEqual({
+                    key: answerKey, firstRevision: 2, lastRevision: 2, publishedAtMs: expect.any(Number),
+                    baselineVersionId: 'a', challengerVersionId: 'b', gaps: [],
+                });
+                const { recordHostedVersionEvidenceGapInTx } = await import('./deploymentVersionService');
+                const rollback = { reason: 'rollback' as const, since: Date.now() };
+                await inTx(tx => recordHostedVersionEvidenceGapInTx(tx, environment.id, rollback,
+                    [{ key: answerKey, versionId: 'b', contained: false }]));
+                expect(await comparison()).toMatchObject({ gaps: [rollback] });
+                await ok(write('move-step', 2, { direction: 'on' }), 3);
+                expect(await comparison()).toMatchObject({ gaps: [] });
+                expect(await comparison()).toMatchObject({ firstRevision: 3, lastRevision: 3 });
+                expect((await write('move-step', 2, { direction: 'back' })).statusCode).toBe(409);
+                await ok(write('move-step', 3, { direction: 'back' }), 4);
+                expect(await db.deploymentVersionHistory.findFirst({
+                    where: { version: { key: answerKey, environmentId: environment.id } }, orderBy: { revision: 'desc' },
+                })).toMatchObject({ kind: 'stepRestored' });
+                expect(await comparison()).toBeUndefined();
+                expect(await db.artifact.count({ where: { accountId: owner.id } })).toBe(0);
+                await ok(write('start', 4, { ruleId: rule.id, shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                    newVisitorsUntilMs: null, resultOnMs: null }), 5);
+                expect((await write('move-step', 5, { direction: 'back' })).json()).toMatchObject({
+                    details: { reason: 'deployment_version_test_running' },
+                });
+                await ok(write('turn-off', 5), 6);
+                for (const expectedRevision of [5, 6]) {
+                    for (const direction of ['on', 'back']) {
+                        const refused = await write('move-step', expectedRevision, { direction });
+                        expect(refused.statusCode, refused.body).toBe(409);
+                        expect(refused.json()).toMatchObject({ error: 'deployment_conflict' });
+                    }
+                }
+                const row = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                    environmentId: environment.id, key: answerKey,
+                } } });
+                expect(row).toMatchObject({ revision: 6, steps: null, serving: { rules: [{ ...rule, off: true }] } });
+                await ok(write('set-audience', 6, { rules: [rule], steps: { ruleId: rule.id, versionId: 'b', percents: [10, 50] } }), 7);
+                await ok(write('move-step', 7, { direction: 'back' }), 8);
+                expect(await db.deploymentVersion.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+                    revision: 8, steps: null, serving: { rules: [{ ...rule, off: true }] },
+                });
+            }, { authentication: 'real' });
+        } finally { await sqlite.close(); }
+    }, 60_000);
 });

@@ -1,6 +1,6 @@
 import {
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
-    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
     type DeploymentVersionWriteActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -180,6 +180,7 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
         pause: input => write(DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, input),
         stop: input => write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input),
         keep: input => write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, input),
+        moveStep: input => write(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, input),
         turnOff: input => write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, input),
         async ask(input) {
             if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');

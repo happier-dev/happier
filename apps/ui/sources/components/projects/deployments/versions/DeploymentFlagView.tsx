@@ -23,7 +23,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { Crowd } from './Crowd';
 import { CrowdFaces, type FlagUs } from './CrowdFaces';
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionActions, DeploymentVersionAudienceView, DeploymentVersionHistoryView, DeploymentVersionView } from './deploymentVersionViews';
-import { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls, sameDeploymentVersionAudience, visitorSelectionKey } from './deploymentVersionAudienceRules';
+import { planDeploymentVersionAudienceMove, sameDeploymentVersionAudience, visitorSelectionKey } from './deploymentVersionAudienceRules';
 import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasChosen, hasNames, type FlagPlace } from './flagPlaces';
 import { FlagAbout, type FlagCodeLine, type FlagPageChange } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
@@ -67,7 +67,7 @@ const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
 export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, guarding: looked, numbersComputer, onLookInto, onTurnOnInsights, making: made, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     environmentId: string;
-    actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
+    actions: Pick<DeploymentVersionActions, 'setAudience' | 'moveStep' | 'turnOff' | 'save' | 'keepOnPurpose'>;
     nowMs: number;
     onBack: () => void;
     onSelectEnvironment: (environmentId: string) => void;
@@ -208,6 +208,10 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const apply = (place: FlagPlace) => void run('audience', async () => {
         if (place === 'nobody') return actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision });
         const next = audienceAt(place, audience);
+        const saved = version.steps;
+        if (saved && saved.activeIndex !== null && next.share === saved.percents[saved.activeIndex + 1]) {
+            return actions.moveStep({ environmentId: version.environmentId, key, expectedRevision: revision, direction: 'on' });
+        }
         return setLine(next, unasked.length > 0 ? { guards: unasked } : undefined);
     }).then((result) => {
         // Nobody asked for the check, so the step itself isn't held up by it.
@@ -215,11 +219,10 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
             .then((again) => { if (again?.status === 'done') setNote(versionEffectNote(result, version.environmentName, undefined, numbersComputer)); });
     });
     // The Home keeps the version and the share from before the last step. Going back to nobody is Turn off.
-    const { restore } = readDeploymentVersionStepControls(version);
     const earlier = version.steps?.restore ?? null;
     const before = { ...audience, share: earlier?.kind === 'everyone' ? 100 : earlier?.kind === 'share' ? earlier.percent : 0 };
-    const goBack = restore && !version.off && !testRuns && !draft && number === null && (before.share > 0 || hasChosen(before)) ? () => void run('back', () =>
-        actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, ...restore })) : null;
+    const goBack = earlier && !version.off && !testRuns && !draft && number === null && (before.share > 0 || hasChosen(before)) ? () => void run('back', () =>
+        actions.moveStep({ environmentId: version.environmentId, key, expectedRevision: revision, direction: 'back' })) : null;
     const production = change.environments.find((candidate) => candidate.production && candidate.environmentId !== version.environmentId);
     const copyToProduction = async (to: DeploymentVersionView) => {
         const sameChosen = sameDeploymentVersionAudience(

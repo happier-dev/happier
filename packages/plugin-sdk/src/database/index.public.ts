@@ -369,6 +369,6 @@ export type { DatabaseActionIdV1 } from './identities.js';
 export { deploymentPageFileContentType, deploymentPageFileHeaders, deploymentPageFileRequest } from './deploymentPageFiles.js';
 export { ANALYTICS_INGEST_LIMITS_V1, AnalyticsIngestBatchV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, hasUniqueDeploymentTelemetryFunnelIdsV1, resolveDeploymentTelemetryFunnelsV1, readTelemetryVisitBounceRateV1, type AnalyticsEventV1, type AnalyticsFilterV1,
     TELEMETRY_ANALYTICS_VISIT_MEASURES_V1, TelemetryAnalyticsVisitMetricsV1Schema, metricPeriodAlignment,
-    deploymentVersionVisitorAnalyticsFilterV1, DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1,
+    deploymentVersionVisitorAnalyticsFilterV1, DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1, judgeDeploymentVersionFlagStepV1,
     type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1, type AnalyticsFunnelDefinitionV1,
     type VersionComparisonInputV1, type VersionComparisonResultV1 } from './telemetryAnalytics.js';

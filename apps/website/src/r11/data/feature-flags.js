@@ -125,6 +125,7 @@ export default {
       html: `${showers.html}${facts([
         ['The new one, on its own', 'Ten in a hundred with a broken checkout hardly move the total. So Happier looks at the people who have the new version, not at the whole site.'],
         ['Your computer can be off', 'Your Home reads the check and switches back, with every app closed. A check that runs on one of your computers needs that computer. If it can’t be reached, nothing goes further and you’re told.'],
+        ['Numbers on your computer', 'A repeating Workflow on the computer that collects them can check the current step, take it back, or go on when the numbers are good.'],
         ['No numbers, no next step', 'Missing data never counts as good news. The step waits and names the check it waits for.'],
         ['It tells you what it knows', 'You see whether the old version is really back. If that can’t be confirmed, the page says “not confirmed yet” and you get a message. <a href="/use-cases/night-watch">It broke at 02:10, and nobody got up</a>.'],
       ])}${more(['/features/monitoring', 'More on Monitoring'], ['/features/tell-me-when', 'More on checks'])}`,

@@ -391,3 +391,44 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         expect(await compare('events')).toMatchObject({ reasons: ['observation_window_empty'] });
     } finally { vi.useRealTimers(); await host.dispose(); fixture.close(); }
 });
+
+it('judges the active flag step once, even when a different limit has no numbers', async () => {
+    const fixture = createCaptureSqliteFixture();
+    const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+    const deploymentDatabases = { async admitTelemetryRead({ environmentId }) {
+        if (environmentId !== 'shop') throw new PluginError({ code: 'source_access_denied' });
+        return { collectorMachineId: 'collector', capabilities: { events: true } };
+    } } as PluginServices['deploymentDatabases'];
+    const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+        services: { deploymentDatabases, storage } });
+    try {
+        for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const store = localCaptureBackground.analyticsStore({ signal: new AbortController().signal, services: { storage } });
+        const at = Date.now() - 10_000;
+        await store.ingest('environment:shop', ['a', 'b'].flatMap(version => Array.from({ length: 60 }, (_, i) => {
+            const visitorId = version + i;
+            const context = { kind: 'flag' as const, key: 'checkout', revision: 4, visitorId, version };
+            const shown = { id: visitorId, name: '$version', at, versionContext: [{ ...context, outcome: 'shown' as const }] };
+            return version === 'a' ? [shown, { id: visitorId + '-buy', name: 'buy', at: at + 1, versionContext: [context] }] : [shown];
+        }).flat()));
+        const input = {
+            serverId: 'home', environmentId: 'shop',
+            step: { key: 'checkout', firstRevision: 4, lastRevision: 4, publishedAtMs: at,
+                baselineVersionId: 'a', challengerVersionId: 'b', gaps: [] },
+            limits: [
+                { measure: { kind: 'rate', id: 'buy', unit: '%', direction: 'higher', windowMs: 100, step: { event: 'buy' } }, permittedWorsening: 0.1 },
+                { measure: { kind: 'latency', id: 'latency', unit: 'ms', direction: 'lower', windowMs: 100,
+                    step: { event: 'load' }, valueProperty: 'ms', summary: 'mean' }, permittedWorsening: 10 },
+            ],
+        };
+        const caller = { requesterAccount: { accountId: 'guest' }, surface: 'agent' as const, sessionId: 'agent',
+            agentCaller: true, authority: 'account_automation' as const, chosenMachine: { machineId: 'collector', installationId: 'installation' } };
+        const compare = (operands: typeof input) => host.invokeAction('version-comparison/read', operands, caller);
+        expect(await compare(input)).toMatchObject({
+            judgment: 'worse', limits: [{ judgment: 'worse' }, { judgment: 'uncertain' }],
+        });
+        expect(await compare({ ...input, limits: input.limits.slice(1) })).toMatchObject({ judgment: 'notEnough' });
+        expect(await compare({ ...input, limits: [{ ...input.limits[0]!, permittedWorsening: 2 }] })).toMatchObject({ judgment: 'good' });
+        await expect(compare({ ...input, environmentId: 'other' })).rejects.toMatchObject({ code: 'source_access_denied' });
+    } finally { await host.dispose(); fixture.close(); }
+});

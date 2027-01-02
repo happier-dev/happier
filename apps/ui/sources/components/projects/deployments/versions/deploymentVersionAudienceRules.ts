@@ -1,5 +1,5 @@
 import { deploymentVersionVisitorSelectionEntryV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
-import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DEPLOYMENT_VERSION_STEP_WAIT_MS_V1, type DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { findLastIndex } from '../../../../utils/findLast';
 
@@ -7,7 +7,6 @@ import type { DeploymentVersionAudienceChange, DeploymentVersionAudienceView, De
 import { FLAG_PLACES, flagPlaceShare } from './flagPlaces';
 import { goesOnByItself, type FlagGuards } from './flagGuards';
 import { servedChangeId } from './servedChange';
-import { TEST_DAY_MS } from './testPlan';
 
 const audienceLinePercents = FLAG_PLACES.map(flagPlaceShare).filter(percent => percent > 0);
 
@@ -60,24 +59,7 @@ export function planDeploymentVersionAudienceMove(
     const guards = chosen.guards ?? saved?.guards ?? [];
     const steps = { ruleId: rule.id, versionId, percents: [...audienceLinePercents],
         ...(guards.length > 0 ? { guards: guards.map(({ measure, permittedWorsening }) => ({ measure, permittedWorsening })) } : {}) };
-    return { rules, steps: chosen.automatic ?? goesOnByItself(version) ? { ...steps, advance: 'automatic', dueAtMs: Date.now() + TEST_DAY_MS } : steps };
-}
-
-export function readDeploymentVersionStepControls({ serving, steps }: Pick<DeploymentVersionView, 'serving' | 'steps'>) {
-    if (!steps) return { next: null, restore: null, hold: null };
-    const { ruleId, versionId, percents, restore, hold } = steps;
-    const active = serving.rules.find(rule => rule.id === ruleId && rule.versionId === versionId && !rule.off && !rule.within);
-    const percent = active?.kind === 'everyone' ? 100 : active?.kind === 'share' ? active.percent : 0;
-    const next = percents.find(place => place > percent) ?? null;
-    const restoreRules = restore && serving.rules.flatMap((rule): DeploymentVersionRuleV1[] => {
-        if (rule.id !== ruleId) return [rule];
-        if (!('versionId' in restore)) return [];
-        const target = { id: ruleId, versionId: restore.versionId, off: restore.kind === 'off' };
-        return 'percent' in restore && restore.percent !== undefined
-            ? [{ ...target, kind: 'share', percent: restore.percent }]
-            : [{ ...target, kind: 'everyone' }];
-    });
-    return { next, restore: restoreRules ? { rules: restoreRules } : null, hold };
+    return { rules, steps: chosen.automatic ?? goesOnByItself(version) ? { ...steps, advance: 'automatic', dueAtMs: Date.now() + DEPLOYMENT_VERSION_STEP_WAIT_MS_V1 } : steps };
 }
 
 export function projectDeploymentVersionAudienceRules(

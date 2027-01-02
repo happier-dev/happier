@@ -1685,6 +1685,7 @@ export const pt = {
     deployment_version_keep: "Manter a versão testada",
     deployment_version_turnOff: "Desativar versão da implantação",
     deployment_version_setAudience: "Alterar o público de uma versão da implantação",
+    deployment_version_moveStep: "Avançar ou recuar uma etapa da versão da implantação",
     deployment_version_ask: "Perguntar a quem pode mudar uma feature flag ou um teste",
     deployment_version_list: "Listar versões da implantação",
     deployments_domains_add: "Adicionar ou atualizar domínio da implantação",

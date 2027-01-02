@@ -102,7 +102,7 @@ it('lets only us see it first, keeps us and the named at every share, and says w
 });
 
 it('goes back to exactly what the Home kept from before the step, also in the history, and waits while a test decides', async () => {
-    const given: Parameters<DeploymentVersionActions['setAudience']>[0][] = [];
+    const moveStep = vi.fn().mockResolvedValue({ status: 'done' });
     const some = { us: true, people: [], groups: [], share: 50 };
     const page = (version: ReturnType<typeof createVisitorVersion>) => <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW}
         history={[
@@ -110,7 +110,7 @@ it('goes back to exactly what the Home kept from before the step, also in the hi
             { id: '2', atMs: VISITOR_VERSIONS_NOW, byName: 'Nora', kind: 'audience', stepKind: 'stepRestored', audience: { ...some, share: 30 } },
             { id: '1', atMs: VISITOR_VERSIONS_NOW, byName: 'Nora', kind: 'audience', stepKind: 'stepsEnded', audience: { ...some, share: 0 } },
         ]}
-        actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+        actions={{ ...createVisitorVersionActions(), moveStep }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
     const at = createVisitorVersion({ audience: some }), versionId = at.choices[1]!.id;
     const screen = await renderScreen(page(createVisitorSteps(at, { kind: 'share', versionId, percent: 30 })));
     const text = (id: string) => screen.getTextContent(screen.findByTestId(id)!);
@@ -120,9 +120,9 @@ it('goes back to exactly what the Home kept from before the step, also in the hi
     expect(history).toContain(t('visitorVersions.backToShare', { count: 30 }));
     expect(history).toContain(`${t('visitorVersions.onlyUs')} · ${t('visitorVersions.histStepsEnded')}`);
     await screen.pressByTestIdAsync('visitor-flag.back-to');
-    expect(given).toHaveLength(1);
-    expect(given[0]).not.toHaveProperty('steps');
-    expect(given[0]!.rules).toEqual(at.serving.rules.map((rule) => rule.kind === 'share' ? { ...rule, percent: 30 } : rule));
+    expect(moveStep).toHaveBeenCalledExactlyOnceWith({
+        environmentId: at.environmentId, key: at.key, expectedRevision: at.revision, direction: 'back',
+    });
 
     // The first step goes back to whoever saw it before; from nobody that is Turn off.
     await screen.update(page(createVisitorSteps({ ...at, revision: 2 }, { kind: 'off' })));
@@ -424,15 +424,19 @@ it('looks after the first step without asking, and changes what is checked and w
     expect(events(given[3]!)).toBeNull();
 
     // By itself it needs no press; the dates stand at the places to come.
-    await screen.update(guardedPage(createGuardedSteps(createVisitorVersion({ audience: shareOf(10), revision: 3 }), { automatic: true }), save));
+    const moveStep = vi.fn<DeploymentVersionActions['moveStep']>().mockResolvedValue({ status: 'done' });
+    await screen.update(guardedPage(createGuardedSteps(createVisitorVersion({ audience: shareOf(10), revision: 3 }), { automatic: true }), save,
+        { actions: { ...createVisitorVersionActions(), setAudience: save, moveStep } }));
     expect(screen.findByTestId('visitor-flag.apply')).toBeNull();
     expect(screen.findByTestId('visitor-flag.comes.ten')).toBeNull();
     expect(screen.findByTestId('visitor-flag.comes.half')).not.toBeNull();
     expect(text('visitor-flag.comes.half')).not.toBe(text('visitor-flag.comes.everybody'));
     await screen.pressByTestIdAsync('visitor-flag.place.half');
     await screen.pressByTestIdAsync('visitor-flag.apply');
-    expect(given[4]!.steps).toMatchObject({ advance: 'automatic' });
-    expect(events(given[4]!)).toEqual(both);
+    expect(given).toHaveLength(4);
+    expect(moveStep).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ten.environmentId, key: ten.key, expectedRevision: 3, direction: 'on',
+    });
 
     // A site that sends no error has none to offer.
     const numbers = createVisitorStartNumbers();
@@ -474,7 +478,7 @@ it.each([['Studio Mac', 'Studio Mac'], [null, 'a computer']])('says that the num
     expect(said()).toBe(words);
     // Asked for, the step is refused and says the same.
     await screen.update(guardedPage(createGuardedSteps(createVisitorVersion({ audience: shareOf(10), revision: 2 }), {}), save, { numbersComputer }));
-    await screen.pressByTestIdAsync('visitor-flag.place.half');
+    await screen.pressByTestIdAsync('visitor-flag.place.everybody');
     await screen.pressByTestIdAsync('visitor-flag.apply');
     expect(given).toHaveLength(3);
     expect(said()).toBe(words);

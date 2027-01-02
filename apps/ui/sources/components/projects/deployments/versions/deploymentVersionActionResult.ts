@@ -1,5 +1,5 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
-import { DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_STEP_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { DeploymentVersionEffectResult, DeploymentVersionRefusal } from './deploymentVersionViews';
@@ -9,6 +9,7 @@ const REFUSALS: Readonly<Record<string, DeploymentVersionRefusal>> = {
     deployment_access_denied: 'noRight',
     [DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1]: 'testRunning',
     [DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1]: 'stepCheckAway',
+    [DEPLOYMENT_VERSION_STEP_UNAVAILABLE_REASON_V1]: 'unavailable',
     // The Home reads what was counted so far before it starts anew; without it nothing is changed.
     hosted_analytics_writes_pending: 'writesPending',
     analytics_store_unavailable: 'numbersAway',

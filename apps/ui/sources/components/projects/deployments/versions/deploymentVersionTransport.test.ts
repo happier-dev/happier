@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import {
-    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1,
+    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, deploymentVersionWriteHttpPathV1,
     DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
@@ -15,7 +15,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import {
     DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1, DeploymentVersionHistoryInputV1Schema, DeploymentVersionHistoryResultV1Schema,
-    DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionSetAudienceInputV1Schema,
+    DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionMoveStepInputV1Schema, DeploymentVersionSetAudienceInputV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { PROJECT_SOURCES_READ_BATCH_PATH_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -607,6 +607,7 @@ describe('the Deployment Changes Home read', () => {
         const readPath = DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1;
         const historyPath = pathFor(DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1);
         const writePath = pathFor(deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1));
+        const stepPath = pathFor(deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1));
         homes.answer(serverId, readPath, { select: input => {
             const parsed = DeploymentVersionListInputV1Schema.parse(input);
             if ((generation !== 'current' && parsed.includeStepGuards) || ((generation === 'steps-only' || generation === 'older') && parsed.includeAskedBy) || (generation === 'older' && parsed.includeSteps)) return refused;
@@ -637,7 +638,14 @@ describe('the Deployment Changes Home read', () => {
             revision++;
             return { body: { environmentId, key, revision } };
         } });
-        await homes.setActionPolicy(serverId, [DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1], 'ui', 'allowed');
+        let direction: 'on' | 'back';
+        homes.answer(serverId, stepPath, { select: input => {
+            expect(DeploymentVersionMoveStepInputV1Schema.parse(input)).toMatchObject({ environmentId, key, expectedRevision: revision, direction });
+            row = next;
+            revision++;
+            return { body: { environmentId, key, revision } };
+        } });
+        await homes.setActionPolicy(serverId, [DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1], 'ui', 'allowed');
         const { useDeploymentVersionHistory } = await import('./useDeploymentVersions');
         const demand = { mounted: true, visible: true, focused: true };
         const page = await renderHook(() => ({
@@ -658,13 +666,20 @@ describe('the Deployment Changes Home read', () => {
             expect(version()?.supportsStepGuards).toBe(generation === 'current' ? true : undefined);
             expect(version()?.askedBy).toEqual(generation === 'current' || generation === 'before-guards' ? ['website', 'server'] : []);
             expect(page.getCurrent().history).toMatchObject({ status: 'ready', code: null });
-            const { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls } = await import('./deploymentVersionAudienceRules');
+            const { planDeploymentVersionAudienceMove } = await import('./deploymentVersionAudienceRules');
             const address = () => ({ environmentId, key, expectedRevision: revision });
             const change = async (command: ReturnType<typeof planDeploymentVersionAudienceMove>, request: typeof expected, reopened: typeof row) => {
                 expected = request;
                 next = reopened;
                 await act(async () => expect(await page.getCurrent().actions.setAudience({ ...address(), ...command })).toMatchObject({ status: 'done' }));
                 expect(version()?.revision).toBe(revision);
+            };
+            const step = async (target: typeof direction, reopened: typeof row) => {
+                direction = target;
+                next = reopened;
+                await act(async () => expect(await page.getCurrent().actions.moveStep({ ...address(), direction })).toMatchObject({ status: 'done' }));
+                expect(version()?.revision).toBe(revision);
+                expect(version()?.steps).toEqual(reopened.steps);
             };
             const move = (share: number) => planDeploymentVersionAudienceMove(version()!, { ...version()!.audience, us: true, share });
             if (generation === 'older') {
@@ -685,19 +700,16 @@ describe('the Deployment Changes Home read', () => {
                 restore: { kind: 'share' as const, versionId: 'release', percent: 10 } } };
             await change(move(10), { rules: ten.rules, steps: plan }, ten);
             expect(version()?.steps).toEqual(ten.steps);
-            expect(readDeploymentVersionStepControls(version()!)).toEqual({ next: 50, restore: { rules: [team] }, hold: null });
-            await change(move(50), { rules: fifty.rules, steps: plan }, fifty);
-            expect(readDeploymentVersionStepControls(version()!)).toEqual({ next: 100, restore: { rules: ten.rules }, hold: null });
-            await change(readDeploymentVersionStepControls(version()!).restore!, { rules: ten.rules }, ten);
-            const nobodyOnTheBroadRule = { rules: [team] };
-            await change(readDeploymentVersionStepControls(version()!).restore!, nobodyOnTheBroadRule, nobodyOnTheBroadRule);
+            await step('on', fifty);
+            await step('back', ten);
+            await step('back', { rules: [team] });
             const between = { rules: [team, rule(30)] };
             await change(move(30), between, between);
             expect(version()?.steps).toBeUndefined();
             const all = { rules: [team, rule(100)], steps: { ...view, activeIndex: 2,
                 restore: { kind: 'share' as const, versionId: 'release', percent: 30 } } };
             await change(move(100), { rules: all.rules, steps: plan }, all);
-            expect(readDeploymentVersionStepControls(version()!)).toEqual({ next: null, restore: between, hold: null });
+            expect(version()?.steps).toEqual(all.steps);
         } finally { await page.unmount(); }
     });
 

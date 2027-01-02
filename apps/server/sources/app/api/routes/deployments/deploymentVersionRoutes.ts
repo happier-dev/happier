@@ -6,12 +6,14 @@ import {
     DeploymentVersionAskInputV1Schema, DeploymentVersionAskResultV1Schema,
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1,
     DeploymentActionFailureV1Schema,
     DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionSaveInputV1Schema,
     DeploymentVersionStartResultV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema, DeploymentVersionKeepInputV1Schema,
     DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema, DeploymentVersionWriteResultV1Schema,
     deploymentVersionWriteHttpPathV1,
 } from '@happier-dev/protocol';
+import { DeploymentVersionMoveStepInputV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentVersionWriteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1, DeploymentVersionHistoryInputV1Schema, DeploymentVersionHistoryResultV1Schema,
@@ -98,6 +100,7 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
     write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DeploymentVersionKeepInputV1Schema, input => ({ kind: 'keep', input }));
     write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DeploymentVersionTurnOffInputV1Schema, input => ({ kind: 'turnOff', input }));
     write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DeploymentVersionSetAudienceInputV1Schema, input => ({ kind: 'setAudience', input }));
+    write(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, DeploymentVersionMoveStepInputV1Schema, input => ({ kind: 'moveStep', input }));
 
     app.post(DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true, config: { allowAdmittedRemoteMcpAction: DEPLOYMENT_VERSION_ASK_ACTION_ID_V1 },

@@ -10,6 +10,7 @@ import {
     type DeploymentVersionStepsViewV1,
     type DeploymentVersionStoredStepsV1,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { judgeDeploymentVersionFlagStepV1, type DeploymentVersionFlagStepComparisonV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol';
 import type { FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
 import { activeDeploymentVersionTest } from './deploymentVersionLifecycle';
@@ -90,6 +91,23 @@ export function changeDeploymentVersionSteps(current: DeploymentVersionServingV1
         ...(advanced ? { kind: 'stepAdvanced' } : {}) };
 }
 
+export function readActiveDeploymentVersionStepComparison(steps: DeploymentVersionStoredStepsV1, serving: DeploymentVersionServingV1,
+    item: { key: string; revision: number }, publication: { revision: number; createdAt: Date }): DeploymentVersionFlagStepComparisonV1 | undefined {
+    const { key, revision } = item;
+    const percent = livePercent(readStepAudience(serving.rules, steps.ruleId), steps.versionId);
+    if (percent === undefined || !steps.percents.includes(percent) || activeDeploymentVersionTest(serving.test)) return;
+    const firstRevision = steps.look?.publishedRevision ?? publication.revision;
+    const publishedAtMs = steps.look?.publishedAtMs ?? publication.createdAt.getTime();
+    const checkpoint = steps.previous.at(-1);
+    const baseline = checkpoint && checkpoint.kind !== 'off' && checkpoint.versionId !== steps.versionId ? checkpoint.versionId
+        : decideDeploymentVersionV1({ key, revision: firstRevision, serving: { ...serving, test: null } },
+            { path: '/', consent: 'refused', pins: [] }, publishedAtMs)?.versionId;
+    const baselineVersionId = steps.look?.baselineVersionId ?? (baseline === steps.versionId ? undefined : baseline) ?? serving.originalVersionId;
+    if (baselineVersionId === steps.versionId) return;
+    return { key, firstRevision, lastRevision: revision, publishedAtMs, baselineVersionId,
+        challengerVersionId: steps.versionId, gaps: steps.look?.gaps ?? steps.collectorGaps ?? [] };
+}
+
 const guardLookIntervalMs = 60 * 60 * 1000;
 
 export function armDeploymentVersionStep(steps: DeploymentVersionStoredStepsV1, serving: DeploymentVersionServingV1,
@@ -116,22 +134,26 @@ export function armDeploymentVersionStep(steps: DeploymentVersionStoredStepsV1, 
 
 export function deploymentVersionStepRules(steps: DeploymentVersionStoredStepsV1, serving: DeploymentVersionServingV1,
     action: 'restore' | 'advance'): DeploymentVersionRuleV1[] | null {
-    if (!steps.look) return null;
-    const current = steps.look.rule;
-    if (current.kind !== 'share') return null;
-    const next: DeploymentVersionStepAudienceV1 | number | undefined = action === 'restore'
-        ? steps.previous.at(-1) : steps.percents.find(percent => percent > current.percent);
+    const current = steps.look?.hold === 'restored' ? serving.rules.find(rule => rule.id === steps.ruleId)
+        : steps.look?.rule ?? serving.rules.find(rule => rule.id === steps.ruleId);
+    if (!current || current.off || current.within || (current.kind !== 'share' && current.kind !== 'everyone')) return null;
+    const percent = livePercent(readStepAudience(serving.rules, steps.ruleId), steps.versionId);
+    const next = action === 'restore' ? steps.previous.at(-1)
+        : steps.percents.find(candidate => candidate > (percent ?? 0));
     if (next === undefined) return null;
     let replacement: DeploymentVersionRuleV1 | null = null;
     if (typeof next === 'number') {
-        replacement = { ...current, percent: next };
-    } else {
-        const off = next.kind === 'off';
-        if ('versionId' in next) {
-            replacement = 'percent' in next && next.percent !== undefined
-                ? { ...current, versionId: next.versionId, percent: next.percent, off }
-                : { id: current.id, kind: 'everyone', versionId: next.versionId, off };
+        replacement = { id: current.id, kind: 'share', percent: next, versionId: steps.versionId, off: false };
+    } else if (next.kind === 'off') {
+        if ('versionId' in next && typeof next.versionId === 'string') {
+            const rule = { id: current.id, versionId: next.versionId, off: true };
+            replacement = 'percent' in next && typeof next.percent === 'number'
+                ? { ...rule, kind: 'share', percent: next.percent }
+                : { ...rule, kind: 'everyone' };
         }
+    } else {
+        const rule = { id: current.id, versionId: next.versionId, off: false };
+        replacement = next.kind === 'share' ? { ...rule, kind: 'share', percent: next.percent } : { ...rule, kind: 'everyone' };
     }
     return serving.rules.flatMap(rule => rule.id !== current.id ? [rule] : replacement ? [replacement] : []);
 }
@@ -148,14 +170,11 @@ export function readDeploymentVersionStepJudgment(steps: DeploymentVersionStored
         return { measure, judgment: limit?.judgment ?? 'uncertain',
             original: point(look.baselineVersionId), challenger: point(steps.versionId) };
     });
-    let hold: NonNullable<DeploymentVersionStoredStepsV1['look']>['hold'] = null;
-    if (!result) hold = 'evidence_unavailable';
-    else if (result.gaps.length) hold = 'evidence_gap';
-    else if (result.versions.some(version => !version.displayed)) hold = 'no_reading';
-    else if (readings.some(reading => reading.judgment === 'uncertain')) hold = 'uncertain';
+    const { worseLimitId, hold } = judgeDeploymentVersionFlagStepV1([look.baselineVersionId, steps.versionId],
+        readings.map(reading => reading.measure.id), result);
     const due = steps.advance === 'automatic' && steps.dueAtMs !== undefined && nowMs >= steps.dueAtMs;
     // Once due, a waiting step uses the same hourly look as a guarded step.
     const nextLookAtMs = Math.min(steps.dueAtMs !== undefined && !due ? steps.dueAtMs : Infinity, nowMs + guardLookIntervalMs);
-    return { due, worse: readings.find(reading => reading.judgment === 'worse'),
+    return { due, worse: readings.find(reading => reading.measure.id === worseLimitId),
         look: { ...look, lookedAtMs: nowMs, nextLookAtMs, readings, hold } };
 }

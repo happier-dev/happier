@@ -1,13 +1,13 @@
 import {
     DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
-    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
+    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
 } from '../../deployments/deploymentActionIdsV1.js';
 import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema,
     DeploymentVersionSaveActionInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema,
     DeploymentVersionKeepInputV1Schema, DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema,
-    DeploymentVersionWriteResultV1Schema, DeploymentVersionStartResultV1Schema,
+    DeploymentVersionMoveStepInputV1Schema, DeploymentVersionWriteResultV1Schema, DeploymentVersionStartResultV1Schema,
     DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, DeploymentVersionAskInputV1Schema, DeploymentVersionAskResultV1Schema,
 } from '../../deployments/deploymentVersionsV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
@@ -20,6 +20,7 @@ const writePaths = {
     [DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1]: 'keep',
     [DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1]: 'turn-off',
     [DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1]: 'set-audience',
+    [DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1]: 'move-step',
 } as const satisfies Record<DeploymentVersionWriteActionIdV1, string>;
 
 export function deploymentVersionWriteHttpPathV1(id: DeploymentVersionWriteActionIdV1): string {
@@ -69,6 +70,12 @@ export function deploymentVersionActionSpecsV1() {
             ...versionWrite, id: DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, title: 'Change deployment version audience', description: 'Set who gets a version using audience rules, including app groups or a visitor selection by device, referral source or campaign.',
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'set-audience'],
             inputSchema: DeploymentVersionSetAudienceInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, title: 'Move a feature flag step',
+            description: 'Go back to the previous audience or on to the next saved step of a feature flag.',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'move-step'],
+            inputSchema: DeploymentVersionMoveStepInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
         homeDomainActionRow({
             id: DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, title: 'Ask who can change a flag or test',

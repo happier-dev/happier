@@ -1263,6 +1263,24 @@ app's connection. This flow uses a recorded backup from the same Environment.
   and actual database state before repeating the operation. Preserve the safety
   backup and use the displayed recovery instructions.
 
+## Watch a flag step with a Workflow
+
+When a Happier Machine collects the Environment’s Analytics events, place a
+repeating Workflow on that Machine to watch the flag. Choose the schedule and
+limits, and give the Workflow permission to move the flag in that Environment.
+
+1. Read the flag with `deployment.version.list` and include its steps.
+2. Compare the saved step with the telemetry plugin’s version comparison
+   Action. Use the flag’s `steps.comparison` and the limits you chose.
+3. On `worse`, call `deployment.version.moveStep` with `direction: back`.
+   To let the flag go on automatically, use a separate `good` condition and
+   call the same Action with `direction: on`. With `notEnough`, leave the
+   flag where it is.
+4. Use the revision from the flag read as `expectedRevision`. If someone
+   changes the flag while the Workflow is checking it, the move is refused.
+
+A Workflow that takes a step back sends its requester an Inbox notice.
+
 ## Related
 
 - [Onboarding](/getting-started/onboarding) — connect a Machine to your Home.

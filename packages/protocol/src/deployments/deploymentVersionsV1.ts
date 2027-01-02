@@ -14,7 +14,7 @@ import {
 } from './telemetryAnalyticsV1.js';
 export type { DeploymentVersionVisitorSelectionV1 } from './telemetryAnalyticsV1.js';
 import { AnalyticsVersionComparisonGapV1Schema, AnalyticsVersionComparisonLimitV1Schema,
-    AnalyticsVersionComparisonLimitJudgmentV1Schema } from './telemetryAnalyticsV1.js';
+    AnalyticsVersionComparisonLimitJudgmentV1Schema, DeploymentVersionFlagStepComparisonV1Schema } from './telemetryAnalyticsV1.js';
 import { AnalyticsBoundVersionComparisonV1Schema, AnalyticsVersionComparisonMeasureKindV1Schema, AnalyticsVersionComparisonMeasureV1Schema, AnalyticsVersionComparisonOperandsV1Schema, AnalyticsVersionComparisonResultV1Schema,
     type VersionComparisonInputV1, type VersionComparisonOperandsV1 } from './telemetryAnalyticsV1.js';
 
@@ -395,6 +395,7 @@ const versionStepAudience = z.union([
 export type DeploymentVersionStepAudienceV1 = z.infer<typeof versionStepAudience>;
 export const DeploymentVersionStoredStepsV1Schema = z.strictObject({
     ...stepSettings, previous: z.array(versionStepAudience),
+    collectorGaps: z.array(AnalyticsVersionComparisonGapV1Schema).optional(),
     advance: z.enum(['manual', 'automatic']).optional(), dueAtMs: time.optional(), requesterAccountId: identifier.optional(),
     look: z.strictObject({
         ...stepReading, publishedRevision: revision, publishedAtMs: time,
@@ -406,6 +407,7 @@ export type DeploymentVersionStoredStepsV1 = z.infer<typeof DeploymentVersionSto
 export const DeploymentVersionStepsViewV1Schema = z.strictObject({
     ...versionStepFields, advance: z.enum(['manual', 'automatic']), activeIndex: z.number().int().nonnegative().nullable(),
     restore: versionStepAudience.nullable(), hold: stepHold.nullable(), dueAtMs: time.optional(),
+    comparison: z.optional(DeploymentVersionFlagStepComparisonV1Schema),
     guards: z.array(z.strictObject({
         ...stepGuardFields,
         last: DeploymentVersionStepGuardReadingV1Schema.nullable(),
@@ -413,6 +415,11 @@ export const DeploymentVersionStepsViewV1Schema = z.strictObject({
     lookedAtMs: time.nullable().optional(), nextLookAtMs: time.nullable().optional(),
 });
 export type DeploymentVersionStepsViewV1 = z.infer<typeof DeploymentVersionStepsViewV1Schema>;
+/** How long a step waits before it goes on by itself, unless somebody set another time. */
+export const DEPLOYMENT_VERSION_STEP_WAIT_MS_V1 = 24 * 60 * 60_000;
+export const DeploymentVersionMoveStepInputV1Schema = z.strictObject({
+    ...writeFields, expectedRevision: revision, direction: z.enum(['back', 'on']),
+});
 export const DeploymentVersionSetAudienceInputV1Schema = z.strictObject({
     ...writeFields, rules: z.array(DeploymentVersionRuleV1Schema), steps: versionStepsInput.optional(),
     copyFromEnvironmentId: identifier.optional(),

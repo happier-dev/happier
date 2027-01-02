@@ -516,6 +516,19 @@ describe('workflow input materialization', () => {
       },
     })).resolves.toEqual(actionResult);
   });
+  it.each([
+    { judgment: 'worse', back: true, on: false },
+    { judgment: 'notEnough', back: false, on: false },
+    { judgment: 'good', back: false, on: true },
+  ])('moves a flag step only on the matching collector judgment ($judgment)', async ({ judgment, back, on }) => {
+    const condition = (value: string) => evaluateWorkflowCondition({
+      kind: 'compare', operator: 'eq',
+      left: { kind: 'result', producer: { blockId: 'compare', scope: { kind: 'current' } }, path: ['judgment'] },
+      right: { kind: 'literal', value },
+    }, { ...runtime, resolveResult: async () => ({ judgment }) });
+    await expect(condition('worse')).resolves.toBe(back);
+    await expect(condition('good')).resolves.toBe(on);
+  });
   it('stops the job starter before any claim when a list cannot confirm the exact job scope', async () => {
     const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'work-through-a-job')!;
     const stop = definition.blocks[1];

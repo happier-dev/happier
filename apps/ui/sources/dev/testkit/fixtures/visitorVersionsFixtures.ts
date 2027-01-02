@@ -132,7 +132,7 @@ export function createVisitorDrafts(): readonly DeploymentVersionDraftView[] {
 /** Presses that answer like the Home does, without one. */
 export function createVisitorVersionActions(answer: Awaited<ReturnType<DeploymentVersionActions['stop']>> = { status: 'done' }): DeploymentVersionActions {
     const settle = () => new Promise<typeof answer>((resolve) => { setTimeout(() => resolve(answer), 400); });
-    return { save: settle, saveDraft: settle, start: settle, pause: settle, stop: settle, keep: settle, turnOff: settle, setAudience: settle, keepOnPurpose: settle, ask: settle };
+    return { save: settle, saveDraft: settle, start: settle, pause: settle, stop: settle, keep: settle, moveStep: settle, turnOff: settle, setAudience: settle, keepOnPurpose: settle, ask: settle };
 }
 
 /** Changed pages before anybody has photographed them, as the page editor puts them online. */

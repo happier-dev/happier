@@ -1,4 +1,4 @@
-import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionOriginBindingV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepGuardReadingV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1, DeploymentVersionStartPublicationV1, DeploymentVersionTestScopeV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionMoveStepInputV1Schema, DeploymentVersionOriginBindingV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepGuardReadingV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1, DeploymentVersionStartPublicationV1, DeploymentVersionTestScopeV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { PreparedTestStart } from './testStartComparison';
 import type { DeploymentVersionAudienceView, DeploymentVersionDraftView, DeploymentVersionValueView } from '@happier-dev/deployments';
@@ -73,6 +73,7 @@ export type DeploymentVersionActions = Readonly<{
     pause(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; enrollmentPaused: boolean }>): Promise<DeploymentVersionEffectResult>;
     stop(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;
     keep(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; versionId: string }>): Promise<DeploymentVersionEffectResult>;
+    moveStep(input: Readonly<Omit<ReturnType<typeof DeploymentVersionMoveStepInputV1Schema.parse>, 'serverId'>>): Promise<DeploymentVersionEffectResult>;
     turnOff(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;
     /** Asks whoever can change it in an Environment that is closed to this person. */
     ask(input: Readonly<{ environmentId: string; key: string }>): Promise<DeploymentVersionEffectResult>;

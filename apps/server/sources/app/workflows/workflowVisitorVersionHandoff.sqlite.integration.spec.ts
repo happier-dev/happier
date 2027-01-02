@@ -3,12 +3,14 @@ import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { decodePlainArtifactStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -21,7 +23,9 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import {
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
     DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     type DeploymentVersionWriteActionIdV1,
@@ -48,6 +52,7 @@ import { executeWorkflowVisitorPhaseV1, WorkflowVisitorDecisionInputV1Schema, ty
 import { WorkflowRunCancelResultV1Schema, WorkflowRunControlResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { commitWorkflowInvocationFact, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
@@ -102,7 +107,7 @@ describe('visitor round Actions at the Home', () => {
     afterAll(async () => { await database?.close(); });
 
     const automaticCases = ['automatic_keep', 'automatic_stop', 'automatic_keep_before_stop'] as const;
-    const sqliteCases = ['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'keep', 'retry_stop', 'write_failed_after_update', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline', 'go_back', 'failed', 'reclaimed_failure'] as const;
+    const sqliteCases = ['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'native_guest_step', 'keep', 'retry_stop', 'write_failed_after_update', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline', 'go_back', 'failed', 'reclaimed_failure'] as const;
     it.each(postgres ? automaticCases : [...sqliteCases, ...automaticCases])(
         'keeps live serving consistent across the exact allocation (%s)', async scenario => {
         let holdEffect: Readonly<{ actionId: string; hold: () => Promise<void> }> | undefined;
@@ -122,12 +127,13 @@ describe('visitor round Actions at the Home', () => {
                     await hold();
                 }];
             });
-            if (scenario === 'native_guest') {
+            if (scenario === 'native_guest' || scenario === 'native_guest_step') {
                 registerAccountSignInRoutes(app);
                 registerAccountEncryptionRoutes(app);
                 registerExternalActionRoutes(app);
             }
             await registerDeploymentRoutes(app);
+            if (scenario === 'native_guest_step') await artifactsRoutes(app);
             registerWorkflowRunStorageRoutes(app);
             await app.ready();
             return app;
@@ -365,7 +371,7 @@ describe('visitor round Actions at the Home', () => {
                 await expectRunStopping(run.id);
                 return;
             }
-            if (scenario === 'native_guest') {
+            if (scenario === 'native_guest' || scenario === 'native_guest_step') {
                 const keys = installationKeyPairFixture();
                 const installationId = randomUUID();
                 const machine = await db.machine.create({ data: {
@@ -387,10 +393,10 @@ describe('visitor round Actions at the Home', () => {
                 const deps = createAccountServerActionDeps({ token, credentials: { token, encryption: null }, machineId: machine.id,
                     serverId, serverIdentityId: serverId, serverHttpBaseUrl, externalActionMachineInstallationId: installationId,
                     externalActionMachineRequestPrivateKey: keys.secretKey });
-                const send = (actionId: typeof DEPLOYMENT_VERSION_START_ACTION_ID_V1 | typeof DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, input: unknown) =>
+                const send = (actionId: DeploymentVersionWriteActionIdV1, input: unknown, runId = run.id) =>
                     deps.homeDomainAction!({ actionId, input, context: { surface: 'agent', authority: 'account_automation',
-                        runtimeAccountId: owner.id, actionRequestId: randomUUID(), executionRunWorkflowRunId: run.id,
-                        actionCaller: { kind: 'workflowRun', runId: run.id, authorization: {
+                        runtimeAccountId: owner.id, actionRequestId: randomUUID(), executionRunWorkflowRunId: runId,
+                        actionCaller: { kind: 'workflowRun', runId, authorization: {
                             principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
                         } },
                     } });
@@ -402,6 +408,48 @@ describe('visitor round Actions at the Home', () => {
                     deployerMode: 'managers', contentHeaderVersion: 1, contentBodyVersion: 1, telemetryEventsEnabled: true,
                 } });
                 const before = await storedVersion();
+                if (scenario === 'native_guest_step') {
+                    const rule = { id: 'release-share', kind: 'share', off: false, versionId: branches[0]!.id, percent: 10 };
+                    const steps = { ruleId: rule.id, versionId: rule.versionId, percents: [10, 50, 100] };
+                    const first = await action(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, {
+                        expectedRevision: before.revision, rules: [rule], steps,
+                    });
+                    expect(first.statusCode, first.body).toBe(200);
+                    const second = await action(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, {
+                        expectedRevision: before.revision + 1, direction: 'on',
+                    });
+                    expect(second.statusCode, second.body).toBe(200);
+                    const input = { ...scope, expectedRevision: before.revision + 2, direction: 'back' };
+                    expect(await send(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, { ...input, environmentId: otherEnvironment.id }))
+                        .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+                    expect(await send(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, input))
+                        .toMatchObject({ revision: input.expectedRevision + 1 });
+                    const restored = await storedVersion();
+                    expect(restored.serving).toMatchObject({ rules: [rule] });
+                    const retry = await pausedRun(round.stop, machine, true);
+                    await createRoot(retry.id);
+                    for (const expectedRevision of [input.expectedRevision, restored.revision]) {
+                        expect(await send(DEPLOYMENT_VERSION_MOVE_STEP_ACTION_ID_V1, { ...input, expectedRevision }, retry.id))
+                            .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+                    }
+                    expect(await storedVersion()).toEqual(restored);
+                    const notices = await db.artifact.findMany({
+                        where: { accountId: { in: [owner.id, other.id] }, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                    });
+                    const headers = await Promise.all(notices.map(async notice => {
+                        const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${notice.id}`, headers: {
+                            authorization: `Bearer ${notice.accountId === owner.id ? ownerToken : otherToken}`,
+                        } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        const header = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(response.json().header));
+                        return { accountId: notice.accountId, header };
+                    }));
+                    expect(headers.filter(({ header }) => header.source.kind === 'host' && header.source.topic === 'deployment_version_result' && header.source.warning === 'stepGuardRestored')).toMatchObject([{
+                        accountId: owner.id,
+                        header: { title: 'A step went back because a number got worse' },
+                    }]);
+                    return;
+                }
                 const started = await send(DEPLOYMENT_VERSION_START_ACTION_ID_V1, round.start);
                 expect(started, JSON.stringify(started)).toMatchObject({ revision: before.revision + 1 });
                 const active = await storedVersion();
