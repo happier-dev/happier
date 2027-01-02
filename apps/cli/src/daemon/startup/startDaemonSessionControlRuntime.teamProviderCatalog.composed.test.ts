@@ -757,7 +757,11 @@ it.each([['guest', 'direct', 'restricted'], ['guest', 'brokered', 'restricted'],
   const credentials = { token: tokenFor({}), encryption: null };
   const opened: Record<string, unknown>[] = [];
   const offer = (resourceId: string, modelId: string) => ({
-    resources: [{ id: resourceId, providerModels: [{ selection: { modelId } }] }], nextCursor: null,
+    resources: [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: resourceId, teamId: 'team',
+      displayName: { content: { t: 'plain', v: `Shared ${modelId}` }, recipientEnvelope: null }, resourceRevision: 3,
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true, directMaterialState: 'current',
+      sessionUsePolicy: 'personal_allowed', sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+      connectedServiceSelections: [], providerModels: [] })], nextCursor: null,
   });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
     reattachedFromDiskMarker: true,
