@@ -10,6 +10,7 @@ import { INTERNAL_TASK_DRAFT_V1, getInternalTask, type TaskList } from '../../..
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { useTriageJob } from './useTriageJob.js';
+import { canStartTriageJobPiece } from './useTriageJobStart.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobStory } from './useJobStory.js';
@@ -58,6 +59,51 @@ it('shows the local job before an outside check and refreshes the wait on Rechec
     expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_unreadable' });
     await act(async () => resolveOutside({ ...list, todos: [{ ...piece, readiness: { ready: false, reason: 'blocker_not_terminal' } }] }));
     expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_not_terminal' });
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
+it('offers Start only for the exact unfinished Workflow claim on a stopped Job', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1 } as const;
+  const piece = { ...root, state: 'started', parentId: 'job', claimedAt: 2,
+    attemptBinding: { sessionId: 'worker', runId: 'workflow-run' },
+    readiness: { ready: false, reason: 'task_claimed' } } as const;
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true }, { ...piece, id: 'unfinished' }, { ...piece, id: 'already-returned' },
+    { ...piece, id: 'waiting', readiness: { ready: false, reason: 'blocker_not_terminal' } },
+  ] };
+  let current!: ReturnType<typeof useTriageJob>;
+  function Probe() {
+    current = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return null;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'cold-stopped-workflow' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <Probe />),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      executeAction: async () => list,
+      watchSession: () => undefined,
+      readSession: ({ sessionId, taskClaimRunIds }) => ({
+        sessionId, lifecycle: 'cancelled', runtime: 'idle', operational: 'ready',
+        workStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Stopped' },
+        pendingPermissions: [],
+        ...(taskClaimRunIds?.includes('workflow-run') ? { taskClaimFacts: {
+          terminalWorkflowRuns: [{ runId: 'workflow-run', undoneTaskIds: ['unfinished', 'waiting'] }],
+        } } : {}),
+      }),
+    },
+  }); });
+  try {
+    const pieces = current.model?.pieces ?? [];
+    expect(pieces.every(item => item.group === 'stopped')).toBe(true);
+    expect(Object.fromEntries(pieces.map(item => [item.ref.entryId, canStartTriageJobPiece(item)]))).toEqual({
+      unfinished: true, 'already-returned': false, waiting: false,
+    });
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 

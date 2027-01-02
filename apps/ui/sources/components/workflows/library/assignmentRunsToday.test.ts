@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { bindTodoClaimV1, createTodoItemV1, transitionTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -64,6 +66,30 @@ describe('assignment admissions in the reader’s period', () => {
         const model = projectAssignmentWork(linked, scope.serverId, new Map([['claimed', 'needs_you']]));
         expect(model.entries).toMatchObject([{ key: 'claimed', group: 'needs_you', href: buildScopedSessionRouteHref(session) }]);
         expect(model.done).toBe(0);
+    });
+
+    it('counts an issue Task completed by its owner while the worker was stopped', async () => {
+        const sessionId = 'stood-still';
+        const window = admissions(linkedSummary('issued', today + 1, sessionId));
+        const task = createTodoItemV1({ id: 'todo-stopped', title: 'Release checklist', about: entry }, today + 2);
+        const claimed = bindTodoClaimV1(task, { sessionId }, today + 3);
+        const completed = transitionTodoItemV1(claimed, 'completed', today + 4, { kind: 'person', accountId: scope.accountId });
+        const inventory = InternalTaskListOutputSchema.parse(await executeInternalTaskAction({
+            actionId: 'tasks.internal.list', input: {}, scope,
+            port: {
+                read: async () => ({ value: null, version: -1 }),
+                list: async () => [{ key: `todo.${completed.id}`, version: 1, value: completed }],
+                mutate: async () => { throw new Error('Listing Tasks cannot mutate them'); },
+            },
+            requireCurrent() {},
+            createId: () => 'unused',
+        }));
+        if (inventory.status !== 'ok') throw new Error('Expected the saved Task');
+        const { linked } = linkAssignmentTasks(window, inventory, scope.serverId, today);
+        expect(projectAssignmentWork(linked, scope.serverId)).toMatchObject({
+            done: 1,
+            entries: [{ title: 'Release checklist', group: 'done', worker: { sessionId } }],
+        });
     });
 
     it('keeps an admission whose Task is missing or unreadable', () => {

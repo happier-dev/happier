@@ -68,6 +68,9 @@ export function linkAssignmentTasks(
         if (!task.about || task.group) continue;
         const sessions = [
             task.attemptBinding?.sessionId,
+            // Manual completion drops the active claim but keeps its Session assignee.
+            resolveTodoStateV1(task) === 'completed' && task.hadEarlierWorker && task.assignee?.kind === 'session'
+                ? task.assignee.sessionId : undefined,
             task.lastReturned?.by.sessionId,
             ...(task.returnAcceptances?.map(({ attempt }) => attempt.sessionId) ?? []),
         ].flatMap(id => id ? [sessionKey({ serverId, sessionId: id })] : []);

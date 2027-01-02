@@ -1142,7 +1142,7 @@ export type WorkflowRunWindow = Readonly<{
     loadMore: () => Promise<SessionListFailure | undefined>;
 }>;
 
-function retainRunWindow(windowId: WorkflowRunListWindowId, lifetime: ServerAccountScopeLifetime, {
+export function retainRunWindow(windowId: WorkflowRunListWindowId, lifetime: ServerAccountScopeLifetime, {
     membershipOnly = false, complete = false, retainWhileClosed = true,
 }: Readonly<{ membershipOnly?: boolean; complete?: boolean; retainWhileClosed?: boolean }> = {}): () => void {
     const storeId = workflowRunListWindowStoreKey(windowId, lifetime.scope);

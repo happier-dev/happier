@@ -3,6 +3,8 @@ import { selectTodoStatusSessionsV1 } from '@happier-dev/plugin-sdk/protocol';
 import { usePluginSurfaceVisible, useSessionStates, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { selectAgentState, type TriageListSessionReads } from '../../list/useListSessionActivity.js';
 import { readTriageEntryAgentStateV1 } from '../agentState.js';
+import { readTriageTaskClaimReleaseV1 } from '../../../internalTasks/claimRelease.js';
+import { readInternalTaskStartBlockV1 } from '../../../internalTasks/taskStart.js';
 import { internalTaskRef } from '../../../internalTasks/source.js';
 import { localRefKey, readTriageJobProgressPieces, type TriageJobActivity, type TriageJobModel } from './jobModel.js';
 
@@ -27,9 +29,20 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
   const statusPieces = useMemo(() => pieces?.map(piece => ({
     piece, statusIds: selectTodoStatusSessionsV1(piece.takenBySessionId, () => piece.linkedSessionIds, piece.hasEarlierWork),
   })), [pieces]);
+  const taskClaimRunIdsBySession = useMemo(() => {
+    const bySession = new Map<string, string[]>();
+    for (const piece of pieces ?? []) {
+      const binding = piece.claim?.attemptBinding;
+      if (binding?.runId === undefined) continue;
+      const runs = bySession.get(binding.sessionId);
+      if (runs === undefined) bySession.set(binding.sessionId, [binding.runId]);
+      else if (!runs.includes(binding.runId)) runs.push(binding.runId);
+    }
+    return bySession;
+  }, [pieces]);
   const ids = useMemo(() => {
     if (!visible || statusPieces === undefined) return NO_IDS;
-    const required = new Set<string>();
+    const required = new Set(taskClaimRunIdsBySession.keys());
     for (const { piece, statusIds } of statusPieces) {
       for (const id of statusIds) if (!listReads?.has(id)) required.add(id);
       if (statusIds.length === 0 && piece.assignee?.kind === 'session' && !listReads?.has(piece.assignee.sessionId)) {
@@ -38,15 +51,18 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
     }
     if (lead !== undefined && !listReads?.has(lead)) required.add(lead);
     return [...required];
-  }, [lead, statusPieces, listReads, visible]);
-  const { sessions } = useSessionStates(ids, { includeActivity: false, includeArchivedStop: true, select: selectAgentState });
+  }, [lead, statusPieces, listReads, visible, taskClaimRunIdsBySession]);
+  const { sessions } = useSessionStates(ids, {
+    includeActivity: false, includeArchivedStop: true, select: selectAgentState, taskClaimRunIdsBySession,
+  });
   return useMemo(() => {
     const activity = new Map<string, TriageJobPieceActivity>();
     const known = new Set([rootKey, ...phases?.map(phase => phase.key) ?? [],
       ...(model === null ? [] : readTriageJobProgressPieces(model).map(piece => piece.key))]);
     const addressedBySession = new Map<string, ReadonlySet<string> | null>();
     const addressed = new Map<string, TriageJobPieceActivity>();
-    const readSession = (sessionId: string) => listReads?.get(sessionId) ?? sessions.get(sessionId);
+    const readSession = (sessionId: string) => taskClaimRunIdsBySession.has(sessionId)
+      ? sessions.get(sessionId) : listReads?.get(sessionId) ?? sessions.get(sessionId);
     const readState = (sessionId: string) => readSession(sessionId)?.state;
     const questionScope = (sessionId: string, state: ReturnType<typeof readState>) => {
       const prior = addressedBySession.get(sessionId);
@@ -82,7 +98,13 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
       const taken = piece.takenBySessionId === undefined ? undefined : state?.pieceFacts;
       const failed = state?.lifecycle === 'failed' || state?.operational === 'failed';
       const stopped = taken !== undefined && state?.workerStopWord !== undefined;
+      const claim = piece.claim;
+      const release = claim === undefined ? null
+        : readTriageTaskClaimReleaseV1(claim, piece.ref.entryId, readState(claim.attemptBinding.sessionId)?.taskClaimFacts);
+      const releasedClaim = claim !== undefined && release?.workflowStep === true
+        && readInternalTaskStartBlockV1(piece.readiness) === undefined ? { ...claim, ...release } : undefined;
       activity.set(piece.key, {
+        ...(releasedClaim === undefined ? {} : { releasedClaim }),
         sessionId: state?.sessionId ?? firstLink,
         agentId: state?.agent?.agentId,
         agentName: state?.agent?.displayName,
@@ -105,5 +127,5 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
     }
     for (const [key, question] of addressed) activity.set(key, { ...activity.get(key), ...question });
     return activity;
-  }, [lead, rootKey, model, phases, statusPieces, listReads, sessions, viewer]);
+  }, [lead, rootKey, model, phases, statusPieces, listReads, sessions, viewer, taskClaimRunIdsBySession]);
 }

@@ -74,7 +74,7 @@ import { readRunningExecutionRunRosterSnapshot, subscribeExecutionRunActivity } 
 
 import { projectWorkflowUndoneTaskIds } from '@/components/sessions/work/projectWorkflowWorkTasks';
 import { readSessionManagedWorkflowRunFlow } from '@/components/workflows/run/useContextManagedWorkflowRuns';
-import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
+import { retainRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { catchUpDeferredWorkflowRuns } from '@/sync/store/hooks';
 
 import { readPluginSessionQuestionTaskAddresses } from './pluginSessionOpenQuestions';
@@ -314,6 +314,17 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const { accountLifetime } = input;
         const { scope } = accountLifetime;
         const windowKey = sessionWorkRunWindowKey(sessionId, scope);
+        let stopWindow: (() => void) | undefined;
+        const followSessionAccess = (state: ReturnType<typeof storage.getState>) => {
+            if (readScopedSession(sessionId, scope, state)?.access?.capabilities.readTranscript === true) {
+                stopWindow ??= retainRunWindow(sessionWorkflowRunListFilterId(sessionId, 'work'), accountLifetime, { complete: true });
+            } else {
+                stopWindow?.();
+                stopWindow = undefined;
+            }
+        };
+        const stopAccess = storage.subscribe(followSessionAccess, { sessions: [sessionId] });
+        followSessionAccess(storage.getState());
         const stops = [...new Set(runIds)].map(runId => {
             const key = workRunKey(sessionId, runId);
             let watch = workRunWatches.get(key);
@@ -334,7 +345,6 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                         if (workRunReads.get(key) === read) workRunReads.delete(key);
                     });
                 };
-                const releaseDemand = retainWorkflowRunReadDemand(accountLifetime);
                 const unsubscribe = storage.subscribe(state => {
                     const next = readSessionWorkRun(state, sessionId, scope, runId);
                     if (next === previous) return;
@@ -344,7 +354,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                     openTerminalHistory();
                     for (const listener of listeners) listener();
                 }, { sessions: [sessionId], workflowRunListWindows: [windowKey], workflowRunsById: [workflowRunStoreKey(runId, scope)] });
-                watch = { listeners, release: () => { unsubscribe(); releaseDemand(); } };
+                watch = { listeners, release: unsubscribe };
                 workRunWatches.set(key, watch);
                 if (previous) catchUpDeferredWorkflowRuns(accountLifetime, [runId]);
                 openTerminalHistory();
@@ -359,7 +369,11 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 retained.release();
             };
         });
-        return () => { for (const stop of stops) stop(); };
+        return () => {
+            for (const stop of stops) stop();
+            stopAccess();
+            stopWindow?.();
+        };
     };
     // Retain only validated terminal events received by this Account mount's
     // watches. Rebinding a window should not forget evidence it already read.

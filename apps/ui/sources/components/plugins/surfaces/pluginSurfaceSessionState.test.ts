@@ -11,6 +11,8 @@ import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/session
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { t } from '@/text';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 import { router } from 'expo-router';
@@ -641,6 +643,39 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
             expect(mockSessionRpcWithPreferredSessionScope).not.toHaveBeenCalled();
             await watch.dispose();
         } finally { mounted.dispose(); }
+    });
+
+    it('opens the stopped Workflow of a cold Task claim without first opening Session Work', async () => {
+        const accountId = 'account-a';
+        const serverUrl = 'https://cold-workflow.test';
+        const serverId = await homes.addHome({ name: 'Cold Workflow', serverUrl, accountId, currentAccount: true });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const session = installSessionActionFixture({ homes, storage, serverId,
+            session: waitingSession({ id: 'cold-workflow-session', agentState: null }) });
+        storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
+        const runId = 'stopped-before-custody';
+        const route = '/v3/automations/runs/workflow-storage';
+        homes.answer(serverId, route, { select: input => {
+            expect(input).toMatchObject({ request: { workSessionId: session.id } });
+            return { body: { runs: [createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId,
+                origin: { kind: 'direct', originSessionId: session.id }, state: 'cancelled',
+                finishedAt: new Date(NOW).toISOString() })], keyCensusByRunId: {} } };
+        } });
+        const restoreHome = applyRevealHome(serverId, serverUrl);
+        const mounted = mountSurface({ serverId, accountId });
+        const options = { includeActivity: false, taskClaimRunIds: [runId] };
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), options);
+            await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'invalidated' })));
+            const state = await mounted.api.readSession(session.id, options);
+            expect(state?.taskClaimFacts?.terminalWorkflowRuns).toEqual([{ runId }]);
+            expect(homes.requestsFor(route)).toHaveLength(1);
+            watch.dispose();
+        } finally {
+            mounted.dispose();
+            restoreHome();
+        }
     });
 
     it('publishes the shared roster settlement to a linked Session watch and a reopened surface', async () => {

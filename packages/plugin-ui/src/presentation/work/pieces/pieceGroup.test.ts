@@ -25,6 +25,9 @@ describe('the shared work piece group', () => {
     expect(group(quiet, { state: 'ready_for_review' })).toBe('ready_for_review');
     expect(group(quiet, { state: 'completed' })).toBe('done');
     expect(group(quiet, { readiness: { ready: false, reason: 'on_hold' } })).toBe('waiting');
+    expect(group({ state: 'stopped', bucket: 'idle' }, {
+      readiness: { ready: false, reason: 'blocker_not_terminal' },
+    })).toBe('stopped');
   });
 
   it('keeps helper activity, held work, and unknown Session status in their existing groups', () => {

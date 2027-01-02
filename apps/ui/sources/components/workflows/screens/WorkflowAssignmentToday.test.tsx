@@ -1,8 +1,13 @@
 import * as React from 'react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
 import { PiecePicture } from '@happier-dev/plugin-ui/presentation';
-import { act, createDeferred, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, pressTestInstanceAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -30,12 +35,13 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+const { disconnectActiveServerConnection, switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { apiSocket } = await import('@/sync/api/session/apiSocket');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { useActiveServerAccountScopeLifetime } = await import('@/sync/store/hooks');
+const { useClaimedTaskGroups } = await import('@/components/work/status/useClaimedTaskGroups');
 const { WorkflowAssignmentToday } = await import('./WorkflowAssignmentToday');
 const { resetWorkflowLibraryReadsForTests } = await import('../library/workflowLibraryReads');
 
@@ -49,6 +55,36 @@ let serverId: string;
 const runs = (count: number, offset = 0) => ({ runs: Array.from({ length: count }, (_, index) => createWorkflowRunSummaryFixture({
     id: `run-${offset + index}`, ownerAccountId: 'account-a', state: 'running', createdAt: new Date().toISOString(),
     origin: { kind: 'automation', automationId: 'factory' } })), acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+
+it('reads the exact worker to recover a stopped assignment from a cold Work view', async () => {
+    const sessionId = 'stopped-worker';
+    const now = Date.now();
+    const session = installSessionActionFixture({ homes: home, storage, serverId,
+        session: { id: sessionId, active: false, activeAt: now, updatedAt: now,
+            latestTurnStatus: 'cancelled', latestTurnStatusObservedAt: now,
+            metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo', host: 'tester.local', homeDir: '/Users/tester',
+                machineId: 'machine-1', flavor: 'claude' }, { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: now }) } });
+    const route = '/v2/sessions/read-batch';
+    home.answer(serverId, '/v2/sessions', { body: { sessions: [], hasNext: false, nextCursor: null } });
+    home.answer(serverId, 'POST /v2/sessions/query', { body: { sessions: [], hasNext: false, nextCursor: null } });
+    home.answer(serverId, route, { select: input => {
+        expect(SessionReadBatchRequestV1Schema.parse(input)).toMatchObject({ sessionIds: [sessionId], includeMessages: false });
+        return { body: { results: [{ sessionId, detail: { status: 200, body: createPlainSessionByIdResponseFixture(session) },
+            turns: { status: 200, body: { v: 1, sessionId, updatedAt: now, turns: [] } } }] } };
+    } });
+    storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
+    await switchConnectionToActiveServer();
+    const overviewRequests = () => home.requestsFor('/v2/sessions').length + home.requestsFor('/v2/sessions/query').length;
+    const initialOverviewRequests = overviewRequests();
+    const claims = [{ id: 'assignment-run', sessionId }];
+    const hook = await renderHook(() => useClaimedTaskGroups(serverId, claims));
+    expect(hook.getCurrent().get('assignment-run')).not.toBe('working');
+    await waitForHomeGovernance(() => expect(hook.getCurrent().get('assignment-run')).toBe('stopped'));
+    const worker = storage.getState().sessions[sessionId];
+    expect(worker && readSessionPresentationAgentId(worker)).toBe('claude');
+    expect(home.requestsFor(route)).toHaveLength(1);
+    expect(overviewRequests()).toBe(initialOverviewRequests);
+});
 
 function Page() {
     const accountLifetime = useActiveServerAccountScopeLifetime();

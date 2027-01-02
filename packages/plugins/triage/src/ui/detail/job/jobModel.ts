@@ -3,6 +3,7 @@ import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
 import { readBundledPlanAgentKindV1, readTodoReturnAcceptanceV1, validateTodoGraphV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
+import type { TriageReleasedTaskClaimV1 } from '../../../internalTasks/listProjection.js';
 import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, orderInternalJobTasks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 
@@ -19,7 +20,11 @@ export function triageJobGroupMark(group: TriageJobGroup): PieceGroup {
 export function isFinishedTriageJobGroup(group: TriageJobGroup): boolean {
   return isFinishedTaskFlowState(triageJobGroupMark(group));
 }
-export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held' | 'atRest' | 'sessionLoading'>>;
+type JobClaim = Omit<TriageReleasedTaskClaimV1, 'reason' | 'workflowStep'>;
+
+export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held' | 'atRest' | 'sessionLoading'> & {
+  releasedClaim?: TriageReleasedTaskClaimV1;
+}>;
 export type TriageJobWait = Readonly<{ kind: 'outside'; ref: TriageEntryRefV1 }> | Readonly<{ kind: 'unreadable' }>;
 export type TriageJobTask = Readonly<{
   key: string;
@@ -61,6 +66,8 @@ export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
   linkedSessionIds: readonly string[];
   /** The Session that took it; the other linked ones only belong to it. */
   takenBySessionId?: string;
+  claim?: JobClaim;
+  releasedClaim?: TriageReleasedTaskClaimV1;
   sessionLoading?: true;
   /** A worker returned it or handed it over. */
   hasEarlierWork?: true;
@@ -151,7 +158,7 @@ function keysEqual(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((key, index) => key === right[index]);
 }
 
-function statusEqual(left: Task['assignee'] | Task['readiness'], right: typeof left): boolean {
+function statusEqual(left: Task['assignee'] | Task['readiness'] | JobClaim | TriageReleasedTaskClaimV1 | Task['attemptBinding'], right: typeof left): boolean {
   // These are small, schema-owned JSON records (neither includes a Task body).
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -479,7 +486,14 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     const childCount = complete ? node.row.children.length : null;
     const { links, assignedSessionId, takenBySessionId, hasEarlierWork } = internalTaskSessionLinks(node.row.task, list.scope);
     const linkedSessionIds = links.size === 0 ? NO_LINKS : [...links.keys()];
-    const sessionLoading = options.activity?.get(task.key)?.sessionLoading;
+    const { attemptBinding, claimedAt } = node.row.task;
+    const claim = task.state === 'started' && task.version !== undefined && attemptBinding !== undefined
+      && attemptBinding.sessionId === takenBySessionId ? { attemptBinding, claimedAt, version: task.version } : undefined;
+    const activity = options.activity?.get(task.key);
+    const sessionLoading = activity?.sessionLoading;
+    const release = activity?.releasedClaim;
+    const releasedClaim = release?.version === claim?.version && statusEqual(release?.attemptBinding, claim?.attemptBinding)
+      ? release : undefined;
     const prior = previousPieces.get(task.key);
     let count: number | undefined;
     const piece = prior !== undefined && !affectedCounts.has(task.key)
@@ -493,11 +507,14 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
       && keysEqual(prior.after, node.after) && keysEqual(prior.before, node.before)
       && keysEqual(prior.linkedSessionIds, linkedSessionIds) && prior.assignedSessionId === assignedSessionId
       && prior.takenBySessionId === takenBySessionId && prior.sessionLoading === sessionLoading && prior.hasEarlierWork === hasEarlierWork
+      && statusEqual(prior.claim, claim) && statusEqual(prior.releasedClaim, releasedClaim)
       && keysEqual(prior.blockers.map(triageEntryRowKey), task.blockers.map(triageEntryRowKey))
       && JSON.stringify(prior.waitsFor) === JSON.stringify(node.waitsFor)
       ? prior : { ...task, group, phaseKey: node.phaseKey, column: node.column, childCount, linkedSessionIds,
         ...(assignedSessionId === undefined ? {} : { assignedSessionId }),
         ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
+        ...(claim === undefined ? {} : { claim }),
+        ...(releasedClaim === undefined ? {} : { releasedClaim }),
         ...(sessionLoading === undefined ? {} : { sessionLoading }),
         ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
         after: node.after, before: node.before, waitsFor: node.waitsFor,

@@ -196,7 +196,8 @@ export function presentTriageJobStartPiece(piece: TriageJobPiece, readyKeys?: Re
 }
 
 export function canStartTriageJobPiece(piece: TriageJobPiece): boolean {
-  return piece.group === 'can_start' || (piece.group === 'backlog' && piece.readiness?.ready === true);
+  return piece.group === 'can_start' || (piece.group === 'backlog' && piece.readiness?.ready === true)
+    || (piece.group === 'stopped' && piece.access !== 'view' && piece.releasedClaim !== undefined);
 }
 
 // A projected Task can still be offered while its deletion rewrite is waiting for a new version.
@@ -213,7 +214,8 @@ function buildStartEntries(model: TriageJobModel | null, sourceInstanceId: strin
       presentation: buildTriageEntryAttachmentPresentation({ ...display.snapshot, entryRef: ref }),
       lastKnownLocator: display.locator,
       workflowSubject: projectTriageSourceWorkflowSubjectV1(INTERNAL_TASK_DESCRIPTOR_V1, ref.kindId),
-      ...(version === undefined ? {} : { take: { expectedVersion: version } }),
+      ...(version === undefined ? {} : { take: { expectedVersion: version,
+        ...(piece.releasedClaim === undefined ? {} : { replaceAttempt: piece.releasedClaim.attemptBinding }) } }),
       ...(startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId }),
     }];
   }) ?? [];

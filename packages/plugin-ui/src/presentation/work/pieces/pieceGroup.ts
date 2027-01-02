@@ -45,8 +45,9 @@ export function resolvePieceGroup(input: PieceGroupInput): PieceGroup | null {
   if (state === 'completed') return 'done';
   if (state === 'unstarted' && readiness?.ready === true) return 'can_start';
   if (state === 'started') {
-    if (held || readiness?.ready === false && (readiness.reason === 'on_hold' || readiness.reason === 'blocker_not_terminal')) return 'waiting';
+    if (held || readiness?.ready === false && readiness.reason === 'on_hold') return 'waiting';
     if (atRest) return 'stopped';
+    if (readiness?.ready === false && readiness.reason === 'blocker_not_terminal') return 'waiting';
     return sessionLoading ? 'waiting' : 'working';
   }
   return 'waiting';
