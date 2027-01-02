@@ -4,6 +4,9 @@ export {
     resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 export { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+export { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+export { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+export { invokeWorkspaceFileSystemAction } from '@/sync/ops/workspaceFileSystem/actionInvocation';
 export { storage } from '@/sync/domains/state/storage';
 export type { Machine } from '@/sync/domains/state/storageTypes';
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';

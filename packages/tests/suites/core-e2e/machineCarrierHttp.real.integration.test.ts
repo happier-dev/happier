@@ -10,6 +10,13 @@ import {
     FeaturesResponseSchema,
     type IrohMachineHandshakeV1,
 } from '@happier-dev/protocol';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    FILESYSTEM_TRANSFER_ACTION_IDS,
+    FilesystemUploadOutputSchema,
+    type FilesystemUploadOutput,
+} from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createIrohNodeNativeModule, loadIrohNodeNativeAddon } from '@happier-dev/iroh-native/node';
 import { createIrohTestControllerFromNativeAddon } from '@happier-dev/iroh-native/test-controller';
@@ -17,13 +24,16 @@ import { createIrohTestControllerFromNativeAddon } from '@happier-dev/iroh-nativ
 import {
     TokenStorage,
     createBufferedTransferDestination,
+    createPlainMachineRowFixture,
     downloadBulkPayloadViaDirectExportToDestination,
+    invokeWorkspaceFileSystemAction,
     primeServerFeaturesSnapshot,
     probeIrohMachineTransferLifecycleAvailability,
     resetRuntimeFetch,
     resetServerFeaturesClientForTests,
     resolveMachineCarrierRoute,
     setRuntimeFetch,
+    setServerProfileIdentityForUrl,
     storage,
     uploadBulkPayloadFromFileViaMachineCarrier,
     upsertAndActivateServer,
@@ -33,23 +43,35 @@ import { startMachineCarrierGrantIntegrationFixture } from '@happier-tests/serve
 import { registerPeerMediationIrohMachineAdmissionRoute } from '../../../../apps/cli/src/daemon/peer/mediation/loopback/irohMachineAdmission';
 import { RpcHandlerManager } from '../../../../apps/cli/src/api/rpc/RpcHandlerManager';
 import { registerMachineDirectTransferImportRpcHandlers } from '../../../../apps/cli/src/api/machine/rpcHandlers.directTransferImports';
-import { registerMachineDirectTransferExportRpcHandlers } from '../../../../apps/cli/src/api/machine/rpcHandlers.directTransferExports';
+import { buildDirectTransferImportSessionEndpointPath } from '../../../../apps/cli/src/machines/transfer/directPeerTransport';
+import {
+    createPreparedFilesystemTransferActionExecutor,
+    projectPreparedFilesystemActionResult,
+} from '../../../../apps/cli/src/machines/transfer/createPreparedFilesystemTransferActionExecutor';
 import { createDirectTransferServerLifecycle } from '../../../../apps/cli/src/machines/transfer/directTransferServerLifecycle';
-import { createFileTransferPayloadSource } from '../../../../apps/cli/src/machines/transfer/transferPayloadSource';
-import { resolveWorkspaceFileDownloadSource } from '../../../../apps/cli/src/transfers/targets/resolveWorkspaceFileDownloadSource';
-
-// This fixture replaces the account-relayed Machine RPC socket with direct
-// dispatch to the real daemon RPC handler roots. It proves downstream transfer
-// and native relay carriage, not guarded/scoped RPC or Home registration; the
-// spawned Home+daemon journey owns those assertions. Behind this boundary,
-// the handlers, direct-transfer lifecycle, and every HTTP byte through native
-// happier/machine/1 remain real production paths.
+// The fixture substitutes local delivery for the account-relayed request transport.
+// The UI Action front door, daemon handlers, and native happier/machine/1
+// transfer streams all run through their production owners.
+const homeMachine = vi.hoisted(() => ({ accountId: 'account-1', machineId: 'machine-1' }));
 const machineRpcBoundary = vi.hoisted(() => ({
     current: null as null | ((method: string, payload: unknown) => Promise<unknown>),
     invocations: [] as Array<{ method: string; payload: unknown; response: unknown }>,
 }));
 const nativeBoundary = vi.hoisted(() => ({ current: null as ReturnType<typeof createIrohNodeNativeModule> | null }));
 const machineTunnelBoundary = vi.hoisted(() => ({ calls: [] as unknown[], errors: [] as string[] }));
+
+// The Home grant route evaluates real admission against this persisted Machine row.
+vi.mock('../../../../apps/server/sources/storage/db', async () => {
+    const { createMachineAdmissionPersistenceBoundary } = await vi.importActual<{
+        createMachineAdmissionPersistenceBoundary(accountId: string): {
+            db: object;
+            setAvailabilityReader(read: (machineId: string) => Promise<'available' | 'missing'>): void;
+        };
+    }>('../../../../apps/server/sources/app/api/testkit/machineAdmissionPersistenceBoundary');
+    const boundary = createMachineAdmissionPersistenceBoundary(homeMachine.accountId);
+    boundary.setAvailabilityReader(async (machineId) => machineId === homeMachine.machineId ? 'available' : 'missing');
+    return { db: boundary.db };
+});
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => ({
     callGuardedMachineRpcWithPolicy: async (params: Readonly<{ method: string; payload: unknown }>) => {
@@ -79,10 +101,10 @@ type UploadResult =
     | Readonly<{ success: true; path: string; sizeBytes: number; sha256: string }>
     | Readonly<{ success: false; error: string; errorCode?: string }>;
 
-type ExportPrepareRequest = Parameters<
-    Parameters<typeof registerMachineDirectTransferExportRpcHandlers>[0]['prepareExportSession']
->[0];
+type CallAdmittedTransferAction = NonNullable<Parameters<typeof uploadBulkPayloadFromFileViaMachineCarrier<UploadResult>>[0]['callAdmittedAction']>;
+type AcceptedUpload = Extract<FilesystemUploadOutput, { success: true; status: 'accepted' }>;
 
+const [uploadActionId, downloadActionId] = FILESYSTEM_TRANSFER_ACTION_IDS;
 const addonPath = process.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH;
 const selectedTopology = process.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY;
 const describeReal = process.env.HAPPIER_RUN_MACHINE_TRANSFER_REAL_INTEGRATION === '1' && addonPath
@@ -154,44 +176,6 @@ function buildMachine(machineId: string, endpoint: Readonly<{
             },
         },
         daemonStateVersion: 1,
-    };
-}
-
-/**
- * Production export-prepare composition for workspace file downloads, mirroring the daemon
- * machine bootstrap wiring: resolveWorkspaceFileDownloadSource (canonical read-target owner)
- * -> createFileTransferPayloadSource -> DirectTransferServerLifecycle.publishTransferWhenReady.
- */
-function createWorkspaceFileExportPrepare(directTransferLifecycle: ReturnType<typeof createDirectTransferServerLifecycle>) {
-    return async (input: ExportPrepareRequest) => {
-        if (input.t !== 'workspace_file_download_v1') {
-            throw new Error('Composed fixture export target supports workspace file downloads only');
-        }
-        const resolved = await resolveWorkspaceFileDownloadSource({
-            workingDirectory: input.workingDirectory,
-            path: input.path,
-            asZip: input.asZip,
-            sessionRpcTransferMaxBytes: null,
-        });
-        if (!resolved.success) {
-            throw new Error(resolved.error);
-        }
-        const payloadSource = createFileTransferPayloadSource({
-            filePath: resolved.source.filePath,
-            sizeBytes: resolved.source.sizeBytes,
-            name: resolved.source.name,
-        });
-        const published = await directTransferLifecycle.publishTransferWhenReady({
-            transferId: `workspace-file-download:${randomUUID()}`,
-            payloadSource,
-        });
-        return {
-            transferId: published.transferId,
-            endpointCandidates: published.endpointCandidates,
-            expiresAt: published.expiresAt,
-            name: resolved.source.name,
-            sizeBytes: resolved.source.sizeBytes,
-        };
     };
 }
 
@@ -308,32 +292,75 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
                 resolveSessionWorkingDirectory: async sessionId => sessionId === attachmentSessionId ? targetAttachmentRoot : null,
             },
         });
-        const directTransferPort = await directTransferLifecycle.ensureListening();
         const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
         registerMachineDirectTransferImportRpcHandlers({
             rpcHandlerManager,
             prepareImportSession: (request, scope) => directTransferLifecycle.prepareImportSession(request, scope),
             abortImportSession: directTransferLifecycle.abortImportSession,
         });
-        registerMachineDirectTransferExportRpcHandlers({
-            rpcHandlerManager,
-            prepareExportSession: createWorkspaceFileExportPrepare(directTransferLifecycle),
+        machineRpcBoundary.current = (method, payload) => rpcHandlerManager.invokeLocal(method, payload);
+        const executeTransfer = createPreparedFilesystemTransferActionExecutor({
+            lifecycle: directTransferLifecycle,
+            workingDirectory: targetFileRoot,
+            accessPolicy: { kind: 'restrictedRoots', roots: [targetFileRoot, targetAttachmentRoot] },
         });
         const invalidPreparedUploadId = 'unknown-import-upload-capability';
-        let actualPreparedUploadId: string | null = null;
-        machineRpcBoundary.current = async (method, payload) => {
-            const response = await rpcHandlerManager.invokeLocal(method, payload);
-            if (
-                input.invalidatePreparedCapability === true
-                && method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE
-                && typeof response === 'object'
-                && response !== null
-                && typeof (response as { uploadId?: unknown }).uploadId === 'string'
-            ) {
-                actualPreparedUploadId = (response as { uploadId: string }).uploadId;
-                return { ...response, uploadId: invalidPreparedUploadId };
-            }
-            return response;
+        let acceptedUpload: AcceptedUpload['prepared'] | undefined;
+        let actualPreparedUploadId: string | undefined;
+        const operations: Promise<ActionExecuteResult>[] = [];
+        const homeId = `srv_${randomUUID()}`;
+        const callAdmittedAction: CallAdmittedTransferAction = async ({ actionId, input: actionInput, machineId, serverId, accountId, signal }) => {
+            const result = await invokeWorkspaceFileSystemAction({ machineId, serverId: serverId ?? undefined, rootPath: '' }, actionId, actionInput, {
+                accountId,
+                signal,
+                confirmed: true,
+                delivery: async ({ actionId, input: admittedInput, context }) => {
+                    if (actionId !== uploadActionId && actionId !== downloadActionId) {
+                        throw new Error(`Unexpected transfer Action ${actionId}`);
+                    }
+                    let accept!: (receipt: unknown) => void;
+                    const accepted = new Promise<unknown>((resolve) => {
+                        accept = (receipt) => {
+                            if (actionId !== uploadActionId) {
+                                resolve(receipt);
+                                return;
+                            }
+                            const upload = FilesystemUploadOutputSchema.parse(receipt);
+                            if (!upload.success || upload.status !== 'accepted') throw new Error('Expected an accepted upload');
+                            const { prepared } = upload;
+                            if (!input.invalidatePreparedCapability) {
+                                acceptedUpload = prepared;
+                            } else {
+                                actualPreparedUploadId = prepared.uploadId;
+                                acceptedUpload = {
+                                    ...prepared,
+                                    uploadId: invalidPreparedUploadId,
+                                    endpointCandidates: prepared.endpointCandidates.map((candidate) => {
+                                        const url = new URL(candidate.url);
+                                        url.pathname = buildDirectTransferImportSessionEndpointPath(invalidPreparedUploadId);
+                                        return { ...candidate, url: url.href };
+                                    }),
+                                };
+                            }
+                            resolve({ ...upload, prepared: acceptedUpload });
+                        };
+                    });
+                    const operation = executeTransfer({
+                        actionId,
+                        input: admittedInput,
+                        context: {
+                            ...context,
+                            serverId: homeId,
+                            // The daemon-side operation owns its lifetime after acceptance.
+                            signal: undefined,
+                            operationAcceptance: { operationId: randomUUID(), actionId, accept },
+                        },
+                    }).then(projectPreparedFilesystemActionResult);
+                    operations.push(operation);
+                    return await Promise.race([accepted, operation.then((result) => result.ok ? result.result : result)]);
+                },
+            });
+            return result.ok ? result.result : result;
         };
 
         const endpointRequest = {
@@ -349,18 +376,40 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
         });
         const targetStatus = await native.getEndpointStatus(target.endpointHandle);
         const directAddresses = input.topology === 'direct' ? targetStatus?.directAddresses ?? [] : [];
-        const machineId = 'machine-1';
-        const accountId = 'account-1';
+        const { accountId, machineId } = homeMachine;
         const accountToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
 
+        const targetDescriptor = {
+            endpointId: target.endpointId,
+            ...(directAddresses.length > 0 ? { directAddresses } : {}),
+            ...(relayUrl ? { relayUrls: [relayUrl] } : {}),
+        };
+        const machine = buildMachine(machineId, targetDescriptor);
+        const features = FeaturesResponseSchema.parse({
+            features: {
+                machines: {
+                    enabled: true,
+                    peerMediation: { enabled: true },
+                    transfer: {
+                        enabled: true,
+                        directPeer: { enabled: true },
+                        serverRouted: { enabled: true },
+                    },
+                },
+            },
+            capabilities: { serverIdentity: { serverIdentityId: homeId } },
+        });
         const grantFixture = await startMachineCarrierGrantIntegrationFixture({
             accountId,
-            machineId,
+            features,
+            machine: MachinePublishedRowWireV1Schema.parse(createPlainMachineRowFixture({ id: machineId, accountId, machine })),
             targetEndpointId: target.endpointId,
             invalidateGrant: input.invalidateGrant === true,
         });
         const serverUrl = grantFixture.serverUrl;
-        const profile = await upsertAndActivateServer({ serverUrl, scope: 'device' });
+        const localProfile = await upsertAndActivateServer({ serverUrl, scope: 'device' });
+        const profile = await setServerProfileIdentityForUrl(serverUrl, homeId, localProfile.id);
+        if (!profile) throw new Error('Fixture Home identity was not attached to its profile');
         const serverId = profile.id;
         const credentialsStored = await TokenStorage.setCredentialsForServerUrl(
             serverUrl,
@@ -369,12 +418,6 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
         );
         expect(credentialsStored).toBe(true);
 
-        const targetDescriptor = {
-            endpointId: target.endpointId,
-            ...(directAddresses.length > 0 ? { directAddresses } : {}),
-            ...(relayUrl ? { relayUrls: [relayUrl] } : {}),
-        };
-        const machine = buildMachine(machineId, targetDescriptor);
         storage.setState((state) => ({
             profileScope: { serverId, accountId },
             machines: { ...state.machines, [machineId]: machine },
@@ -384,20 +427,8 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
             serverId,
             snapshot: {
                 status: 'ready',
-                features: FeaturesResponseSchema.parse({
-                    features: {
-                        machines: {
-                            enabled: true,
-                            peerMediation: { enabled: true },
-                            transfer: {
-                                enabled: true,
-                                directPeer: { enabled: true },
-                                serverRouted: { enabled: true },
-                            },
-                        },
-                    },
-                    capabilities: {},
-                }),
+                features,
+                serverIdentityId: homeId,
             },
         });
 
@@ -415,9 +446,15 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
                 localEndpointId: target.endpointId,
                 role: 'acceptor',
                 allowedFlows: ['finite_transfer'],
-                resolveApplicationTarget: ({ handshake }) => {
+                resolveApplicationTarget: async ({ handshake, signal, authenticatedRemoteEndpointId }) => {
+                    const application = await directTransferLifecycle.resolveFiniteTransferApplicationTarget(
+                        handshake.grant.payload.grantId,
+                        signal,
+                        { homeId, accountId: handshake.accountId },
+                        authenticatedRemoteEndpointId,
+                    );
                     verifiedHandshakes.push(handshake);
-                    return { port: directTransferPort };
+                    return application;
                 },
             },
         });
@@ -454,33 +491,48 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
             };
 
         const abortController = new AbortController();
-        let readCalls = 0;
         const fileReader = {
             sizeBytes: payload.byteLength,
-            readBytes: async (offset: number, length: number) => {
-                readCalls += 1;
-                if (input.cancelMidUpload === true && readCalls > 1) {
-                    abortController.abort(new Error('canceled by fixture'));
-                }
-                return payload.subarray(offset, offset + length);
-            },
+            readBytes: async (offset: number, length: number) => payload.subarray(offset, offset + length),
             close: async () => {},
         };
+
+        const importHttpResponses: Array<{ method: string; path: string; status: number }> = [];
+        setRuntimeFetch(async (request, init) => {
+            const url = new URL(typeof request === 'string' || request instanceof URL ? request : request.url);
+            const isImport = url.pathname.startsWith('/machine-transfers/direct/imports/');
+            const response = await globalThis.fetch(request, init).catch((error: unknown) => {
+                // Node's fetch reports a dropped loopback socket differently from native App fetch.
+                if (isImport && !init?.signal?.aborted && error instanceof TypeError && error.message === 'fetch failed'
+                    && error.cause instanceof Error && 'code' in error.cause
+                    && (error.cause.code === 'UND_ERR_SOCKET' || error.cause.code === 'ECONNRESET')) {
+                    throw new TypeError('Network request failed', { cause: error });
+                }
+                throw error;
+            });
+            if (isImport) {
+                importHttpResponses.push({
+                    method: init?.method ?? 'GET',
+                    path: url.pathname,
+                    status: response.status,
+                });
+            }
+            return response;
+        });
 
         const result = await uploadBulkPayloadFromFileViaMachineCarrier<UploadResult>({
             machineId,
             serverId,
+            callAdmittedAction,
             fileReader,
             directImportRequest,
             timeoutMs: 15_000,
-            signal: input.cancelMidUpload === true ? abortController.signal : null,
+            signal: input.cancelMidUpload ? abortController.signal : null,
+            // The sender reads ahead. Cancel only once the target has acknowledged bytes.
+            onProgress: input.cancelMidUpload ? () => abortController.abort(new Error('canceled by fixture')) : undefined,
         });
 
         const acceptorStatus = await native.getMachineAcceptorStatus(target.endpointHandle);
-        const abortInvocations = machineRpcBoundary.invocations.filter(
-            (invocation) => invocation.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_ABORT,
-        );
-
         const bufferedDownloadDestination = createBufferedTransferDestination(payload.byteLength);
         try {
             expect(
@@ -501,21 +553,23 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
                 },
             });
             if (input.invalidateGrant) {
-                expect(result).toMatchObject({ success: false, errorCode: 'machine_carrier_transport_failed' });
+                expect(result, JSON.stringify({ result, importHttpResponses, tunnelErrors: machineTunnelBoundary.errors }))
+                    .toMatchObject({ success: false, errorCode: 'machine_carrier_transport_failed' });
                 expect(verifiedHandshakes).toHaveLength(0);
                 expect(acceptorStatus?.streamsAccepted).toBe(0);
-                expect(acceptorStatus?.streamsRejected).toBe(1);
+                // The native target refuses both the chunk and its same-carrier abort.
+                expect(acceptorStatus?.streamsRejected).toBe(2);
+                expect(importHttpResponses).toEqual([]);
+                expect(machineRpcBoundary.invocations).toEqual([]);
+                await expect(stat(join(targetFileRoot, 'payload.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
                 return;
             }
 
-            const prepareInvocation = machineRpcBoundary.invocations.find(
-                (invocation) => invocation.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
-            );
-            expect(prepareInvocation).toBeDefined();
-            const preparedImport = prepareInvocation?.response as {
-                uploadId?: unknown;
-                expectedSizeBytes?: unknown;
-            } | undefined;
+            const preparedImport = input.transferKind === 'file'
+                ? acceptedUpload
+                : machineRpcBoundary.invocations.find(
+                    (invocation) => invocation.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE,
+                )?.response as { uploadId?: unknown; expectedSizeBytes?: unknown } | undefined;
             const preparedUploadId = preparedImport?.uploadId;
             expect(typeof preparedUploadId).toBe('string');
             // The carrier grant only admits a finite transfer. Prepared-transfer identity and
@@ -525,47 +579,43 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
             });
             expect((grantFixture.grantRequests[0] as { scope?: Record<string, unknown> }).scope).not.toHaveProperty('transferId');
             expect(preparedImport?.expectedSizeBytes).toBe(declaredSizeBytes);
-            expect(verifiedHandshakes.length).toBeGreaterThan(0);
+            expect(verifiedHandshakes.length, JSON.stringify({
+                result,
+                connectionsAccepted: acceptorStatus?.connectionsAccepted,
+                tunnelStarts: machineTunnelBoundary.calls.length,
+                tunnelErrors: machineTunnelBoundary.errors,
+            })).toBeGreaterThan(0);
             expect(verifiedHandshakes).toEqual(verifiedHandshakes.map((handshake) => expect.objectContaining({
                 accountId,
                 flow: 'finite_transfer',
             })));
             expect(acceptorStatus?.lastPath?.observedPath).toBe(input.topology);
 
-            if (input.invalidatePreparedCapability === true) {
-                // The production carrier admitted the stream, but the application owner rejected
-                // an upload id it never prepared. Carrier admission is intentionally not transfer
-                // authorization, and the uncorrupted prepared session remains distinct.
-                expect(actualPreparedUploadId).toEqual(expect.any(String));
-                expect(preparedUploadId).toBe(invalidPreparedUploadId);
-                expect(preparedUploadId).not.toBe(actualPreparedUploadId);
-                expect(result).toMatchObject({
-                    success: false,
-                    errorCode: 'machine_carrier_transport_failed',
-                });
-                expect(abortInvocations).toHaveLength(1);
-                expect(abortInvocations[0]?.payload).toEqual({ uploadId: invalidPreparedUploadId });
-                const unfinalizedDestination = input.transferKind === 'file'
-                    ? join(targetFileRoot, 'payload.bin')
-                    : join(targetAttachmentRoot, '.happier', 'uploads', 'messages', attachmentSessionId, 'message-1');
-                await expect(stat(unfinalizedDestination)).rejects.toMatchObject({ code: 'ENOENT' });
-                return;
-            }
-
-            if (input.declareShortSize === true || input.cancelMidUpload === true) {
-                // Size rejection / mid-upload cancellation: the production target refused the
-                // bytes (or the caller canceled), the production abort RPC root owned the
-                // cleanup, and no standard-relay path started after the machine Iroh selection.
-                expect(result).toMatchObject(input.declareShortSize === true
-                    ? { success: false, errorCode: 'machine_carrier_transport_failed' }
-                    : { success: false });
-                expect(abortInvocations).toHaveLength(1);
-                expect(abortInvocations[0]?.payload).toEqual({ uploadId: preparedUploadId });
-                expect(abortInvocations[0]?.response).toMatchObject({ success: true, aborted: true });
-                const unfinalizedDestination = input.transferKind === 'file'
-                    ? join(targetFileRoot, 'payload.bin')
-                    : join(targetAttachmentRoot, '.happier', 'uploads', 'messages', attachmentSessionId, 'message-1');
-                await expect(stat(unfinalizedDestination)).rejects.toMatchObject({ code: 'ENOENT' });
+            if (input.invalidatePreparedCapability || input.declareShortSize || input.cancelMidUpload) {
+                expect(result).toMatchObject({ success: false });
+                expect(result).not.toHaveProperty('cleanupError');
+                if (typeof preparedUploadId !== 'string') throw new Error('Prepared upload ID missing');
+                const importPath = buildDirectTransferImportSessionEndpointPath(preparedUploadId);
+                const chunks = importHttpResponses.filter(({ method }) => method === 'PUT');
+                if (input.invalidatePreparedCapability) {
+                    expect(actualPreparedUploadId).toEqual(expect.any(String));
+                    expect(preparedUploadId).toBe(invalidPreparedUploadId);
+                    expect(preparedUploadId).not.toBe(actualPreparedUploadId);
+                    expect(chunks).toEqual([{ method: 'PUT', path: `${importPath}/chunks/0`, status: 404 }]);
+                    expect((await directTransferLifecycle.activity.read()).items.map(({ ownerRef }) => ownerRef)).toContain(actualPreparedUploadId);
+                } else {
+                    expect(chunks).toEqual(input.declareShortSize ? [
+                        { method: 'PUT', path: `${importPath}/chunks/0`, status: 200 },
+                        { method: 'PUT', path: `${importPath}/chunks/1`, status: 200 },
+                        { method: 'PUT', path: `${importPath}/chunks/2`, status: 400 },
+                    ] : [{ method: 'PUT', path: `${importPath}/chunks/0`, status: 200 }]);
+                    await expect(operations[0]).resolves.toMatchObject({ ok: false });
+                    expect((await directTransferLifecycle.activity.read()).items.map(({ ownerRef }) => ownerRef)).not.toContain(preparedUploadId);
+                }
+                expect(importHttpResponses.filter(({ method }) => method === 'POST')).toEqual([
+                    { method: 'POST', path: `${importPath}/abort`, status: 200 },
+                ]);
+                await expect(stat(join(targetFileRoot, 'payload.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
                 return;
             }
 
@@ -577,7 +627,7 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
             });
             if (result.success !== true) throw new Error('upload result unexpectedly unsuccessful');
             expect(result.path).toEqual(input.transferKind === 'file'
-                ? 'payload.bin'
+                ? join(targetFileRoot, 'payload.bin')
                 : expect.stringMatching(/^\.happier\/uploads\/messages\/attachment-session\/message-1\/[0-9a-f]{8}-composed-attachment\.bin$/u));
 
             // Exact recovered bytes at the production destination.
@@ -590,6 +640,7 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
             const download = await downloadBulkPayloadViaDirectExportToDestination({
                 machineId,
                 serverId,
+                callAdmittedAction,
                 request: {
                     t: 'workspace_file_download_v1',
                     workingDirectory: input.transferKind === 'file' ? targetFileRoot : targetAttachmentRoot,
@@ -615,6 +666,7 @@ describeReal('production transfer caller over the raw native MachineTunnel into 
         } finally {
             machineRpcBoundary.current = null;
             await directTransferLifecycle.stop().catch(() => undefined);
+            await Promise.allSettled(operations);
             await native.stopMachineAcceptor({ endpointHandle: target.endpointHandle });
             await native.shutdownEndpoint({ endpointHandle: target.endpointHandle });
             await admissionApp.close();

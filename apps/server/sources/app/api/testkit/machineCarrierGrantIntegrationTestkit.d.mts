@@ -1,6 +1,10 @@
+import type { FeaturesResponse } from '@happier-dev/protocol';
+import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+
 export function startMachineCarrierGrantIntegrationFixture(input: Readonly<{
     accountId: string;
-    machineId: string;
+    features: FeaturesResponse;
+    machine: MachinePublishedRowV1;
     targetEndpointId: string;
     invalidateGrant: boolean;
 }>): Promise<Readonly<{

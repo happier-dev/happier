@@ -1,7 +1,14 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 
-import { SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol';
+import { SignedDirectRouteGrantV2Schema, type FeaturesResponse } from '@happier-dev/protocol';
+import {
+    ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+    AccountEncryptionCurrentnessResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import fastify from 'fastify';
 
 import { registerPeerMediationGrantRoutes } from '@/app/api/routes/machines/peer/mediation/registerPeerMediationGrantRoutes';
@@ -67,7 +74,8 @@ async function listen(server: Server): Promise<number> {
 
 export async function startMachineCarrierGrantIntegrationFixture(input: Readonly<{
     accountId: string;
-    machineId: string;
+    features: FeaturesResponse;
+    machine: MachinePublishedRowV1;
     targetEndpointId: string;
     invalidateGrant: boolean;
 }>): Promise<Readonly<{
@@ -93,19 +101,48 @@ export async function startMachineCarrierGrantIntegrationFixture(input: Readonly
             env,
             nowMs: () => Date.now(),
             readMachineIrohEndpointAuthority: async ({ machineId }) => (
-                machineId === input.machineId
+                machineId === input.machine.id
                     ? { endpointId: input.targetEndpointId, revision: 1 }
                     : null
             ),
         }),
     });
+    const settings = AccountSettingsV2GetResponseSchema.parse({ content: null, version: 0 });
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse({
+        mode: 'plain',
+        version: 0,
+        settingsVersion: settings.version,
+        signingKeyFingerprint: null,
+        contentKeyFingerprint: null,
+        updatedAt: 0,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    });
+    const homeReads = new Map<string, unknown>([
+        ['/v1/features', input.features],
+        ['/v1/auth/ping', { ok: true }],
+        [ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, currentness],
+        ['/v2/account/settings', settings],
+    ]);
     const grantRequests: unknown[] = [];
     const grantAuthorizationHeaders: Array<string | undefined> = [];
     const server = createServer(async (request, response) => {
         try {
-            if (request.method === 'GET' && request.url === '/v1/auth/ping') {
+            const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+            const homeRead = request.method === 'GET' ? homeReads.get(path) : undefined;
+            if (homeRead !== undefined) {
                 response.writeHead(200, { 'content-type': 'application/json' });
-                response.end(JSON.stringify({ ok: true }));
+                response.end(JSON.stringify(homeRead));
+                return;
+            }
+            if (request.method === 'POST' && path === '/v1/machines/read-batch') {
+                const { machineIds } = MachineReadBatchRequestV1Schema.parse(await readRequestBody(request));
+                const batch = MachineReadBatchResponseV1Schema.parse({
+                    results: [...new Set(machineIds)].map((machineId) => machineId === input.machine.id
+                        ? { machineId, status: 'found', machine: input.machine }
+                        : { machineId, status: 'not_found' }),
+                });
+                response.writeHead(200, { 'content-type': 'application/json' });
+                response.end(JSON.stringify(batch));
                 return;
             }
             if (request.method !== 'POST' || request.url !== '/v1/machines/peer/mediation/route-grants') {
@@ -117,22 +154,17 @@ export async function startMachineCarrierGrantIntegrationFixture(input: Readonly
             grantAuthorizationHeaders.push(request.headers.authorization);
             const invoked = await route.invoke({ userId: input.accountId, body });
             const routeResponse = invoked.response as Record<string, unknown>;
-            const routeGrantParse = SignedDirectRouteGrantV2Schema.safeParse(routeResponse.grant);
-            if (!routeGrantParse.success) {
-                throw new Error(`Production grant route returned an invalid V2 grant: ${JSON.stringify(routeGrantParse.error.issues)}`);
+            if (routeResponse.ok !== true) {
+                throw new Error(`Production grant route refused the fixture: ${String(routeResponse.reasonCode)}`);
             }
-            const outbound = input.invalidateGrant && routeResponse.grant && typeof routeResponse.grant === 'object'
-                ? {
-                    ...routeResponse,
-                    grant: {
-                        ...(routeResponse.grant as Record<string, unknown>),
-                        signature: {
-                            ...((routeResponse.grant as Record<string, unknown>).signature as Record<string, unknown>),
-                            valueBase64Url: Buffer.alloc(3309, 4).toString('base64url'),
-                        },
-                    },
-                }
-                : routeResponse;
+            const grant = SignedDirectRouteGrantV2Schema.parse(routeResponse.grant);
+            const outbound = input.invalidateGrant ? {
+                ...routeResponse,
+                grant: {
+                    ...grant,
+                    signature: { ...grant.signature, valueBase64Url: Buffer.alloc(3309, 4).toString('base64url') },
+                },
+            } : routeResponse;
             response.writeHead(200, { 'content-type': 'application/json' });
             response.end(JSON.stringify(outbound));
         } catch (error) {

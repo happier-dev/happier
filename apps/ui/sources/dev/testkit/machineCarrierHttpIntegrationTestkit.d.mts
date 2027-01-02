@@ -1,3 +1,6 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { FilesystemActionId, FilesystemTransferActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { FeaturesResponse} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { IrohEndpointDescriptorV1} from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -41,10 +44,33 @@ export const TokenStorage: Readonly<{
 
 export function primeServerFeaturesSnapshot(input: Readonly<{
     serverId: string;
-    snapshot: Readonly<{ status: 'ready'; features: FeaturesResponse }>;
+    snapshot: Readonly<{ status: 'ready'; features: FeaturesResponse; serverIdentityId?: string }>;
 }>): void;
 export function resetServerFeaturesClientForTests(): void;
 export function upsertAndActivateServer(input: Readonly<{ serverUrl: string; scope: 'device' }>): Promise<Readonly<{ id: string }>>;
+export function setServerProfileIdentityForUrl(serverUrl: string, homeId: string, expectedServerId: string): Promise<Readonly<{ id: string }> | null>;
+export function createPlainMachineRowFixture(input: Readonly<{ id: string; accountId: string; machine: Machine }>): unknown;
+export function invokeWorkspaceFileSystemAction(
+    target: Readonly<{ machineId: string; serverId?: string; rootPath: string }>,
+    actionId: FilesystemActionId,
+    input: unknown,
+    options: Readonly<{
+        accountId?: string;
+        signal?: AbortSignal | null;
+        confirmed: true;
+        delivery(execution: Readonly<{ actionId: FilesystemActionId; input: unknown; context: ActionExecutorContext }>): Promise<unknown>;
+    }>,
+): Promise<ActionExecuteResult>;
+
+type CallAdmittedTransferAction = (request: Readonly<{
+    machineId: string;
+    serverId?: string | null;
+    accountId?: string;
+    signal?: AbortSignal | null;
+    actionId: FilesystemTransferActionId | 'daemon.filesystem.copy';
+    input: unknown;
+}>) => Promise<unknown>;
+
 export const storage: Readonly<{
     setState(updater: (state: Readonly<{
         machines: Readonly<Record<string, Machine>>;
@@ -77,8 +103,10 @@ export function uploadBulkPayloadFromFileViaMachineCarrier<T>(input: Readonly<{
         close(): Promise<void>;
     }>;
     directImportRequest: unknown;
+    callAdmittedAction?: CallAdmittedTransferAction;
     timeoutMs: number;
     signal: AbortSignal | null;
+    onProgress?: (progress: Readonly<{ uploadedBytes: number; totalBytes: number }>) => void;
 }>): Promise<T>;
 
 export function uploadBulkPayloadFromFileViaDirectImport<T>(input: Readonly<{
@@ -124,5 +152,6 @@ export function downloadBulkPayloadViaDirectExportToDestination(input: Readonly<
         abort(error: Error): Promise<void>;
     }>;
     timeoutMs: number;
+    callAdmittedAction?: CallAdmittedTransferAction;
     acquirePreparedCarrier(input: Readonly<{ operationId: string }>): Promise<unknown>;
 }>): Promise<Readonly<{ ok: boolean; name?: string; sizeBytes?: number }>>;
