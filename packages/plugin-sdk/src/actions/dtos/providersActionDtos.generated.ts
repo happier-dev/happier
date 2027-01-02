@@ -61,8 +61,8 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.connections.create_contribution": {
-        machineId?: string | undefined;
         displayName: null | string;
+        machineId?: string | undefined;
         action: 'createContribution';
         connectionId: string;
         savedSecretId: null | string;
@@ -102,13 +102,13 @@ export type ProvidersActionInputById = {
         connectionId?: string | undefined;
     };
     readonly "providers.connections.update": {
-        expectedRevision: number;
         displayName?: string | undefined;
+        expectedRevision: number;
         action: 'update';
         connectionId: string;
         deployment?: ActionDtoShape_8a38464082810d9b;
-        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         roleModels?: Record<string, string> | null | undefined;
+        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
@@ -125,8 +125,8 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.connections.duplicate": {
-        mode: 'asCustom' | 'sameSource';
         displayName: string;
+        mode: 'asCustom' | 'sameSource';
         action: 'duplicate';
         connectionId: string;
         newConnectionId: string;
@@ -161,8 +161,8 @@ export type ProvidersActionInputById = {
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
-        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
+        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
