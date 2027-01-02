@@ -7,13 +7,16 @@ import type { SideChatRouteClaimResult } from '@/components/appShell/currentUiCo
 
 export type SideChatOpenResult = SideChatRouteClaimResult;
 
+/** A Session somebody shared opens, but its private record route stays its owner's: the named record isn't attached. */
+export const SIDE_CHAT_OPENED_WITHOUT_RECORD = 'opened_without_record_in_shared_session';
+
 /**
- * Whether an open left its window on screen: applied, or refused only because another renderer holds the route,
- * where the window stands with its own explicit reclaim and the route stays unclaimed. Every open caller reads this
- * instead of treating that refusal as a failed open.
+ * Whether an open left its window on screen: applied, opened without the record it named, or refused only because
+ * another renderer holds the route, where the window stands with its own explicit reclaim and the route stays
+ * unclaimed. Every open caller reads this instead of treating those answers as a failed open.
  */
 export function isSideChatOpenPresented(result: SideChatOpenResult | Readonly<{ status: 'unavailable'; reason?: string }>): boolean {
-    return result.status === 'applied' || result.reason === 'route_claim_refused';
+    return result.status === 'applied' || result.reason === 'route_claim_refused' || result.reason === SIDE_CHAT_OPENED_WITHOUT_RECORD;
 }
 
 /** The mounted window's pin after opening, including a transcript without any pin. */
@@ -316,6 +319,7 @@ export function createSideChatPresentation(
                 const savedPin = request.readSavedRecord ? request.readSavedRecord(target) ?? null : undefined;
                 presentation.open(target, acceptedPin ?? savedPin, undefined, result);
             }
+            if (!claim && recordRef) return { status: 'unavailable', reason: SIDE_CHAT_OPENED_WITHOUT_RECORD };
             return result;
         },
         updateSessionBinding(sessionId: string, binding: Readonly<{

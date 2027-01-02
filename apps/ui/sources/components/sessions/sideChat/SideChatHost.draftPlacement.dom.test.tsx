@@ -1449,7 +1449,7 @@ it.each(['other record', 'unpinned', 'recipient'] as const)('reports an unsettle
     for (const attempt of ['first', 'again']) {
       await act(async () => {
         expect.soft(await h.openExistingFromPlugin(target, lifecycleRecord), attempt)
-          .toMatchObject({ code: 'unavailable', diagnostics: [scenario === 'recipient' ? 'side_chat_record_mismatch' : 'route_claim_refused'] });
+          .toMatchObject({ code: 'unavailable', diagnostics: [scenario === 'recipient' ? 'opened_without_record_in_shared_session' : 'route_claim_refused'] });
       });
       // The chat itself is on screen with its own pin and offers to take over.
       await vi.waitFor(() => expect(h.sideChats()).toHaveLength(1));
@@ -1512,8 +1512,14 @@ it.each(['view', 'edit'] as const)('keeps the saved Workflow chat when a recipie
     const recipient = h.registerSession(createSessionFixture({ id: 'shared-chat', serverId: h.scope.serverId, accessLevel }));
     await act(async () => { expect(await h.openFromSession(writable, initialWorkflow)).toEqual({ status: 'applied' }); });
     expect(h.selectedWorkflows()[0]).toBe(writable.sessionId);
-    await act(async () => { expect(await h.openFromSession(recipient, initialWorkflow)).toEqual({ status: 'applied' }); });
-    await act(async () => { expect(await h.openFromSession(recipient, initialWorkflow)).toEqual({ status: 'applied' }); });
+    for (const attempt of ['first', 'again']) {
+      await act(async () => {
+        expect(await h.openFromSession(recipient, initialWorkflow), attempt)
+          .toEqual({ status: 'unavailable', reason: 'opened_without_record_in_shared_session' });
+      });
+      // It is open all the same, and nobody is asked to take anything over.
+      expect(h.sideChats().at(-1)).toMatchObject({ address: recipient, routeClaim: { status: 'applied' } });
+    }
     expect(h.sideChats().at(-1)?.address).toEqual(recipient);
     expect(h.selectedWorkflows()[0]).toBe(writable.sessionId);
     await h.pressWorkflowEdit();
