@@ -92,11 +92,16 @@ it.each(['plain', 'e2ee'] as const)('retains Home availability details from a re
 });
 
 it.each([
-  { errorCode: 'target_unavailable', details: undefined },
+  { errorCode: 'target_unavailable', details: undefined, kept: undefined },
+  // A newer Home may add a field: the known facts stay, the unknown one is left out.
   { errorCode: 'target_unavailable', details: { reason: 'machine_offline', requiredFact: 'machine_online',
-    remedy: 'reconnect_machine', privateField: 'PRIVATE_DETAILS' } },
-  { errorCode: RPC_ERROR_CODES.FORBIDDEN, details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } },
-])('does not invent or disclose invalid availability facts for $errorCode', async ({ errorCode, details }) => {
+    remedy: 'reconnect_machine', privateField: 'PRIVATE_DETAILS' },
+    kept: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } },
+  { errorCode: 'target_unavailable', details: { reason: 'PRIVATE_DETAILS', requiredFact: 'machine_online',
+    remedy: 'reconnect_machine' }, kept: undefined },
+  { errorCode: RPC_ERROR_CODES.FORBIDDEN, details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+    kept: undefined },
+])('does not invent or disclose invalid availability facts for $errorCode', async ({ errorCode, details, kept }) => {
   const socket = { emit() {}, timeout: () => ({ emitWithAck: async () => ({ ok: false,
     error: 'Target refused', errorCode, details }) }) };
   let failure: unknown;
@@ -106,7 +111,7 @@ it.each([
   } catch (error) { failure = error; }
   if (!isRpcError(failure)) throw new Error('Expected a typed socket RPC refusal', { cause: failure });
   expect(failure.rpcErrorCode).toBe(errorCode);
-  expect(failure.details).toBeUndefined();
+  expect(failure.details).toEqual(kept);
   expect(JSON.stringify(failure)).not.toContain('PRIVATE_DETAILS');
 });
 
