@@ -4,15 +4,17 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ArtifactAcceptedVersionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1Schema, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { ReviewGetHttpBodyV1Schema, ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/returnedItemArtifactV1';
-import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { ChangeEntry } from '@happier-dev/protocol/changes';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -435,6 +437,199 @@ describe('/projects/results', () => {
             .toMatchObject({ kind: 'locked', reason: 'invalid_stored_content' }));
         expect(page.findHostByTestId(row(2))).not.toBeNull();
         expect(page.findHostByTestId('results:pending')).toBeNull();
+    });
+
+    it('keeps held results ready while a new encrypted Inbox notice opens', async () => {
+        const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { sealArtifactHeader } = await import('@/sync/domains/artifacts/artifactSealedHeader');
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { sync, syncSwitchServer } = await import('@/sync/sync');
+        const secret = new Uint8Array(32).fill(11);
+        const accountId = 'encrypted-round-results-account';
+        const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret, 'base64url') };
+        const home = await fixture.network.addHome('https://encrypted-round-results.example.test', accountId, { credentials, encryptionMode: 'e2ee' });
+        const encryption = await Encryption.create(secret);
+        const docKey = new Uint8Array(32).fill(21);
+        const reviewKey = new Uint8Array(32).fill(31);
+        const reviewId = id(2);
+        const wrap = async (key: Uint8Array, purpose: 'artifact' | 'review') =>
+            encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose }));
+        const artifact = document(1, 'Letter', { returned }, 1);
+        fixture.inventory = [{ ...artifact, encryptionMode: 'e2ee',
+            ownerAccountId: accountId, header: await sealArtifactHeader(new ArtifactEncryption(docKey), artifact.id, { kind: 'markdown', title: 'Letter' }, { ownerAccountId: accountId }),
+            provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: artifact.id, bodyVersion: 1,
+                provenance: { returned }, contentDataKey: docKey }),
+            dataEncryptionKey: await wrap(docKey, 'artifact'), body: undefined }];
+        const { createAccountNoticeArtifactFixture } = await import('@/dev/testkit/fixtures/usageNoticeFixtures');
+        const noticeId = id(3);
+        const noticeFixture = createAccountNoticeArtifactFixture({ id: noticeId, ownerAccountId: accountId, headerVersion: 1, bodyVersion: 1 });
+        const noticeKey = new Uint8Array(32).fill(41);
+        const noticeCodec = new ArtifactEncryption(noticeKey);
+        const noticeHeader = await sealArtifactHeader(noticeCodec, noticeId, noticeFixture.header, { ownerAccountId: accountId });
+        if (typeof noticeFixture.body !== 'string') throw new Error('Expected the stored notice content');
+        const noticeBody = await noticeCodec.encryptBody({ body: noticeFixture.body });
+        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const recipientPublicKey = await encryption.readOwnAccountXWingPublicKey();
+        if (!recipientPublicKey) throw new Error('Expected the encrypted Account’s recipient key');
+        const noticeEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'account-notice',
+            dataKey: noticeKey, recipientPublicKey, kem: await loadXWingDraft11(), randomBytes: length => new Uint8Array(length).fill(51) }));
+        const notice = { ...createPlainArtifactHttpFixture(noticeFixture, accountId), encryptionMode: 'e2ee' as const,
+            header: noticeHeader, body: noticeBody, dataEncryptionKey: noticeEnvelope, createdAt: updatedAt + 3, updatedAt: updatedAt + 3 };
+        const changes: ChangeEntry[] = [];
+        const queries: ReviewListRequestV1[] = [];
+        const snapshots: { pending: boolean; browserLoaded: boolean; kindsLoaded: readonly string[] }[] = [];
+        const { getReviewListSnapshot, reviewListKey } = await import('@/sync/store/domains/reviews/list');
+        let listed: HeldReview | null = null;
+        type StoredContent = NonNullable<NonNullable<ReturnType<typeof createReviewListResponseFixture>['items'][number]['roundEvidence']>['contentArtifact']>;
+        let stored: StoredContent | null = null;
+        answer = async (url, init) => {
+            if (url.origin !== home.serverUrl) return null;
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            if (url.pathname === '/v1/account/project-rows/list') return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (url.pathname === '/v1/account/profile') return Response.json({ ...(await import('@/sync/domains/profiles/profile')).profileDefaults, id: accountId });
+            if (url.pathname === '/v2/changes') {
+                return Response.json({ changes: changes.filter(change => change.cursor > Number(url.searchParams.get('after'))),
+                    nextCursor: fixture.currentCursor });
+            }
+            if (url.pathname === '/v1/reviews/list') {
+                const request = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init?.body)));
+                const query: ReviewListRequestV1 = { ...request, includeRoundEvidence: request.includeRoundEvidence
+                    ?? (url.searchParams.get(REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1) === 'true' ? true : undefined) };
+                queries.push(query);
+                const matches = query.reviewIds ? query.reviewIds.includes(reviewId) : query.subjectKind === 'document';
+                const result = createReviewListResponseFixture(matches && listed ? [listed] : [], accountId, null,
+                    Array.isArray(query.includeRoundEvidence) ? query.includeRoundEvidence : undefined);
+                return Response.json({ ...result, items: result.items.map(item => ({
+                    ...item, roundEvidence: query.includeRoundEvidence && item.roundEvidence && stored
+                        ? { ...item.roundEvidence, contentArtifact: stored } : undefined,
+                })) });
+            }
+            return null;
+        };
+        await syncSwitchServer(null);
+        await upsertAndActivateServer({ serverUrl: home.serverUrl });
+        await restoreConnectionToActiveServer(credentials);
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        expect(page.findHostByTestId('results:pending')).toBeNull();
+        expect(storage.getState().artifactBrowserLoaded).toBe(true);
+        const socket = fixture.network.socketBoundaries.filter(boundary => boundary.serverUrl === home.serverUrl
+            && boundary.socket.onAny.mock.calls.length > 0).at(-1);
+        if (!socket) throw new Error('Expected the encrypted Account socket');
+        const browserTransitions: boolean[] = [];
+        const unsubscribe = storage.subscribe((state, previous) => {
+            if (state.artifactBrowserLoaded !== previous.artifactBrowserLoaded) browserTransitions.push(state.artifactBrowserLoaded);
+        });
+        const setRound = async (round: HeldReview, bodyVersion: number) => {
+            listed = round;
+            const { ReviewArtifactHeaderV1Schema } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+            const source = createReviewListResponseFixture([round], accountId).items[0]?.roundEvidence?.contentArtifact;
+            if (!source?.body) throw new Error('Expected stored round content');
+            const header = ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(source.header));
+            const codec = new ArtifactEncryption(reviewKey);
+            const content: StoredContent = { ...source, encryptionMode: 'e2ee', bodyVersion, updatedAt: round.updatedAt!,
+                owner: { kind: 'account', accountId },
+                header: await sealArtifactHeader(codec, reviewId, header, { ownerAccountId: accountId }),
+                body: await codec.encryptBody(ArtifactBodyEnvelopeV1Schema.parse(decodePlainArtifactStoredContent(source.body))),
+                dataEncryptionKey: await wrap(reviewKey, 'review') };
+            stored = content;
+            fixture.inventory = [fixture.inventory[0]!, content];
+            return deriveArtifactStoredKindV1(header);
+        };
+        const publish = async (storedKind: ReturnType<typeof deriveArtifactStoredKindV1>, addsFinding = false) => {
+            const cursor = ++fixture.currentCursor;
+            changes.splice(0, changes.length, { cursor, changedAt: updatedAt + cursor, kind: 'artifact', entityId: reviewId,
+                hint: { artifactKinds: [storedKind], ...(addsFinding ? {
+                    reviewScope: { v: 1, projectSourceId: null, workflowId: null },
+                    reviewComments: { v: 1, changes: [{ commentId: 'finding-1', serverRevision: 1, state: 'open' }] },
+                } : {}) } });
+            await act(async () => {
+                socket.trigger('update', { id: `round-change-${cursor}`, createdAt: updatedAt + cursor, seq: cursor,
+                    body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [reviewId], artifactKinds: [storedKind] } });
+                await vi.waitFor(async () => expect((await fixture.readChangesCursorState()).live).toBe(String(cursor)));
+            });
+            expect.soft(page.findHostByTestId(row(1))).not.toBeNull();
+            snapshots.push({ pending: page.findHostByTestId('results:pending') !== null,
+                browserLoaded: storage.getState().artifactBrowserLoaded,
+                kindsLoaded: storage.getState().artifactInventoryKindsLoaded });
+        };
+        try {
+            const running = ofDocument(reviewId, artifact.id, 1, updatedAt + 1, { state: 'running', finishedAt: null, startedAt: updatedAt + 1 });
+            const kind = await setRound(running, 1);
+            await publish(kind);
+            const scope = storage.getState().settingsScope!;
+            const docsRequest = { subjectKind: 'document', includeRoundEvidence: true, limit: 50 } as const;
+            const reviewList = () => getReviewListSnapshot(reviewListKey(scope, docsRequest));
+            await vi.waitFor(() => expect(reviewList().items?.[0]?.rounds?.[0]?.state).toBe('running'));
+            listed = { ...running, rounds: [{ ...running.rounds[0]!, toDecide: 1 }] };
+            await publish(kind, true);
+            await vi.waitFor(() => expect(reviewList().items?.[0]?.counts.needsDecision).toBe(1));
+            await publish(await setRound(ofDocument(reviewId, artifact.id, 1, updatedAt + 3, {
+                startedAt: updatedAt + 1, toDecide: 1,
+            }), 2));
+            const noticeCursor = fixture.currentCursor + 1;
+            await act(async () => {
+                socket.trigger('update', { id: 'notice-created', createdAt: notice.createdAt, seq: 100 + noticeCursor,
+                    body: { t: 'new-artifact', artifactId: noticeId, seq: notice.seq,
+                        header: noticeHeader, headerVersion: notice.headerVersion, body: noticeBody, bodyVersion: notice.bodyVersion,
+                        dataEncryptionKey: noticeEnvelope, createdAt: notice.createdAt, updatedAt: notice.updatedAt } });
+                await vi.waitFor(() => expect(storage.getState().artifacts[noticeId]?.availability)
+                    .toEqual({ kind: 'locked', reason: 'decryption_failed' }));
+            });
+            expect(storage.getState().artifactBrowserArtifacts[noticeId]).toBeDefined();
+            expect.soft(page.findHostByTestId('results:pending') !== null).toBe(false);
+
+            const noticeKind = deriveArtifactStoredKindV1(noticeFixture.header);
+            fixture.inventory.push(notice);
+            fixture.currentCursor = noticeCursor;
+            changes.splice(0, changes.length, { cursor: noticeCursor, changedAt: notice.updatedAt, kind: 'artifact', entityId: noticeId,
+                hint: { artifactKinds: [noticeKind] } });
+            await act(async () => {
+                socket.trigger('update', { id: 'notice-change', createdAt: notice.updatedAt, seq: noticeCursor,
+                    body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [noticeId], artifactKinds: [noticeKind] } });
+                await vi.waitFor(() => expect(storage.getState().artifacts[noticeId]).toMatchObject({
+                    isDecrypted: true, kindHint: 'account_notice.v1',
+                }));
+            });
+            expect(fixture.headerReads).toContainEqual([noticeId]);
+            expect(storage.getState().artifactBrowserArtifacts[noticeId]).toBeUndefined();
+            expect.soft(page.findHostByTestId('results:pending') !== null).toBe(false);
+            const finding = t('reviewWalkthrough.detail.glanceToDecide', { count: 1 });
+            const header = () => {
+                const value = storage.getState().artifacts[reviewId];
+                return value ? { isDecrypted: value.isDecrypted, kindHint: value.kindHint, bodyVersion: value.bodyVersion } : null;
+            };
+            await vi.waitFor(() => expect(
+                reviewList().items?.map(({ reviewId, state }) => ({ reviewId, state })),
+            ).toEqual([{ reviewId, state: 'completed' }]));
+            expect.soft(fixture.headerReads.filter(ids => ids.includes(reviewId))).toEqual([[reviewId], [reviewId], [reviewId]]);
+            expect.soft(header()).toEqual({ isDecrypted: true, kindHint: 'review.v1', bodyVersion: 2 });
+            expect.soft(snapshots.map(({ pending, browserLoaded, kindsLoaded }) => ({
+                pending, browserLoaded, returnedItemsLoaded: kindsLoaded.includes(RETURNED_ITEM_ARTIFACT_KIND_V1),
+            }))).toEqual(Array.from({ length: 3 }, () => ({
+                pending: false, browserLoaded: true, returnedItemsLoaded: true,
+            })));
+            expect.soft(browserTransitions).toEqual([]);
+
+            await vi.waitFor(() => expect({
+                rounds: reviewList().items?.[0]?.rounds,
+                addressedRead: queries.some(query => Array.isArray(query.includeRoundEvidence)
+                    && query.includeRoundEvidence.some(address => address.reviewId === reviewId && address.roundOrdinal === 1)),
+                didRenderFinding: page.getTextContent().includes(finding),
+            }).toMatchObject({
+                rounds: [{ subject: { artifactId: artifact.id, bodyVersion: 1 } }],
+                didRenderFinding: true, addressedRead: true,
+            }));
+            expect(page.findHostByTestId('results:pending')).toBeNull();
+        } finally {
+            unsubscribe();
+        }
     });
 
     it('shows the empty state after a successful read', async () => {

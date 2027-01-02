@@ -298,7 +298,7 @@ describe('createArtifactsDomain', () => {
         expect(store.getState()).toBe(state);
     });
 
-    it('keeps full structural membership but withdraws browser counts for opaque observations and arrivals', () => {
+    it('keeps listed arrivals visible and leaves browser coverage to the list read', () => {
         const store = createHarness();
         expect(store.getState()).toMatchObject({ artifactBrowserLoaded: false });
         const listed = { ...artifact(1), access: 'owner' as const, header: { title: 'Document', kind: 'markdown' },
@@ -317,7 +317,8 @@ describe('createArtifactsDomain', () => {
         store.getState().addArtifact({ ...opaque, kindHint: 'approval_request.v1' });
         expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(true);
         store.getState().updateArtifact({ ...opaque, headerVersion: 2 });
-        expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(false);
+        expect(store.getState().artifactBrowserArtifacts[opaque.id]).toMatchObject({ isDecrypted: false, headerVersion: 2 });
+        expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(true);
         store.getState().applyArtifacts([listed], baseline, 'browserListed');
         expect(store.getState().artifacts.opaque).toMatchObject({ headerVersion: 2 });
         expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(false);
@@ -326,7 +327,8 @@ describe('createArtifactsDomain', () => {
         const beforeUnknown = store.getState().artifacts;
         const { kindHint: _kindHint, ...unclassified } = opaque;
         store.getState().addArtifact({ ...unclassified, id: 'unknown' });
-        expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(false);
+        expect(store.getState().artifactBrowserArtifacts.unknown).toMatchObject({ isDecrypted: false });
+        expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(true);
         store.getState().applyArtifacts([listed], beforeUnknown, 'browserListed');
         expect(store.getState().artifacts.unknown).toBeDefined();
         expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(false);

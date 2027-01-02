@@ -362,8 +362,18 @@ describe('Sync mounted Artifact inventory demand', () => {
         expect(storage.getState().artifacts[opaque.id]?.isDecrypted).toBe(false);
         fixture.pages.length = 0;
         fixture.inventory = inventory;
+        const firstPage = createDeferred<void>(), release = createDeferred<void>();
+        fixture.holdList = async (_signal, url) => {
+            if (url?.searchParams.get('browserListed') !== 'true') return;
+            firstPage.resolve();
+            await release.promise;
+        };
         const screen = await renderScreen(<AppPaneProvider><ArtifactsBrowserScreen /></AppPaneProvider>);
         try {
+            await firstPage.promise;
+            expect(storage.getState().artifactBrowserLoaded).toBe(false);
+            expect(storage.getState().artifacts[listed[0]!.id]).toBeUndefined();
+            release.resolve();
             await vi.waitFor(() => expect(storage.getState().artifacts[listed[0]!.id]).toBeDefined());
             expect(fixture.pages).toEqual([{ kinds: null, headers: 3 }]);
             const lists = fixture.network.httpRequests.filter(request => {
@@ -379,6 +389,7 @@ describe('Sync mounted Artifact inventory demand', () => {
                 nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 800 } },
             }); });
             for (const row of listed) expect(screen.findHostByTestId(`artifacts:row:${row.id}`)).not.toBeNull();
+            if (opaqueKind === 'unknown') expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.unreadableTitle'));
             const visibleIds = screen.findAll(node => typeof node.props.testID === 'string'
                 && /^artifacts:row:[^:]+$/.test(node.props.testID) && typeof node.type === 'string')
                 .map(node => String(node.props.testID).slice('artifacts:row:'.length));
@@ -399,7 +410,7 @@ describe('Sync mounted Artifact inventory demand', () => {
                 ...createAccountNoticeArtifactFixture(), id: 'unrelated-private-notice',
             }));
             expect(visitedRows).toBe(0);
-        } finally { await screen.unmount(); }
+        } finally { fixture.holdList = null; release.resolve(); await screen.unmount(); }
     });
 
     it('keeps an opaque full census unavailable to browser consumers without discarding structural membership', async () => {
@@ -414,6 +425,9 @@ describe('Sync mounted Artifact inventory demand', () => {
             await sync.fetchArtifactsList();
             expect(storage.getState().artifactsLoaded).toBe(true);
             expect(storage.getState().artifactBrowserLoaded).toBe(false);
+            expect(storage.getState().artifactBrowserArtifacts[fixture.inventory[1]!.id]).toMatchObject({
+                isDecrypted: false, availability: { kind: 'locked', reason: 'invalid_stored_content' },
+            });
             expect(outcome).toBe('failed');
         } finally { closeBrowser(); }
     });
@@ -568,6 +582,7 @@ describe('Sync mounted Artifact inventory demand', () => {
         let close: (() => void) | undefined;
         try {
             await secondPage.promise;
+            expect(storage.getState().artifactInboxLoaded).toBe(false);
             // A Session surface (composer, transcript) opens while the census is on its second page.
             close = sync.observeArtifactInventory(scope, { approvalSessionIds: ['census-session'] }, { refreshOnAdmission: true });
             await new Promise(resolve => setTimeout(resolve, 50));
@@ -578,6 +593,7 @@ describe('Sync mounted Artifact inventory demand', () => {
             const census = lists.filter(url => url.searchParams.get('kinds') === JSON.stringify(INBOX_ARTIFACT_KINDS));
             const counts = { censusPages: census.length, censusFirstPages: census.filter(url => !url.searchParams.get('cursor')).length,
                 sessionPages: lists.filter(url => url.searchParams.get('approvalSessionIds') !== null).length };
+            expect(storage.getState().artifactInboxLoaded).toBe(true);
             console.log('INBOX3 census restart counts', JSON.stringify(counts));
             expect(counts).toEqual({ censusPages: 4, censusFirstPages: 1, sessionPages: 1 });
         } finally { fixture.holdList = null; release.resolve(); close?.(); await screen.unmount(); }

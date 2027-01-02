@@ -205,7 +205,6 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   let revisions = state.artifactSkillRevisions;
   let retainedContentIds: Set<string> | undefined;
   let unreadyCount = state.artifactInventoryUnreadyCount;
-  let browserLoaded = state.artifactBrowserLoaded;
   let workflowApprovals = state.artifactWorkflowPublicationArtifactsByRunId;
   let unclassifiedWorkflowApprovals = state.artifactUnclassifiedWorkflowPublicationArtifacts;
   const removedWorkflowGroups = new Set<string>();
@@ -346,8 +345,6 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
       changedRevisions.push(id);
     }
     unreadyCount += Number(inventoryUnready(artifacts[id])) - Number(inventoryUnready(state.artifacts[id]));
-    // A row already in the browser can become unreadable without changing whether its inventory was read.
-    if (browserLoaded && !state.artifactBrowserArtifacts[id] && browserUnready(artifact)) browserLoaded = false;
   }
   // Relationship removals share this synchronous publication. Retire each
   // touched bucket only after its complete changed-id batch has applied.
@@ -369,7 +366,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   if (prompts !== state.artifactPromptLibraryArtifacts) markChangedStorageKeys(prompts, state.artifactPromptLibraryArtifacts, changedPrompts);
   if (themes !== state.artifactThemeLibraryArtifacts) markChangedStorageKeys(themes, state.artifactThemeLibraryArtifacts, changedThemes);
   if (workBoards !== state.artifactWorkBoardArtifacts) markChangedStorageKeys(workBoards, state.artifactWorkBoardArtifacts, changedWorkBoards);
-  return { artifactSkillRevisions: revisions, artifactInventoryUnreadyCount: unreadyCount, artifactBrowserLoaded: browserLoaded,
+  return { artifactSkillRevisions: revisions, artifactInventoryUnreadyCount: unreadyCount,
     artifactRetainedContentIds: retainedContentIds ?? state.artifactRetainedContentIds,
     artifactInventoryIndex: projectArtifactInventoryIndex(state.artifactInventoryIndex, state.artifacts, artifacts, changedIds),
     artifactWidgetAreaLayoutPublications: projectWidgetAreaLayoutPublications(state.artifactWidgetAreaLayoutPublications, state.artifacts, artifacts, changedIds),
@@ -517,7 +514,8 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         const inboxPartial = inventorySelection === 'inboxOpen' && exhausted
           ? !complete : state.artifactInboxPartial;
         const projected = projectArtifactInventory(state, reconciled, changedIds);
-        let browserLoaded = projected.artifactBrowserLoaded;
+        // Browser coverage belongs to the census. A row can stay listed while its content is unavailable.
+        let browserLoaded = state.artifactBrowserLoaded;
         if (inventoryReadStartedWith && observesBrowser) {
           if (publication === 'unreadable') browserLoaded = false;
           else if (complete) browserLoaded = artifacts.every(isArtifactRowClassified)
