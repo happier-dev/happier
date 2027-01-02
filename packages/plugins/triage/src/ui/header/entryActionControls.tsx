@@ -163,6 +163,7 @@ const NO_HEAD_PLACE = () => () => undefined;
 
 export type TriageEntryActionControlsPropsV1 = Readonly<{
   onlyFix?: boolean;
+  /** Present while this page's saved Actions read is unavailable. */
   onRetryCatalog?: () => void;
   /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
   taskDraft?: TriageTaskDraftV1;
@@ -912,34 +913,42 @@ export function TriageEntryActionControls(
     </>
   );
 
-  const refusalNotice = visibleRefusal === null ? null : visibleRefusal.kind === 'severalTasks' ? (
+  const startRefusal = visibleRefusal?.kind === 'catalogUnavailable' || visibleRefusal?.kind === 'unavailable'
+    ? visibleRefusal : null;
+  const catalogNotice = props.onRetryCatalog === undefined && startRefusal === null ? null : (
+    <Status
+      tone="warning"
+      {...(startRefusal === null ? {
+        labelKey: 'plugins.triage.surface.actions.readFailed',
+        label: 'Saved actions could not be read.',
+      } : {
+        labelKey: 'plugins.triage.surface.actions.startUnavailable',
+        label: 'Happier cannot reach your account right now, so this action cannot start. Try again in a moment.',
+      })}
+      action={props.onRetryCatalog === undefined ? undefined : (
+        <Button titleKey="plugins.triage.surface.actions.retry" title="Retry"
+          accessibilityLabel={`${retryLabel}: ${text('plugins.triage.surface.actions.title', 'Actions')}`}
+          variant="plain" size="small" onPress={props.onRetryCatalog} />
+      )}
+    />
+  );
+  const refusalNotice = visibleRefusal?.kind === 'severalTasks' ? (
     <TriageTaskChoicesNotice tasks={visibleRefusal.tasks} />
-  ) : visibleRefusal.kind === 'missing' ? (
+  ) : visibleRefusal?.kind === 'missing' ? (
     <Status
       tone="warning"
       labelKey="plugins.triage.surface.actions.noLongerAvailable"
       label="That action is no longer available for this entry."
     />
-  ) : (
-    <Stack gap="small">
-      <Status
-        tone="warning"
-        labelKey="plugins.triage.surface.actions.startUnavailable"
-        label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment."
-      />
-      {visibleRefusal.failure === undefined ? null : (
-        <ActionFailureDetails code={visibleRefusal.failure.code} details={visibleRefusal.failure.data}
-          requestId={readPluginErrorRequestIdV1(visibleRefusal.failure)} showReason={false} />
-      )}
-      {props.onRetryCatalog === undefined ? null : (
-        <Button title={retryLabel} variant="plain" size="small" onPress={props.onRetryCatalog} />
-      )}
-    </Stack>
+  ) : startRefusal?.failure === undefined ? null : (
+    <ActionFailureDetails code={startRefusal.failure.code} details={startRefusal.failure.data}
+      requestId={readPluginErrorRequestIdV1(startRefusal.failure)} showReason={false} />
   );
+  const notices = <>{catalogNotice}{refusalNotice}</>;
   if (props.onlyFix) {
     return <Stack gap="small">
       <Row>{isWorked ? leadInstead : primary === null || props.startWithheld ? null : button(primary, pressButton, startWithLabel)}</Row>
-      {refusalNotice}
+      {notices}
       {blockedInRow ? preparationReason : null}
     </Stack>;
   }
@@ -984,7 +993,7 @@ export function TriageEntryActionControls(
           <TriageFailedCheckFixLine control={checkFix} startDisabledReason={startDisabledReason} />
         </Row>
       )}
-      {refusalNotice}
+      {notices}
       {blockedInRow ? preparationReason : null}
       {/* Why the source's write cannot run, said quietly beside the disabled control's row, never a dead button. The
           readiness line that explains it elsewhere lives behind this row's ⋯ here, so only a native state line (a

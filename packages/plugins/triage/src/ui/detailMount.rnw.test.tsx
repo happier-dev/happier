@@ -23,6 +23,7 @@ import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@ha
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
+import type { AccountKvService } from '@happier-dev/plugin-sdk/storage';
 import { useTriageEntryDetail, type TriageEntryDetailInputSourceV1 } from './detail/useTriageEntryDetail.js';
 import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './shell/toolbarMenus.test-support.js';
 import { useTriageFixPullRequests } from './detail/useTriageFixPullRequests.js';
@@ -1157,6 +1158,7 @@ async function mountShell(
         /** Read configured sources from the harness's Account Collections, as a live Account-backed mount does. */
         accountData?: boolean;
         beforeSourceRosterQuery?: () => Promise<void>;
+        wrapAccountKv?: (kv: AccountKvService) => AccountKvService;
         watchAccountData?: PluginUiDataClient['watchAccountData'];
         detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure' | 'selectActionInput' | 'watchSession'> & {
             executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
@@ -1319,7 +1321,7 @@ async function mountShell(
     })();
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
     const dataClient = options.accountData === true
-        ? harnessDataClient(harness, options.watchAccountData, options.beforeSourceRosterQuery) : undefined;
+        ? harnessDataClient(harness, options.watchAccountData, options.beforeSourceRosterQuery, options.wrapAccountKv) : undefined;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-186', mountNonce: 'fixture-mount-186' },
@@ -1607,7 +1609,8 @@ async function openTheRow(shell: PluginUiTestkit): Promise<void> {
 /** The Account Collections a host-cloned surface entry reads its configured sources and links through. */
 function harnessDataClient(harness: NonNullable<typeof currentHarness>,
     watchAccountData: PluginUiDataClient['watchAccountData'] = async () => ({ dispose() {} }),
-    beforeSourceRosterQuery?: () => Promise<void>): PluginUiDataClient {
+    beforeSourceRosterQuery?: () => Promise<void>,
+    wrapAccountKv?: (kv: AccountKvService) => AccountKvService): PluginUiDataClient {
     const sourceInstances = beforeSourceRosterQuery === undefined ? harness.collections.sourceInstances : {
         ...harness.collections.sourceInstances,
         async query(...args: Parameters<typeof harness.collections.sourceInstances.query>) {
@@ -1624,7 +1627,7 @@ function harnessDataClient(harness: NonNullable<typeof currentHarness>,
             return collection as unknown as PluginUiAccountCollectionForDefinition<TDefinition>;
         },
         watchAccountData,
-        accountKv: harness.accountKv.kv,
+        accountKv: wrapAccountKv?.(harness.accountKv.kv) ?? harness.accountKv.kv,
         openCollectionQuery: async () => { throw new Error('This mount opens no UI query'); },
     };
 }
@@ -6392,6 +6395,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     taskInventory?: boolean;
     taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
     watchAccountData?: PluginUiDataClient['watchAccountData'];
+    wrapAccountKv?: (kv: AccountKvService) => AccountKvService;
     onOpenTaskGraphDestination?: (subPath: string) => void;
     explicitOpen?: () => boolean;
     executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
@@ -6425,6 +6429,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         exactPullRequestState: options.exactPullRequestState,
         automaticDemandOnly: options.query === undefined && options.exactPullRequestState === undefined,
         watchAccountData: options.watchAccountData,
+        wrapAccountKv: options.wrapAccountKv,
         readSession: options.readSession,
         renderSessionQuestion: options.renderSessionQuestion,
         renderSessionPart: options.renderSessionPart,
@@ -7082,6 +7087,79 @@ it.each([true, false])('counts a claimed worker on a paused Task only while it i
             expect(banner?.textContent?.includes('1 is still working')).toBe(!settled);
         });
     } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    { target: 'issue', recovery: 'watch' },
+    { target: 'Task', recovery: 'retry' },
+    { target: 'pull request', recovery: 'retry' },
+] as const)('recovers the saved Actions on the open $target by $recovery', async ({ target, recovery }) => {
+    const graph = target === 'Task' ? await graphFixture() : null;
+    let unavailable = true;
+    const reads: boolean[] = [];
+    let invalidateActions: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+    const notifications: string[] = [];
+    const options = {
+        activeSurface: true,
+        onNotification: ({ message }: { message: string }) => { notifications.push(message); },
+        watchAccountData: (async (selection, listener, options) => {
+            if (selection.kind === 'kv' && selection.key === TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) {
+                invalidateActions = listener;
+            }
+            const dispose = () => { if (invalidateActions === listener) invalidateActions = undefined; };
+            options?.signal?.addEventListener('abort', dispose, { once: true });
+            return { dispose };
+        }) satisfies PluginUiDataClient['watchAccountData'],
+        wrapAccountKv: (kv: AccountKvService): AccountKvService => ({
+            ...kv,
+            async get<TValue extends JsonValue>(key: string, options?: Parameters<AccountKvService['get']>[1]) {
+                if (key === TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) {
+                    reads.push(options?.fresh === true);
+                    if (unavailable) throw new PluginError({ code: 'plugin_account_storage_unavailable', retryable: true });
+                }
+                return kv.get<TValue>(key, options);
+            },
+        }),
+    };
+
+    try {
+        const page = graph === null ? await mountShell({
+            ...options, accountData: true, automaticDemandOnly: true,
+            ...(target === 'pull request' ? {
+                resource: true, linkedSessionCount: 1, tabbedDetail: true, sessionTitle: 'Previously linked work',
+            } : {
+                subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                    selection: { source: SOURCE, kindId: 'issue', collisionScope: 'example/repository', entryId: '17' } }),
+            }),
+        }) : await openGraphPage(graph, 'old', options);
+        const failure = 'Saved actions could not be read.';
+        const retry = { name: 'Retry: Actions' };
+        await vi.waitFor(() => expect(invalidateActions).toBeDefined());
+        await vi.waitFor(async () => { await expect(page.getByText(failure)).resolves.toBeDefined(); });
+        if (target === 'pull request') {
+            await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-agent"]')?.textContent)
+                .toContain('Previously linked work'));
+        }
+        await expect(page.queryByRole('button', { name: 'Ask' })).resolves.toBeUndefined();
+
+        if (recovery === 'retry') {
+            await act(async () => { await page.press(await page.getByRole('button', retry)); });
+            await expect(page.getByText(failure)).resolves.toBeDefined();
+            expect(notifications).toEqual([]);
+        }
+        unavailable = false;
+        await act(async () => {
+            if (recovery === 'watch') invalidateActions?.();
+            else await page.press(await page.getByRole('button', retry));
+        });
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await expect(page.queryByText(failure)).resolves.toBeUndefined();
+        if (target === 'issue') {
+            await expect(page.findByRole('button', { name: 'Fix options' })).resolves.toBeDefined();
+        }
+        expect(reads).toEqual(recovery === 'watch' ? [false, true] : [false, true, true]);
+        expect(invalidateActions).toBeUndefined();
+    } finally { await graph?.kit.dispose(); }
 });
 
 it.each([

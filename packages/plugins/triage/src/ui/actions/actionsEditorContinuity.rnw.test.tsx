@@ -41,7 +41,11 @@ const hostControls = new WeakMap<PluginUiTestkit, ReturnType<typeof createPlugin
 const pendingPresses = new Set<Promise<void>>();
 const editorSurface = defineUiSurface(() => <TriageActionsEditor actions={useTriageActions()} />);
 
-async function mountEditor(contributed?: ReturnType<typeof readTriageContributedActionDeclarationsV1>) {
+async function mountEditor(
+  contributed?: ReturnType<typeof readTriageContributedActionDeclarationsV1>,
+  beforeRead?: () => void,
+  notify?: () => void,
+) {
   const account = createTestkitAccountKv();
   const deps = { catalog: account.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'custom-action', contributed };
   let release!: () => void;
@@ -62,11 +66,13 @@ async function mountEditor(contributed?: ReturnType<typeof readTriageContributed
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         actionControl: controls.handler,
+        notify,
         // Only the Action transport and Account KV boundaries are replaced;
         // the hook, command parser, catalog mutation and revision CAS stay real.
         executeAction: async ({ action, input }) => {
           const actionId = typeof action === 'string' ? action : action.localId;
           if (actionId === TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1) {
+            beforeRead?.();
             return await readTriageActionsForSurface({ v: 1 }, deps);
           }
           if (actionId === TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1) {
@@ -137,6 +143,24 @@ async function toggleTakesTask() {
 
 afterEach(async () => {
   for (const fixture of mounted.splice(0)) await act(async () => { await fixture.dispose(); });
+});
+
+it('recovers the open Actions editor after a failed catalog read', async () => {
+  let unavailable = true;
+  const notify = vi.fn();
+  const { fixture } = await mountEditor(undefined, () => {
+    if (unavailable) throw new PluginError({ code: 'plugin_account_storage_unavailable', retryable: true });
+  }, notify);
+  const failure = 'Happier cannot reach your account right now, so actions cannot be changed.';
+  await expect(fixture.getByText(failure)).resolves.toBeDefined();
+  expect((await fixture.getByRole('button', { name: 'Add an action' })).state?.disabled).toBe(true);
+  await press(fixture, 'Retry');
+  await expect(fixture.getByText(failure)).resolves.toBeDefined();
+  expect(notify).not.toHaveBeenCalled();
+  unavailable = false;
+  await press(fixture, 'Retry');
+  await expect(fixture.queryByText(failure)).resolves.toBeUndefined();
+  expect((await fixture.getByRole('button', { name: 'Add an action' })).state?.disabled).not.toBe(true);
 });
 
 describe('action editor draft settlement', () => {

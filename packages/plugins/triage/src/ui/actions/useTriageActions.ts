@@ -199,8 +199,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
   const retry = useCallback(() => {
     if (readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
-    setUnavailableReason(null);
-    void load(controller.signal, { fresh: true, pressed: true });
+    void load(controller.signal, { fresh: true });
   }, [load, readiness.pending, readiness.ready]);
 
   const resolveForExecution = useCallback(async (

@@ -1055,7 +1055,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         target={props.target}
         actions={props.canStartWork ? props.actions.actions : NO_ENTRY_ACTIONS}
         accountCatalogReadable={props.actions.read.kind !== 'unreadable'}
-        {...(!props.onlyFix || props.actions.unavailableReason === null ? {} : { onRetryCatalog: props.actions.retry })}
+        onRetryCatalog={props.canStartWork && props.actions.unavailableReason !== null ? props.actions.retry : undefined}
         retrySameStartNotice={notice?.retrySameStart === true || retainedNotice?.retrySameStart === true}
         workflowSubject={props.workflowSubject}
         viewerIsAuthor={props.viewerIsAuthor}
