@@ -232,6 +232,7 @@ export async function readDeferredProjection(params: Readonly<{
     // Device-stored bodies join before any Machine read is packed, so held
     // digests are never named as peers. A body whose bytes no longer hash to
     // its digest is ignored and read from the Machine.
+    const fromStore = new Set<string>();
     const restore = async (digests: readonly string[]) => {
         const store = params.store;
         const missing = store ? digests.filter(digest => !isHeld(digest)) : [];
@@ -239,6 +240,7 @@ export async function readDeferredProjection(params: Readonly<{
         const stored = await store.read(missing);
         await Promise.all([...stored].map(async ([digest, value]) => {
             if (isHeld(digest) || await computeSectionDigest(value) !== digest) return;
+            fromStore.add(digest);
             bodies.set(digest, value);
             params.shared?.bodies.set(digest, value);
         }));
@@ -438,9 +440,17 @@ export async function readDeferredProjection(params: Readonly<{
     if (parsed.projectionDigest !== params.manifest.projectionDigest) {
         throw new InvalidDaemonProjectionSection('projection-digest-mismatch');
     }
-    // Only an admitted answer's bodies are stored; nothing new, nothing written.
-    if (params.store && fetched.size) {
-        void params.store.retain({ projectionDigest: params.manifest.projectionDigest, used: [...bodies.keys()], fetched });
+    // Persist every verified body of this admitted answer that did not already come from
+    // the device store (including bodies recovered from shared memory after an earlier abort).
+    // `retain()` skips writing any digest already persisted in IndexedDB.
+    if (params.store) {
+        const toPersist = new Map<string, readonly string[]>();
+        for (const [digest, bodyValue] of bodies) {
+            if (!fromStore.has(digest)) toPersist.set(digest, bodyValue);
+        }
+        if (toPersist.size > 0) {
+            void params.store.retain({ projectionDigest: params.manifest.projectionDigest, used: [...bodies.keys()], fetched: toPersist });
+        }
     }
     return { ...parsed, sectionBodies: bodies, deferredProjection: {
         manifest: initialBodies === undefined ? params.manifest : digestManifest, loadedSections,

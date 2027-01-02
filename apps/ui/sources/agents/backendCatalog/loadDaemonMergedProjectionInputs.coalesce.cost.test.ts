@@ -394,4 +394,90 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
             if (!hadIndexedDb) vi.unstubAllGlobals();
         }
     });
+
+    it("persists bodies recovered from in-memory retainVerifiedOnAbort to IndexedDB so a subsequent warm reload makes 0 body RPCs", async () => {
+        const hadIndexedDb = typeof globalThis.indexedDB !== "undefined";
+        if (!hadIndexedDb) {
+            const { IDBFactory } = await import("fake-indexeddb");
+            vi.stubGlobal("indexedDB", new IDBFactory());
+        }
+        try {
+            const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } =
+                await import("@happier-dev/protocol/daemon/contributionRegistryProjection");
+            const { forgetDaemonProjectionSectionStore } = await import("@/sync/ops/machineProjectionSectionStore");
+            const snapshot = buildDeferredDaemonProjectionSections(
+                DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                    protocolVersion: 1,
+                    projectionDigest: "f".repeat(64),
+                    projection: {
+                        ...daemonProjection(6),
+                        agentsById: {
+                            codex: { id: "codex", title: "Codex", identity: { pluginId: "happier.agent.codex", localId: "codex" } },
+                        },
+                    },
+                }),
+                { bindingOverlay: true },
+            );
+            let bodyReads = 0;
+            let abortOnFirstBodyRead: AbortController | null = new AbortController();
+            network.setRpcAckResponder(async request => {
+                if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    throw new Error(`unexpected RPC ${request.method}`);
+                }
+                const payload = request.payload as Readonly<{
+                    sectionDemand?: readonly string[];
+                    sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] };
+                }>;
+                if (payload.sectionRead) {
+                    bodyReads += 1;
+                    if (abortOnFirstBodyRead) {
+                        const ac = abortOnFirstBodyRead;
+                        abortOnFirstBodyRead = null;
+                        ac.abort();
+                    }
+                    return { ok: true, result: snapshot.read(payload.sectionRead.digest, payload.sectionRead.offset, payload.sectionRead.includeDigests) };
+                }
+                // On attempt 1, inline only agentsById so those verified bodies enter retainVerifiedOnAbort
+                // while settingsById forces a sectionRead that aborts before store.retain() runs.
+                const reply = snapshot.describe(abortOnFirstBodyRead ? ["agentsById#happier.agent.codex"] : undefined);
+                return { ok: true, result: reply };
+            });
+
+            const lifetime = makeLifetime(profileId);
+            await forgetDaemonProjectionSectionStore(lifetime.scope);
+
+            // 1) Cold load 1 gets manifest (with inlined bodies verified & cached in shared memory on abort),
+            //    then aborts while reading remaining section body -> store.retain() does NOT run!
+            const aborted = await loadDaemonMergedProjectionCacheEntry({
+                machineId: "machine-abort-persist", serverId: profileId, accountLifetime: lifetime,
+                sections: ["agentsById#happier.agent.codex", "settingsById"],
+                signal: abortOnFirstBodyRead!.signal,
+            });
+            expect(aborted).toBeNull();
+
+            // 2) Cold load 2 completes: reuses inlined bodies from shared memory (retainVerifiedOnAbort)
+            //    and fetches remaining body. Must persist ALL verified bodies to IndexedDB, not just the 1 new body!
+            const completed = await loadDaemonMergedProjectionCacheEntry({
+                machineId: "machine-abort-persist", serverId: profileId, accountLifetime: lifetime,
+                sections: ["agentsById#happier.agent.codex", "settingsById"],
+            });
+            expect(completed?.kind).toBe("ready");
+
+            await new Promise(resolve => setTimeout(resolve, 50));
+            clearDaemonMergedProjectionCacheForTests();
+            bodyReads = 0;
+
+            // 3) Warm reload: IndexedDB must hold EVERY body (including those recovered via retainVerifiedOnAbort),
+            //    so warm reload does 0 section body RPCs!
+            const warm = await loadDaemonMergedProjectionCacheEntry({
+                machineId: "machine-abort-persist", serverId: profileId, accountLifetime: lifetime,
+                sections: ["agentsById#happier.agent.codex", "settingsById"],
+            });
+            expect(warm?.kind).toBe("ready");
+            expect(bodyReads).toBe(0);
+            await forgetDaemonProjectionSectionStore(lifetime.scope);
+        } finally {
+            if (!hadIndexedDb) vi.unstubAllGlobals();
+        }
+    });
 });
