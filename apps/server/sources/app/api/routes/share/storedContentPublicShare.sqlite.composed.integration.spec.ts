@@ -697,6 +697,35 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
+    it('keeps the Store listing of a Plain preview on the owner’s side of its public link', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = crypto.randomUUID();
+        const lookupId = crypto.randomUUID();
+        const publicHeader = { kind: 'design_preview.v1', title: 'Listed' };
+        const header = { ...publicHeader, publishedAs: { indexUrl: 'https://store.internal.example.test', listingId: 'listed' } };
+        expect(await createArtifact({
+            artifactId, actorUserId: owner.id, kind: tryDeriveArtifactStoredKindV1(header),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'Listed' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { header: true } });
+
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': owner.id },
+                payload: { subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1' } });
+            expect(created.statusCode, created.body).toBe(200);
+            const { viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
+            const content = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`,
+                headers: { host: new URL(viewerOrigin).host } });
+            expect(content.statusCode, content.body).toBe(200);
+            const shown = StoredContentPublicShareReadResponseV1Schema.parse(content.json());
+            if (shown.content.kind !== 'artifact') throw new Error('Expected the Preview');
+            expect(decodePlainArtifactStoredContent(shown.content.header)).toEqual(publicHeader);
+        });
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { header: true } })).toEqual(stored);
+    });
+
     it.each(['plain', 'e2ee'] as const)('edits %s Artifact public-link limits through the Action and Home', async mode => {
         const key = new Uint8Array(32).fill(52);
         const { ownerId, ...envelope } = await prepareArtifactOwner(mode, key, 52);

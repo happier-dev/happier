@@ -20,7 +20,7 @@ import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access
 import { createSessionMetadataPrivacyUpgradeRequiredResponse, deriveSessionMetadataOwnerAccountMode, projectSessionMetadataForRecipient, sessionMetadataOwnerAccountCurrentnessSelect, isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { artifactVisibleWhere } from "@/app/artifacts/artifactClassification";
 import { decodeArtifactKindV1, PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readPublicPageV1 } from '@happier-dev/protocol/artifacts/publicPageV1';
 import { openArtifactStoredContentBytes } from "@/app/artifacts/artifactStoredContent";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
@@ -107,6 +107,14 @@ async function admitFragmentPublicShareInTx(tx: Tx, input: Readonly<{
         artifactDelivery = { mode: mode.mode, kind: publication.kind, header, headerVersion: artifact.headerVersion };
     }
     return share.isConsentRequired && input.consent !== 'true' ? { type: 'consent' as const } : { type: 'ok' as const, share, artifactDelivery };
+}
+
+/** A public link never carries where the owner listed the item. The Home can't open an encrypted header, so that one stays as sealed. */
+function publicArtifactHeader(mode: 'plain' | 'e2ee', header: Uint8Array): string {
+    const plain = mode === 'plain' ? decodePlainArtifactStoredContent(header) : null;
+    if (!plain || typeof plain !== 'object' || !('publishedAs' in plain)) return Buffer.from(header).toString('base64');
+    const { publishedAs: _publishedAs, ...publicHeader } = plain;
+    return encodePlainArtifactStoredContent(publicHeader);
 }
 
 type ReviewRequest = Pick<import('fastify').FastifyRequest, 'headers' | 'hostname' | 'ip'>
@@ -467,7 +475,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                     }
                 }
                 if (guestSecretHash) review = await projectPublicArtifactReview(tx, share, encryptionMode, true);
-                content = { kind: "artifact" as const, header: Buffer.from(delivery.header).toString("base64"), body: Buffer.from(body).toString("base64"), headerVersion: delivery.headerVersion, bodyVersion: artifact.bodyVersion };
+                content = { kind: "artifact" as const, header: publicArtifactHeader(delivery.mode, delivery.header), body: Buffer.from(body).toString("base64"), headerVersion: delivery.headerVersion, bodyVersion: artifact.bodyVersion };
                 if (artifact.currentBlobId && delivery.kind !== PUBLIC_PAGE_ARTIFACT_KIND_V1) artifactBlob = { actorAccountId: share.createdByUserId, artifactId: artifact.id, blobId: artifact.currentBlobId };
             } else if (share.sessionId && !share.artifactId) {
                 const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({
