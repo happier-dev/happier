@@ -393,6 +393,7 @@ const ACCEPTED_CONTEXT = {
 const plainStep = (id: string, text: string) => ({ kind: 'step' as const, id, name: text,
     document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
 const CHANGED_RUN_FIRST_STEPS = createWorkflowDefinitionFixture({
+    inputs: [{ name: 'seed', valueType: 'number', required: true }],
     defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
     blocks: [plainStep('collect', 'Collect the numbers'), plainStep('compare', 'Compare the channels'), plainStep('write', 'Write the report')],
 });
@@ -512,6 +513,7 @@ async function renderChangedRun(edited: WorkflowDefinitionV1, overrides: Paramet
     })) }]);
     return renderRunScreen({ definition: CHANGED_RUN_FIRST_STEPS, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
         rootRecordId: '33333333-3333-4333-8333-333333333333', nextSequence: '2', definitionRevision: 1, frontier: { nextBlockOrdinal: 1, paused: false } },
+        acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { seed: 7 } },
         ...overrides });
 }
 
@@ -5821,13 +5823,54 @@ describe('WorkflowRunScreen', () => {
             .map((block: Readonly<{ id: string }>) => block.id)).toEqual(sent));
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).not.toBe(true));
         expect(runStartCalls()).toHaveLength(0);
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        act(() => screen.changeTextByTestId('workflow-run-inputs-seed', '42'));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request.inputs).toEqual({ seed: 42 });
         if (request.source.kind !== 'inline') throw new Error('Expected the chosen steps');
         expect(request.source.replay).toEqual({ runId: routeState.runId, steps });
         expect(WorkflowDefinitionV1Schema.parse(request.source.definition).blocks.map(block => block.id)).toEqual(sent);
         expect(request.source.frozenChildren).toBeUndefined();
+    });
+
+    it('keeps the chosen repeat draft on reopening and resets it when the choice changes', async () => {
+        let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+        function ReadModals() {
+            modals = useModal().state.modals;
+            return null;
+        }
+        const screen = await renderChangedRun(CHANGED_RUN_LAST_STEPS, {
+            wrap: () => <AppPaneProvider><ModalProvider><ReadModals /><WorkflowRunScreen /></ModalProvider></AppPaneProvider>,
+        });
+        const seed = () => screen.findByTestId('workflow-run-inputs-seed');
+        const openInputs = async () => {
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            if (!seed()) await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+            await vi.waitFor(() => expect(seed()).not.toBeNull());
+        };
+
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await screen.pressByTestIdAsync('workflow-run-reuse-first');
+        await openInputs();
+        act(() => screen.changeTextByTestId('workflow-run-inputs-seed', '23'));
+        const review = modals.find(modal => modal.type === 'custom' && 'visible' in modal && modal.visible === true
+            && modal.chrome?.testID === 'workflow-run-again-inputs-modal');
+        if (review?.type !== 'custom' || !review.onRequestClose) throw new Error('Expected the Run review');
+        await act(async () => { review.onRequestClose?.(); });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')).toBeNull());
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await openInputs();
+        expect(seed()?.props.value).toBe('23');
+        expect(screen.findAllByType(WorkflowRunComposer)[0]?.props.definition?.blocks.map((block: Readonly<{ id: string }>) =>
+            block.id)).toEqual(['collect', 'compare', 'write']);
+
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        await screen.pressByTestIdAsync('workflow-run-reuse-last');
+        await openInputs();
+        expect(seed()?.props.value).toBe('7');
+        expect(runStartCalls()).toHaveLength(0);
     });
 
     it('says what both repeats of a changed Run do as soon as the window opens, and stays so once the chosen steps are read', async () => {

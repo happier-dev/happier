@@ -551,7 +551,7 @@ export function WorkflowRunComposer(
   const changedRepeat = reuseReview?.choice === 'changed';
   const startsPrivately = reuseReview?.choice === 'private';
   const repeatSteps = reuseReview?.choice === 'last' || reuseReview?.choice === 'first' ? reuseReview.choice : undefined;
-  const exactInputs = reuseReview?.choice === 'repeat' || repeatSteps ? reuseReview?.acceptedInputs : undefined;
+  const exactInputs = reuseReview?.choice === 'repeat' ? reuseReview.acceptedInputs : undefined;
   const reviewedDefinition = retained?.reviewedDefinition ?? props.definition;
   const reviewCompositionInputs = React.useMemo(() => readWorkflowReviewCompositionInputs(reviewedDefinition), [reviewedDefinition]);
   const { showsWorkflowAgent, hasSteps } = React.useMemo(() => reviewedDefinition
@@ -714,6 +714,8 @@ export function WorkflowRunComposer(
   const authoredValues = retained
     ? (retained.input.inputs ?? EMPTY_VALUES)
     : exactInputs ?? props.values;
+  const acceptedStepInputs = repeatSteps !== undefined && Object.keys(rawTextValues).length === 0
+    && sameStrictJsonValue(authoredValues, reuseReview?.acceptedInputs) ? reuseReview?.acceptedInputs : undefined;
   const values = React.useMemo(() => directoryInput ? {
     ...authoredValues,
     [directoryInput]: (ownsPlacementDirectory ? props.directory : authoredValues[directoryInput] ?? props.directory) ?? '',
@@ -724,12 +726,6 @@ export function WorkflowRunComposer(
   const retainedReplay = retainedSource?.kind === 'inline' ? retainedSource.replay : undefined;
   // Chosen steps that aren't read yet are shown, and can't start: nothing is asked about them.
   const stepsUnread = repeatSteps !== undefined && props.startDisabled === true;
-  const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition && !stepsUnread ? {
-    request: { source: { kind: 'inline' as const, definition: toWorkflowRunDefinition(reviewedDefinition),
-      ...(retainedReplay ? { replay: retainedReplay } : replayRunId ? { replay: repeatSteps ? { runId: replayRunId, steps: repeatSteps } : { runId: replayRunId, agentOverride } } : {}) }, roleOverrides: [...startRoleOverrides],
-      inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
-    machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
-  } : null, [scopedRequesterMachineId, reviewedDefinition, stepsUnread, retainedReplay, replayRunId, repeatSteps, agentOverride, startRoleOverrides, values, reviewedProject?.directory]));
   const codeStepsWithTools = React.useMemo(() => scopedRequesterMachineId && reviewedDefinition
     ? readCodeStepsWithTools(reviewedDefinition) : undefined, [scopedRequesterMachineId, reviewedDefinition]);
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
@@ -818,7 +814,7 @@ export function WorkflowRunComposer(
   const missing = missingFields.length;
   // The composer's own input (the Request) is said once, by the readiness row: the Inputs chip counts only its own fields.
   const inputsMissingFields = missingFields.filter((field) => remaining.includes(field));
-  const blocked = exactInputs === undefined ? fields.find((field) => field.blocking) ?? null : null;
+  const blocked = exactInputs === undefined && acceptedStepInputs === undefined ? fields.find((field) => field.blocking) ?? null : null;
   // A suite runs all its tests until the person asks for less. A repeat and a single step keep what they came from.
   const choosesTests = !acceptedRepeat && !repeatSteps && props.privateTestStep !== true && reviewedDefinition?.purpose === 'suite'
     && offersWorkflowTestChoice(reviewedDefinition, Boolean(props.sourceArtifactId ?? props.repositoryCheckout));
@@ -833,17 +829,26 @@ export function WorkflowRunComposer(
   const testStep = props.testStep;
   const resultSelection = testStep?.resultSelection;
   const acceptedReuseInputs = reuseReview?.acceptedInputs;
-  const submittedInputs = React.useMemo(() => (reuseReview ? retained?.input.inputs : undefined) ?? exactInputs
-    ?? buildWorkflowRunStartInputs(fields) ?? (changedRepeat ? EMPTY_VALUES : undefined), [changedRepeat, exactInputs, fields, retained, reuseReview]);
+  const submittedInputs = React.useMemo(() => (reuseReview ? retained?.input.inputs : undefined) ?? exactInputs ?? acceptedStepInputs
+    ?? buildWorkflowRunStartInputs(fields) ?? (changedRepeat || repeatSteps ? EMPTY_VALUES : undefined),
+  [acceptedStepInputs, changedRepeat, exactInputs, fields, repeatSteps, retained, reuseReview]);
+  const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition && !stepsUnread ? {
+    request: { source: { kind: 'inline' as const, definition: toWorkflowRunDefinition(reviewedDefinition),
+      ...(retainedReplay ? { replay: retainedReplay } : replayRunId ? { replay: repeatSteps ? { runId: replayRunId, steps: repeatSteps } : { runId: replayRunId, agentOverride } } : {}) }, roleOverrides: [...startRoleOverrides],
+      inputs: repeatSteps ? submittedInputs : Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
+    machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
+  } : null, [scopedRequesterMachineId, reviewedDefinition, stepsUnread, retainedReplay, replayRunId, repeatSteps, agentOverride, startRoleOverrides, submittedInputs, values, reviewedProject?.directory]));
   const changedReady = React.useMemo(() => changedRepeat && blocked === null
     && !sameStrictJsonValue(submittedInputs, reuseReview.acceptedInputs),
   [blocked, changedRepeat, reuseReview, submittedInputs]);
   const repeatAudience = React.useMemo<WorkflowRunRepeatAudience | null>(() => {
     if (!reuseReview || reuseReview.choice === 'private') return null;
+    if (repeatSteps) return { ...reuseReview.acceptedAudience,
+      sessionIds: reuseReview.changedSessionIds(submittedInputs ?? reuseReview.acceptedInputs) };
     if (reuseReview.choice !== 'changed') return reuseReview.acceptedAudience;
     return changedReady && submittedInputs !== undefined ? { ...reuseReview.acceptedAudience,
       sessionIds: reuseReview.changedSessionIds(submittedInputs) } : null;
-  }, [changedReady, reuseReview, submittedInputs]);
+  }, [changedReady, repeatSteps, reuseReview, submittedInputs]);
   const selection = React.useMemo(() => {
     if (resultSelection === undefined || testStep === undefined) return undefined;
     const planner = createWorkflowTestStepResultPlanner(resultSelection.draft, testStep.fromOccurrencePath);

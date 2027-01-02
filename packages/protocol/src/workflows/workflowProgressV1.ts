@@ -1832,7 +1832,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('source_unavailable'),
-    details: z.optional(z.strictObject({ workflow: WorkflowRepositoryRefV1Schema, path: WorkflowRepositoryPathV1Schema })),
+    details: z.optional(z.union([
+      z.strictObject({ workflow: WorkflowRepositoryRefV1Schema, path: WorkflowRepositoryPathV1Schema }),
+      z.strictObject({ blockId: WorkflowBlockIdSchema, blockTitle: z.string() }),
+    ])),
   }),
   z.extend(envelope, {
     errorCode: z.enum([...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, PQ_ACCOUNT_FOREIGN_MACHINE,

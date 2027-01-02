@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { prepareWorkflowRunStartV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -18,7 +19,7 @@ type RepeatSource = Readonly<{
 }>;
 
 export type WorkflowRunRepeatSteps =
-    | Readonly<{ kind: 'ready'; definition: WorkflowDefinitionV1; inputs: Readonly<Record<string, JsonValue>> }>
+    | Readonly<{ kind: 'ready'; definition: WorkflowDefinitionV1 }>
     | Readonly<{ kind: 'refused'; problem: WorkflowProblemPresentation }>;
 
 /** The steps a repeat of a changed Run starts with, from the reader its start uses too. `null`: nothing read yet. */
@@ -40,14 +41,14 @@ export function useWorkflowRunRepeatSteps(serverId: string | null | undefined, s
                     prepareWorkflowRunStartV1({ definition, inputs, replay: { runId, steps } }), machineId, contentRoot, signal);
                 const selected = prepared?.selectedRepeat;
                 if (!selected) throw new Error('workflow_repeat_steps_unavailable');
-                settle({ kind: 'ready', definition: selected.source.definition, inputs: selected.inputs });
+                settle({ kind: 'ready', definition: selected.source.definition });
             } finally {
                 account.dispose();
             }
         })().catch(error => {
             const failure = parseActionExecuteFailure(error);
             settle({ kind: 'refused', problem: resolveWorkflowProblemPresentation(failure
-                ? new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, actionFailure: failure }) : error) });
+                ? new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure: WorkflowActionFailureV1Schema.safeParse(failure).data, actionFailure: failure }) : error) });
         });
         return () => abort.abort();
     }, [binding, source]);

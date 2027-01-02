@@ -165,6 +165,15 @@ type WorkflowStartAdmissionV1 = AgentStartAdmissionV1
 
 type WorkflowChildrenSavedByV1 = NonNullable<WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy']>;
 
+export function readFrozenWorkflowChildV1(
+  accepted: Pick<WorkflowAcceptedSnapshotV1, 'frozenChildren' | 'frozenChildrenSavedBy'>,
+  ref: WorkflowDefinitionRefV1,
+): Readonly<{ definition: WorkflowDefinitionV1; sourceKey: string; savedBy?: WorkflowDefinitionSavedByV1 | null }> | null {
+  const sourceKey = formatWorkflowDefinitionRefV1(ref);
+  const definition = accepted.frozenChildren[sourceKey];
+  return definition ? { definition, sourceKey, savedBy: accepted.frozenChildrenSavedBy?.[sourceKey] } : null;
+}
+
 export type WorkflowMaterializationAdmissionV1 =
   | Readonly<{ kind: 'user'; admittedWorkCapacityShareV1?: WorkflowAcceptedSnapshotV1['workCapacityShareV1'] }>
   | Readonly<{ kind: 'agent'; needsRunWorkCapacityAdmission?: boolean;
@@ -1129,15 +1138,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const captureRepositoryTests = isSavedSuiteForRepositoryMemberSources(input.context.source, root.purpose, input.context.origin?.kind);
   const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext, includeRootLeaf, captureRepositoryTests, executionProgram: purpose === 'run',
     readChild: replay ? async ref => {
-      const key = formatWorkflowDefinitionRefV1(ref);
-      const definition = replay.snapshot.frozenChildren[key];
-      if (!definition) return null;
-      const location = !captureRepositoryTests || ref.kind !== 'repo' || definition.purpose !== 'test' ? undefined
+      const child = readFrozenWorkflowChildV1(replay.snapshot, ref);
+      if (!child) return null;
+      const location = !captureRepositoryTests || ref.kind !== 'repo' || child.definition.purpose !== 'test' ? undefined
         : replay.reviewedStart
-          ? ('frozenRepositoryTestSources' in replay.snapshot ? replay.snapshot.frozenRepositoryTestSources?.[key] : undefined)
-          : await input.effects.readReplayRepositorySource?.(key);
-      return { definition, savedBy: replay.snapshot.frozenChildrenSavedBy?.[key],
-        ...(location ? { acceptedSource: location } : {}) };
+          ? ('frozenRepositoryTestSources' in replay.snapshot ? replay.snapshot.frozenRepositoryTestSources?.[child.sourceKey] : undefined)
+          : await input.effects.readReplayRepositorySource?.(child.sourceKey);
+      return { ...child, ...(location ? { acceptedSource: location } : {}) };
     } : input.effects.readWorkflowDefinition,
   });
   if (!forest.ok) return forest;

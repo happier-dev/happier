@@ -736,6 +736,10 @@ function resolveWorkflowProblemCopy(
     if (typeof ownAgentId === 'string') {
         return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: t('workflows.recovery.ownAgentUnavailable', { agent: readAcpDefinitionDisplayIdV1(ownAgentId) }) };
     }
+    if (failure?.errorCode === 'source_unavailable' && failure.details && 'blockTitle' in failure.details) {
+        const problem = describeWorkflowOperationProblem(failure.errorCode);
+        return { ...problem, message: `${failure.details.blockTitle} · ${problem.message}` };
+    }
     if (failure?.errorCode === 'workflow_conversation_unavailable' && failure.details) {
         return { ...present(code, workflowProblemShape('workflow_conversation_unavailable')),
             message: formatWorkflowReasonDetails(failure.details) };

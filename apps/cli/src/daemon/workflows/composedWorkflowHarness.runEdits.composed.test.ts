@@ -14,8 +14,14 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { getActionSpec, ActionIdSchema, WorkflowActionOutputSchemasV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, resolveWorkflowRunDataKeyV1, WorkflowRunRecipientCensusResponseV1Schema, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1, type WorkflowRunInvocationIndexV1, type WorkflowStep } from '@happier-dev/protocol';
+import { getActionSpec, ActionIdSchema, WorkflowActionOutputSchemasV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, resolveWorkflowRunDataKeyV1, WorkflowRunRecipientCensusResponseV1Schema, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1, type WorkflowRunInvocationIndexV1, type WorkflowStep } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
+import { readRepositoryStepConsentMode, readWorkflowRepositoryVersionConsent, readWorkflowRunConsents } from './workflowActionAdmission';
+import { sealWorkflowCheckpointStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { encodeWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -1414,4 +1420,258 @@ it.each(['settings edit', 'insertion'] as const)(
       }
     }
   }
+});
+
+it.each((['plain', 'e2ee'] as const).flatMap(mode => (['changed', 'deleted', 'edited input', 'deleted with edited input', 'invalid input'] as const)
+  .flatMap(scenario => (['first', 'last'] as const).map(steps => ({ mode, scenario, steps })))))
+  ('repeats chosen steps with the retained child ($mode, $steps, $scenario)', async ({ mode, scenario, steps }) => {
+    const directory = await projectDirectory();
+    const { encryption, admissionCensus } = await createDirectRunKeyFixture(mode);
+    const runs = new Map<string, WorkflowRunStorageTestkit>();
+    const newRun = () => {
+      const runId = randomUUID();
+      const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, keyCensus: admissionCensus(runId) });
+      runs.set(runId, storage);
+      return { runId, storage };
+    };
+    const original = newRun();
+    const childId = randomUUID();
+    const inputField = { name: 'seed', valueType: 'string', required: true } as const;
+    const document = (text: string) => ({ text, references: [], attachments: [] });
+    const retainedChild: WorkflowDefinitionV1 = { version: 1, inputs: [inputField], defaults: retainedConversationDefaults(),
+      blocks: [step('kept-child', { document: document('Kept child A'), input: [{ kind: 'input', name: 'seed' }] })] };
+    let savedChild: WorkflowDefinitionV1 | null = retainedChild;
+    const savedBy = { kind: 'person', accountId } as const;
+    const childRead = vi.fn(async () => savedChild === null ? null : { sourceKey: childId, definition: savedChild, savedBy });
+    const first: WorkflowDefinitionV1 = { version: 1, inputs: [inputField], defaults: retainedConversationDefaults(), blocks: [
+      step('wait'), step('root', { document: document('First root steps') }),
+      { kind: 'workflow', id: 'child', name: 'Named child', workflowRef: childId, input: { seed: { kind: 'input', name: 'seed' } } },
+    ] };
+    let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, resolveEncryption: async () => encryption, randomBytes,
+      storage: { execute: async (operation, options) => {
+        if (operation.operation === 'run-revisions.submit') {
+          if (!submitRevision) throw new Error('Coordinator has not registered for Run edits');
+          return await submitRevision({ ...WorkflowRunRevisionSubmissionV1Schema.parse({
+            runId: operation.runId, requestId: operation.requestId, revisionRecord: operation.revisionRecord,
+          }), editedAtMs: 42, editorAccountId: accountId });
+        }
+        const storage = typeof operation.runId === 'string' ? runs.get(operation.runId) : undefined;
+        if (!storage) throw new Error('Unknown fixture Run');
+        return await storage.execute(operation, options);
+      } },
+      definitions: unexpectedWorkflowDefinitions(),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: childRead,
+      } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+    const start = (input: unknown) => owner.execute({
+      actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input), context,
+    });
+    const execute = (storage: WorkflowRunStorageTestkit, sessionInput: ReturnType<typeof sessionInputBoundary>) => {
+      const { id, revision } = storage.run();
+      return workflowDaemonProcess({ directory, storage, sessionInput, encryption })({ runId: id, attempt: 0,
+        expectedRevision: revision, accountCurrentness: encryption.witness, acceptedEnvelope: storage.acceptedEnvelope()!,
+        registerRunRevisionSubmission: submit => { submitRevision = submit; },
+      });
+    };
+    const keptInput = { seed: 'the recorded input' };
+    const editedInput = { seed: 'the newly typed input' };
+    const malformedInput = { seed: 42 };
+    await start({ runId: original.runId, inputs: keptInput, source: { kind: 'inline', definition: first } });
+    const recordedFirst = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId: original.runId, includeUsage: false }, context,
+    })).authoredDefinition!;
+    const recordedLast = { ...recordedFirst, blocks: recordedFirst.blocks.map(block => block.kind === 'step' && block.id === 'root'
+      ? { ...block, document: { ...block.document, text: 'Last root steps' } } : block) };
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const originalInput = sessionInputBoundary({}, { onObserve: async label => {
+      if (label === 'wait') {
+        entered.resolve();
+        await resume.promise;
+      }
+    } });
+    const running = execute(original.storage, originalInput);
+    void running.then(() => entered.reject(new Error('Run completed before entering wait')), entered.reject);
+    try {
+      await entered.promise;
+      await expect(owner.execute({ actionId: 'workflow.run.update', context, input: { runId: original.runId,
+        requestId: 'replace-root-step', expectedRevision: 0, definition: recordedLast,
+      } })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+    } finally {
+      resume.resolve();
+      await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+    }
+    expect(originalInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(['wait', 'Last root steps', 'Kept child A']);
+
+    savedChild = scenario === 'deleted' || scenario === 'deleted with edited input'
+      ? null : { ...retainedChild, blocks: [step('current-child', { document: document('Current child B') })] };
+    childRead.mockClear();
+    const inputs = scenario === 'invalid input' ? malformedInput
+      : scenario === 'edited input' || scenario === 'deleted with edited input' ? editedInput : undefined;
+    const { runId, storage } = newRun();
+    const request = WorkflowRunStartRequestV1Schema.parse({ runId, inputs,
+      source: { kind: 'inline', definition: steps === 'last' ? recordedLast : recordedFirst, replay: { runId: original.runId, steps } } });
+    if (scenario === 'invalid input') {
+      const ordinaryRefusal: unknown = await start({ runId: newRun().runId, inputs,
+        source: { kind: 'inline', definition: first } }).then(() => { throw new Error('Ordinary start accepted invalid input'); }, error => error);
+      expect(ordinaryRefusal).toMatchObject({ code: 'invalid_input', details: expect.anything() });
+      childRead.mockClear();
+      await expect(start(request)).rejects.toMatchObject({
+        code: 'invalid_input', details: (ordinaryRefusal as { details: unknown }).details,
+      });
+      expect(storage.acceptedEnvelope()).toBeFalsy();
+    } else {
+      await expect(start(request)).resolves.toMatchObject({ admission: 'created' });
+      const key = await resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
+        await storage.execute({ operation: 'run-key.census', runId })) });
+      if (key.kind !== 'available') throw new Error(key.reason);
+      const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(storage.acceptedEnvelope()!),
+      });
+      expect(accepted).toMatchObject({ kind: 'available', content: { frozenChildrenSavedBy: { [childId]: savedBy } } });
+      const repeatedInput = sessionInputBoundary();
+      await expect(execute(storage, repeatedInput)).resolves.toMatchObject({ state: 'succeeded' });
+      const prompts = repeatedInput.enqueue.mock.calls.map(([input]) => input.text);
+      expect(prompts.map(leafLabel)).toEqual(['wait', steps === 'first' ? 'First root steps' : 'Last root steps', 'Kept child A']);
+      expect(prompts[2]).toContain(inputs?.seed ?? keptInput.seed);
+    }
+    expect(childRead).not.toHaveBeenCalled();
+  });
+
+it.each([
+  { name: 'unapproved repository', kind: 'repo', authenticated: false, initialAsks: [true, true], repeatAsks: [true, true] },
+  { name: 'approved repository', kind: 'repo', authenticated: true, initialAsks: [false, false], repeatAsks: [true, true] },
+  { name: 'plain inline', kind: 'inline', authenticated: true, initialAsks: [false, false], repeatAsks: [false, false] },
+  { name: 'saved root', kind: 'saved', authenticated: true, initialAsks: [false, false], repeatAsks: [true, true] },
+  { name: 'catalog root', kind: 'catalog', authenticated: true, initialAsks: [false, false], repeatAsks: [true, true] },
+] as const)('asks for the chosen steps according to the $name Run source', async ({ kind, authenticated, initialAsks, repeatAsks }) => {
+  const directory = await projectDirectory();
+  const project = { machineId, directory };
+  const path = '.happier/workflows/start.yaml';
+  const workflow = `repo:${path}`;
+  const pluginId = 'acme.steps';
+  const catalogRef = `plugin:${pluginId}/command`;
+  const digest = 'a'.repeat(64);
+  const childId = randomUUID();
+  const definitionId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const savedBy = { kind: 'person', accountId } as const;
+  const actionId = 'machines.command.run';
+  const command = (id: string) => ({ kind: 'action', id, actionId,
+    input: { command: { kind: 'literal', value: `echo ${id}` } } } as const);
+  const child: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [command('child-command')] };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+    command('root-command'), { kind: 'workflow', id: 'child', workflowRef: childId, input: {} },
+  ] };
+  const { encryption, admissionCensus } = await createDirectRunKeyFixture('plain');
+  const runs = new Map<string, WorkflowRunStorageTestkit>();
+  const owner = createWorkflowAccountRunActionOwner({
+    normalizeAbsolutePath: directory => resolveCanonicalAbsolutePath(directory)?.path ?? null, randomBytes,
+    resolveAccountId: async () => accountId, resolveEncryption: async () => encryption,
+    resolveLocalAuthenticatedStarter: async context => context.actionRequestId && context.actionRequestId !== 'unattributed'
+      ? { requestRef: context.actionRequestId, requester: { serverId: 'server-1', accountId } } : undefined,
+    storage: { execute: async (operation, options) => {
+      const storage = typeof operation.runId === 'string' ? runs.get(operation.runId) : undefined;
+      if (!storage) throw new Error('Unknown fixture Run');
+      return await storage.execute(operation, options);
+    } },
+    definitions: { get: async source => {
+      expect(source.definitionId).toBe(definitionId);
+      return { definitionId, revision, definition, savedBy, metadata: { title: 'Saved commands' } };
+    } },
+    readPluginWorkflows: async () => [{ workflow: catalogRef, pluginId, title: 'Catalog commands', version: '1.0.0', definition }],
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readWorkflowDefinition: async () => ({ sourceKey: childId, definition: child, savedBy }),
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } }),
+    admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({
+      ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: directory } },
+    }), openRepository: async () => ({ get: async () => ({ workflow, path, digest, consent: 'trusted',
+      yaml: 'fixture', document: { kind: 'happier.workflow', version: 1, definition },
+    }) }) }),
+  });
+  const start = async (source: NonNullable<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>>['source'], asPerson = true) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, keyCensus: admissionCensus(runId) });
+    runs.set(runId, storage);
+    await expect(owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      input: WorkflowRunStartRequestV1Schema.parse({ runId, source }),
+      context: { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default', actionCaller: { kind: 'host' },
+        serverId: 'server-1', actionRequestId: asPerson ? runId : 'unattributed',
+        externalActionTarget: { kind: 'machine', machineId, project } },
+    })).resolves.toMatchObject({ admission: 'created' });
+    const envelope = storage.acceptedEnvelope();
+    if (!envelope) throw new Error('Missing accepted Run');
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(envelope),
+    });
+    if (opened.kind !== 'available') throw new Error('Cannot open accepted Run');
+    return { runId, storage, accepted: opened.content };
+  };
+  const asks = ({ runId, storage, accepted }: Awaited<ReturnType<typeof start>>) => {
+    const approval = readWorkflowRepositoryVersionConsent(storage.run(), accepted);
+    const repositoryOccurrence = readRepositoryStepConsentMode(approval, accepted.triggerEventValues) === 'occurrence';
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
+    return Object.fromEntries(accepted.materializedLeaves.filter(leaf => leaf.kind === 'action').map(leaf => {
+      const { sourceKey, blockId, actionInput: input } = leaf;
+      expect(leaf.actionId).toBe(actionId);
+      if (!input) throw new Error('Missing materialized Action input');
+      const [approvedOperation] = readWorkflowRunConsents(storage.run(), accepted, repositoryOccurrence
+        ? { sourceKey, blockId, scope: sourceKey === '$root' ? [] : [{ kind: 'workflow', blockId: 'child' }],
+          inputs: {}, execution: { kind: 'action', actionId, input, actionRequestId: blockId, localInputId: blockId } }
+        : undefined);
+      const context = buildWorkflowActionContext({ ...accepted, runId, sourceKey });
+      return [blockId, resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input, approvedOperation, context, settings }).required];
+    }));
+  };
+  const expected = ([root, child]: readonly [boolean, boolean]) => ({ 'root-command': root, 'child-command': child });
+  const original = await start(kind === 'repo' ? { kind, workflow } : kind === 'saved' ? { kind, definitionId, revision }
+    : kind === 'catalog' ? { kind, workflow: catalogRef } : { kind, definition }, authenticated);
+  if (original.accepted.source.kind === 'repo') {
+    expect(original.accepted.source.versionApproval?.accountId).toBe(authenticated ? accountId : undefined);
+  }
+  expect(original.accepted.frozenChildrenSavedBy).toEqual({ [childId]: savedBy });
+  expect(asks(original)).toEqual(expected(initialAsks));
+  const recorded = original.accepted.authoredDefinition;
+  const repeat = async (steps?: 'first' | 'last') => asks(await start({ kind: 'inline', definition: recorded,
+    replay: { runId: original.runId, ...(steps ? { steps } : {}) },
+  }));
+
+  const { runId, storage } = original;
+  const checkpoint = (definitionRevision: number) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+    checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: randomUUID(), nextSequence: '2',
+      definitionRevision, frontier: { nextBlockOrdinal: 1, paused: false } },
+  }));
+  const transition = (state: 'running' | 'succeeded', definitionRevision: number, revisionRecord?: WorkflowRunRevisionRecordV1) =>
+    storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision,
+      state, checkpointEnvelope: checkpoint(definitionRevision), ...(revisionRecord ? { revisionRecord } : {}),
+    });
+  await transition('running', 0);
+  if (kind === 'repo' && authenticated) {
+    await transition('succeeded', 0);
+    expect(await repeat()).toEqual(expected(initialAsks));
+    await transition('running', 0);
+  }
+  const recordId = workflowRunRevisionRecordIdV1(runId, accountId, 'edit-timeout');
+  const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'run_revision', accountId, runId, recordId, revision: 1 },
+    revision: { requestDigest: workflowRunUpdateRequestDigestV1({ expectedRevision: 0, definition: recorded }),
+      settings: [{ blockId: 'root-command', kind: 'action', timeoutMs: 30_000 }],
+      materializedLeaves: [], attribution: { editorAccountId: accountId, editedAtMs: 1 } },
+  }));
+  await transition('running', 1, { id: recordId, revision: 1, contentEnvelope });
+  await transition('succeeded', 1);
+  expect({ first: await repeat('first'), last: await repeat('last') }).toEqual({ first: expected(repeatAsks), last: expected(repeatAsks) });
 });

@@ -3,6 +3,8 @@ import { serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumen
 import { editWorkflowYamlLocatorsV1 } from '../../workflows/workflowDocumentYaml.js';
 import { createHash } from 'node:crypto';
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { parseActionExecuteFailure } from '../actionExecutionResult.js';
+import { WorkflowActionFailureV1Schema } from '../../workflows/workflowProgressV1.js';
 import { ASSIGNED_ISSUE_INPUT_V1 } from '../../workflows/builtins/examples.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../../workflows/workflowStarterOriginV1.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
@@ -5906,10 +5908,13 @@ definition:
     const other = { ...definition, blocks: definition.blocks.map(block => block.kind === 'step'
       ? { ...block, document: { text: 'Harmless work', references: [], attachments: [] } } : block) };
     const caller = { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 } as const;
-    const repeat = async (scenario: Readonly<{ from: string | null; asks: string | null; submitted?: typeof definition }>) => {
+    const repeat = async (scenario: Readonly<{ from: string | null; asks: string | null; submitted?: typeof definition; missingChild?: true }>) => {
       if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+      const saved = acceptedSnapshotResult.snapshot;
+      const withChild: typeof definition = { ...saved.authoredDefinition, blocks: [...saved.authoredDefinition.blocks,
+        { kind: 'workflow', id: 'missing-child', name: 'Named retained child', workflowRef: 'builtin:missing-child', input: {} }] };
       const prior = { ...runSnapshot(), acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot', runId }, acceptedSnapshot: acceptedSnapshotResult.snapshot })),
+        mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot', runId }, acceptedSnapshot: scenario.missingChild ? { ...saved, definition: withChild, authoredDefinition: withChild } : saved })),
       checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         mode: 'plain', binding: { ...binding, purpose: 'checkpoint', runId },
         checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: '33333333-3333-4333-8333-333333333333', nextSequence: '2',
@@ -5917,6 +5922,8 @@ definition:
       prior.run = WorkflowRunSummaryV1Schema.parse({ ...prior.run, state: 'succeeded', workflowCustodyState: 'settled', finishedAt: prior.run.updatedAt,
         origin: { kind: 'direct', ...(scenario.from ? { originSessionId: scenario.from } : {}) } });
       let acceptedEnvelope = '';
+      const prepareWorkspace = vi.fn(async () => ({ ok: true as const, workspaceTarget: { project: {
+        machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }));
       const owner = createWorkflowAccountRunActionOwner({
         ...ownerDeps({ execute: async operation => {
           if (operation.operation === 'get' && operation.runId === runId) return prior;
@@ -5926,8 +5933,7 @@ definition:
           return { kind: 'created', run: { ...runSnapshot().run, id: newRunId } };
         } }),
         sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, ['origin-1']),
-        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
-          machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+        prepareWorkspace,
         resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
       });
       const input = WorkflowRunStartRequestV1Schema.parse({ runId: newRunId,
@@ -5944,12 +5950,13 @@ definition:
       const approved: ActionExecutorContext = scenario.asks ? context : { ...context, approvedActionReplay: { artifactId: 'question' },
         presentUserApproval: { artifactId: 'question', actionId: 'workflow.run.start', requestId: 'request', decidingAccountId: 'account-1',
           inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', input) } };
+      let failure: unknown;
       const outcome = await owner.execute({ actionId: 'workflow.run.start', input, context: approved })
-        .then(() => 'started', (error: unknown) => readActionErrorCodeV1(error));
+        .then(() => 'started', (error: unknown) => { failure = parseActionExecuteFailure(error); return readActionErrorCodeV1(error); });
       const opened = acceptedEnvelope ? openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope), binding: { ...binding, purpose: 'accepted_snapshot', runId: newRunId } }) : undefined;
       const accepted = opened?.kind === 'available' ? opened.content : undefined;
-      return { outcome, steps: accepted?.authoredDefinition, approvedBy: accepted?.origin?.startApprovedBy?.accountId,
+      return { outcome, failure, workspaceCalls: prepareWorkspace.mock.calls.length, steps: accepted?.authoredDefinition, approvedBy: accepted?.origin?.startApprovedBy?.accountId,
         shown: scenario.asks ? undefined : (await owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {})).approvalPreview };
     };
     const shown = { actionArgs: { source: { definition } } };
@@ -5958,6 +5965,12 @@ definition:
     expect(swapped).toMatchObject({ outcome: 'started', steps: definition, shown });
     expect(swapped.approvedBy).toBeUndefined();
     expect(await repeat({ from: 'origin-1', asks: 'guest' })).toMatchObject({ outcome: 'started', steps: definition });
+    const missing = await repeat({ from: 'origin-1', asks: 'guest', missingChild: true });
+    expect(missing).toMatchObject({ outcome: 'source_unavailable', workspaceCalls: 0, steps: undefined });
+    expect(WorkflowActionFailureV1Schema.parse(missing.failure)).toMatchObject({
+      errorCode: 'source_unavailable', effectAttempted: false,
+      details: { blockId: 'missing-child', blockTitle: 'Named retained child' },
+    });
     for (const from of ['other-session', null]) {
       expect(await repeat({ from, asks: 'guest' }), String(from)).toMatchObject({ outcome: 'permission_denied', steps: undefined });
     }
