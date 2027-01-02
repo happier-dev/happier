@@ -144,6 +144,10 @@ async function resolveWrapperFixturePath(caseItem: WrapperCase, toolDir: string,
     'scripts/testing/process/managedChildLifecycle.mjs',
     'scripts/testing/process/processTree.mjs',
     'scripts/testing/vitestNodeCommand.mjs',
+    'scripts/testing/vitestFileDurations.mjs',
+    'scripts/testing/vitestForwardArgs.mjs',
+    'scripts/testing/weightedPartition.mjs',
+    ...(caseItem.name === 'apps-ui-run-vitest-shards' ? ['apps/ui/scripts/vitestUnitDurations.mjs'] : []),
     'scripts/testing/vitestShardCollection.mjs',
     'scripts/testing/vitestShardOutcomes.mjs',
     'scripts/testing/vitestWorkers.ts',
@@ -158,7 +162,10 @@ async function resolveWrapperFixturePath(caseItem: WrapperCase, toolDir: string,
   const vitestDir = join(fixtureRoot, 'node_modules', 'vitest');
   await mkdir(vitestDir, { recursive: true });
   await writeFile(join(vitestDir, 'package.json'), JSON.stringify({
-    name: 'vitest', type: 'module', exports: { './vitest.mjs': './vitest.mjs', './node': './node.mjs' },
+    name: 'vitest',
+    type: 'module',
+    bin: { vitest: './vitest.mjs' },
+    exports: { './package.json': './package.json', './vitest.mjs': './vitest.mjs', './node': './node.mjs' },
   }));
   await writeFile(join(vitestDir, 'vitest.mjs'), `import ${JSON.stringify(pathToFileURL(toolScriptPath).href)};\n`);
   // Retain Vitest's real argument parser; only its executable process is the OS boundary.
