@@ -25,7 +25,7 @@ function WorktreePathSubtitle({ path }: Readonly<{ path: string }>) {
 function WorktreeMergedSubtitle({ badge, children }: Readonly<{ badge: React.ReactElement; children: React.ReactNode }>) {
     const style = useItemSubtitleTextStyle();
     return (
-        <View style={{ gap: 4 }}>
+        <View style={{ gap: 4, maxWidth: '100%' }}>
             {typeof children === 'string' ? <Text style={style}>{children}</Text> : children}
             <View style={{ flexDirection: 'row' }}>{badge}</View>
         </View>
