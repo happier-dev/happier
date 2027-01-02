@@ -27,6 +27,7 @@ import { fakeClaudeFixturePath, type FakeClaudeInvocation, waitForFakeClaudeInvo
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { requestSessionSwitchRpc } from '../../src/testkit/sessionSwitchRpc';
 import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
+import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -178,6 +179,21 @@ describe('core e2e: Claude switching preserves permissions', () => {
     });
 
     const claudeSessionId = randomUUID();
+    const claudeConfigDir = join(testDir, 'claude-home');
+    const claudeProjectDir = join(claudeConfigDir, 'projects', resolveClaudeProjectId(workspace.path));
+    const previousMessageId = randomUUID();
+    const previousReplyId = randomUUID();
+    // The first native launch uses --continue, which needs a conversation in this directory.
+    const transcript = [
+      { type: 'user', uuid: previousMessageId, parentUuid: null, timestamp: new Date(Date.parse(startedAt) - 2_000).toISOString(),
+        message: { role: 'user', content: 'Keep this conversation for the next turn.' } },
+      { type: 'assistant', uuid: previousReplyId, parentUuid: previousMessageId, timestamp: new Date(Date.parse(startedAt) - 1_000).toISOString(),
+        message: { role: 'assistant', id: `msg-${previousReplyId}`, type: 'message', model: 'stand-in',
+          content: [{ type: 'text', text: 'Ready to continue.' }] } },
+    ];
+    await mkdir(claudeProjectDir, { recursive: true });
+    await writeFile(join(claudeProjectDir, `${claudeSessionId}.jsonl`), transcript
+      .map(row => JSON.stringify({ ...row, sessionId: claudeSessionId, cwd: workspace.path })).join('\n') + '\n');
     const competingFlag = /^(?:-c|--continue|--session-id|--fork-session|--from-pr|-r)(?:=|$)/u;
     const assertManagedResume = (invocation: FakeClaudeInvocation) => {
       expect(invocation.argv.filter(arg => competingFlag.test(arg))).toEqual([]);
@@ -196,9 +212,8 @@ describe('core e2e: Claude switching preserves permissions', () => {
       HAPPIER_STACK_INVOKED_CWD: workspace.path,
       HAPPIER_CLAUDE_PATH: fakeClaudePath,
       HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLog,
-      HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: claudeSessionId,
       HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'terminal-resume',
-      CLAUDE_CONFIG_DIR: join(testDir, 'claude-home'),
+      CLAUDE_CONFIG_DIR: claudeConfigDir,
     };
 
     const cli = await startClaudeSwitchCli({
