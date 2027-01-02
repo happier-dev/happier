@@ -581,7 +581,8 @@ test.each([
     ['opening', 'fails'],
     ['open', 'loads'],
 ] as const)('at phone width, review arrives while the letter is %s and its stand-in typeface %s', async (arrival, outcome) => {
-    const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    // This document requests a face absent from the host, so the bundled fallback always runs.
+    const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Happier Missing Trial Face" w:hAnsi="Happier Missing Trial Face"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
     const earlier = 'The market is closed on Monday, and stalls have to be cleared by noon on the Sunday before.';
     const current = 'We are closed on Monday, the holiday.';
     const later = 'We hope to see you there.';
@@ -611,7 +612,7 @@ test.each([
         await page.evaluate(() => {
             const load = FontFace.prototype.load;
             FontFace.prototype.load = async function () {
-                if (this.family.includes('Serif') && this.weight === '400') await fetch('/register-review-font');
+                if (this.family === 'Liberation Sans' && this.weight === '400') await fetch('/register-review-font');
                 return load.call(this);
             };
         });
@@ -800,7 +801,7 @@ test.each(readyCases)('a waiting Word review becomes ready with changes %s', asy
 test('a waiting Word review becomes ready when a newer change arrives during its first typeface', async () => {
     const first = 'The Tuesday market.';
     const second = 'The Wednesday market.';
-    const letter = await wordFixture(letterParagraph(first, '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>')
+    const letter = await wordFixture(letterParagraph(first, '<w:rPr><w:rFonts w:ascii="Happier Missing Trial Face" w:hAnsi="Happier Missing Trial Face"/></w:rPr>')
         + letterParagraph(second));
     await withWordBrowser({ 'letter.docx': letter }, async page => {
         await page.setViewportSize({ width: 390, height: 780 });
@@ -809,7 +810,7 @@ test('a waiting Word review becomes ready when a newer change arrives during its
         await page.evaluate(() => {
             const load = FontFace.prototype.load;
             FontFace.prototype.load = async function () {
-                if (this.family.includes('Serif') && this.weight === '400') await fetch('/first-review-face');
+                if (this.family === 'Liberation Sans' && this.weight === '400') await fetch('/first-review-face');
                 return load.call(this);
             };
         });
@@ -830,7 +831,7 @@ test('a waiting Word review becomes ready when a newer change arrives during its
 }, 60_000);
 
 test('a later bold typeface leaves the earlier words and their room in place', async () => {
-    const run = (text: string, bold = false) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>${bold ? '<w:b/>' : ''}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const run = (text: string, bold = false) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Happier Missing Trial Face" w:hAnsi="Happier Missing Trial Face"/>${bold ? '<w:b/>' : ''}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
     const earlier = 'We have to tell you: To. Vera and AVA Tyler, Yes. Very Warm. We Take Your order.';
     const current = 'Orders close on Monday.';
     const bold = 'We hope to see you there.';
@@ -843,7 +844,7 @@ test('a later bold typeface leaves the earlier words and their room in place', a
         await page.evaluate(({ current, earlier, bold }) => {
             const load = FontFace.prototype.load;
             FontFace.prototype.load = async function () {
-                if (this.family.includes('Serif') && this.weight === '700') await fetch('/register-field-font');
+                if (this.family === 'Liberation Sans' && this.weight === '700') await fetch('/register-field-font');
                 return load.call(this);
             };
             return fetch('/letter.docx').then(async response => {
@@ -858,7 +859,7 @@ test('a later bold typeface leaves the earlier words and their room in place', a
         await before.waitFor();
         const target = page.locator('.office-docx-mark[data-paragraph="1"]').first();
         await expect.poll(() => target.boundingBox()).not.toBeNull();
-        await expect.poll(() => page.evaluate(() => [...document.fonts].some(font => font.family.includes('Serif') && font.weight === '400'))).toBe(true);
+        await expect.poll(() => page.evaluate(() => [...document.fonts].some(font => font.family === 'Liberation Sans' && font.weight === '400'))).toBe(true);
         const next = await target.boundingBox();
         const old = await before.boundingBox();
         const asked = page.waitForRequest(face, { timeout: 12_000 }).catch(() => undefined);
