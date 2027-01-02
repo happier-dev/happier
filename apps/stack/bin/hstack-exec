@@ -257,7 +257,8 @@ run_scoped() { # memory-limit folders(newline separated) command...
   # too: with 7, every second build of the protocol package was killed at 8 GB; with 5 it stayed below 5.5.
   export GOMEMLIMIT="${GOMEMLIMIT:-$([ "$limit" = 8G ] && echo 5 || echo 7)GiB}"
   # Node sees the 8 GB of a small run and ends a test at 2.2 GB of its own objects. Elsewhere, as on GitHub, it takes 4.
-  export NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTIONS:+ $NODE_OPTIONS}"
+  # A large run gets no limit from here: the build of the command line sets 12 itself, but only where none is set.
+  [ "$limit" != 8G ] || export NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTIONS:+ $NODE_OPTIONS}"
   # Vitest starts several thread pools of one thread per CPU core, and pnpm asks for huge pages.
   # On a large host both cost more system time than the test itself.
   export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"

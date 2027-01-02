@@ -1074,6 +1074,12 @@ test('a test in a small place may fill as much memory of its own as on GitHub', 
   assert.equal(shown.stdout, '4\n', shown.stderr);
 });
 
+test('a large run leaves the memory of Node to the command, which may set more only where nothing is set', { skip, timeout: 60_000 }, t => {
+  const { run } = checkout(t);
+  const shown = run('--target=w', '--large', '--', 'node', '-p', 'process.env.NODE_OPTIONS || "not set"');
+  assert.equal(shown.stdout, 'not set\n', shown.stderr);
+});
+
 for (const [size, usual, options, file] of [['small', 3, [], 'a.test.js'], ['large', 7, ['--large'], 'b']]) test(`${size} runs that just started count with the memory they have not taken yet`, { skip, timeout: 90_000 }, async t => {
   const { base, start } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
