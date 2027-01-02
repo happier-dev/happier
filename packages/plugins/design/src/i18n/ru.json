@@ -2298,6 +2298,7 @@
   "plugins.design.built.someoneChangedDesign": "Дизайн изменён: {name}, {when}",
   "plugins.design.built.yourPictureIs": "Ваше изображение — {built}",
   "plugins.design.built.designIsChanged": "Дизайн изменён",
+  "plugins.design.built.changedMarkOpen": "Дизайн изменён, но отметка в разделе «Сборка» может быть ещё открыта. Выберите там «{fine}».",
   "plugins.design.built.sessionGone": "Session, которая это собрала, недоступна.",
   "plugins.design.built.openNewSession": "Открыть новую Session",
   "plugins.design.built.isHere": "{built} готова",

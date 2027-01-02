@@ -2298,6 +2298,7 @@
   "plugins.design.built.someoneChangedDesign": "{name} va canviar el disseny {when}",
   "plugins.design.built.yourPictureIs": "La teva imatge és {built}",
   "plugins.design.built.designIsChanged": "El disseny ha canviat",
+  "plugins.design.built.changedMarkOpen": "El disseny ha canviat, però la seva marca a «Construït» potser encara és oberta. Tria-hi «{fine}».",
   "plugins.design.built.sessionGone": "No es pot contactar amb la Session que ho va construir.",
   "plugins.design.built.openNewSession": "Obre una Session nova",
   "plugins.design.built.isHere": "{built} ja és aquí",

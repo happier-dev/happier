@@ -2298,6 +2298,7 @@
   "plugins.design.built.someoneChangedDesign": "{name} 于{when}更改了设计",
   "plugins.design.built.yourPictureIs": "你的图片是 {built}",
   "plugins.design.built.designIsChanged": "设计已更改",
+  "plugins.design.built.changedMarkOpen": "设计已更改，但“成品”中的标记可能仍未处理。请在那里选择“{fine}”。",
   "plugins.design.built.sessionGone": "无法连接构建它的 Session。",
   "plugins.design.built.openNewSession": "打开新的 Session",
   "plugins.design.built.isHere": "{built} 来了",

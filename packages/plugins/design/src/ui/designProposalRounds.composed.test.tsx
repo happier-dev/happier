@@ -229,6 +229,7 @@ it.each([
     { scenario: 'from CLI against an older Built', matched: true, cli: true, newer: true },
     { scenario: 'Look again before a fresh request', matched: true, reopenOrder: 'fresh' },
     { scenario: 'Look again after an earlier request', matched: true, reopenOrder: 'stale' },
+    { scenario: 'Look again from a reopened Built page after the proposal exists', matched: true, reopenOnPage: true },
     { scenario: 'Look again on the linked Built while a newer Built exists', matched: true, reopenOrder: 'stale', newer: true },
     { scenario: 'Look again on the newer Built only', matched: true, reopenOrder: 'newer', newer: true },
     { scenario: 'while another observation is answered', matched: true, cli: true, contested: 'sibling' },
@@ -504,6 +505,28 @@ it.each([
         source = linkedInput;
     }
     const original = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('With a gap'), target: askedTarget } as Invocation, agent) as { firstMessage: { messageRef: ProposalRef } };
+    if ('reopenOnPage' in scenario) {
+        const view = await open(sendingDevice);
+        await view.press(`Built ${number}`);
+        if (!view.button('It’s fine so')) {
+            await act(async () => view.element.querySelector<HTMLButtonElement>('button.chg')!.click());
+        }
+        await view.press('It’s fine so');
+        const stored = () => builds.get(number)?.decisionSnapshot?.decisions;
+        expect(stored()).toMatchObject({ decisions: { [observation.id]: 'accepted' }, repairs: records });
+        await view.press('Look again');
+        expect(await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number })).toMatchObject({ decisions: {} });
+        expect(stored()).toMatchObject({ decisions: { [observation.id]: 'reopened' } });
+        await view.close();
+
+        const editor = await open(sendingDevice);
+        await act(async () => editor.chip()!.click());
+        expect(editor.review()).toContain('Why With a gap');
+        await editor.press('Accept');
+        expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'With a gap' });
+        expect(stored()).toMatchObject({ decisions: { [observation.id]: 'reopened' }, repairs: [] });
+        return;
+    }
     if ('reopenOrder' in scenario) {
         const originalLink = records!.at(-1)!;
         const siblingLink = { kind: 'change', observationId: sibling.id, sessionId: session.sessionId, inputId: 'sibling-input', at: 1 } as const;
@@ -665,7 +688,7 @@ it.each([
     const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
     if ('failAnswer' in scenario) {
         expect(read).not.toHaveProperty(['decisions', observation.id]);
-        expect(onStatus).toHaveBeenCalledWith('Decision store unavailable');
+        expect(onStatus).toHaveBeenCalledWith('The design is changed, but its mark on Built may still be open. Choose “It’s fine so” there.');
         await view.close();
         const reopened = await open(sendingDevice);
         expect(reopened.chip()).toBeNull();

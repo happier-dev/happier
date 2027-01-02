@@ -2126,8 +2126,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       } else if (settlement?.state === 'failed') {
         const message = settlement.historyIncomplete
           ? say('plugins.design.built.answersMissing', 'Answers from other versions could not all be read. Something accepted or repaired may show as open.')
-          : await failureText(new PluginError(settlement), say('plugins.design.built.failed', 'That didn’t work. Try again.'), input.presentFailure, observationSignal);
-        if (!stopped()) input.onStatus(message);
+          : say('plugins.design.built.changedMarkOpen', 'The design is changed, but its mark on Built may still be open. Choose “{fine}” there.', {
+            fine: say('plugins.design.built.fineSo', 'It’s fine so'),
+          });
+        input.onStatus(message);
       }
     }, ({ result: { revision }, frameId, frameRevision }) => reopen({ frameId, frameRevision }, revision));
     else void applyDecision().then(async receipt => {

@@ -2298,6 +2298,7 @@
   "plugins.design.built.someoneChangedDesign": "{name} cambió el diseño {when}",
   "plugins.design.built.yourPictureIs": "Tu imagen es {built}",
   "plugins.design.built.designIsChanged": "El diseño ha cambiado",
+  "plugins.design.built.changedMarkOpen": "El diseño ha cambiado, pero su marca en «Construido» puede seguir abierta. Elige allí «{fine}».",
   "plugins.design.built.sessionGone": "No se puede contactar con la Session que lo construyó.",
   "plugins.design.built.openNewSession": "Abrir una Session nueva",
   "plugins.design.built.isHere": "{built} ya está aquí",

@@ -2298,6 +2298,7 @@
   "plugins.design.built.someoneChangedDesign": "Projekt zmieniony przez {name} {when}",
   "plugins.design.built.yourPictureIs": "Twoje zdjęcie to {built}",
   "plugins.design.built.designIsChanged": "Projekt został zmieniony",
+  "plugins.design.built.changedMarkOpen": "Projekt został zmieniony, ale zaznaczenie w „Wykonanie” może być nadal otwarte. Wybierz tam „{fine}”.",
   "plugins.design.built.sessionGone": "Nie można połączyć się z Session, która to zbudowała.",
   "plugins.design.built.openNewSession": "Otwórz nową Session",
   "plugins.design.built.isHere": "{built} już jest",

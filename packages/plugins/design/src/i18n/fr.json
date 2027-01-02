@@ -2298,6 +2298,7 @@
   "plugins.design.built.someoneChangedDesign": "{name} a modifié le design {when}",
   "plugins.design.built.yourPictureIs": "Votre image est {built}",
   "plugins.design.built.designIsChanged": "Le design est modifié",
+  "plugins.design.built.changedMarkOpen": "Le design est modifié, mais son repère dans « Réalisé » est peut-être encore ouvert. Choisissez-y « {fine} ».",
   "plugins.design.built.sessionGone": "La Session qui l’a réalisé est injoignable.",
   "plugins.design.built.openNewSession": "Ouvrir une nouvelle Session",
   "plugins.design.built.isHere": "{built} est arrivé",
