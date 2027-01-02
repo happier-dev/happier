@@ -260,13 +260,14 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
       .toEqual([{ code: 0, signal: null }]);
   }, 120_000);
 
-  it('keeps native preparation for a Codex mode probe and reports its readiness refusal', async () => {
+  it('keeps a cold member read-only when listing Codex modes', async () => {
     const f = await fixture({ coldPolicy: 'managed' });
     nativeOs.readinessFailure = true;
     expect(await f.invoke(RPC_METHODS.CAPABILITIES_INVOKE,
       { id: 'cli.codex', method: 'probeModes', params: {} }, 'member-a', 'use'))
-      .toMatchObject({ ok: false, error: { code: 'agent_isolation_unavailable' } });
-    expect(f.preparation.mutations).toContain('agent-account');
+      .toEqual({ ok: true, result: { agentId: 'codex', source: 'static', availableModes: [] } });
+    expect(f.preparation.mutations).toEqual([]);
+    expect(nativeOs.readinessProbes).toBe(0);
     expect(f.runAsUsers).toEqual([]);
   }, 120_000);
 
