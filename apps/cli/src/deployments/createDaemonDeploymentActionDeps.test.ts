@@ -78,6 +78,7 @@ import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
+import { readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
 import { createDaemonHostResourceRead } from '@/rpc/handlers/daemonHostResourceRead';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
@@ -1218,6 +1219,73 @@ describe('installed deployment storage and target composition', () => {
             await expect(deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input, context }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'action_forbidden' });
         }
+    });
+    it('lets a person with Can use deploy the saved branch on an own server, and only the commit it has now', async () => {
+        const scm = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+        onTestFinished(() => scm.dispose());
+        const checkout = await mkdtemp(join(tmpdir(), 'use-own-server-repository-'));
+        onTestFinished(() => rm(checkout, { recursive: true, force: true }));
+        const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Source Fixture', '-c', 'user.email=source@example.test', ...args],
+            { cwd: checkout, encoding: 'utf8' }).trim();
+        const commit = async (text: string) => {
+            await writeFile(join(checkout, 'compose.yaml'), `services:\n  app:\n    image: example/app:${text}\n`);
+            git('add', '.'); git('commit', '--quiet', '-m', text);
+        };
+        git('init', '--quiet', '--initial-branch=main');
+        await commit('1');
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.environment.buildMachineId = 'machine-a';
+        environment.content.definition = { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } };
+        const sourceId = environment.environment.projectSourceId;
+        const receipt = createDeploymentReceiptDetailV1();
+        receipt.content.machines = environment.targetLinks[0].targetLink.machines;
+        receipt.content.buildMachineId = environment.environment.buildMachineId;
+        mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'home',
+            machineId: 'machine-a', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
+        vi.spyOn(axios, 'request').mockImplementation(async request => ({ status: 200, data: new URL(request.url!).pathname.startsWith('/v1/projects/')
+            ? { ok: true, canManage: false, canManageOwner: false, canManageSessionDefaults: false,
+                source: { id: sourceId, revision: 1, name: 'App', audience: [], owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner',
+                    createdAt: 1, attachments: [], repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                        repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } }
+            : request.url!.includes('/receipts/') ? { ok: true, deployment: receipt.deployment }
+            : { ok: true, environment: environment.environment, secretScope: environment.secretScope, targetLinks: environment.targetLinks.map(row => row.targetLink) } }));
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            const id = new URL(url).pathname.split('/').at(-1)!;
+            const isEnvironment = id === environment.environment.contentArtifactId;
+            return { status: 200, data: { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent({ kind: isEnvironment ? DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1
+                    : id === receipt.deployment.contentArtifactId ? DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 : DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'App' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(isEnvironment ? environment.content
+                    : id === receipt.deployment.contentArtifactId ? receipt.content : {}) }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+        });
+        const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
+            resolveRequesterIdentity: async () => ({ kind: 'owner_person' as const,
+                requester: { serverId: 'home', accountId: 'owner', machineId: 'machine-a', installationId: 'installation-a' } }) };
+        const acquire = vi.fn(async (): Promise<never> => { throw new Error('The admitted candidate reaches its runtime'); });
+        const deps = createDaemonDeploymentActionDeps({ ...host, runtime: { acquire } });
+        const context = { machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', machineId: 'machine-a',
+            installationId: 'installation-a', role: 'use' as const, encryptionMode: 'plain' as const }, verifyMachineAdmissionCurrent: async () => true };
+        const press = () => deps.prepareDeploymentAction({ actionId: 'deployments.deploy', context,
+            input: { serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
+                targetLinkId: environment.targetLinks[0].targetLink.id, expectedTargetLinkRevision: environment.targetLinks[0].targetLink.revision,
+                requestKey: 'prepared', contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } })
+            .catch((error: unknown) => error);
+        const { sourceIntent } = await readDeploymentSourceIntentForHost({ request: { environment, context: {} }, host: { ...host, async assertAuthority() {} } });
+        Object.assign(receipt.content, { sourceIntent });
+        const admitted = await press();
+        expect(acquire, JSON.stringify(admitted)).toHaveBeenCalledOnce();
+        // The branch moved after the review, or the candidate names another commit: nothing starts.
+        await commit('2');
+        await expect(press()).resolves.toMatchObject({ ok: false, errorCode: 'approval_stale' });
+        environment.environment.buildMachineId = 'machine-b';
+        receipt.content.buildMachineId = 'machine-b';
+        await expect(press()).resolves.toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+        expect(acquire).toHaveBeenCalledOnce();
     });
     it.each(['runtime', 'selected', 'unavailable', 'replacement'] as const)(
         'prepares the exact Cloudflare Account child from private Domain custody before parent approval (%s)', async selection => {

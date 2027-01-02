@@ -7,7 +7,8 @@ import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspace
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
@@ -72,6 +73,8 @@ export type RequesterAccountActionContext = Readonly<{
   secretAnswer?: RequestedSecretAnswerV1;
   /** Reads the one older encrypted Session a Plain Account's start names as its source; nothing is written with it. */
   olderSourceCredentials?: StoredCredentials;
+  /** What this computer's owner lets the person deploy, where the person's own keys stay away. The owner's key stays with the host. */
+  openDeployerArtifacts?(context: ActionExecutorContext): Promise<AccountArtifactStore | null>;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   accountSettingsContext: AccountSettingsContext | null;
   savedSecretOperationContext: SavedSecretOperationContextV1;

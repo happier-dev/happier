@@ -344,7 +344,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
     async function prepareAction(request: Omit<DaemonDeploymentPreparationRequest, 'input'>
         & { input: Exclude<DeploymentReceiptDispatchV1, { actionId: 'deployments.teardown' }>['input'] },
         candidate: DeploymentPlatformContentV1, environment: DeploymentEnvironmentDetailV1,
-        sourceAdmitted: boolean, retainedSource?: DeploymentReceiptDetailV1): Promise<DaemonDeploymentPreparationResult> {
+        sourceAdmitted: boolean, retainedSource?: DeploymentReceiptDetailV1, savedCommitOnly = false): Promise<DaemonDeploymentPreparationResult> {
         const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(environment);
         if ('onFailure' in request.input && request.input.onFailure !== undefined) return failure('unsupported_action');
         if (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 && 'restoreBackupId' in request.input
@@ -359,7 +359,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 || !sameStrictJsonValue(candidate.platform.repositoryAccess, scope.common.repositoryAccess)
                 || !sameStrictJsonValue(candidate.platform.preparedNative, scope.common.preparedNative)) return failure('deployment_conflict');
             await scope.admit(scope.common, 'preparation');
-            if (request.actionId === 'deployments.deploy'
+            if (savedCommitOnly) {
+                const saved = await readSource({ environment: openedEnvironment, context: request.context }, scope, candidate.sourceMethod);
+                if (!sameStrictJsonValue(saved, candidate.sourceIntent)) return failure('approval_stale');
+            } else if (request.actionId === 'deployments.deploy'
                 && !(candidate.sourceMethod === 'gitIntegration' && scope.gitSource && sourceAdmitted)) {
                 if (candidate.sourceIntent.kind === 'repositoryRef') return failure('unsupported_action');
                 await readSource({ environment: openedEnvironment, context: request.context, sourceIntent: candidate.sourceIntent,

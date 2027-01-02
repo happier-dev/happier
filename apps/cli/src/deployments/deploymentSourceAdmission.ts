@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeepStrictEqual } from 'node:util';
 import { projectDeploymentRepositoryBuildSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import type { DeploymentEnvironmentDetailV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentContentV1, DeploymentEnvironmentDetailV1, DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 export function matchesDeploymentRepositoryBuildSelection(
@@ -27,12 +27,20 @@ export function matchesDeploymentFolderDefinition(
     return isDeepStrictEqual(authored, selection);
 }
 
+/** Whether a prepared source was made from this saved definition. The commit it was read at isn't part of the definition. */
+export function matchesDeploymentSourceDefinition(
+    definition: NonNullable<DeploymentEnvironmentDetailV1['content']>['definition'],
+    intent: DeploymentContentV1['sourceIntent'],
+): boolean {
+    if (intent?.kind === 'folder' && definition.kind === 'folder') return matchesDeploymentFolderDefinition(definition, intent);
+    if (intent?.kind === 'repository' && definition.kind === 'repository') return matchesDeploymentRepositoryBuildSelection(definition, intent);
+    return intent?.kind === 'stored' && isDeepStrictEqual(intent, definition);
+}
+
 /** Placement and row versions may advance without changing the exact definition.
  * Retained recovery uses its receipt proof rather than today's editor content. */
 export function admitDeploymentSourceIntent(environment: Pick<DeploymentEnvironmentDetailV1, 'content'>, intent: DeploymentSourceIntentV1): void {
     const definition = requireOpenedDeploymentEnvironmentForHost(environment).content.definition;
-    if (intent.kind === 'folder' && definition.kind === 'folder' && matchesDeploymentFolderDefinition(definition, intent)) return;
-    if (intent.kind === 'repository' && definition.kind === 'repository' && matchesDeploymentRepositoryBuildSelection(definition, intent)) return;
-    if (intent.kind === 'stored' && isDeepStrictEqual(intent, definition)) return;
+    if (matchesDeploymentSourceDefinition(definition, intent)) return;
     throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' });
 }

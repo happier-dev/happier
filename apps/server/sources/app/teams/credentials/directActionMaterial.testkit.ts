@@ -5,6 +5,7 @@ import { computeCanonicalDomainSeparatedDigest, encodePlainMachineStoredContent,
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1,
     computeTeamCredentialPoolMemberSourceVersionV1, computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { prepareCurrentE2eePrivateLabelForAccount } from '@/testkit/privateLabelFixture';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -31,8 +32,14 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
     personalShare?: boolean;
     /** An existing member Account. Its material stays unpublished: an encrypted member's copy is sealed by their own devices. */
     recipientAccountId?: string;
+    /** An existing encrypted Account that lends its connection. It seals its own credential, as its device does. */
+    encryptedCustodian?: Readonly<{ accountId: string;
+        sealCredential(payload: unknown): Promise<Parameters<typeof mutateQualifiedConnectedServiceCredential>[0]['content']> }>;
 }> = {}) {
-    const custodian = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
+    const { encryptedCustodian } = options;
+    const custodian = encryptedCustodian
+        ? await db.account.findUniqueOrThrow({ where: { id: encryptedCustodian.accountId } })
+        : await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
     const recipient = options.recipientAccountId
         ? await db.account.findUniqueOrThrow({ where: { id: options.recipientAccountId } })
         : await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
@@ -68,12 +75,13 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
         accountId: 'custodian-cloud' };
     const contributionContractVersion = 'artifact-example-1';
     const writeCredential = async (ref: typeof sourceAccount, token: string, previousRevision: string | null = null) => {
+        const payload = { v: 1 as const, values: { token } };
         const written = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id,
             ref, authenticationModeId,
             ...(previousRevision === null
                 ? { expectedCredentialRevision: null }
                 : { expectedCredentialRevision: previousRevision, expectedConfigurationRevision: null }),
-            content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { scopes: [] },
+            content: encryptedCustodian ? await encryptedCustodian.sealCredential(payload) : { t: 'plain', v: payload }, metadata: { scopes: [] },
             directExportContract: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1,
             contributionContractVersion });
         if (written.status !== 'written') throw new Error(`Fixture credential write refused: ${written.status}`);
@@ -98,10 +106,15 @@ export async function createTeamDirectActionMaterialFixture(options: Readonly<{
         operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] },
             irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) } },
     } }) : null;
+    const sharedResourceId = crypto.randomUUID();
+    const displayName = encryptedCustodian
+        ? await prepareCurrentE2eePrivateLabelForAccount(custodian.id,
+            { entity: 'team_credential_resource', field: 'displayName', id: sharedResourceId }, 'Shared cloud', { teamIds: [team.id] })
+        : { content: { t: 'plain' as const, v: 'Shared cloud' }, recipients: [] };
     const shared = await inTx(tx => createTeamCredentialResourceInTx(tx, {
         actorAccountId: custodian.id, authentication: readTeamOperationAuthenticationFromRequest({
             authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
-        resourceId: crypto.randomUUID(), teamId, displayName: { content: { t: 'plain', v: 'Shared cloud' }, recipients: [] },
+        resourceId: sharedResourceId, teamId, displayName,
         source: pool
             ? { v: 1, kind: 'connected_pool', target: { kind: 'group', service: sourceAccount.service, groupId }, poolIncarnation: pool.id }
             : { v: 1, kind: 'connected_account', target: { kind: 'account', account: sourceAccount }, credentialIncarnation: primary.incarnation },

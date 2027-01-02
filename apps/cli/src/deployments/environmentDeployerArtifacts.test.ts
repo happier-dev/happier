@@ -67,11 +67,14 @@ async function fixture() {
     const publication = (id: Person, requestId = 'request') => createDeploymentCandidatePublicationV1({ accountId: id, serverIdentityId: homeId, actionId: 'deployments.deploy',
         requestId, requestEnvelopeDigest: 'a'.repeat(43), environmentId, source: { id: 'project-1', revision: 1 } });
     /** The deployment as the Home admitted it, on the owner's computer. */
-    const admitted = (id: Person, mode: 'plain' | 'e2ee' = 'e2ee', actionId = 'deployments.deploy'): ActionExecutorContext => ({ externalActionExecutionAuthorization:
+    const admitted = (id: Person, mode: 'plain' | 'e2ee' = 'e2ee', actionId = 'deployments.deploy', read?: object): ActionExecutorContext => ({ externalActionExecutionAuthorization:
         ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: { accountId: id, custodianAccountId: 'owner',
             authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId, accountEncryptionMode: mode, machineId: 'machine', installationId: 'installation',
             actionId, requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
-            ...(actionId === 'deployments.deploy' ? { deploymentCandidatePublication: publication(id) } : {}) } }) });
+            ...(actionId === 'deployments.deploy' ? { deploymentCandidatePublication: publication(id) } : {}), ...read } }) });
+    /** The log of one deployment, as the Home admitted this person's read. */
+    const admittedLog = (id: Person, kind: 'build' | 'runtime' = 'build', named = environmentId) => admitted(id, 'e2ee', 'deployments.logs.read', {
+        deploymentReadAdmission: { actionId: 'deployments.logs.read', environmentId: named, deploymentId: 'deployment-1', targetLinkId: 'link-1', kind } });
     /** What the owner's computer opens for this person. A new one keeps nothing from the last, as after a daemon restart. */
     const deployer = (id: Person, context = admitted(id), installed: StoredCredentials = readers.owner.credentials) => createEnvironmentDeployerArtifactStore({
         requester: requester(id), installed, serverHttpBaseUrl: resolveServerHttpBaseUrl(), context });
@@ -87,7 +90,7 @@ async function fixture() {
     const chooseDeployers = (accountIds: Deployer[]) => editItemShares({ credentials: readers.owner.credentials, serverBaseUrl: resolveServerHttpBaseUrl() }, 'artifact', document =>
         setItemShareAudiencesV1(document, [{ id: environmentDeployersShareIdV1(environmentId), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds } }]));
     await chooseDeployers(['carol']);
-    return { chooseDeployers, homes, readers, device, deployer, admitted, readFor, saveEnvironment, writeReceipt, authorizationHeaders };
+    return { chooseDeployers, homes, readers, device, deployer, admitted, admittedLog, readFor, saveEnvironment, writeReceipt, authorizationHeaders };
 }
 const locked = { code: 'artifact_encryption_material_unavailable' };
 
@@ -287,6 +290,41 @@ describe('a deployment that somebody else starts on the owner\u2019s computer', 
         expect((await f.deployer('carol')!.readForUpdate(receipt, options))?.artifact).toMatchObject({ body: '{"step":1}' });
         await f.chooseDeployers([]);
         await expect(f.deployer('carol')!.readForUpdate(receipt, options)).rejects.toMatchObject(locked);
+    });
+
+    it('opens the Environment and its records for a chosen person\u2019s build log, and saves nothing', async () => {
+        const f = await fixture();
+        const content = await f.saveEnvironment();
+        const other = await f.saveEnvironment('environment-2');
+        const receipt = await f.writeReceipt('carol', '{"step":1}');
+        const open = (id: Deployer, artifactId: string, context = f.admittedLog(id)) => f.deployer(id, context)!.read(artifactId, {
+            prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: f.authorizationHeaders(id) });
+        await expect(open('carol', content)).resolves.toMatchObject({ body: '{"secret":"kept"}' });
+        await expect(open('carol', receipt)).resolves.toMatchObject({ body: '{"step":1}' });
+        // The Home lets Dave read through an exact Link; the owner didn't choose him.
+        await expect(open('dave', content)).rejects.toMatchObject(locked);
+        await expect(open('dave', receipt)).rejects.toMatchObject(locked);
+        await expect(open('carol', other)).rejects.toMatchObject(locked);
+        await expect(open('carol', content, f.admittedLog('carol', 'build', 'environment-2'))).rejects.toMatchObject(locked);
+
+        const before = { environment: structuredClone(f.homes.owner.rows.get(content)), receipt: structuredClone(f.homes.carol.rows.get(receipt)),
+            writes: f.homes.carol.writes.length };
+        for (const artifactId of [content, receipt]) {
+            const resource = await f.deployer('carol', f.admittedLog('carol'))!.readForUpdate(artifactId, { prepareRecipients: false, includeSharedAudience: false,
+                authorizationHeaders: f.authorizationHeaders('carol') });
+            await expect(resource!.update({ header: resource!.artifact.header, body: '{"step":2}' })).rejects.toMatchObject(locked);
+            expect(() => resource!.sealArtifactJsonBody('{"step":2}')).toThrow(expect.objectContaining(locked));
+        }
+        await expect(f.writeReceipt('carol', '{"step":2}', f.deployer('carol', f.admittedLog('carol'))!))
+            .rejects.toMatchObject({ code: 'deployment_content_unavailable' });
+        expect({ environment: f.homes.owner.rows.get(content), receipt: f.homes.carol.rows.get(receipt), writes: f.homes.carol.writes.length }).toEqual(before);
+        await f.chooseDeployers([]);
+        await expect(open('carol', receipt)).rejects.toMatchObject(locked);
+    });
+
+    it('opens nothing of the owner\u2019s for a runtime log', async () => {
+        const f = await fixture();
+        expect(f.deployer('carol', f.admittedLog('carol', 'runtime'))).toBeNull();
     });
 
     it('never saves the owner\u2019s Environment for that person', async () => {

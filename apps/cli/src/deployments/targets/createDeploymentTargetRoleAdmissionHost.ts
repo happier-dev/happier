@@ -170,7 +170,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         serverIdentityId: serverId,
         accountContent: { accountId: credentialOwnerAccountId, encryption: credentials.encryption },
         getAccountEncryptionMode: async () => projection.accountEncryptionMode ?? 'unknown',
-    }) : tokenArtifacts ?? createEnvironmentDeployerArtifactStore({ requester: credentials, installed: captured?.credentials,
+    }) : await requesterOperation?.openDeployerArtifacts?.(context) ?? tokenArtifacts ?? createEnvironmentDeployerArtifactStore({ requester: credentials, installed: captured?.credentials,
         serverHttpBaseUrl, context }) ?? createCredentialedAccountArtifactStore(credentials);
     const databaseRead = createEnvironmentDatabaseReaderAdmission({ credentials: captured?.credentials, serverHttpBaseUrl, context });
     type ReadAdmission = NonNullable<Parameters<AccountArtifactStore['read']>[1]>['admitOpened'];

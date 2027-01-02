@@ -15,7 +15,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
-import { matchesDeploymentFolderDefinition } from './deploymentSourceAdmission';
+import { matchesDeploymentSourceDefinition } from './deploymentSourceAdmission';
 
 const refuse = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }); };
 
@@ -105,7 +105,8 @@ export async function resolveDeploymentDefinitionRoleForHost(context: ActionExec
     return isHostRequesterUnrestrictedOwner(await host.resolveRequesterIdentity(context)) ? 'manage' : refuse();
 }
 
-/** Stored Compose includes environment, ports and service definitions in one exact document. */
+/** Stored Compose includes environment, ports and service definitions in one exact document.
+ * A repository's commit is read again by the caller: Use deploys the saved ref and chooses no commit. */
 export function admitUseDeploymentDefinition(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1,
     targetLinkId: string, retained?: DeploymentContentV1): void {
     if (!environment.content) return refuse();
@@ -118,9 +119,9 @@ export function admitUseDeploymentDefinition(environment: DeploymentEnvironmentD
     const sourceMethod = retained?.sourceMethod ?? (!content.platform ? undefined : approved.kind === 'stored' ? 'upload'
         : resolveDeploymentSourceMethodV1({ recorded: linkRow.content?.sourceMethod }));
     const intent = content.sourceIntent;
-    const matchesDefinition = !retained && approved.kind === 'folder' && intent?.kind === 'folder'
-        ? matchesDeploymentFolderDefinition(approved, intent)
-        : isDeepStrictEqual(intent, approved);
+    const matchesDefinition = retained ? isDeepStrictEqual(intent, approved)
+        : matchesDeploymentSourceDefinition(environment.content.definition, intent)
+            && (intent?.kind !== 'repository' || intent.projectSourceId === environment.environment.projectSourceId);
     if (!matchesDefinition || content.sourceMethod !== sourceMethod) return refuse();
     // The contributed target owner already proves its retained provider/config
     // identity. Stored upload is its native source method, not a caller override.

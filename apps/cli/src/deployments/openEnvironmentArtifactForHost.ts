@@ -111,7 +111,8 @@ export function createEnvironmentDatabaseReaderAdmission(input: Readonly<{
  * Where a deployment, or a change of the variables, that somebody else starts on this computer finds its content, when that person's own keys stay
  * away: what it can't open is read with the computer owner's keys, if the owner lets that person deploy the
  * Environment named in the content's own encrypted header. The deployment's record belongs to the person and can be
- * opened again here after a restart. Null when this computer has nothing to open for them.
+ * opened again here after a restart. A build log the Home admitted opens the same way, without a way to save. Null when
+ * this computer has nothing to open for them.
  */
 export function createEnvironmentDeployerArtifactStore(input: Readonly<{
     requester: StoredCredentials;
@@ -128,15 +129,17 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
     if (!binding || !installed?.encryption || !accountId || accountId === binding.accountId || requester.encryption
         || binding.accountEncryptionMode !== 'e2ee' || !hasResourceContentRoot(installed.encryption)) return null;
     const preparation = binding.deploymentPreparationAdmission;
+    const readAdmission = binding.deploymentReadAdmission;
+    const buildLog = readAdmission?.actionId === 'deployments.logs.read' && readAdmission.kind === 'build' ? readAdmission : undefined;
     if (createSourceEnvironmentId !== undefined) {
         if (binding.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 || preparation?.operation !== 'create'
             || (createSourceEnvironmentId !== preparation.copyFrom?.environmentId
                 && createSourceEnvironmentId !== preparation.preview?.templateEnvironmentId
                 && createSourceEnvironmentId !== preparation.previewCompanionOfEnvironmentId)) return null;
     // Saving the variables also starts from what the Environment and its target hold now.
-    } else if (binding.actionId !== DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && !deploymentOperationForRootActionV1(binding.actionId, preparation)) return null;
+    } else if (!buildLog && binding.actionId !== DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && !deploymentOperationForRootActionV1(binding.actionId, preparation)) return null;
     const native = binding.deploymentNativeAdmission;
-    const environmentId = createSourceEnvironmentId ?? binding.environmentId ?? binding.deploymentCandidatePublication?.environmentId;
+    const environmentId = createSourceEnvironmentId ?? buildLog?.environmentId ?? binding.environmentId ?? binding.deploymentCandidatePublication?.environmentId;
     if (!environmentId) return null;
     const admittedIds = [environmentId, ...(native && 'kind' in native && native.kind === 'promote' ? [native.sourceEnvironmentId] : [])];
     const { signal } = context;
@@ -148,8 +151,12 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
         if (!admits?.(binding.accountId)) throw new ArtifactEncryptionMaterialUnavailableError();
     };
     const own = createCredentialedAccountArtifactStore(installed, { serverIdentityId: binding.serverIdentityId });
-    const requested = createCredentialedAccountArtifactStore(requester, { serverIdentityId: binding.serverIdentityId,
-        ...(createSourceEnvironmentId === undefined ? { deploymentReceipts: { accountId, encryption: installed.encryption, environmentId } } : {}) });
+    const { encryption } = installed;
+    const requestedFor = (receipts: boolean) => createCredentialedAccountArtifactStore(requester, { serverIdentityId: binding.serverIdentityId,
+        ...(receipts ? { deploymentReceipts: { accountId, encryption, environmentId } } : {}) });
+    const requested = requestedFor(createSourceEnvironmentId === undefined && !buildLog);
+    // A log opens the person's own record too, but only for reading: the store that could save one never gets its key.
+    const reader = buildLog ? requestedFor(true) : requested;
     /** The Home has just answered the person's own request for this content, so only its key is missing. */
     const openWithOwnKeys = async <T>(openOwn: (artifactId: string, options: Parameters<AccountArtifactStore['read']>[1]) => Promise<T | null>,
         artifactId: string, locked: unknown, options?: Parameters<AccountArtifactStore['read']>[1]) => {
@@ -162,7 +169,7 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
         if (!opened) throw locked;
         return opened;
     };
-    const read: AccountArtifactStore['read'] = async (artifactId, options) => await requested.read(artifactId, { ...options, admitOpened })
+    const read: AccountArtifactStore['read'] = async (artifactId, options) => await reader.read(artifactId, { ...options, admitOpened })
         .catch(error => openWithOwnKeys(own.read, artifactId, error, options));
     /** A waiting deployment is sealed with the Environment's key. This person can keep and open it here, and save nothing else. */
     const readForUpdate: AccountArtifactStore['readForUpdate'] = async (artifactId, options) => await requested.readForUpdate(artifactId, { ...options, admitOpened })
@@ -172,7 +179,7 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
                 prepareJsonUpdate: async () => refuseSave(), sealArtifactJsonBody: refuseSave, update: async () => refuseSave() };
         });
     const readMany: AccountArtifactStore['readMany'] = async (artifactIds, options) => {
-        const opened = await requested.readMany(artifactIds, { ...options, admitOpened });
+        const opened = await reader.readMany(artifactIds, { ...options, admitOpened });
         return await Promise.allSettled(opened.map(async (result, index) => result.status === 'fulfilled' ? result.value
             : await openWithOwnKeys(own.read, artifactIds[index]!, result.reason, options)));
     };

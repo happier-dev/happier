@@ -1,6 +1,10 @@
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
+import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { createDeploymentArtifactForHost } from '@/deployments/createArtifactForHost';
+import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { expect, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { once } from 'node:events';
@@ -23,6 +27,8 @@ import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction'
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -32,6 +38,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { decodeBase64 } from 'privacy-kit';
 import type { StoredCredentials } from '@/persistence';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { encodePluginUiArtifactArchiveBodyV1 } from '@happier-dev/protocol/plugins/ui';
 import { readDeclaredPackageAssetsV1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
@@ -85,6 +92,8 @@ const brokerProvider = vi.hoisted(() => ({ requests: [] as Array<{ authorization
 const vercelProvider = vi.hoisted(() => ({
   requests: [] as Array<{ method: string; path: string; authorization: string | null }>,
   deployments: [] as string[],
+  /** The commit that the next Deploy has to name. */
+  expectedCommit: '1234567890123456789012345678901234567890',
   uploadedFiles: [] as string[],
   servingDeployment: null as string | null,
   projectDeleted: false,
@@ -125,7 +134,7 @@ const vercelProvider = vi.hoisted(() => ({
       expect(deployment).toMatchObject({ project: 'prj_orders', target: 'production' });
       if (deployment.files) expect(deployment.files).toContainEqual(expect.objectContaining({ file: 'index.html' }));
       else expect(deployment.gitSource).toMatchObject({ type: 'github', repoId: '123',
-        ref: '1234567890123456789012345678901234567890', sha: '1234567890123456789012345678901234567890' });
+        ref: vercelProvider.expectedCommit, sha: vercelProvider.expectedCommit });
       const id = `dpl_orders_${vercelProvider.deployments.length + 1}`;
       vercelProvider.deployments.push(id);
       return Response.json({ id, projectId: 'prj_orders', readyState: 'BUILDING' });
@@ -187,11 +196,12 @@ vi.mock('undici', async importOriginal => {
 });
 
 
-export async function startTeamCredentialActionRuntimeFixture({ personalShare, railwayRole, vercelTeam = false, requesterMode = 'plain', privateGithub = false }: Readonly<{
+export async function startTeamCredentialActionRuntimeFixture({ personalShare, railwayRole, vercelTeam = false, requesterMode = 'plain', custodianMode = 'plain', privateGithub = false }: Readonly<{
   personalShare: boolean;
   railwayRole: 'member' | 'owner' | null;
   vercelTeam?: boolean;
   requesterMode?: 'plain' | 'e2ee';
+  custodianMode?: 'plain' | 'e2ee';
   privateGithub?: boolean;
 }>) {
   const server = '../../../../server/sources/';
@@ -223,11 +233,20 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     try { await closePresence?.(); }
     finally { await home.close(); }
   });
-  const encryptedRequester = requesterMode === 'e2ee' ? await (async () => {
+  const createEncryptedAccount = async () => {
     const { createEnrolledE2eeFixtureAccount }: typeof import('../../../../server/sources/testkit/accountEncryption') =
       await import(server + 'testkit/accountEncryption');
     return await createEnrolledE2eeFixtureAccount();
-  })() : null;
+  };
+  const encryptedRequester = requesterMode === 'e2ee' ? await createEncryptedAccount() : null;
+  const encryptedCustodian = custodianMode === 'e2ee' ? await createEncryptedAccount() : null;
+  const sealAsCustodian = async (kind: 'credential' | 'configuration', payload: unknown) => {
+    if (!encryptedCustodian) throw new Error('Missing encrypted custodian');
+    const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: encryptedCustodian.id } });
+    return sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode: 'e2ee', payload, randomBytes: nacl.randomBytes,
+      material: encryptedCustodian.cliEncryption,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }) });
+  };
   const portable = vercelTeam ? { deployment: vercel, machine: VERCEL_MACHINE, activateMachine: VERCEL_MACHINE_PLUGIN.activate, platform: 'vercel' }
     : railwayRole ? { deployment: railway, machine: RAILWAY_MACHINE, activateMachine: RAILWAY_MACHINE_PLUGIN.activate, platform: 'railway' } : null;
   const manifest = portable ? portable.deployment.manifest : PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.cloud', version: '1.0.0',
@@ -251,6 +270,8 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     }] } });
   const shared = await createTeamDirectActionMaterialFixture({ manifest, deliveryMode: 'brokered', homeServerIdentityId: homeId, personalShare,
     ...(encryptedRequester ? { recipientAccountId: encryptedRequester.id } : {}),
+    ...(encryptedCustodian ? { encryptedCustodian: { accountId: encryptedCustodian.id,
+      sealCredential: (payload: unknown) => sealAsCustodian('credential', payload) } } : {}),
     ...(vercelTeam ? { actionId: 'targets-inspect-v1', purposeId: 'deploy.manage', serviceId: 'vercel-account',
       servicePluginId: VERCEL_MACHINE.id, authenticationModeId: 'token' } : railwayRole ? { actionId: 'project-create', purposeId: 'cloud-api', serviceId: 'railway-account',
       servicePluginId: RAILWAY_MACHINE.id, authenticationModeId: 'token' } : {}),
@@ -273,9 +294,11 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   if (vercelTeam) {
     const { mutateQualifiedConnectedAccountConfiguration }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository') =
       await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository');
+    const vercelConfiguration = { values: { teamId: 'team_orders' }, secretRefs: {} };
     const configured = await mutateQualifiedConnectedAccountConfiguration({ accountId: shared.custodian.id,
       target: { kind: 'account', ref: shared.sourceAccount }, expectedCredentialRevision: shared.primary.credentialRevision,
-      expectedConfigurationRevision: null, replacementContentEnvelope: { t: 'plain', v: { values: { teamId: 'team_orders' }, secretRefs: {} } } });
+      expectedConfigurationRevision: null, replacementContentEnvelope: encryptedCustodian
+        ? await sealAsCustodian('configuration', vercelConfiguration) : { t: 'plain', v: vercelConfiguration } });
     if (configured.status !== 'written') throw new Error(`Fixture Vercel configuration refused: ${configured.status}`);
     const audience = await setAudience(['brokered']);
     if (!audience.ok) throw new Error('Could not share the Vercel connection with the Team');
@@ -297,7 +320,9 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const githubAccountArtifactId = 'github-account-runtime';
   const pluginPackages = resolve(import.meta.dirname, '../../../../../packages/plugins');
   const githubGitRequests: { path: string; authorization: string | null }[] = [];
-  let publishPortableRelease: ((credentials: StoredCredentials) => Promise<void>) | undefined;
+  const sourceCloneUrl = 'https://github.com/team/orders.git';
+  let sourceRepositoryUrl: string | undefined;
+  let publishPortableRelease: ((credentials: Readonly<Record<'recipient' | 'custodian', StoredCredentials>>) => Promise<void>) | undefined;
   if (portable) {
     const { registerAccountSignInRoutes }: typeof import('../../../../server/sources/app/api/routes/auth/registerAccountSignInRoutes') =
       await import(server + 'app/api/routes/auth/registerAccountSignInRoutes');
@@ -343,7 +368,7 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
       }));
     }
     publishPortableRelease = async credentials => {
-      for (const accountId of [shared.recipient.id, shared.custodian.id]) {
+      for (const [accountId, own] of [[shared.recipient.id, credentials.recipient], [shared.custodian.id, credentials.custodian]] as const) {
         for (const release of releases) {
           await operations.publishRelease({ accountId, input: { facts: release.release, sourceClass: 'registryPackage' } });
           const intent = { desiredVersion: release.release.ref.version, offlineUiHosting: 'enabled', enabled: true, writableCollections: [] };
@@ -360,8 +385,8 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
             if (!artifact) throw new Error('Missing compiled Account artifact');
             const { header } = artifact.archive;
             const body = encodePluginUiArtifactArchiveBodyV1(artifact.archive.body);
-            const stored = accountId === encryptedRequester?.id
-              ? await createCredentialedAccountArtifactStore(credentials).prepareStoredEnvelope({ header, body })
+            const stored = own.encryption
+              ? await createCredentialedAccountArtifactStore(own).prepareStoredEnvelope({ header, body })
               : { header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
             await operations.publishUiArtifact({ accountId, input: { release: release.release.ref, slot,
@@ -375,6 +400,7 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     vercelProvider.deployments.length = 0;
     vercelProvider.uploadedFiles.length = 0;
     vercelProvider.servingDeployment = null;
+    vercelProvider.expectedCommit = '1234567890123456789012345678901234567890';
     vercelProvider.projectDeleted = false;
     vercelProvider.variables.length = 0;
     railwayProvider.workspaceAvailable = true;
@@ -391,6 +417,9 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
       }
       if (String(url) === 'https://backboard.railway.com/graphql/v2') return railwayProvider.fetch(init);
       if (vercelTeam && address.origin === 'https://api.vercel.com') return vercelProvider.fetch(String(url), init);
+      if (sourceRepositoryUrl && address.href.startsWith(`${sourceCloneUrl}/`)) {
+        return realFetch(`${sourceRepositoryUrl}${address.href.slice(sourceCloneUrl.length)}`, init);
+      }
       return realFetch(url, init);
     });
     onTestFinished(() => { fetchBoundary.mockRestore(); });
@@ -415,21 +444,34 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   registerExternalActionRoutes(app);
   closePresence = async () => { try { await presence.close(); } finally { await app.close(); } };
   const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-  const recipientToken = await createAccountTokenForTests(shared.recipient.id, { kind: 'account', authority: 'present_user',
-    ...(encryptedRequester ? { signIn: 'new' } : {}) });
-  const requesterSignIn = encryptedRequester ? await (async () => {
+  const signIn = async (accountId: string, encrypted: typeof encryptedRequester) => {
+    const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user',
+      ...(encrypted ? { signIn: 'new' } : {}) });
+    if (!encrypted) return { token, encryption: null };
     const response = await fetch(`${serverUrl}${ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1}`, {
-      method: 'POST', headers: { authorization: `Bearer ${recipientToken}` },
+      method: 'POST', headers: { authorization: `Bearer ${token}` },
     });
-    return AccountRefreshCredentialResponseV1Schema.parse(await response.json());
-  })() : null;
-  const recipientCredentials = encryptedRequester && requesterSignIn
-    ? { ...requesterSignIn, encryption: encryptedRequester.cliEncryption }
-    : { token: recipientToken, encryption: null };
-  if (publishPortableRelease) await runWithServerHttpBaseUrl(serverUrl, () => publishPortableRelease(recipientCredentials));
-  const custodianCredentials = { token: await createAccountTokenForTests(shared.custodian.id, { kind: 'account', authority: 'present_user' }), encryption: null } as const;
+    return { ...AccountRefreshCredentialResponseV1Schema.parse(await response.json()), encryption: encrypted.cliEncryption };
+  };
+  const recipientCredentials = await signIn(shared.recipient.id, encryptedRequester);
+  const custodianCredentials = await signIn(shared.custodian.id, encryptedCustodian);
+  if (publishPortableRelease) await runWithServerHttpBaseUrl(serverUrl, () =>
+    publishPortableRelease({ recipient: recipientCredentials, custodian: custodianCredentials }));
   const directory = await mkdtemp(join(tmpdir(), 'two-account-broker-runtime-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  // A computer carries its bundled plugins itself and never opens an encrypted colleague's own plugin release. Their
+  // work finds the plugin held here; it has its own folder, because the owner's load of the same file replaces it.
+  const colleaguePluginHome = portable && encryptedCustodian && encryptedRequester ? join(directory, 'colleague-plugin') : undefined;
+  if (portable && colleaguePluginHome) {
+    const { resolveAccountPluginActivationSources } = await import('@/plugins/runtime/accountPluginActivationSource');
+    const pluginId = portable.deployment.manifest.id;
+    await runWithServerHttpBaseUrl({ serverId: homeId, serverApiUrl: serverUrl }, async () => {
+      const held = await resolveAccountPluginActivationSources({ contributes: createResolvedContributionRegistry({}), pluginIds: [pluginId],
+        paths: resolvePluginStorePaths({ happyHomeDir: colleaguePluginHome }), credentials: recipientCredentials, serverUrl,
+        isCurrent: () => true, resolveBundledActivationSource: () => null });
+      await held.sourcesByPluginId.get(pluginId)!.resolveRelativeModule!('account-runtime');
+    });
+  }
   const source = await startNativeMachineIrohFixture(join(directory, 'requester'));
   const target = await startNativeMachineIrohFixture(join(directory, 'custodian'));
   const identityPath = join(directory, 'requester-installation.json');
@@ -454,19 +496,24 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const custodianXWingPublicKey = custodianIdentity
     ? Buffer.from(await readInstallationXWingPublicKey(custodianIdentity, custodianIdentityPath), 'base64url')
     : installationXWingPublicKeyFixture(custodianKeys.publicKey);
-  const machineEncryption = encryptedRequester ? createMachineDataEncryptionKeyV1({
-    contentRoot: encryptedRequester.cliEncryption.contentRoot, randomBytes: nacl.randomBytes,
-  }) : null;
-  const encryptedMachine = machineEncryption && encryptedRequester ? {
-    dataEncryptionKey: Buffer.from(machineEncryption.dataEncryptionKey),
-    metadata: createMachineContentCodec({ encryptionMode: 'e2ee', ...machineEncryption })
-      .encodeStored(decodePlainMachineStoredContent(shared.machine.metadata)),
-    installationKeySelfBindingV1: Buffer.from(sealMachineInstallationKeySelfBindingV1({
-      contentRoot: encryptedRequester.cliEncryption.contentRoot, randomBytes: nacl.randomBytes,
-      target: { homeId, accountId: shared.recipient.id, machineId: shared.machine.id, installationId,
-        installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey },
-    }), 'base64'),
-  } : {};
+  const encryptMachine = (account: typeof encryptedRequester, machine: typeof shared.machine,
+    installation: Readonly<{ installationId: string; installationMlDsa65PublicKey: Uint8Array; installationXWingPublicKey: Uint8Array }>) => {
+    if (!account) return { encryption: null, stored: {} };
+    const { contentRoot } = account.cliEncryption;
+    const encryption = createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: nacl.randomBytes });
+    return { encryption, stored: {
+      dataEncryptionKey: Buffer.from(encryption.dataEncryptionKey),
+      metadata: createMachineContentCodec({ encryptionMode: 'e2ee', ...encryption })
+        .encodeStored(decodePlainMachineStoredContent(machine.metadata)),
+      installationKeySelfBindingV1: Buffer.from(sealMachineInstallationKeySelfBindingV1({
+        contentRoot, randomBytes: nacl.randomBytes, target: { homeId, accountId: account.id, machineId: machine.id, ...installation },
+      }), 'base64'),
+    } };
+  };
+  const { encryption: machineEncryption, stored: encryptedMachine } = encryptMachine(encryptedRequester, shared.machine,
+    { installationId, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey });
+  const { encryption: custodianMachineEncryption, stored: encryptedCustodianMachine } = encryptMachine(encryptedCustodian, shared.broker,
+    { installationId: custodianInstallationId, installationMlDsa65PublicKey: custodianKeys.publicKey, installationXWingPublicKey: custodianXWingPublicKey });
   await db.machine.update({ where: { id: shared.machine.id }, data: { installationId, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey,
     ...encryptedMachine,
     operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
@@ -474,7 +521,7 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
       irohMachineEndpoint: { protocolVersions: [1], ...source.endpoint },
     } } });
   await db.machine.update({ where: { id: shared.broker.id }, data: { installationId: custodianInstallationId,
-    installationPublicKey: custodianKeys.ed25519PublicKey, installationMlDsa65PublicKey: custodianKeys.publicKey, installationXWingPublicKey: custodianXWingPublicKey, operationProtocolCapabilitiesRevision: 1,
+    installationPublicKey: custodianKeys.ed25519PublicKey, installationMlDsa65PublicKey: custodianKeys.publicKey, installationXWingPublicKey: custodianXWingPublicKey, ...encryptedCustodianMachine, operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: {
       ...(vercelTeam ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}),
       providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
@@ -614,7 +661,10 @@ api.actions.register('options', async (input, context) => {
   const recipient = await createRuntime(recipientCredentials, shared.machine.id, 'requester-plugin', true);
   const custodian = await createRuntime(custodianCredentials, shared.broker.id, 'custodian-plugin', false);
   const unreachable = async (): Promise<never> => { throw new Error('V3 must not invoke the unrelated V1 inference port'); };
-  const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: shared.broker.id, resolveTrustRoots: () => trustRoots,
+  const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: encryptedCustodian
+    ? recordedShareAdmission([shareEntry({ teamId: shared.team.id, resourceId,
+      source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: shared.sourceAccount }, credentialIncarnation: shared.primary.incarnation } })])
+    : plainShareAdmission(), machineId: shared.broker.id, resolveTrustRoots: () => trustRoots,
     nowMs: Date.now, createRequestId: crypto.randomUUID, resolveRequestPolicy: unreachable, admitRequest: unreachable,
     authorizeModelCatalog: unreachable,
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: shared.broker.id, custody: { retire: unreachable },
@@ -721,7 +771,7 @@ api.actions.register('options', async (input, context) => {
       resolveHomeServerIdentityId: async () => homeId,
       resolveHostIdentity: async () => ({ machineId, installationId, custodianAccountId: accountId }),
     });
-    const createExecutor = (credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials']) => {
+    const createExecutor = (credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials'], happyHomeDir?: string) => {
       const acquirePluginRuntimeRegistryLease = () => runtime.controller.acquireRuntimeRegistry({
         resolveRuntimeRegistry: async () => runtime.registry,
       });
@@ -741,6 +791,7 @@ api.actions.register('options', async (input, context) => {
         executeScmSourceReadForRequester(executor, action, input, context);
       const executor = createCliActionExecutorFromCredentials({
         credentials,
+        ...(happyHomeDir ? { happyHomeDir } : {}),
         ...(vercelTeam ? createRequesterBoundDeploymentActionDeps({
           ...host, executeSourceReadAction, runtime: createOwnServerDeploymentRuntimeForHost(host),
         }) : {}),
@@ -790,7 +841,8 @@ api.actions.register('options', async (input, context) => {
         machineId, serverId: homeId, serverHttpBaseUrl: serverUrl, ownCredentials: installedCredentials,
         resolveCurrentMachineExecutionOriginContext: async () => socket.connected ? { machineId, serverIdentityId: homeId } : null,
         resolveAuthenticatedOwnAccountId: resolveAuthenticatedAccountId,
-        createExecutor: admitted => createExecutor(admitted.credentials),
+        createExecutor: admitted => createExecutor(admitted.credentials,
+          readAccountIdFromToken(admitted.credentials.token) === shared.recipient.id ? colleaguePluginHome : undefined),
       }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installedCredentials, serverApiUrl: serverUrl }),
       executor,
@@ -816,9 +868,29 @@ api.actions.register('options', async (input, context) => {
   if (portable) await registerRequester({ socket: requesterSocket, machineId: shared.machine.id, installationIdentity: identity, keys,
     credentials: recipientCredentials, accountId: shared.recipient.id, encryption: machineEncryption, runtime: recipient, executeBrokered: brokerExecute });
   if (ownerBrokerExecute && custodianIdentity) await registerRequester({ socket: custodianSocket, machineId: shared.broker.id, installationIdentity: custodianIdentity,
-    keys: custodianKeys, credentials: custodianCredentials, accountId: shared.custodian.id, encryption: null, runtime: custodian,
+    keys: custodianKeys, credentials: custodianCredentials, accountId: shared.custodian.id, encryption: custodianMachineEncryption, runtime: custodian,
     executeBrokered: ownerBrokerExecute });
-  const createSavedEnvironment = async (controllerMachineId: string, deployerMode: 'managers' | 'members' = 'managers', folder = false) => {
+  /** The public repository that a saved branch is read from; the fixture Git host answers over the real network. */
+  const openSourceRepository = async () => {
+    const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+    const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+    const scm = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+    onTestFinished(scm.dispose);
+    const forge = await startGitSmartHttpFixture({ branch: 'main' });
+    onTestFinished(() => forge.close());
+    sourceRepositoryUrl = forge.url;
+    const { execFileSync } = await import('node:child_process');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: forge.sourceRepositoryPath, encoding: 'utf8' }).trim();
+    return { forge, head: () => git('rev-parse', 'HEAD'), async pushCommit() {
+      await writeFile(join(forge.sourceRepositoryPath, 'index.html'), `${crypto.randomUUID()}\n`);
+      git('add', '.'); git('-c', 'user.name=Source Fixture', '-c', 'user.email=source@example.test', 'commit', '--quiet', '-m', 'Next commit');
+      git('push', '--quiet', forge.bareRepositoryPath, 'HEAD:main');
+      return git('rev-parse', 'HEAD');
+    } };
+  };
+  const createSavedEnvironment = async (controllerMachineId: string, deployerMode: 'managers' | 'members' = 'managers', folder = false,
+    machineAccess: 'view' | 'admin' = folder ? 'view' : 'admin') => {
     // A detached deployment still runs on the controller after the socket call returns.
     const controllerIdentityPath = controllerMachineId === shared.broker.id ? custodianIdentityPath : identityPath;
     if (!Reflect.set(configuration, 'installationIdentityFile', controllerIdentityPath)) throw new Error('Could not configure the deployment controller');
@@ -860,31 +932,47 @@ api.actions.register('options', async (input, context) => {
         id: privateGithub ? github.GITHUB_SCM_HOSTING_PROVIDER_ID : 'github',
         kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
       },
-        repository: { nameWithOwner: 'team/orders', cloneUrl: 'https://github.com/team/orders.git' }, protocol: 'https' } } : {}),
+        repository: { nameWithOwner: 'team/orders', cloneUrl: sourceCloneUrl }, protocol: 'https' } } : {}),
     }, shared.input.authentication));
     if (!source.ok) throw new Error(`Fixture Project Source refused: ${source.error}`);
     const kind = 'deployment-environment.v1';
     const content = { name: 'Orders', retainPreviousDeployments: 1,
       definition: folder ? { kind: 'folder', workspaceId } : { kind: 'repository', ref: 'main' }, bindings: [] };
-    const artifact = await createArtifact({ actorUserId: owner, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
+    const preparedEnvironmentId = crypto.randomUUID();
+    const sealed = encryptedCustodian ? await runWithServerHttpBaseUrl(serverUrl, () => createDeploymentArtifactForHost({
+      artifacts: createCredentialedAccountArtifactStore(custodianCredentials, { serverIdentityId: homeId }),
+      owner: source.source.owner, projectSourceId: source.source.id, environmentId: preparedEnvironmentId, publication: 'create',
+      assertCurrent: async () => {}, content: { artifactId: crypto.randomUUID(), header: { kind, title: 'Orders' }, body: JSON.stringify(content) },
+    })) : null;
+    const artifact = sealed ? { ok: true as const, artifact: { id: sealed.artifactId } } : await createArtifact({ actorUserId: owner, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
       header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Orders' })),
       body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
       dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
     if (!artifact.ok) throw new Error(`Fixture Environment artifact refused: ${artifact.error}`);
-    await db.artifactGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: 'admin',
+    if (!sealed) await db.artifactGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: 'admin',
       createdByAccountId: owner, artifactId: artifact.artifact.id } });
-    await db.machineGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: folder ? 'view' : 'admin',
+    await db.machineGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: machineAccess,
       createdByAccountId: owner, machineId: controllerMachineId } });
+    if (encryptedRequester && custodianMachineEncryption && controllerMachineId === shared.broker.id) {
+      // What the owner's device adds when it shares an encrypted computer.
+      const { sealResourceRecipientEnvelopeFixture }: typeof import('../../../../server/sources/testkit/accountEncryption') =
+        await import(server + 'testkit/accountEncryption');
+      const envelope = await sealResourceRecipientEnvelopeFixture(shared.recipient.id, 'machine', custodianMachineEncryption.encryptionKey);
+      await db.machineKeyEnvelope.create({ data: { machineId: controllerMachineId, recipientAccountId: shared.recipient.id,
+        encryptedDataKey: Uint8Array.from(decodeBase64(envelope.encryptedDataKey)),
+        machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(custodianMachineEncryption.dataEncryptionKey),
+        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+    }
     const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner, {
       serverId: homeId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction',
-      purpose: 'standard', deployerMode, controllerMachineId,
+      purpose: 'standard', deployerMode, controllerMachineId, ...(sealed ? { preparedEnvironmentId } : {}),
       contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
     }, shared.input.authentication));
     if (!environment.ok) throw new Error(`Fixture Environment refused: ${environment.error}`);
     return environment;
   };
   return { app, serverUrl, homeId, shared, recipientCredentials, installationId, keys, manifest, recipient, custodian,
-    custodianCredentials, createSavedEnvironment, githubGitRequests, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, addOutsideMachineUser, setEnvironmentDeployerMode, removeVercelConnection, lendVercelConnectionAgain, receivedActionIds,
+    custodianCredentials, createSavedEnvironment, openSourceRepository, githubGitRequests, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, addOutsideMachineUser, setEnvironmentDeployerMode, removeVercelConnection, lendVercelConnectionAgain, receivedActionIds,
     revokeAudience: () => setAudience(null), lendAudience: () => setAudience(['brokered']),
     setWorkspaceAvailable(available: boolean) { railwayProvider.workspaceAvailable = available; },
     waitForOperation(accountId: string, machineId: string, operationId: string, signal: AbortSignal) {

@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -9,6 +10,24 @@ import * as persistence from '@/persistence';
 import { createDeploymentTargetRoleAdmissionFixture } from './targets/deploymentTargetRoleAdmission.testkit';
 import { DeploymentPlatformContentV1Schema, type DeploymentPlatformContentV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
+import { readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
+import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+
+/** The source a platform Deploy prepares from the saved repository; only the Home and the Git host are substituted. */
+async function prepareSavedRepository(environment: DeploymentEnvironmentDetailV1) {
+    const source = { id: environment.environment.projectSourceId, revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' },
+        audience: [], createdByAccountId: 'owner', createdAt: 1, attachments: [], repository: { protocol: 'https',
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } };
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, source,
+        canManage: false, canManageOwner: false, canManageSessionDefaults: false } });
+    const { sourceIntent } = await readDeploymentSourceIntentForHost({ request: { environment, context: {}, requireWorkspace: false },
+        host: { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'controller',
+            async assertAuthority() {}, resolveRepositoryRef: async () => 'a'.repeat(40),
+            async resolveRequesterIdentity() { throw new Error('The platform builds the branch itself'); } } });
+    if (sourceIntent.kind !== 'repository') throw new Error('Expected a prepared repository source');
+    return sourceIntent;
+}
 
 describe('deployment definition authority provenance', () => {
     afterEach(() => vi.restoreAllMocks());
@@ -29,16 +48,32 @@ describe('deployment definition authority provenance', () => {
         ['recorded Git integration', 'gitIntegration', 'gitIntegration', true],
         ['recorded upload', 'upload', 'upload', true],
         ['override of a recorded upload', 'upload', 'gitIntegration', false],
-    ] as const)('admits a Use platform Deploy over a repository definition for %s', (_name, recorded, method, admitted) => {
+    ] as const)('admits a Use platform Deploy over a repository definition for %s', async (_name, recorded, method, admitted) => {
         const { state, input } = createDeploymentTargetRoleAdmissionFixture('deploy');
         const environment = state.environment;
         const row = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)!;
         if (recorded) row.content = { ...row.content, sourceMethod: recorded };
-        const content = { ...state.receipt.content,
-            sourceIntent: environment.content.definition, sourceMethod: method } as unknown as Parameters<typeof admitUseDeploymentDefinition>[1];
+        const content = DeploymentPlatformContentV1Schema.parse({ ...state.receipt.content,
+            sourceIntent: await prepareSavedRepository(environment), sourceMethod: method });
         const admit = () => admitUseDeploymentDefinition(environment, content, input.targetLinkId);
         if (admitted) expect(admit).not.toThrow();
         else expect(admit).toThrow('action_forbidden');
+    });
+    it('refuses a Use Deploy of another repository or other build choices, and keeps a rollback exact', async () => {
+        const { state, input } = createDeploymentTargetRoleAdmissionFixture('deploy');
+        const { environment } = state;
+        environment.content.definition = { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
+        const source = await prepareSavedRepository(environment);
+        const content = DeploymentPlatformContentV1Schema.parse({ ...state.receipt.content, sourceIntent: source, sourceMethod: 'gitIntegration' });
+        const admit = (sourceIntent: DeploymentPlatformContentV1['sourceIntent'], retained?: DeploymentPlatformContentV1) => () =>
+            admitUseDeploymentDefinition(environment, { ...content, sourceIntent }, input.targetLinkId, retained);
+        expect(admit(source)).not.toThrow();
+        const { compose: _saved, ...withoutCompose } = source;
+        for (const other of [{ ...source, projectSourceId: 'another-project-source' }, { ...source, compose: { ...source.compose!, path: 'other.yaml' } }, withoutCompose]) {
+            expect(admit(other)).toThrow('action_forbidden');
+        }
+        expect(admit(source, content)).not.toThrow();
+        expect(admit({ ...source, sha: 'b'.repeat(40) }, content)).toThrow('action_forbidden');
     });
     it('admits a Use platform Deploy from the saved folder while retaining exact receipt pins', () => {
         const { state, input } = createDeploymentTargetRoleAdmissionFixture('deploy');

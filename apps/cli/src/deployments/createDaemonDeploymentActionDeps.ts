@@ -147,7 +147,7 @@ import { preparePromotionForHost } from './preparePromotionForHost';
 import { createDeploymentReleaseVersionEvidenceReaderV1 } from '@happier-dev/protocol/actions';
 import { DeploymentVersionDraftV1Schema, type DeploymentVersionDraftV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { projectDeploymentReviewRevisionV1, type DeploymentPromotionReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
-import { previewDeploymentFolderOnHost } from './readDeploymentSourceIntentForHost';
+import { previewDeploymentFolderOnHost, readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
 import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
     DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
@@ -4142,6 +4142,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     environment = preparationEnvironment ?? await targetHostReaders.readEnvironment({
                         environmentId: request.input.environmentId, context: request.context });
                 }
+                // Use deploys the saved ref. The candidate is the person's own record, so its commit is compared with that ref again.
+                let savedCommitOnly = false;
                 if (!authorsCandidate) {
                     if (request.actionId === 'deployments.deploy') requireDeploymentSecretScope(environment);
                     await admitPreview(environment, request.context, candidate.content.sourceIntent?.kind === 'repository'
@@ -4155,6 +4157,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                 ? await targetHostReaders.readReceipt({ environmentId: request.input.environmentId,
                                     deploymentId: request.input.deploymentId, context: request.context }) : undefined;
                             admitUseDeploymentDefinition(environment, candidate.content, request.input.targetLinkId, retainedSource?.content);
+                            savedCommitOnly = retainedSource === undefined && candidate.content.sourceIntent?.kind === 'repository';
                         }
                     }
                 }
@@ -4172,9 +4175,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     const platform = DeploymentPlatformContentV1Schema.safeParse(candidate.content);
                     if (!platform.success) return failure('invalid_parameters');
                     return await contributedTarget.prepareAction(request, platform.data, environment,
-                        preparedCandidate !== undefined || Boolean(reviewedReentry), retainedSource);
+                        preparedCandidate !== undefined || Boolean(reviewedReentry), retainedSource, savedCommitOnly);
                 }
                 const nativeCandidate = DeploymentOwnServerContentV1Schema.parse(candidate.content);
+                if (savedCommitOnly) {
+                    // Only the build computer holds the checkout that the saved ref is read from.
+                    if (requireOwnServerDeploymentBuildMachine(environment.environment.buildMachineId) !== host.machineId) return failure('action_forbidden');
+                    const saved = await readDeploymentSourceIntentForHost({ request: { environment, context: request.context, actionId: request.actionId },
+                        host: { ...host, assertAuthority: () => assertCurrent(request.context) } });
+                    if (!sameStrictJsonValue(saved.sourceIntent, nativeCandidate.sourceIntent)) return failure('approval_stale');
+                }
                 const reviewedRecovery = (basis: OwnServerDeploymentReview['inputBasis']): Readonly<{ hostReviewedChildren?: HostReviewedChildrenPlanV1 }> =>
                     isDeploymentRolloutActionIdV1(request.actionId) && request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
                     && basis.ownServer?.migration && (basis.ownServer.migrationFailurePolicy === 'restoreBackupAndRollbackCode'

@@ -37,7 +37,7 @@ import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/external
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { isDeploymentTelemetryCompareAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -2258,7 +2258,11 @@ async function prepareRequesterAccountActionContextWithCustody(
       };
       const machineSetupPreset = encoded?.machineSetupPreset ?? (runCustody
         ? runCustody.machineSetupPreset : undefined);
+      const { ownCredentials } = input;
       const operationSource = Object.freeze({ ...admitted,
+        ...(ownCredentials && !requesterIsOwner ? { openDeployerArtifacts: async (context: ActionExecutorContext) =>
+          (await import('@/deployments/openEnvironmentArtifactForHost')).createEnvironmentDeployerArtifactStore({
+            requester: admitted.credentials, installed: ownCredentials, serverHttpBaseUrl: input.serverHttpBaseUrl, context }) } : {}),
         ...(encoded?.reviewRoles ? { reviewRoles: encoded.reviewRoles } : {}),
         ...(machineSetupPreset ? { machineSetupPreset } : {}),
       });
