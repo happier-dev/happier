@@ -10,6 +10,7 @@ import {
   type ExecutionRunGetResponse,
 } from '@happier-dev/protocol';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { openSessionStoredContent } from '../../../../apps/cli/src/session/transport/encryption/sessionStoredContentCodec';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -18,7 +19,7 @@ import { createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { waitFor } from '../../src/testkit/timing';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fetchAllMessages } from '../../src/testkit/sessions';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
@@ -113,8 +114,10 @@ describe('core e2e: execution runs (review) supports triage updates', () => {
 
     const actions = await connectUiPersonActionClient({ serverUrl: serverBaseUrl, accountSecret: auth.accountSigningSeed });
     ui = actions;
+    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth, mode: 'legacy' }));
+    if (!credentials) throw new Error('Test Account credentials unavailable');
     const content = await readDecryptedSessionMetadataV2({
-      baseUrl: serverBaseUrl, token: auth.token, sessionId, machineKeys: [auth.accountMachineKey],
+      baseUrl: serverBaseUrl, token: auth.token, sessionId, credentials,
     });
     if (!content.selectedSecret) throw new Error('Created Session content key is unavailable');
     const contentKey = content.selectedSecret;
