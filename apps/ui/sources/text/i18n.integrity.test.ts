@@ -83,7 +83,7 @@ const IGNORED_UNTRANSLATED_KEYS = new Set([
 ]);
 const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<string>>> = {
     // Turkish keeps product names, sample values, and the Git and terminal words Turkish
-    // developers use as they are (commit, push, worktree), plus true cognates (Model, Platform).
+    // developers use as they are (commit, push, worktree), plus true cognates (Model, Plan, Platform).
     tr: new Set([
         'automations.form.schedule.cronTitle',
         'common.commit',
@@ -105,6 +105,12 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'settingsAppearance.loadingIndicatorOptions.radar',
         'settingsAppearance.loadingIndicatorOptions.hRadar',
         'settingsAppearance.loadingIndicatorSpeedOptions.normal',
+        'session.planOutput.title',
+        'agentInput.permissionMode.badgePlan',
+        'agentInput.codexPermissionMode.badgePlan',
+        'agentInput.mode.plan',
+        'tools.subAgentRunView.planTitle',
+        'settingsActions.spawnPolicy.permissionCeiling.options.plan.title',
         'newSession.sessionType.worktree',
         'workspacePresentation.checkoutKinds.git_worktree',
         'tools.structuredResult.stdout',
@@ -966,6 +972,15 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'releaseNotes.onboardingShowcase.': 0,
         // +2: "Orange" and "Indigo" are the German colour names (sessionsList.appearance.colors).
         'sessionsList.': 3,
+    },
+    tr: {
+        'settingsAppearance.themeProfiles.': 19,
+        'settingsKeyboard.': 1,
+        'settingsSession.sessionCreation.': 0,
+        'settingsSession.promptPersonalization.': 0,
+        'commandPalette.commands.': 0,
+        'releaseNotes.onboardingShowcase.': 0,
+        'sessionsList.': 0,
     },
 };
 
