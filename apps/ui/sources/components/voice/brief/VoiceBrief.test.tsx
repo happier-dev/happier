@@ -153,6 +153,13 @@ function transport() {
             });
             expect(messages('user')).toHaveLength(count);
         },
+        async waitForResponseRequests(count: number) {
+            const peer = await usablePeer();
+            const isResponseRequest = (value: string) => JSON.parse(value).type === 'response.create';
+            await peer.channel.controlSent(value =>
+                isResponseRequest(value) && peer.channel.sent.filter(isResponseRequest).length >= count);
+            expect(peer.channel.sent.filter(isResponseRequest)).toHaveLength(count);
+        },
         async waitForInterrupted() {
             const peer = await usablePeer();
             await peer.channel.controlSent(value => JSON.parse(value).type === 'response.cancel');
@@ -429,6 +436,9 @@ describe('mounted Voice Brief request', () => {
         expect(context).not.toBeNull();
         const settingsBrief = JSON.parse(context![1]!);
         expect(settingsBrief.counts.needs_you).toBe(1);
+        await speech.waitForResponseRequests(1);
+        await act(async () => speech.startOutput('settings-brief'));
+        await act(async () => speech.finishOutput('settings-brief'));
         navigation.pathname = '/';
         await screen.unmount();
         screen = await renderScreen(renderHome());
@@ -436,6 +446,10 @@ describe('mounted Voice Brief request', () => {
         await speech.waitForSpoken(2);
         const homeContext = speech.context.at(-1)?.match(/INBOX BRIEF\n\n(\{[^\n]+\})/);
         expect(JSON.parse(homeContext![1]!).counts.needs_you).toBe(settingsBrief.counts.needs_you);
+        await speech.waitForResponseRequests(2);
+        await act(async () => speech.startOutput('home-brief'));
+        await act(async () => speech.finishOutput('home-brief'));
+        expect(speech.starts).toHaveLength(1);
     });
     it(SIDEBAR_BRIEF_TEST, async () => {
         const serverId = account!.home.id;
