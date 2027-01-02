@@ -47,6 +47,27 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
+vi.mock('@/sync/ops/actions/defaultActionExecutor', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/ops/actions/defaultActionExecutor')>();
+    return {
+        ...actual,
+        createDefaultActionExecutor: (...args: Parameters<typeof actual.createDefaultActionExecutor>) => {
+            const executor = actual.createDefaultActionExecutor(...args);
+            return {
+                ...executor,
+                executeConfirmed: (...confirmed: Parameters<typeof executor.executeConfirmed>) => {
+                    const [actionId, input] = confirmed;
+                    if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 && observeInstantiation) {
+                        observeInstantiation(BotTemplateInstantiateInputV1Schema.parse(input));
+                    }
+                    return executor.executeConfirmed(...confirmed);
+                },
+            };
+        },
+    };
+});
+let observeInstantiation: ((input: ReturnType<typeof BotTemplateInstantiateInputV1Schema.parse>) => void) | undefined;
+
 await loadSyncSingletonForTests();
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
@@ -209,16 +230,11 @@ describe('Bot draft birth', () => {
             header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 });
-        const actionModule = await import('@/sync/ops/actions/defaultActionExecutor');
-        const makeExecutor = actionModule.createDefaultActionExecutor;
         const submitted: ReturnType<typeof BotTemplateInstantiateInputV1Schema.parse>[] = [];
-        const executorSpy = typedNeeds || petChoice === 'edited instructions' ? vi.spyOn(actionModule, 'createDefaultActionExecutor').mockImplementation(options => {
-            const executor = makeExecutor(options);
-            return { ...executor, executeConfirmed: (actionId, input, context) => {
-                if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) submitted.push(BotTemplateInstantiateInputV1Schema.parse(input));
-                return executor.executeConfirmed(actionId, input, context);
-            } };
-        }) : undefined;
+        if (typedNeeds || petChoice === 'edited instructions') {
+            observeInstantiation = input => { submitted.push(input); };
+            onTestFinished(() => { observeInstantiation = undefined; });
+        }
         if (petChoice === 'sync off') {
             const otherHome = await upsertServerProfileOnly({ serverUrl: 'https://other-pet-sync-enabled.test' });
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
@@ -436,7 +452,6 @@ describe('Bot draft birth', () => {
         } finally {
             releaseCatalog?.();
             await hook.unmount();
-            executorSpy?.mockRestore();
             if (network) {
                 modal.show.mockReset();
                 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
