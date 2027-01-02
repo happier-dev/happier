@@ -34,7 +34,7 @@ it('names an author only once a version was opened, and keeps the name after ano
   document.body.append(container);
   const root = createRoot(container);
   onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); });
-  await act(async () => root.render(<History actions={actions} pageId="page" modeId={null} previewHost={null} onRestored={vi.fn()} />));
+  await act(async () => root.render(<History actions={actions} pageId="page" previewHost={null} onRestored={vi.fn()} />));
   const row = (version: number) => container.querySelector<HTMLButtonElement>(`[data-version="${version}"]`)!;
   const authors = () => [3, 2, 1].map(version => row(version).querySelector('.x > span')!.textContent);
   const open = (version: number) => act(async () => row(version).click());
@@ -59,7 +59,7 @@ it('a phone says which version stands over the canvas', async () => {
   document.body.append(container, canvas);
   const root = createRoot(container);
   onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); canvas.remove(); });
-  await act(async () => root.render(<History phone pageId="page" modeId={null} previewHost={canvas} onRestored={vi.fn()} actions={{
+  await act(async () => root.render(<History phone pageId="page" previewHost={canvas} onRestored={vi.fn()} actions={{
     list: async () => ({ current: { headerVersion: 2, bodyVersion: 2 }, versions: [{ version: 1, savedAt: 1 }] }),
     read: async () => retained, restore: vi.fn(),
   }} />));

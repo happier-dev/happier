@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
 import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { resolveDesignFrameModeId } from '../../render/resolveDesignRenderScene.js';
 import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
 import { formatDesignDateTime } from '../designIntlCache.js';
 import { refusalText } from '../designMessages.js';
@@ -35,10 +36,13 @@ export type DesignHistoryActions = Readonly<{
     restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<DesignHistoryRestoreResult>;
 }>;
 
-export function DesignWorkHistory({ actions, placements, modeId, previewHost, phone = false, selected, setSelected, onRestored }: {
+export function retainedDesignFrameMode(work: DesignWorkV1, savedModeId?: string) {
+    return resolveDesignFrameModeId(savedModeId, undefined, work.themeModes[0]?.id);
+}
+
+export function DesignWorkHistory({ actions, placements, previewHost, phone = false, selected, setSelected, onRestored }: {
     actions: DesignHistoryActions;
     placements: readonly DesignFramePlacement[] | undefined;
-    modeId: string | null;
     /** Over the canvas: the version's frames and, beside the rail, what to do with it. */
     previewHost: HTMLElement | null;
     /** A sheet: the list says which version is shown, and its foot restores it. */
@@ -185,7 +189,8 @@ export function DesignWorkHistory({ actions, placements, modeId, previewHost, ph
                     {placements?.map(({ frameId, title, viewport }) => <figure key={frameId}>
                         <figcaption><b>{title}</b><span>{`${viewport.width} × ${viewport.height}`}</span></figcaption>
                         <div className="pic" style={{ '--ratio': viewport.width / viewport.height } as CSSProperties}>
-                            <DesignFramePreview {...selected.preview} frameId={frameId} modeId={modeId} height="100%" />
+                            <DesignFramePreview {...selected.preview} frameId={frameId} height="100%"
+                                modeId={retainedDesignFrameMode(selected.preview.work, selected.preview.work.frames[frameId]?.modeId) ?? null} />
                         </div>
                     </figure>)}
                 </div>

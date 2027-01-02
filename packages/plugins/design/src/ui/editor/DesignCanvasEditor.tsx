@@ -91,7 +91,7 @@ import {
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
-import { DesignWorkHistory, designHistoryPage, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
+import { DesignWorkHistory, designHistoryPage, retainedDesignFrameMode, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
 import { DesignFramePreview, designPreviewViewport } from '../designPanelCard.js';
 import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
@@ -1718,7 +1718,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     : exportPlacement;
   const exportBody = (close: () => void) => shownExportPlacement && (
     <DesignExport key={historical?.revision.bodyVersion} work={exportWork} placement={shownExportPlacement} readCode={historical?.readCode ?? props.readCode} copyText={props.copyText} presentFailure={props.presentExportFailure} revision={historical?.revision.bodyVersion ?? props.exportRevision} olderVersion={historical?.revision.bodyVersion}
-      modeForFrame={historical ? () => exportWork.themeModes.find(mode => mode.id === modeId)?.id ?? exportWork.themeModes[0]?.id : modeForFrame}
+      modeForFrame={historical ? savedModeId => retainedDesignFrameMode(exportWork, savedModeId) : modeForFrame}
       rasterMedia={historical ? historical.rasterMedia : props.rasterMedia} repoTokenModes={historical ? undefined : props.repoTokenModes}
       resolveAsset={historical ? historical.preview.resolveAsset : props.resolveAsset} fonts={historical ? historical.preview.fonts : props.fonts}
       nodeId={activeFrameId === shownExportPlacement.frameId && selectedId && exportWork.frames[activeFrameId]?.layerTree.nodes[selectedId] ? selectedId : undefined}
@@ -2397,7 +2397,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
         </DesignSheet> : null}
         {sheet === 'history' && props.history ? <DesignSheet label={say('plugins.design.ui.history', 'History')} title={say('plugins.design.ui.versionHistory', 'Version history')} detent="medium" onClose={() => setSheet(null)}>
-          <DesignWorkHistory phone actions={props.history} placements={retainedPlacements} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setSheet(null)} />
+          <DesignWorkHistory phone actions={props.history} placements={retainedPlacements} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
       </>
     );
@@ -2408,7 +2408,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <b>{say('plugins.design.ui.versionHistory', 'Version history')}</b>
       <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.closeHistory', 'Close History')} onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
     </div>
-    <DesignWorkHistory actions={props.history} placements={retainedPlacements} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setHistoryOpen(false)} />
+    <DesignWorkHistory actions={props.history} placements={retainedPlacements} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setHistoryOpen(false)} />
   </div> : null;
   // The versions take the Inspector's rail while they are open; without that rail they float over the canvas.
   const historyInRail = historyBody !== null && showRightRail && !mainPageOpen;

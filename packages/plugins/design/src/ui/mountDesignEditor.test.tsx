@@ -4123,7 +4123,11 @@ describe('hosted Studio parity', () => {
         const frameId = 'pricing-page';
         const layerId = layerIdByName(oldWork, frameId, 'Start a Team');
         const textId = oldWork.frames[frameId]!.layerTree.nodes[layerId]!.children[0]!;
+        oldWork.frames[frameId] = { ...oldWork.frames[frameId]!, modeId: 'dark' };
+        oldWork.frames.checkout = { ...oldWork.frames.checkout!, modeId: 'light' };
+        oldWork.themeModes = oldWork.themeModes.map(mode => ({ ...mode, tokens: { ...mode.tokens, '--sc-history-mode': mode.id } }));
         const work = editDesignWorkLayers(oldWork, frameId, [{ op: 'set_text', nodeId: textId, text: 'Start a Company' }], 2).work;
+        work.frames[frameId] = { ...work.frames[frameId]!, modeId: 'light' };
         const revision = { headerVersion: 2, bodyVersion: 2 };
         const oldCode = '<main>Start a Team</main>';
         const newCode = '<main>Start a Company</main>';
@@ -4204,11 +4208,17 @@ describe('hosted Studio parity', () => {
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref, revision: prior }, expect.anything());
         const canvas = host.querySelector('[aria-label="Design canvas"]')!;
         const retainedCanvas = () => canvas.querySelector('[aria-label="Historical version 1"]');
-        expect(retainedCanvas()?.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Start a Team');
+        const previews = [...retainedCanvas()!.querySelectorAll('.dpc-host')].map(placement => placement.shadowRoot!);
+        expect(previews[0]?.textContent).toContain('Start a Team');
+        const shownMode = (preview?: ShadowRoot | null) => preview?.querySelector<HTMLElement>('[style*="--sc-history-mode"]')
+            ?.style.getPropertyValue('--sc-history-mode').trim();
+        expect(previews.map(shownMode)).toEqual(['dark', 'light']);
         expect(history.querySelector('.dpc-preview')).toBeNull();
         if (chrome === 'studio') {
             await showExport();
             expectCode(oldCode, 1);
+            expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.exportCode,
+                expect.objectContaining({ revision: prior, modeId: 'dark' }), expect.anything());
             await act(async () => button('Copy', exportDialog()).click());
             expect(writeText).toHaveBeenLastCalledWith(oldCode);
             const format = (name: string) => [...exportDialog().querySelectorAll<HTMLButtonElement>('button')]
@@ -4223,7 +4233,9 @@ describe('hosted Studio parity', () => {
         }
         await act(async () => (chrome === 'studio' ? button('Back to current', retainedCanvas()!) : button('Current', history)).click());
         expect(retainedCanvas()).toBeNull();
-        expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Company');
+        const currentCanvas = host.querySelector('[data-dce-placement]')?.shadowRoot;
+        expect(currentCanvas?.textContent).toContain('Start a Company');
+        expect(shownMode(currentCanvas)).toBe('light');
         if (chrome === 'studio') {
             await showExport();
             expectCode(newCode, 2);
