@@ -210,6 +210,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
     async function signIntoFixtureAccount(page: Page, homeBaseUrl: string, auth: TestSigningAuth) {
         const accountId = readAccountIdFromToken(auth.token);
         if (!accountId) throw new Error('Fixture sign-in has no Account identity');
+        await page.getByTestId('mcp-oauth-consent-sign-in').click();
         const welcome = page.getByTestId('welcome-decision-panel');
         await expect(welcome).toBeVisible({ timeout: 60_000 });
         await expect(welcome.getByTestId('welcome-auth-loading')).toBeHidden({ timeout: 60_000 });
