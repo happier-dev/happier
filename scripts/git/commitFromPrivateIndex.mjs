@@ -684,6 +684,47 @@ function tellTypeErrors({ common }, message) {
     ...own.slice(0, 5).map(([text, , commit]) => `  ${text.slice(0, 200)} <- ${commit}`), ...own.length > 5 ? [`  All: ${found}`] : []].join('\n'));
 }
 
+const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+const packageOf = name => name.match(/^(?:apps|packages\/plugins|packages)\/[^/]+(?=\/)/u)?.[0] ?? name.split('/')[0];
+/** A module as an import names it: without its ending, its platform and a last /index. */
+const moduleOf = name => name.replace(/(?:\.(?:web|native|ios|android))?\.[cm]?[jt]sx?$/u, '').replace(/\/index$/u, '');
+
+/** Names tests that import what was landed and weren't landed with it, and how to run them. The check after a landing starts
+ * only the landed tests. Tests that take a browser, services or packages/tests have commands of their own and aren't named. */
+function tellImportingTests({ root, raw }, names) {
+  const modules = new Map(names.filter(name => /\.[cm]?[jt]sx?$/u.test(name) && !TEST.test(name)).map(name => [moduleOf(name), name]));
+  if (!modules.size) return;
+  const specs = [...new Set(names.map(packageOf))].filter(dir => dir !== 'packages/tests').flatMap(dir => [`${dir}/*.test.*`, `${dir}/*.spec.*`]);
+  if (!specs.length) return;
+  const lines = raw(['grep', '-I', '-z', '-F', ...[...new Set([...modules.keys()].map(name => posix.basename(name)))].flatMap(name => ['-e', `/${name}`]),
+    '--', ...specs], { exits: [0, 1], literal: false }).stdout.split('\n').filter(Boolean);
+  const found = new Map();
+  for (const line of lines) {
+    const [file, text = ''] = line.split('\0');
+    if (names.includes(file) || /integration|\.e2e\.|\.browser\./u.test(file)) continue;
+    for (const [, specifier] of text.matchAll(/['"`]((?:\.\.?|@)\/[^'"`\s]+)['"`]/gu)) {
+      const dir = packageOf(file);
+      const at = specifier.startsWith('@/') ? `${dir}/${dir === 'apps/cli' ? 'src' : 'sources'}${specifier.slice(1)}` : posix.join(posix.dirname(file), specifier);
+      const module = modules.get(moduleOf(at));
+      const away = module && posix.relative(posix.dirname(module), posix.dirname(file)).split('/').filter(Boolean).length;
+      if (module && !(found.get(file) <= away)) found.set(file, away);
+    }
+  }
+  if (!found.size) return;
+  const shown = [...found].sort(([a, x], [b, y]) => x - y || (a < b ? -1 : 1)).slice(0, 10).map(([file]) => file);
+  const commands = new Map();
+  for (const file of shown) {
+    const dir = packageOf(file);
+    const plain = readFileSync(join(root, file), 'utf8').includes('node:test');
+    const own = readdirSync(join(root, dir)).some(name => name.startsWith('vitest.config.'));
+    const command = dir === 'apps/stack' ? '--cwd=apps/stack -- node scripts/test_ci.mjs' : plain ? '-- node --test'
+      : `--cwd=${dir} -- pnpm exec vitest run${own ? '' : ` --config ${posix.relative(dir, 'vitest.config.ts')}`}`;
+    commands.set(command, [...commands.get(command) ?? [], command.startsWith('--cwd') ? file.slice(dir.length + 1) : file]);
+  }
+  console.error([`${found.size} test file(s) import what you landed and weren't part of it${found.size > shown.length ? `. The ${shown.length} nearest, and ${found.size - shown.length} more` : ''}:`,
+    ...[...commands].map(([command, files]) => `  apps/stack/bin/hstack-exec ${command} ${files.join(' ')}`)].join('\n'));
+}
+
 export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, merged: mergedFiles = [], dry = false }) {
   const repo = openRepo(cwd);
   const { git, rev } = repo;
@@ -695,7 +736,8 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
     if (name.startsWith('/') || posix.normalize(name) !== name || name.startsWith('../')) throw new Error(`${name}: name files from the top of the repository`);
     if (statOf(join(repo.root, name))?.isDirectory()) throw new Error(`${name}: name the files, not the folder`);
   }
-  return withLock(repo, scratch => {
+  let landed;
+  const commit = withLock(repo, scratch => {
     let base = repo.raw(['rev-parse', '--verify', '--quiet', ORIGIN], { exits: [0, 1] }).stdout.trim() || fetchTip(repo);
     const merged = mergedWith(repo, mergedFiles, base);
     for (;;) {
@@ -754,9 +796,12 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       console.error(`Landed ${commit.slice(0, 11)}: ${rows.length} file(s)`);
       if (repo.follows) advance(repo, commit, scratch, patchFile ? undefined : merged);
       tellTypeErrors(repo, message);
+      landed = rows.map(row => row.name);
       return commit;
     }
   }, !dry);
+  if (landed) tellImportingTests(repo, landed);
+  return commit;
 }
 
 /** Brings a checkout of v0.3 to the newest landed version. */

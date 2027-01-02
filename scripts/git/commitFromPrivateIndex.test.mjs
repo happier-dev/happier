@@ -73,6 +73,35 @@ test('a landing names the new type errors that its Lane has open in product code
   assert.doesNotMatch(told, /old\.ts|theirs\.ts|a\.test\.ts/u);
 });
 
+test('a landing names the unedited tests that import what it landed, nearest first, with the command that runs them', t => {
+  const importing = (from, runner = 'vitest') => `import { test } from '${runner}';\nimport { one } from '${from}';\n`;
+  const { a } = setup(t, {
+    'apps/ui/vitest.config.ts': '', 'apps/ui/sources/a/one.ts': 'export const one = 1;\n', 'apps/ui/sources/a/index.ts': 'export const one = 1;\n', 'apps/ui/sources/alone.ts': 'export const one = 1;\n',
+    'apps/ui/sources/z/far.test.tsx': importing('@/a/one'), 'apps/ui/sources/a/near.test.ts': importing('./one'),
+    'apps/ui/sources/a/edited.test.ts': importing('./one'), 'apps/ui/sources/b/one.test.ts': importing('./one'), 'apps/ui/sources/b/one.ts': 'export const one = 1;\n',
+    'apps/ui/sources/a/one.integration.test.ts': importing('./one'), 'apps/ui/sources/y/folder.spec.ts': importing('../a'),
+    'packages/kit/src/kit.ts': 'export const one = 1;\n', 'packages/kit/src/kit.test.ts': importing('./kit.js'),
+    'scripts/tool.mjs': 'export const one = 1;\n', 'scripts/tool.test.mjs': importing('./tool.mjs', 'node:test'),
+  });
+  const said = [];
+  t.mock.method(console, 'error', line => said.push(line));
+  const change = (...paths) => { for (const path of paths) a.write(path, `${a.read(path)}// changed\n`); a.land(paths); return said.splice(0).slice(1).join('\n'); };
+  assert.equal(change('apps/ui/sources/alone.ts'), '');
+  assert.equal(change('apps/ui/sources/a/one.ts', 'apps/ui/sources/a/edited.test.ts'), `2 test file(s) import what you landed and weren't part of it:
+  apps/stack/bin/hstack-exec --cwd=apps/ui -- pnpm exec vitest run sources/a/near.test.ts sources/z/far.test.tsx`);
+  assert.equal(change('apps/ui/sources/a/index.ts', 'packages/kit/src/kit.ts', 'scripts/tool.mjs'), `3 test file(s) import what you landed and weren't part of it:
+  apps/stack/bin/hstack-exec --cwd=packages/kit -- pnpm exec vitest run --config ../../vitest.config.ts src/kit.test.ts
+  apps/stack/bin/hstack-exec -- node --test scripts/tool.test.mjs
+  apps/stack/bin/hstack-exec --cwd=apps/ui -- pnpm exec vitest run sources/y/folder.spec.ts`);
+  const many = Array.from({ length: 11 }, (_, i) => `apps/ui/sources/z/many${i + 10}.test.ts`);
+  for (const path of many) a.write(path, importing('../alone'));
+  a.land(many);
+  said.length = 0;
+  const told = change('apps/ui/sources/alone.ts');
+  assert.match(told, /^11 test file\(s\).*The 10 nearest, and 1 more:/u);
+  assert.equal(told.match(/many/gu).length, 10);
+});
+
 test('merges with changes landed elsewhere and keeps open edits in both checkouts', t => {
   const { a, b, landed } = setup(t, { 'shared.txt': numbered, 'other.txt': 'other\n', 'open.txt': numbered });
   b.write('shared.txt', numbered.replace('line 2\n', 'line 2 from b\n'));
