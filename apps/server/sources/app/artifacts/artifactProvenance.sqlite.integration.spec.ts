@@ -1360,7 +1360,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const publicBody = { body: 'These notes are ready.' };
         await withAuthenticatedTestApp(app => { artifactsRoutes(app); publicShareRoutes(app); }, async app => {
             const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
-                id, ...(team ? { owner: { kind: 'team', teamId: team.id } } : {}),
+                id, kind: deriveArtifactStoredKindV1(publicHeader), ...(team ? { owner: { kind: 'team', teamId: team.id } } : {}),
                 header: await encode(publicHeader), body: await encode(publicBody), provenance: first,
                 ...(ownerSealer ? { dataEncryptionKey: await ownerSealer.seal(contentKey, 'artifact'), provenanceDataEncryptionKey: wrap,
                     expectedOwnerContentPublicKeyFingerprint: ownerSealer.fingerprint } : { dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }),
@@ -1451,8 +1451,10 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const headers = (accountId: string) => ({ 'x-test-user-id': accountId,
             'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) });
         await withAuthenticatedTestApp(app => { artifactsRoutes(app); publicShareRoutes(app); }, async app => {
+            const publicHeader = { kind: 'text', title: 'Public text' };
             const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
-                id, header: await encode({ kind: 'text', title: 'Public text' }, contentKey), body: await encode({ body: 'First' }, contentKey),
+                id, kind: deriveArtifactStoredKindV1(publicHeader),
+                header: await encode(publicHeader, contentKey), body: await encode({ body: 'First' }, contentKey),
                 dataEncryptionKey: ownerRecipient ? await ownerRecipient.seal(contentKey, 'artifact') : ARTIFACT_PLAIN_DATA_KEY_MARKER, ...ownerFacts,
                 provenance: private1, ...(ownerPrivateWrap ? { provenanceDataEncryptionKey: ownerPrivateWrap } : {}),
             } });

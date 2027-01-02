@@ -4,7 +4,8 @@ import { createPublicShareMessagesAccessToken } from './publicShareMessageAccess
 import { deriveSessionSystemRecordAddressKeys } from '@/app/session/systemRecords/sessionSystemRecordAddressKeys';
 import { encodeSessionSystemRecordRevision } from '@/app/session/systemRecords/sessionSystemRecordRevision';
 import * as privacyKit from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealSessionDataKeyBundleV0, sealPublicShareDataKeyV1 } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createDbMocks, createDbTransactionMock, createPortableTransactionFixture, installDbModuleMock, posePortableDbProvider } from '../../testkit/dbMocks';
 
 // Database transport is the only substitute. Route parsing, transaction handling,
@@ -81,18 +82,20 @@ describe('Artifact public-share kind admission through the HTTP owner', () => {
             expect(response.json()).toEqual({ error: 'artifact_kind_not_shareable' });
         });
     });
-    it('keeps E2EE headers opaque instead of assuming a server-readable kind', async () => {
+    it.each(['indexed', 'unclassified'])('refuses direct publication of an opaque %s private layout', async classification => {
         const key = new Uint8Array(32).fill(9);
-        const encryptedDataKey = privacyKit.decodeBase64(sealPublicShareDataKeyV1({ dataKey: key, secret: 'A'.repeat(43),
-            randomBytes: length => new Uint8Array(length).fill(4) }));
-        mocks.db.publicSessionShare.findUnique.mockResolvedValue({ ...share, encryptedDataKey });
+        const header = { kind: 'home-hub-layout.v1' };
         mocks.db.artifact.findFirst.mockResolvedValue({ id: artifactId, accountId: 'owner', account: { encryptionMode: 'e2ee' },
-            header: new Uint8Array(await sealSessionDataKeyBundleV0({ kind: 'home-hub-layout.v1' }, key)),
+            kind: classification === 'indexed' ? deriveArtifactStoredKindV1(header) : null,
+            header: new Uint8Array(await sealSessionDataKeyBundleV0(header, key)),
             body: new Uint8Array(await sealSessionDataKeyBundleV0({ body: '{}' }, key)), dataEncryptionKey: new Uint8Array([31]) });
         await withAuthenticatedTestApp(registerStoredContentPublicShareRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': 'owner' },
                 payload: { subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1' } });
-            expect(response.statusCode, response.body).toBe(200);
+            expect(response.statusCode, response.body).toBe(400);
+            expect(response.json()).toEqual({ error: 'artifact_kind_not_shareable' });
+            expect(mocks.db.publicSessionShare.create).not.toHaveBeenCalled();
+            expect(mocks.db.publicSessionShare.update).not.toHaveBeenCalled();
         });
     });
 
