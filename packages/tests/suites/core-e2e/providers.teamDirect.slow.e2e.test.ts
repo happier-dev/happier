@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -18,35 +19,61 @@ import { TeamCreationResultV1Schema } from '@happier-dev/protocol/teams/projecti
 import { presentUiProviderSpawnFailure } from '@happier-tests/ui-provider-failure-presentation';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'providers-team-direct' });
 type Account = Awaited<ReturnType<Awaited<ReturnType<typeof startProjectDaemonFixture>>['createAccount']>>;
 
-async function action(account: Account, actionId: ActionId, input: unknown) {
+async function action(account: Pick<Account, 'execute'>, actionId: ActionId, input: unknown) {
   const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId } });
   if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
   return result.result;
 }
 
-it('launches the exact qualified Direct offer and presents incompatibility for a different source', async () => {
+it('answers through the selected Direct offer after reopening and presents incompatible sources', async () => {
   const testDir = run.testDir('direct');
   const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode } as const;
   const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
   const deliveryMode = 'direct';
   const modelId = 'gpt-5.4';
   const providerKey = 'synthetic-team-provider-key';
-  const upstream = createServer((request, response) => {
+  const firstTurn = { input: 'First Direct Team input', answer: 'First reply from the Direct Team vendor.' };
+  const reopenedTurn = { input: 'Direct Team input after reopening', answer: 'Reopened reply from the Direct Team vendor.' };
+  const inference: Array<{ model: string; input: string }> = [];
+  let inferenceAttempts = 0;
+  const upstream = createServer(async (request, response) => {
+    if (request.method === 'POST') inferenceAttempts += 1;
     if (request.headers.authorization !== `Bearer ${providerKey}`) {
       response.writeHead(401).end();
       return;
     }
-    if (request.url === '/v1/models') {
+    if (request.method === 'GET' && request.url === '/v1/models') {
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: modelId }] }));
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/v1/inference') {
+      request.setEncoding('utf8');
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const payload = JSON.parse(body) as { model?: unknown; input?: unknown; messages?: { content?: unknown }[] };
+      const chat = Array.isArray(payload.messages);
+      const input = chat ? payload.messages?.[0]?.content : payload.input;
+      const turn = typeof input === 'string'
+        ? [firstTurn, reopenedTurn].find(candidate => input.includes(candidate.input)) : undefined;
+      if (!turn || payload.model !== modelId) {
+        response.writeHead(400).end();
+        return;
+      }
+      inference.push({ model: payload.model, input: turn.input });
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(chat
+        ? { choices: [{ message: { role: 'assistant', content: turn.answer } }] }
+        : { output: [{ content: [{ text: turn.answer }] }] }));
       return;
     }
     response.writeHead(404).end();
@@ -77,7 +104,9 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
   await action(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: memberId,
     role: 'member', historyAccess: 'all_existing' });
 
-  await writeOpenCodeResponsesBoundary(testDir);
+  const upstreamUrl = `http://127.0.0.1:${address.port}/v1`;
+  await writeOpenCodeResponsesBoundary(testDir, { keepConversations: true,
+    responsesFixture: { baseUrl: upstreamUrl, url: `${upstreamUrl}/inference` } });
   const native = { env: { HAPPIER_OPENCODE_BACKEND_MODE: 'server', PATH: testDir + delimiter + (process.env.PATH ?? '') } };
   const primary = await fixture.enrollDaemon(owner, native);
   const worker = await fixture.enrollDaemon(member, native);
@@ -91,7 +120,6 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
     expect(result.result, `${actionId} must settle before sharing`).toMatchObject({ status: 'success' });
   }
   const connectionId = ProviderConnectionIdSchema.parse('pc_team_broker_journey');
-  const upstreamUrl = `http://127.0.0.1:${address.port}/v1`;
   async function describe(id: typeof connectionId) {
     const result = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(owner, 'providers.connections.describe', {
       connectionId: id, machineId: primary.target.machineId,
@@ -165,12 +193,12 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
     return true;
   }, { context: 'Recipient receives the application-qualified offer', timeoutMs: 60_000 });
   if (!modelSelection) throw new Error('Missing selected Team Provider model');
-  const started = await member.executeAsPerson('session.spawn_new', {
+  const started = await joinSessionStart(member, worker.target.serverId, await member.executeAsPerson('session.spawn_new', {
     ...spawnOptions, modelSelection,
     teamCredentialBindings: [sessionModelSelectionV2TeamBindingIntent(
       modelSelection, { application, executionMachineId: worker.target.machineId },
     )],
-  });
+  }));
   if (!started.ok) {
     const details = SessionSpawnNewActionResultV1Schema.safeParse(started.details);
     const code = details.success && details.data.type === 'error' && 'providerError' in details.data
@@ -183,6 +211,42 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
   expect((await member.readSessionMetadata(sessionId)).modelSelectionIntentV2).toMatchObject({
     ref: { source: 'team_resource', resourceId: resource.id, deliveryMode: 'direct', modelId },
   });
+  await member.withPersonActionClient(async execute => {
+    const person = { execute };
+    const readSession = () => fetchSessionV2(baseUrl, member.auth.token, sessionId);
+    const readTranscript = async () => JSON.stringify(await action(person, 'session.transcript.get', { sessionId }));
+    const readNativeReplies = async () => {
+      const saved = JSON.parse(await readFile(join(testDir, 'native-opencode-store.json'), 'utf8')) as Array<[
+        nativeId: string,
+        { messages: { info: { role: string }; parts: { type: string; text?: string }[] }[] },
+      ]>;
+      return saved.flatMap(([nativeId, conversation]) => conversation.messages
+        .filter(message => message.info.role === 'assistant')
+        .flatMap(message => message.parts.filter(part => part.type === 'text').map(part => ({ nativeId, answer: part.text }))));
+    };
+    const turn = async ({ input, answer }: typeof firstTurn) => {
+      expect(await action(person, 'session.message.send', { sessionId, message: input, reply: 'none' }))
+        .toMatchObject({ status: 'accepted' });
+      await waitFor(async () => (await readTranscript()).includes(answer) && (await readSession()).latestTurnStatus === 'completed',
+        { context: answer, timeoutMs: 60_000 });
+    };
+    await turn(firstTurn);
+    expect(inference).toEqual([{ model: modelId, input: firstTurn.input }]);
+    const firstNativeReplies = await readNativeReplies();
+    expect(firstNativeReplies).toEqual([{ nativeId: expect.any(String), answer: firstTurn.answer }]);
+    const originalNativeId = firstNativeReplies[0]?.nativeId;
+    expect(originalNativeId).toBeTruthy();
+    await action(person, 'session.stop', { sessionId, stopIntent: 'explicit_stop' });
+    await waitFor(async () => !(await readSession()).active, { context: 'The Direct Session stopped', timeoutMs: 60_000 });
+    await action(person, 'session.open', { sessionId, intent: 'resume' });
+    await waitFor(async () => (await readSession()).active, { context: 'The same Direct Session reopened', timeoutMs: 60_000 });
+    await turn(reopenedTurn);
+    expect(await readTranscript()).toContain(firstTurn.answer);
+    expect(await readNativeReplies()).toEqual([firstTurn, reopenedTurn].map(({ answer }) => ({ nativeId: originalNativeId, answer })));
+    expect(inference).toEqual([firstTurn, reopenedTurn].map(({ input }) => ({ model: modelId, input })));
+  }, { surface: 'coreAction' });
+  expect(inferenceAttempts).toBe(2);
+
   const incompatible = await share(ProviderConnectionIdSchema.parse('pc_incompatible_team_direct'), 'anthropic');
   await waitFor(async () => {
     const readiness = (await catalog(incompatible.id)).resources[0]?.readiness;
@@ -207,4 +271,5 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
     .toBe('provider_incompatible_with_agent');
   const { message, incompatibilityTitle } = presentUiProviderSpawnFailure(failure);
   expect(message).toContain(incompatibilityTitle);
+  expect(inferenceAttempts).toBe(2);
 });
