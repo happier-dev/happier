@@ -375,7 +375,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!canPost() || writing || !text.value.trim() || !guestName()) return;
         const email = emailField.hidden ? '' : emailInput.value.trim();
         if (email && !PublicShareReviewEmailV1Schema.safeParse({ t: 'plain', v: email }).success) {
-            emailInput.setCustomValidity(FAILURE_COPY.invalid);
+            emailInput.setCustomValidity('Enter a valid email address or leave it empty.');
             emailInput.reportValidity();
             return;
         }
