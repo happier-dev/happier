@@ -3038,6 +3038,58 @@ describe('admitted requester Action projection', () => {
     } finally { await current?.dispose(); await beforeReload.dispose(); }
   });
 
+  it('keeps a disconnected Home distinct from retired custody when signing an admitted encrypted Review settlement', async () => {
+    const { REVIEW_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { isHomeReconnectInterruption } = await import('@/api/client/retryHomeOperation');
+    const { createAdmittedWorkRequestHeaders } = await import('./requesterAccountActionContext');
+    const ingress = new AbortController();
+    let installedCurrent = true;
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'review-root', binding: {
+      accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'e2ee', serverIdentityId: 'stable-home', machineId: 'machine', installationId: 'installation',
+      actionId: REVIEW_START_ACTION_ID_V1, requestId: 'review-request', requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      throw new Error('Unexpected requester Home read');
+    });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    const prepared = await requesterAccountOwner.prepareRequesterAccountActionContext({
+      authorization: root, purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation',
+      installationPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey,
+      serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+      ownCredentials: { token: fixtureAccountToken('bob', 'review-requester'), credentialProvenance: 'stored_session',
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } },
+      isCurrent: async () => true, isRetainedCustodyCurrent: async () => installedCurrent, signal: ingress.signal,
+      createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()),
+    });
+    if (!prepared) throw new Error('Missing admitted encrypted Review requester');
+    const sign = () => createAdmittedWorkRequestHeaders(prepared.authorization, {
+      effectActionId: REVIEW_START_ACTION_ID_V1, method: 'POST', path: '/v1/artifacts/review',
+    });
+    try {
+      await channel.settleTransport();
+      expect(await sign()).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token });
+      await Promise.all(channel.clients.map(client => new Promise<void>(resolve => {
+        client.once('disconnect', () => resolve());
+        client.io.engine.close();
+      })));
+      ingress.abort();
+      await expect(sign()).rejects.toSatisfy(isHomeReconnectInterruption);
+
+      await channel.reconnect();
+      expect(await sign()).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token });
+
+      installedCurrent = false;
+      await expect(sign()).resolves.toBeNull();
+    } finally { await prepared.dispose(); }
+  });
+
   it('keeps template operation requester ports usable after its transport is cancelled', async () => {
     const ingress = new AbortController();
     let installedCurrent = true;

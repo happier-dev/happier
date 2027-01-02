@@ -26,6 +26,7 @@ import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOpe
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
+import { isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import type { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
@@ -628,7 +629,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
         // or a different encryption identity cannot lend its private material.
         try { await observation.read(signal); }
         catch (error) {
-          if (error instanceof AccountEncryptionCurrentnessUnavailableError) return false;
+          if (error instanceof AccountEncryptionCurrentnessUnavailableError && !isHomeReconnectInterruption(error)) return false;
           throw error;
         }
         return await isRetainedCurrent();
