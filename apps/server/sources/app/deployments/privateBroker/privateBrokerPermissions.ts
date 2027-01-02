@@ -1,18 +1,19 @@
 import { readHostedPushAutomaticRefusalV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import type { BrokerWebhookFilterRejectedTriggerV1, BrokerWebhookTriggerOccurrenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod/mini';
 
 import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, readBrokerSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildSep3415EventDedupeKeyV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import {
     AutomationEventTriggerDefinitionStoredPayloadV1Schema,
     evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1,
 } from '@happier-dev/protocol/automations/event';
 import { AutomationOverlapPolicyV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { BrokerMachineRepairRestartV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import { brokerRentalOperandContext, BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
@@ -1369,25 +1370,32 @@ async function signRentalEvent(
     permission: BrokerEventPermissionV1, ref: BrokerPermissionRefV1,
     opened: NonNullable<Awaited<ReturnType<typeof openEventTarget>>>, event: McpEventEnvelopeV1 | undefined,
     now: number, settings: BrokerEntryKeyring,
-): Promise<BrokerRentalEventProofV1 | { filterRejectedTrigger: BrokerWebhookFilterRejectedTriggerV1 } | undefined> {
+): Promise<{ triggerOccurrence: BrokerWebhookTriggerOccurrenceV1 } & (
+    { rentalEvent: BrokerRentalEventProofV1 } | { filterRejectedTrigger: BrokerWebhookFilterRejectedTriggerV1 }
+) | undefined> {
     const target = readRentalEventTarget(permission, opened.target);
     const { trigger, endpoint: { endpointId } } = permission.subject;
     if (!event || !target || target === 'automation_rearm_required' || !trigger) return;
     const { filter, maximumObservationAgeMs, source, sourceIdentity, overlapPolicy } = target;
     const eventId = deriveBrokerRentalEventId(endpointId, event.eventId);
     const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse({
-        v: 1, kind: 'pluginEvent', ...source, occurrenceId: eventId, occurredAt: Date.parse(event.timestamp),
+        v: 1, kind: 'pluginEvent', ...source,
+        occurrenceId: buildSep3415EventDedupeKeyV1(sourceIdentity, event.eventId), occurredAt: Date.parse(event.timestamp),
         observationReceivedAt: now, filter: { version: filter?.v ?? null, result: 'matched' },
         payload: { ...event, trust: 'untrustedExternalEvent', sourceIdentity, receivedAtMs: now },
     }).data;
     if (!evidence || !isAutomationEventObservationFreshV1({
         occurredAt: evidence.occurredAt, observationReceivedAt: now, maximumObservationAgeMs,
     })) return;
+    const { automationId, triggerId, triggerRevision } = trigger;
+    const { eventRef, sourceSelectorId, occurrenceId, occurredAt } = evidence;
+    const triggerOccurrence = { triggerId, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
+        evidence: buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId, occurrenceId, occurredAt, payload: {} }),
+    }) };
     const filterResult = evaluateAutomationEventFilterResultV1(filter, evidence.payload);
     if (!filterResult.matched) {
         const { filterRuleIndex } = filterResult;
-        const { automationId, triggerId, triggerRevision } = trigger;
-        return { filterRejectedTrigger: {
+        return { triggerOccurrence, filterRejectedTrigger: {
             automationId, triggerId, triggerRevision,
             ...(filterRuleIndex === undefined ? {} : { filterRuleIndex }),
         } };
@@ -1400,7 +1408,9 @@ async function signRentalEvent(
         eventId, verifiedAt: now, occurredAt: evidence.occurredAt, overlapPolicy,
         sealedEvidence: await sealBrokerEntrySecret(settings.key, brokerRentalOperandContext(eventId, settings.key.keyId), evidence),
     } satisfies BrokerRentalEventProofV1['occurrence'];
-    return { occurrence, signature: await signBrokerReceipt(createBrokerRentalEventSigningInputV1(occurrence), seed) };
+    return { triggerOccurrence, rentalEvent: {
+        occurrence, signature: await signBrokerReceipt(createBrokerRentalEventSigningInputV1(occurrence), seed),
+    } };
 }
 
 export async function admitPrivateBrokerRentalEvent(

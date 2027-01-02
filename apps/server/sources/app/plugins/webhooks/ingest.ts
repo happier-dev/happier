@@ -6,7 +6,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
 import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerRepositoryPushFactsV1Schema, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
     BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema,
-    type BrokerHostedPushEventAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+    type BrokerHostedPushEventAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1, type BrokerWebhookTriggerOccurrenceV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
@@ -141,6 +141,7 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     brokerRentalEvents?: readonly BrokerRentalEventProofV1[];
     brokerFilterRejectedTriggers?: readonly BrokerWebhookFilterRejectedTriggerV1[];
+    brokerTriggerOccurrences?: readonly BrokerWebhookTriggerOccurrenceV1[];
     brokerHostedPush?: readonly BrokerHostedPushEventAdmissionV1[];
     brokerHostedPushRefusals?: readonly BrokerHostedPushRefusalV1[];
     brokerHostedPushApprovals?: readonly BrokerHostedPushApprovalV1[];
@@ -311,6 +312,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                     ...(ordinary ? { brokerWorkflowTriggers: event?.ok ? event.workflowTriggers : [] } : {}),
                     ...(event?.ok && event.rentalEvents ? { brokerRentalEvents: event.rentalEvents } : {}),
                     ...(event?.ok && event.filterRejectedTriggers ? { brokerFilterRejectedTriggers: event.filterRejectedTriggers } : {}),
+                    ...(event?.ok && event.triggerOccurrences ? { brokerTriggerOccurrences: event.triggerOccurrences } : {}),
                     ...(event?.ok && event.hostedPush ? { brokerHostedPush: event.hostedPush } : {}),
                     ...(event?.ok && event.hostedPushRefusals ? { brokerHostedPushRefusals: event.hostedPushRefusals } : {}),
                     ...(event?.ok && event.hostedPushApprovals ? { brokerHostedPushApprovals: event.hostedPushApprovals } : {}),
@@ -490,6 +492,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 brokerTriggers: params.verification.brokerWorkflowTriggers,
                 brokerRentalEvents: params.verification.brokerRentalEvents,
                 brokerFilterRejectedTriggers: params.verification.brokerFilterRejectedTriggers,
+                brokerTriggerOccurrences: params.verification.brokerTriggerOccurrences,
                 ...(params.io ? { io: params.io } : {}),
             });
             const afterSep3415 = unavailableIfAborted();

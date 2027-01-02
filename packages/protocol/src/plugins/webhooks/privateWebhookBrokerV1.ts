@@ -6,6 +6,7 @@ import { BrokerRentalEventProofV1Schema } from '../../broker/brokerPermissionV1.
 import { brokerDigestSchemaV1, brokerScopeFieldsV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
 import { AutomationEventFilterRuleIndexV1Schema } from '../../automations/automationEventFilterV1.js';
+import { AutomationOccurrenceKeyV1Schema } from '../../automations/automationOccurrenceKeyV1.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -139,6 +140,12 @@ const BrokerWebhookFilterRejectedTriggerV1Schema = lazyZodSchema(() => z.extend(
 }));
 export type BrokerWebhookFilterRejectedTriggerV1 = z.output<typeof BrokerWebhookFilterRejectedTriggerV1Schema>;
 
+/** The key one trigger keeps for this event on every computer. It names the source only as a digest. */
+const BrokerWebhookTriggerOccurrenceV1Schema = lazyZodSchema(() => z.extend(z.pick(BrokerEventWorkflowTriggerV1Schema, {
+    triggerId: true,
+}), { occurrenceKey: AutomationOccurrenceKeyV1Schema }));
+export type BrokerWebhookTriggerOccurrenceV1 = z.output<typeof BrokerWebhookTriggerOccurrenceV1Schema>;
+
 const BrokerHostedPushRefusalV1Schema = lazyZodSchema(() => z.strictObject({
     trigger: BrokerEventWorkflowTriggerV1Schema,
     accountId: DeploymentIdentifierV1Schema,
@@ -151,6 +158,7 @@ export const BrokerWebhookEventResultV1Schema = lazyZodSchema(() => z.extend(Bro
     workflowTriggers: z.array(BrokerEventWorkflowTriggerV1Schema),
     rentalEvents: z.optional(z.array(BrokerRentalEventProofV1Schema)),
     filterRejectedTriggers: z.optional(z.array(BrokerWebhookFilterRejectedTriggerV1Schema)),
+    triggerOccurrences: z.optional(z.array(BrokerWebhookTriggerOccurrenceV1Schema)),
     hostedPush: z.optional(z.array(BrokerHostedPushEventAdmissionV1Schema)),
     hostedPushRefusals: z.optional(z.array(BrokerHostedPushRefusalV1Schema)),
     hostedPushApprovals: z.optional(z.array(BrokerHostedPushApprovalV1Schema)),

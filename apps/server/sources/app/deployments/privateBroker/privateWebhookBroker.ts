@@ -19,6 +19,7 @@ import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V
     BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerificationV1Schema, BrokerWebhookVerifierSettingsV1Schema,
     SharedGitHubWebhookVerificationV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
     type BrokerHostedPushEventAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1,
+    type BrokerWebhookTriggerOccurrenceV1,
     type BrokerWebhookVerifierReferenceV1, type PrivateWebhookBrokerPin,
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
@@ -69,7 +70,8 @@ type WebhookEvent = VerifiedPluginWebhookEventV1 & Readonly<{ sep3415?: McpEvent
 type EventDispatch = (reference: BrokerWebhookVerifierReferenceV1, permission: BrokerPermissionRefV1,
     event: WebhookEvent, evidence: SignedEvidence & { homeApprovalOnly?: true }, now: number) =>
         Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushEventAdmissionV1 | BrokerHostedPushApprovalV1
-            | BrokerRentalEventProofV1 | { filterRejectedTrigger: BrokerWebhookFilterRejectedTriggerV1 }
+            | { triggerOccurrence: BrokerWebhookTriggerOccurrenceV1; rentalEvent: BrokerRentalEventProofV1 }
+            | { triggerOccurrence: BrokerWebhookTriggerOccurrenceV1; filterRejectedTrigger: BrokerWebhookFilterRejectedTriggerV1 }
             | { hostedPushRefusal: BrokerHostedPushRefusalV1 } | ActionExecuteFailure | void>;
 
 async function dispatchBrokerWebhookEvent(
@@ -81,6 +83,7 @@ async function dispatchBrokerWebhookEvent(
     const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
     const rentalEvents: BrokerRentalEventProofV1[] = [];
     const filterRejectedTriggers: BrokerWebhookFilterRejectedTriggerV1[] = [];
+    const triggerOccurrences: BrokerWebhookTriggerOccurrenceV1[] = [];
     const hostedPush: BrokerHostedPushEventAdmissionV1[] = [];
     const hostedPushApprovals: BrokerHostedPushApprovalV1[] = [];
     const hostedPushRefusals: BrokerHostedPushRefusalV1[] = [];
@@ -89,8 +92,9 @@ async function dispatchBrokerWebhookEvent(
         for (const permission of permissions) {
             const outcome = await dispatch(reference, permission, event, homeApprovalOnly ? { ...evidence, homeApprovalOnly } : evidence, now).catch(brokerUncertain);
             if (!outcome) continue;
+            if ('triggerOccurrence' in outcome) triggerOccurrences.push(outcome.triggerOccurrence);
             if ('ok' in outcome) retry ??= outcome;
-            else if ('occurrence' in outcome) rentalEvents.push(outcome);
+            else if ('rentalEvent' in outcome) rentalEvents.push(outcome.rentalEvent);
             else if ('filterRejectedTrigger' in outcome) filterRejectedTriggers.push(outcome.filterRejectedTrigger);
             else if ('credentialDigest' in outcome) hostedPushApprovals.push(outcome);
             else if ('hostedPushRefusal' in outcome) hostedPushRefusals.push(outcome.hostedPushRefusal);
@@ -103,6 +107,7 @@ async function dispatchBrokerWebhookEvent(
     if (retry && hostedPush.length === 0) return reply.code(503).send(retry);
     const result = { ok: true, ...evidence, workflowTriggers, ...(rentalEvents.length ? { rentalEvents } : {}), ...(hostedPush.length > 0 ? { hostedPush } : {}),
         ...(filterRejectedTriggers.length ? { filterRejectedTriggers } : {}),
+        ...(triggerOccurrences.length ? { triggerOccurrences } : {}),
         ...(hostedPushApprovals.length > 0 ? { hostedPushApprovals } : {}),
         ...(hostedPushRefusals.length > 0 ? { hostedPushRefusals } : {}) };
     return retry ? reply.code(503).send(result) : result;

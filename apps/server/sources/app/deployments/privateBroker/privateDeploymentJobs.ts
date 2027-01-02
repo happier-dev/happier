@@ -187,7 +187,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
     ) {
         const authority = await admitPrivateBrokerWebhookEvent(store, reference, ref, evidence, event, now, settings);
         if (!authority) return;
-        if ('occurrence' in authority || 'filterRejectedTrigger' in authority) return authority;
+        if ('triggerOccurrence' in authority) return authority;
         if ('hostedPushRefusal' in authority) {
             const target = pushDeploymentTarget.safeParse(authority.target).data;
             const { operationId, digest } = target ? hostedPushOccurrence(reference, evidence.occurrenceId, target) : authority;

@@ -125,6 +125,7 @@ import { registerPluginWebhookEndpointRoutes } from '@/app/api/routes/plugins/we
 import { registerPluginWebhookIngressRoute } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
+import { processMachineWebhookDelivery } from '@/app/plugins/webhooks/machineWebhookDelivery.composed.testkit';
 import { signStandardWebhook } from '@/app/plugins/webhooks/sep3415WebhookIngress.testkit';
 import { sealBrokerEntrySecret } from '@/app/deployments/privateBroker/privateBrokerEntrySecret';
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
@@ -300,7 +301,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'event-overlap' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-signer-restored' | 'manual-signer-cut' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-delete-absent' | 'manual-delete-absent-lost-reply' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-recovered-start-gone' | 'manual-two-paid-wakes' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-late-wake-confirmation' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-delete-lost-wake-usable' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-recovered-start-absent' | 'manual-repeat-wake-cut' | 'manual-repeat-wake-delivered' | 'manual-repeat-wake-absent' | 'manual-wake-provider-reply-lost' | 'manual-wake-provider-unapplied' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' | 'schedule-hours-absent' | 'schedule-hours-absent-after-lost-pause' | 'schedule-spend-absent' | 'schedule-absent-first' | 'schedule-absent-after-failure' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'event-overlap' | 'event-moved' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-signer-restored' | 'manual-signer-cut' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-delete-absent' | 'manual-delete-absent-lost-reply' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-recovered-start-gone' | 'manual-two-paid-wakes' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-late-wake-confirmation' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-delete-lost-wake-usable' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-recovered-start-absent' | 'manual-repeat-wake-cut' | 'manual-repeat-wake-delivered' | 'manual-repeat-wake-absent' | 'manual-wake-provider-reply-lost' | 'manual-wake-provider-unapplied' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' | 'schedule-hours-absent' | 'schedule-hours-absent-after-lost-pause' | 'schedule-spend-absent' | 'schedule-absent-first' | 'schedule-absent-after-failure' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -335,7 +336,7 @@ describe('a Broker-made computer\'s first start', () => {
             const brokerRequests: string[] = [];
             const deleteMissing = mode === 'manual-delete-absent' || mode === 'manual-delete-absent-lost-reply';
             const manualDelete = mode === 'manual-delete' || deleteMissing;
-            const signedEvent = mode === 'event' || mode === 'event-overlap';
+            const signedEvent = mode === 'event' || mode === 'event-overlap' || mode === 'event-moved';
             let subscribeOnMachine: ForwardManagedPluginWebhookOperation | undefined;
             const interruptedStart = mode === 'manual-start-interrupted';
             let daemonStartAttempts = 0;
@@ -3077,10 +3078,16 @@ describe('a Broker-made computer\'s first start', () => {
                         if (isActionExecuteFailure(result)) throw new Error(JSON.stringify(result));
                         return WorkflowTriggerWriteResultV1Schema.parse(result);
                     };
+                    const startsOnOwnComputer = mode === 'event-moved';
+                    const ownComputer = { machineId: ownMachineId, directory: '/work' };
+                    const rentedComputer = { ...ownComputer, sessionPlacement: { kind: 'preset', homeId, presetId } } as const;
+                    const rental = { armingCustody: 'hosted', armingIssuer: 'private_provision_broker' } as const;
                     const filterThreshold = Date.now();
-                    vi.useFakeTimers({ toFake: ['Date'] });
-                    vi.setSystemTime(filterThreshold - 1_000);
-                    restoreFirstClock = () => vi.useRealTimers();
+                    if (!startsOnOwnComputer) {
+                        vi.useFakeTimers({ toFake: ['Date'] });
+                        vi.setSystemTime(filterThreshold - 1_000);
+                        restoreFirstClock = () => vi.useRealTimers();
+                    }
                     const maximumObservationAgeMs = 60 * 60_000;
                     const eventDefinition = {
                         kind: 'pluginEvent', eventRef, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
@@ -3088,14 +3095,14 @@ describe('a Broker-made computer\'s first start', () => {
                     } as const;
                     const saved = await write('workflow.trigger.add', {
                         target: { kind: 'inline', definition: material.definition.inlineDefinition },
-                        project: { machineId: ownMachineId, directory: '/work', sessionPlacement: { kind: 'preset', homeId, presetId } },
-                        executionTarget: { kind: 'session' }, armingCustody: 'hosted', armingIssuer: 'private_provision_broker',
+                        project: startsOnOwnComputer ? ownComputer : rentedComputer,
+                        executionTarget: { kind: 'session' }, ...(startsOnOwnComputer ? {} : rental),
                         trigger: { ...eventDefinition, enabled: true,
                             observationTransport: { kind: 'checkpointedPull',
                                 watcherMaterializationRef: { machineId: ownMachineId, pluginId: manifest.id, materializationId } },
                             filter: { v: 1, all: [
                                 { field: '/data/issueId', op: 'eq', value: 'ENG-777' },
-                                { field: '/receivedAtMs', op: 'gte', value: filterThreshold },
+                                ...(startsOnOwnComputer ? [] : [{ field: '/receivedAtMs', op: 'gte', value: filterThreshold }]),
                             ] } },
                     });
                     expect(saved).not.toHaveProperty('postWriteFailure');
@@ -3104,7 +3111,7 @@ describe('a Broker-made computer\'s first start', () => {
                     const { signingSecret, callbackUrl } = subscription;
                     const eventTriggerId = saved.triggerId;
                     const savedAutomationId = saved.set.automationId;
-                    await db.machine.updateMany({ where: { accountId }, data: { active: false } });
+                    if (!startsOnOwnComputer) await db.machine.updateMany({ where: { accountId }, data: { active: false } });
 
                     // A source repeats the same event, so every delivery of one id carries the same time.
                     const timestamp = new Date().toISOString();
@@ -3142,6 +3149,126 @@ describe('a Broker-made computer\'s first start', () => {
                     const brokerOperations = await readBrokerOperations();
                     const readWallet = () => inReadSnapshot(tx => readSandboxWalletInTx(tx, { accountId, teamId: null }, { kind: 'disabled' }));
                     const walletBeforeDelivery = await readWallet();
+                    const editEvent = async (previous: Pick<typeof saved, 'set'>, patch: {
+                        filter: { v: 1; all: { field: string; op: 'eq' | 'gte'; value: string | number }[] } | null;
+                    } | { overlapPolicy: AutomationOverlapPolicyV1 }, project?: typeof ownComputer | typeof rentedComputer) => {
+                        const savedTrigger = previous.set.triggers.find(trigger => trigger.id === eventTriggerId);
+                        if (savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind !== 'durablePush') {
+                            throw new Error('Expected the saved webhook trigger');
+                        }
+                        const { webhookEndpointId, endpointMaterializationRef } = savedTrigger.observation;
+                        const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: webhookEndpointId } });
+                        if (!endpoint.sourceInstanceId) throw new Error('Expected the webhook routing source');
+                        const edited = await write('workflow.trigger.update', {
+                            automationId: savedAutomationId, triggerId: eventTriggerId, expectedRevision: previous.set.revision,
+                            ...(project && !('sessionPlacement' in project) ? {} : rental),
+                            patch: { ...(project ? { project } : {}), trigger: { ...eventDefinition,
+                                observationTransport: { kind: 'durablePush', webhookEndpointId,
+                                    ...(endpointMaterializationRef ? { endpointMaterializationRef } : {}),
+                                    webhookRoutingSourceInstanceId: endpoint.sourceInstanceId },
+                                filter: { v: 1, all: [
+                                    { field: '/data/issueId', op: 'eq', value: 'ENG-777' },
+                                    { field: '/receivedAtMs', op: 'gte', value: filterThreshold },
+                                ] }, ...patch } },
+                        });
+                        expect(edited).not.toHaveProperty('postWriteFailure');
+                        const editedTrigger = edited.set.triggers.find(trigger => trigger.id === eventTriggerId);
+                        expect(editedTrigger).toMatchObject({
+                            revision: expect.any(Number), observation: { kind: 'durablePush', webhookEndpointId },
+                        });
+                        expect(editedTrigger!.revision).toBeGreaterThan(savedTrigger.revision);
+                        return { set: edited.set, expectedRevision: edited.set.revision, triggerRevision: editedTrigger!.revision };
+                    };
+
+                    if (startsOnOwnComputer) {
+                        const sentTo = (subscribed: { signingSecret: string; callbackUrl: string }, eventId: string, issueId = 'ENG-777') => ({
+                            ...makeDelivery(eventId, subscribed.signingSecret, issueId), url: new URL(subscribed.callbackUrl).pathname });
+                        const accept = async (request: ReturnType<typeof makeDelivery>) => {
+                            const answer = await app.inject(request);
+                            expect(answer.statusCode, answer.body).toBe(202);
+                        };
+                        const acceptOnOwnComputer = async (...args: Parameters<typeof makeDelivery>) => {
+                            await accept(makeDelivery(...args));
+                            await processMachineWebhookDelivery({
+                                accountId, machine: { machineId: ownMachineId, machineInstallationId: ownInstallationId },
+                                credentials: { token: 'own-computer-token', encryption: { type: 'rotatedContent',
+                                    contentRoot: new Uint8Array(rotatedRoot), recoveryLocator: decodeBase64(recoveryLocator, 'base64url') } },
+                                pluginId: manifest.id, activate: api => declaration.module.activate(api),
+                            });
+                        };
+                        const readRejections = async () => (await readHistory()).filter(entry => entry.disposition === 'filter_rejected');
+                        const readRunIds = async () => (await readRuns()).map(run => run.id).sort();
+                        const acceptsEverything = { filter: null };
+
+                        // The person's own computer makes both first decisions with the source it alone can read.
+                        await acceptOnOwnComputer('evt_run');
+                        await acceptOnOwnComputer('evt_filtered', signingSecret, 'ENG-888');
+                        const [ownRun, ...moreRuns] = await readRuns();
+                        expect([ownRun?.triggerId, moreRuns]).toEqual([eventTriggerId, []]);
+                        const ownRejections = await readRejections();
+                        expect(ownRejections).toMatchObject([{ reasonCode: 'filtered', filterRuleIndex: 0 }]);
+
+                        // The same trigger now rents a computer and accepts both events.
+                        const rented = await editEvent(saved, acceptsEverything, rentedComputer);
+                        const brokerOperationsAfterMove = await readBrokerOperations();
+                        await accept(makeDelivery('evt_run'));
+                        expect(webhookAnswers.at(-1)).toMatchObject({ workflowTriggers: [], rentalEvents: [{}] });
+                        expect.soft(await readRunIds(), 'the Run of the own computer is the one decision').toEqual([ownRun!.id]);
+                        const runsBeforeFiltered = await readRunIds();
+                        await accept(makeDelivery('evt_filtered', signingSecret, 'ENG-888'));
+                        expect.soft(await readRunIds(), 'the filter rejection of the own computer is the one decision').toEqual(runsBeforeFiltered);
+                        expect.soft(await readRejections()).toEqual(ownRejections);
+                        await sweep().catch((error: unknown) => expect.soft(error, 'no computer is rented').toBeUndefined());
+                        expect.soft([attemptedProviders, readProviderCreations?.(), await db.hostedSandboxLease.count()]).toEqual([[], 0, 0]);
+                        expect.soft(await readBrokerOperations()).toEqual(brokerOperationsAfterMove);
+
+                        // Another event and a rejected one are decided once by the rented placement.
+                        const beforeNew = await readRunIds();
+                        for (const repeat of [1, 2]) {
+                            await accept(makeDelivery('evt_new'));
+                            expect(await readRunIds(), String(repeat)).toHaveLength(beforeNew.length + 1);
+                        }
+                        const narrowed = await editEvent(rented, { filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: 'ENG-777' }] } });
+                        await accept(makeDelivery('evt_rental_filtered', signingSecret, 'ENG-999'));
+                        const rentalRejections = await readRejections();
+                        expect(rentalRejections).toHaveLength(ownRejections.length + 1);
+                        const merging = await editEvent(narrowed, { overlapPolicy: 'skip_duplicate' });
+                        // The edit ended the queued Runs, so a new one has to be active for the next event to overlap.
+                        await accept(makeDelivery('evt_rental_active'));
+                        await accept(makeDelivery('evt_rental_overlap'));
+                        expect((await readHistory()).filter(entry => entry.reasonCode === 'overlap_coalesced')).toHaveLength(1);
+
+                        // Back on the own computer, its worker meets the decisions of the rented placement.
+                        const runsBeforeReturn = await readRunIds();
+                        const returned = await editEvent(merging, acceptsEverything, ownComputer);
+                        await acceptOnOwnComputer('evt_new').catch(error => expect.soft(String(error), 'rented Run met again').toBe('settled'));
+                        expect.soft(await readRunIds(), 'the Run of the rented placement is the one decision').toEqual(runsBeforeReturn);
+                        const runsBeforeRentalFiltered = await readRunIds();
+                        await acceptOnOwnComputer('evt_rental_filtered', signingSecret, 'ENG-999');
+                        expect.soft(await readRunIds(), 'the filter rejection of the rented placement is the one decision').toEqual(runsBeforeRentalFiltered);
+                        expect.soft(await readRejections()).toEqual(rentalRejections);
+                        const runsBeforeOverlap = await readRunIds();
+                        await acceptOnOwnComputer('evt_rental_overlap');
+                        expect.soft(await readRunIds(), 'the overlap of the rented placement is the one decision').toEqual(runsBeforeOverlap);
+
+                        // Another source is another event, also under the same provider event id.
+                        const changedSource = { ...source, input: { team: 'OPS' } } as const;
+                        const firstSubscription = subscription;
+                        const changed = await write('workflow.trigger.update', {
+                            automationId: savedAutomationId, triggerId: eventTriggerId, expectedRevision: returned.expectedRevision, ...rental,
+                            patch: { project: rentedComputer, trigger: { ...eventDefinition, sourceConfig: changedSource,
+                                sourceInstanceId: buildSep3415EventSourceInstanceIdV1(changedSource), filter: null,
+                                observationTransport: { kind: 'checkpointedPull',
+                                    watcherMaterializationRef: { machineId: ownMachineId, pluginId: manifest.id, materializationId } } } },
+                        });
+                        expect(changed).not.toHaveProperty('postWriteFailure');
+                        if (subscription === firstSubscription) throw new Error('Expected the changed source to register its event');
+                        const beforeChangedSource = await readRunIds();
+                        await accept(sentTo(subscription, 'evt_run'));
+                        expect(await readRunIds()).toHaveLength(beforeChangedSource.length + 1);
+                        return;
+                    }
+
                     const oldTime = new Date(Date.parse(timestamp) - maximumObservationAgeMs - 1).toISOString();
                     const oldDelivery = await deliver('evt_old', signingSecret, 'OTHER-123', oldTime);
                     expect(oldDelivery.statusCode, oldDelivery.body).toBe(202);
@@ -3159,6 +3286,7 @@ describe('a Broker-made computer\'s first start', () => {
                     const expectRejectedAnswer = (filterRuleIndex: number) => expect(webhookAnswers.at(-1)).toEqual({
                         ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number),
                         workflowTriggers: [], filterRejectedTriggers: [{ ...rejection[0], filterRuleIndex }],
+                        triggerOccurrences: [{ triggerId: eventTriggerId, occurrenceKey: expect.any(String) }],
                     });
                     const signedDelivery = makeDelivery('evt_filtered', signingSecret, 'ENG-777', timestamp, 'filtered-rental-position');
                     for (const delivery of [1, 2]) {
@@ -3216,37 +3344,6 @@ describe('a Broker-made computer\'s first start', () => {
                     expect(await readWallet()).toEqual(walletBeforeDelivery);
                     expect(await readBrokerOperations()).toEqual(brokerOperations);
                     expect(await readHistory()).toEqual(receiptTimeHistory);
-
-                    const editEvent = async (previous: Pick<typeof saved, 'set'>, patch: {
-                        filter: { v: 1; all: { field: string; op: 'eq' | 'gte'; value: string | number }[] };
-                    } | { overlapPolicy: AutomationOverlapPolicyV1 }) => {
-                        const savedTrigger = previous.set.triggers.find(trigger => trigger.id === eventTriggerId);
-                        if (savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind !== 'durablePush') {
-                            throw new Error('Expected the saved webhook trigger');
-                        }
-                        const { webhookEndpointId, endpointMaterializationRef } = savedTrigger.observation;
-                        const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: webhookEndpointId } });
-                        if (!endpoint.sourceInstanceId) throw new Error('Expected the webhook routing source');
-                        const edited = await write('workflow.trigger.update', {
-                            automationId: savedAutomationId, triggerId: eventTriggerId, expectedRevision: previous.set.revision,
-                            armingCustody: 'hosted', armingIssuer: 'private_provision_broker',
-                            patch: { trigger: { ...eventDefinition,
-                                observationTransport: { kind: 'durablePush', webhookEndpointId,
-                                    ...(endpointMaterializationRef ? { endpointMaterializationRef } : {}),
-                                    webhookRoutingSourceInstanceId: endpoint.sourceInstanceId },
-                                filter: { v: 1, all: [
-                                    { field: '/data/issueId', op: 'eq', value: 'ENG-777' },
-                                    { field: '/receivedAtMs', op: 'gte', value: filterThreshold },
-                                ] }, ...patch } },
-                        });
-                        expect(edited).not.toHaveProperty('postWriteFailure');
-                        const editedTrigger = edited.set.triggers.find(trigger => trigger.id === eventTriggerId);
-                        expect(editedTrigger).toMatchObject({
-                            revision: expect.any(Number), observation: { kind: 'durablePush', webhookEndpointId },
-                        });
-                        expect(editedTrigger!.revision).toBeGreaterThan(savedTrigger.revision);
-                        return { set: edited.set, expectedRevision: edited.set.revision, triggerRevision: editedTrigger!.revision };
-                    };
 
                     if (mode === 'event-overlap') {
                         const editOverlap = (previous: Pick<typeof saved, 'set'>, overlapPolicy: AutomationOverlapPolicyV1) =>
@@ -3465,6 +3562,7 @@ describe('a Broker-made computer\'s first start', () => {
                             ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number), workflowTriggers: [],
                             filterRejectedTriggers: [{ automationId: savedAutomationId, triggerId: eventTriggerId,
                                 triggerRevision: edited.triggerRevision, filterRuleIndex: 0 }],
+                            triggerOccurrences: [{ triggerId: eventTriggerId, occurrenceKey: expect.any(String) }],
                         });
                         expect((await readRuns()).map(existing => existing.id)).toEqual([runId]);
                         expect((await readHistory()).filter(entry => entry.disposition === 'filter_rejected')).toEqual(history);
@@ -4126,6 +4224,10 @@ describe('a Broker-made computer\'s first start', () => {
 
     it('rearms overlap edits and settles concurrent rented events with the ordinary overlap policy', async () => {
         await onBrokerGuest(async () => {}, [], 'event-overlap');
+    }, 120_000);
+
+    it('keeps one decision for a provider event when its trigger moves between the own and a rented computer', async () => {
+        await onBrokerGuest(async () => {}, [], 'event-moved');
     }, 120_000);
 
     it('ends the Restricted computer rented for a scheduled Run after a signed spending skip', async () => {

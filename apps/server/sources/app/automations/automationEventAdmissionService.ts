@@ -13,7 +13,7 @@ import {
     type ServiceDatabaseFindingSealedReportV1,
 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
-import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import type { BrokerWebhookFilterRejectedTriggerV1, BrokerWebhookTriggerOccurrenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, readAutomationEventFilterPolicyV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -101,6 +101,7 @@ import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelecti
 export async function admitBrokerRentalWebhookEvents(params: Readonly<{
     accountId: string; endpointId: string; events: readonly BrokerRentalEventProofV1[]; now: Date;
     ordinaryOccurrenceId: string;
+    triggerOccurrences: readonly BrokerWebhookTriggerOccurrenceV1[];
     onAcceptedTx?: (tx: Tx) => Promise<void>;
     rejection?: Readonly<{
         triggers: readonly BrokerWebhookFilterRejectedTriggerV1[];
@@ -110,6 +111,7 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
     }>;
 }>) {
     const { accountId, endpointId, events, now, ordinaryOccurrenceId, rejection } = params;
+    const occurrenceKeys = new Map(params.triggerOccurrences.map(({ triggerId, occurrenceKey }) => [triggerId, occurrenceKey]));
     const references = [...events.map(proof => proof.occurrence.trigger), ...(rejection?.triggers ?? [])];
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async tx => {
         await acquireWorkflowPublicationLocksInTx(tx, {
@@ -138,11 +140,13 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
                 eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
                 sourceSelectorId: trigger.sourceSelectorId, occurredAt, occurrenceId, payload: {},
             });
-            return { triggerId, automationId, evidence, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
-                ordinary: { triggerId, automationId, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+            const rentalKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+            // The Broker reads the source, so it names the key that the person's own computer records for this event.
+            // Without that name, a kept decision stands under the rental key or, for a source Home can read, the ordinary one.
+            return { triggerId, automationId, evidence, occurrenceKey: occurrenceKeys.get(triggerId) ?? rentalKey,
+                earlier: [rentalKey, deriveAutomationOccurrenceKeyV1({
                     triggerId, evidence: { ...evidence, occurrenceId: ordinaryOccurrenceId },
-                }) },
-            };
+                })].map(occurrenceKey => ({ triggerId, automationId, occurrenceKey })) };
         }
         const starts = events.flatMap(proof => {
             const { occurrence } = proof;
@@ -171,17 +175,17 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
         }) : [];
         // Replays consume the kept decision before checking currently active Runs.
         const existingRuns = indexExistingOccurrenceRows(await findAutomationOccurrencesTx({
-            tx, accountId, occurrences: [...starts, ...rejections].flatMap(item => [item, item.ordinary]),
+            tx, accountId, occurrences: [...starts, ...rejections].flatMap(item => [item, ...item.earlier]),
             select: existingEventOccurrenceSelect,
         }));
         const hasRun = ({ automationId, occurrenceKey }: { automationId: string; occurrenceKey: string }) =>
             existingRuns.has(occurrenceLookupKey(automationId, occurrenceKey));
-        const pendingStarts = starts.filter(item => !hasRun(item) && !hasRun(item.ordinary));
-        const pendingRejections = rejections.filter(item => !hasRun(item) && !hasRun(item.ordinary));
+        const pendingStarts = starts.filter(item => ![item, ...item.earlier].some(hasRun));
+        const pendingRejections = rejections.filter(item => ![item, ...item.earlier].some(hasRun));
         const dispositions = await readEventOccurrenceDispositionsTx(tx,
-            [...pendingStarts, ...pendingRejections].flatMap(item => [item, item.ordinary]));
-        const hasDisposition = (item: EventOccurrence & { ordinary: EventOccurrence }) =>
-            dispositions.has(eventOccurrenceDispositionId(item)) || dispositions.has(eventOccurrenceDispositionId(item.ordinary));
+            [...pendingStarts, ...pendingRejections].flatMap(item => [item, ...item.earlier]));
+        const hasDisposition = (item: EventOccurrence & { earlier: readonly EventOccurrence[] }) =>
+            [item, ...item.earlier].some(occurrence => dispositions.has(eventOccurrenceDispositionId(occurrence)));
 
         const entries: AutomationTriggerDispositionWrite[] = [];
         for (const item of pendingRejections) {
@@ -954,6 +958,11 @@ function matchesStoredEventOccurrenceTime(
     return retained !== null && (!isAutomationEventOccurredAtEvidenceV1(eventRef) || retained.getTime() === observed);
 }
 
+/** A rented computer's Run keeps its occurrence key as the tag, because only the Broker and that computer open its evidence. */
+function isBrokerRentalOccurrence({ occurrenceKey, occurrenceEvidenceEqualityTag }: ExistingOccurrenceRow): boolean {
+    return occurrenceEvidenceEqualityTag !== null && occurrenceEvidenceEqualityTag === occurrenceKey;
+}
+
 function existingEvidenceDisposition(params: Readonly<{
     row: ExistingOccurrenceRow;
     automationId: string;
@@ -975,6 +984,7 @@ function existingEvidenceDisposition(params: Readonly<{
         || params.row.triggerEvidenceEnvelope === null
     ) return "mismatch";
 
+    if (isBrokerRentalOccurrence(params.row)) return "match";
     if (params.row.occurrenceEvidenceEqualityTag !== null) return "mismatch";
 
     return classifyPlainAutomationOccurrenceEvidence({
@@ -1006,8 +1016,9 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
         || params.row.occurrenceKey !== params.occurrenceKey
         || params.row.causeSourceSelectorId !== params.sourceSelectorId
         || params.row.triggerEvidenceEnvelope === null
-        || !matchesAutomationRunOccurrenceEvidenceEquality(params.row.occurrenceEvidenceEqualityTag, params)
     ) return "mismatch";
+    if (isBrokerRentalOccurrence(params.row)) return "match";
+    if (!matchesAutomationRunOccurrenceEvidenceEquality(params.row.occurrenceEvidenceEqualityTag, params)) return "mismatch";
     const outer = validateAutomationStoredContentEnvelopeOuterForMode({
         raw: params.row.triggerEvidenceEnvelope,
         mode: "e2ee",
@@ -1351,7 +1362,8 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 assignGroupResult(results, group, skipped("beforeObservationStart"));
                 continue;
             }
-            if (recordedSkips.get(eventOccurrenceDispositionId(definition)) === "filtered") {
+            const priorSkip = recordedSkips.get(eventOccurrenceDispositionId(definition));
+            if (priorSkip === "filtered" || priorSkip === "overlap_coalesced") {
                 evaluated.delete(group.indexes[0]!);
                 assignGroupResult(results, group, { kind: "observed", checkpointSafe: true });
                 continue;

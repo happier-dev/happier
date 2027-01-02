@@ -1,21 +1,11 @@
-import type { PluginApi } from "@happier-dev/plugin-sdk";
 import { admitAccountWritePolicy } from "@happier-dev/protocol";
 import { createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
-import { PluginWebhookActionResultV1Schema } from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
 import { createActionExecuteFailureError, isActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
-import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
-import { readAutomationEventStoredDefinitionsV1 } from "@/app/automations/automationEventStoredDefinitionService";
-import { reportAutomationEventSourceStatusV1 } from "@/app/automations/automationEventSourceStatusService";
 import {
     accountEncryptionCurrentnessSelect,
     projectAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountEncryptionCurrentness";
-import {
-    claimPluginWebhookDeliveryV1,
-    completePluginWebhookDeliveryV1,
-    failPluginWebhookDeliveryV1,
-    renewPluginWebhookDeliveryV1,
-} from "./claimStore";
+import { processMachineWebhookDelivery } from "./machineWebhookDelivery.composed.testkit";
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -516,127 +506,15 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             });
             const deliverEncryptedEvent = async () => {
                 if (mode !== 'e2ee') return;
-                const [{ processClaimedPluginWebhookDeliveryV1 }, { createAutomationEventActionExecutor },
-                    { createAutomationEventAdoptedDefinitionSetHostV1 }] = await Promise.all([
-                    import("../../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker"),
-                    import("../../../../../cli/src/plugins/runtime/automations/automationEventActionExecutor"),
-                    import("../../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost"),
-                ]);
-                const accountId = scope.accountId;
-                const machine = { machineId: fixture.machineId, machineInstallationId };
-                const claim = await claimPluginWebhookDeliveryV1({ accountId, machine });
-                if (claim.kind !== "delivery") throw new Error("Machine did not receive the signed event");
-                const credentials = { token: "fixture-machine-token", encryption: { ...material, publicKey: recipient.publicKey } };
-                const handlers = new Map<string, Parameters<PluginApi["actions"]["register"]>[1]>();
-                await declaration.module.activate({ actions: { register: (id, handler) => { handlers.set(id, handler); } } } as PluginApi);
-                const handler = handlers.get(SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1);
-                if (!handler) throw new Error("Missing Machine webhook handler");
-                const caller = { kind: "plugin" as const, pluginId: manifest.id, occurrenceId: "test-machine-mcp-event",
-                    contributionLocalId: SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1,
-                    sourceCustody: { kind: "bundled_first_party" as const,
-                        packagedRuntime: { kind: "source_declaration" as const, packageName: manifest.id } },
-                    materialization: claim.target.materialization };
-                const serverCaller = { ...caller.materialization, ...machine, sourceCustody: caller.sourceCustody };
-                const actionFailures: unknown[] = [];
-                let admissionResult: unknown;
-                const lifecycle = new AbortController();
-                const adopted = createAutomationEventAdoptedDefinitionSetHostV1({
-                    credentials, caller: caller.materialization, occurrenceId: caller.occurrenceId, sourceCustody: caller.sourceCustody,
-                    transport: { kind: "durablePush" }, occurrenceSignal: lifecycle.signal,
-                    isOccurrenceCurrent: () => !lifecycle.signal.aborted,
-                    revalidateCallerMaterialization: async () => true,
-                    revalidateCallerOccurrence: async () => true,
-                    readStoredDefinitions: async ({ input, webhookInvocationReference }) => {
-                        try {
-                            const result = await readAutomationEventStoredDefinitionsV1({
-                                accountId, caller: serverCaller, input, webhookInvocationReference,
-                            });
-                            if (result.kind === "page" && result.definitions.length > 0) {
-                                expect(result.definitions).toEqual(expect.arrayContaining([
-                                    expect.objectContaining({ triggerId: fixture.triggerId }),
-                                    ...(journey === 'existing' ? [expect.objectContaining({ triggerId: sibling.triggerId })] : []),
-                                ]));
-                            }
-                            return result;
-                        } catch (error) {
-                            actionFailures.push({ where: "stored definitions", error: String(error) });
-                            throw error;
-                        }
-                    },
-                    resolveAccountEncryptionCurrentness: async () => {
-                        const row = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: accountEncryptionCurrentnessSelect });
-                        const currentness = projectAccountEncryptionCurrentnessFromRow(row);
-                        if (!currentness) {
-                            actionFailures.push("Account encryption is unavailable");
-                            throw new Error("Account encryption is unavailable");
-                        }
-                        return currentness;
-                    },
-                    resolveAccountEncryptionMaterial: async () => snapshot,
+                await processMachineWebhookDelivery({
+                    accountId: scope.accountId, machine: { machineId: fixture.machineId, machineInstallationId },
+                    credentials: { token: 'fixture-machine-token', encryption: { ...material, publicKey: recipient.publicKey } },
+                    pluginId: manifest.id, activate: api => declaration.module.activate(api),
+                    onDefinitions: definitions => expect(definitions).toEqual(expect.arrayContaining([
+                        expect.objectContaining({ triggerId: fixture.triggerId }),
+                        ...(journey === 'existing' ? [expect.objectContaining({ triggerId: sibling.triggerId })] : []),
+                    ])),
                 });
-                const execute = createAutomationEventActionExecutor({
-                    credentials,
-                    transport: { async execute(actionId, request) {
-                        try {
-                            if (actionId === "automation.event.admit") {
-                                const result = await admitAutomationEventV1({ accountId, caller: serverCaller, request });
-                                admissionResult = result;
-                                return result;
-                            }
-                            if (actionId === "automation.event.source.status.report" && "input" in request) {
-                                return await reportAutomationEventSourceStatusV1({ accountId, caller: serverCaller, input: request.input });
-                            }
-                            throw new Error("Unexpected automation event Action");
-                        } catch (error) {
-                            actionFailures.push({ actionId, error: String(error) });
-                            throw error;
-                        }
-                    } },
-                    revalidateCallerMaterialization: async () => true,
-                    revalidateCallerOccurrence: async () => true,
-                    resolveAccountId: async () => accountId,
-                    resolveAdoptedDefinitionSet: (_materialization, _occurrence, transport) => transport.kind === "durablePush" ? adopted : null,
-                });
-                let executionFailure: unknown;
-                let disposition: unknown;
-                try {
-                    const result = await processClaimedPluginWebhookDeliveryV1({
-                        claim, credentials,
-                        transport: {
-                            renew: request => renewPluginWebhookDeliveryV1({ ...request, accountId }),
-                            complete: request => completePluginWebhookDeliveryV1({ ...request, accountId, disposition: request.result.disposition }),
-                            fail: request => {
-                                disposition = request.result;
-                                return failPluginWebhookDeliveryV1({ ...request, accountId });
-                            },
-                        },
-                        execute: async (_id, input, options) => {
-                            await options?.beforeHandlerInvocation();
-                            const result = await handler(input, {
-                                signal: options?.signal ?? lifecycle.signal,
-                                caller: { kind: "host", domain: "ingress", originSurface: "webhook" },
-                                services: { actions: { execute: async (actionId: Parameters<typeof execute>[0]["actionId"], input: unknown,
-                                    options?: { signal?: AbortSignal }) => {
-                                        const outcome = await execute({ actionId, input, caller, signal: options?.signal });
-                                        if (isActionExecuteFailure(outcome)) {
-                                            actionFailures.push({ actionId, outcome });
-                                            throw createActionExecuteFailureError(outcome);
-                                        }
-                                        return outcome;
-                                    } } },
-                            } as unknown as Parameters<typeof handler>[1]).catch(error => {
-                                executionFailure = error;
-                                throw error;
-                            });
-                            return PluginWebhookActionResultV1Schema.parse(result);
-                        },
-                    });
-                    if (executionFailure) throw executionFailure;
-                    expect(result, JSON.stringify({ disposition, admissionResult, actionFailures })).toEqual({ kind: "settled", state: "succeeded" });
-                    expect(await claimPluginWebhookDeliveryV1({ accountId, machine })).toEqual({ kind: "none", retryAfterMs: null });
-                } finally {
-                    lifecycle.abort();
-                }
             };
             if (journey === 'managed') {
                 // Begin from an enabled Workflow with an existing poll watcher.

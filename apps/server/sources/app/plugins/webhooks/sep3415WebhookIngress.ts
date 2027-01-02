@@ -1,7 +1,7 @@
 import { deriveBrokerRentalEventId } from '@/app/deployments/privateBroker/brokerRentalEventId';
 import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import type { BrokerWebhookFilterRejectedTriggerV1, BrokerWebhookTriggerOccurrenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { parseSep3415WebhookPayload } from './sep3415WebhookPayload';
 import { randomUUID } from "node:crypto";
 import {
@@ -130,6 +130,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     brokerTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     brokerRentalEvents?: readonly BrokerRentalEventProofV1[];
     brokerFilterRejectedTriggers?: readonly BrokerWebhookFilterRejectedTriggerV1[];
+    brokerTriggerOccurrences?: readonly BrokerWebhookTriggerOccurrenceV1[];
     now?: Date;
     io?: MachineDaemonPresenceSocketServer;
 }>): Promise<Sep3415WebhookEndpointResult> {
@@ -157,6 +158,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         const result = await admitBrokerRentalWebhookEvents({
             accountId: params.endpoint.accountId, endpointId: params.endpoint.endpointId, events: rentalEvents ?? [], now,
             ordinaryOccurrenceId: buildSep3415EventDedupeKeyV1(sourceIdentity, parsedEvent.eventId),
+            triggerOccurrences: params.brokerTriggerOccurrences ?? [],
             ...(rejectedTriggers?.length ? { rejection: {
                 triggers: rejectedTriggers, ordinaryTriggers: params.brokerTriggers ?? [],
                 occurrenceId: deriveBrokerRentalEventId(params.endpoint.endpointId, parsedEvent.eventId),
