@@ -2643,6 +2643,33 @@ it('keeps the Index’s public Like count in the byline when this viewer’s pri
     expect(screen.findByTestId('store.listing.byline')?.findAll(states(fourLikes)).length).toBeGreaterThan(0);
 });
 
+it('offers Retry when this viewer’s own Like and Follow could not be read, and reads only those again', async () => {
+    const { answer, serve, sourceId } = await setup('asset-engagement-retry', 'asset');
+    const engagementRequests: string[] = [];
+    let listingReads = 0;
+    serve(async (path, init) => {
+        if (path !== '/v1/community-index/listings/hello/engagement') return null;
+        engagementRequests.push(init?.method ?? 'GET');
+        return engagementRequests.length < 3 ? Response.json({ error: 'unavailable' }, { status: 503 })
+            : Response.json({ liked: true, following: true });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { select: () => { listingReads += 1; return engagementListing(sourceId); } });
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'asset', sourceId,
+        itemId: 'hello', version: '2' }} presentation="pane" onClose={() => {}} />);
+    for (const reads of [1, 2]) {
+        await waitForHomeGovernance(() => expect(engagementRequests).toHaveLength(reads));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.engagement.retry')).not.toBeNull());
+        expect(screen.findByTestId('store.listing.like')).toBeNull();
+        expect(screen.findByTestId('store.listing.follow')).toBeNull();
+        await screen.pressByTestIdAsync('store.listing.engagement.retry');
+    }
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
+    expect(screen.findByTestId('store.listing.follow')?.props['aria-pressed']).toBe(true);
+    expect(screen.findByTestId('store.listing.engagement.retry')).toBeNull();
+    expect(engagementRequests).toEqual(['GET', 'GET', 'GET']);
+    expect(listingReads).toBe(1);
+});
+
 it('retains the current viewer engagement when the same publisher refreshes the listing', async () => {
     const { answer, serve, sourceId } = await setup('asset-engagement-same-publisher-refresh', 'asset');
     let engagementReads = 0;

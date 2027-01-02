@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { CommunityIndexEngagementV1Schema, type CommunityIndexEngagementV1 } from '@happier-dev/protocol/registries';
@@ -23,9 +24,14 @@ type StoreListingEngagement = Readonly<{
 type StoreListingEngagementToggles = Readonly<{
     like: StoreListingToggle | null;
     follow: StoreListingToggle | null;
+    /** Set while this viewer's own Like and Follow couldn't be read; asks for them again. */
+    retry: (() => void) | null;
 }>;
 
-const NO_ENGAGEMENT: StoreListingEngagementToggles = { like: null, follow: null };
+const NO_ENGAGEMENT: StoreListingEngagementToggles = { like: null, follow: null, retry: null };
+
+/** Without a usable sign-in there is nothing of this viewer's to read, so nothing failed. */
+const NOT_SIGNED_IN: ReadonlySet<string | null> = new Set(['account_service_sign_in_required', 'directory_identity_not_linked']);
 
 /** Read and change engagement at the exact Index that serves the listing. */
 export function useStoreListingEngagement(
@@ -44,12 +50,15 @@ export function useStoreListingEngagement(
         ])
         : null;
     const [engagement, setEngagement] = React.useState<StoreListingEngagement | null>(null);
+    const [failedIdentity, setFailedIdentity] = React.useState<string | null>(null);
+    const [attempt, setAttempt] = React.useState(0);
     const engagementIdentityRef = React.useRef(engagementIdentity);
     engagementIdentityRef.current = engagementIdentity;
     const likeId = COMMUNITY_INDEX_ACTION_IDS_V1.like;
     const followId = COMMUNITY_INDEX_ACTION_IDS_V1.follow;
     React.useEffect(() => {
         setEngagement(null);
+        setFailedIdentity(null);
         if (!ready || !slug || !engagementIdentity || !destination) return;
         let active = true;
         void (async () => {
@@ -57,9 +66,12 @@ export function useStoreListingEngagement(
             if (!active || !routing) return;
             const next = await executeValue(COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead, { slug, ...routing });
             if (active) setEngagement({ identity: engagementIdentity, value: CommunityIndexEngagementV1Schema.parse(next), ...routing });
-        })().catch(() => { if (active) setEngagement(null); });
+        })().catch((error: unknown) => {
+            if (active && !NOT_SIGNED_IN.has(readActionErrorCodeV1(error) ?? null)) setFailedIdentity(engagementIdentity);
+        });
         return () => { active = false; };
-    }, [destination, engagementIdentity, executeValue, ready, slug]);
+    }, [attempt, destination, engagementIdentity, executeValue, ready, slug]);
+    const retry = React.useCallback(() => setAttempt(current => current + 1), []);
     // Each press returns its mutation's promise to its own button, whose pressable holds it pending; Like and Follow
     // never share a pending slot.
     const run = React.useCallback(async (mutation: StoreListingEngagementMutation) => {
@@ -90,6 +102,7 @@ export function useStoreListingEngagement(
     }, [engagement, engagementIdentity, executeForPresentation, ready, refreshListing, scope]);
     const viewerAccountId = engagement?.destination?.accountId ?? scope?.accountId;
     return React.useMemo(() => {
+        if (failedIdentity !== null && failedIdentity === engagementIdentity) return { ...NO_ENGAGEMENT, retry };
         if (!viewerAccountId || !slug || !engagement || engagement.identity !== engagementIdentity) return NO_ENGAGEMENT;
         const { value } = engagement;
         return {
@@ -98,6 +111,7 @@ export function useStoreListingEngagement(
             follow: creatorAccountId && creatorAccountId !== viewerAccountId ? { on: value.following, disabled: !ready,
                 onPress: () => run({ kind: 'follow', actionId: followId, input: { accountId: creatorAccountId, following: !value.following } }),
             } : null,
+            retry: null,
         };
-    }, [creatorAccountId, engagement, engagementIdentity, followId, likeId, ready, run, slug, viewerAccountId]);
+    }, [creatorAccountId, engagement, engagementIdentity, failedIdentity, followId, likeId, ready, retry, run, slug, viewerAccountId]);
 }

@@ -242,7 +242,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                     packArtwork: item.payload.kind === 'asset' ? item.payload.items[0] : undefined }} size={40} />}
                 facts={{}} testID={`store.${kind}.header`}
                 details={<StoreListingByline summary={item.summary} creatorProfile={item.creatorProfile}
-                    follow={engagement.follow} showLikes={!likeInFooter} />}
+                    follow={engagement.follow} showLikes={!likeInFooter} onRetryEngagement={engagement.retry} />}
                 {...(reportTarget ? { menuItems: [storeReportMenuAction({
                     target: reportTarget, slug: item.summary.itemId, name: item.summary.title })], menuInPhoneBar: true } : {})} />
             {recipient && !packAdded && (opensHeldCopy || isAdoptableStoreArtifact(item.payload)) ? <CapabilityAddDetailAction /> : null}

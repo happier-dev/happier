@@ -6,6 +6,7 @@ import { formatHappierCapabilityCount } from '@happier-dev/plugin-ui/presentatio
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -45,9 +46,11 @@ export function StoreListingByline(props: Readonly<{
     creatorProfile?: CommunityIndexCreatorProfileV1;
     /** False while the Like button beside Use carries the count. */
     showLikes: boolean;
+    /** Asks again for this viewer's own Like and Follow after they couldn't be read. */
+    onRetryEngagement?: (() => void) | null;
 }>): React.ReactElement | null {
     const { publisher, adoption } = props.summary;
-    if (!publisher && !adoption) return null;
+    if (!publisher && !adoption && !props.onRetryEngagement) return null;
     const quiet = adoption ? [
         t('capabilities.store.community.listing.uses', shownCount(adoption.uses)),
         t('capabilities.store.community.listing.followers', shownCount(adoption.followers)),
@@ -84,6 +87,11 @@ export function StoreListingByline(props: Readonly<{
                 />
             ) : null}
             {quiet ? <Text variant="meta" style={styles.counts}>{quiet}</Text> : null}
+            {props.onRetryEngagement ? <View style={styles.name}>
+                <Text variant="meta" style={styles.counts}>{t('capabilities.store.community.listing.engagementUnread')}</Text>
+                <TextLinkButton label={t('common.retry')} size="meta" onPress={props.onRetryEngagement}
+                    testID="store.listing.engagement.retry" />
+            </View> : null}
         </View>
     );
 }

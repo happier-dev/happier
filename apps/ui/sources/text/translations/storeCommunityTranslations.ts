@@ -176,6 +176,8 @@ export type StoreCommunityTranslation = Readonly<{
     restrictedFallback: string;
     uses: (params: Shown) => string;
     followers: (params: Shown) => string;
+    /** This viewer's own Like and Follow couldn't be read; Retry follows. */
+    engagementUnread: string;
     likes: (params: Shown) => string;
     /** Beside a creator's name when the index verified them. */
     verified: string;
@@ -384,6 +386,7 @@ const en: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} like` : `${shown} likes`),
     verified: 'Verified',
     uses: ({ count, shown }) => (count === 1 ? `${shown} use` : `${shown} uses`),
+    engagementUnread: 'Couldn’t load Like and Follow',
     followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} followers`),
     previewUnavailable: 'A visual preview isn’t available here.',
     exactContent: 'What becomes public',
@@ -584,6 +587,7 @@ const ca: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} m’agrada` : `${shown} m’agrades`),
     verified: 'Verificat',
     uses: ({ count, shown }) => (count === 1 ? `${shown} ús` : `${shown} usos`),
+    engagementUnread: 'No s’han pogut carregar M’agrada i Segueix',
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidors`),
     previewUnavailable: 'Aquí no hi ha vista prèvia visual.',
     exactContent: 'Què es farà públic',
@@ -784,6 +788,7 @@ const de: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} Like` : `${shown} Likes`),
     verified: 'Verifiziert',
     uses: ({ count, shown }) => (count === 1 ? `${shown} Nutzung` : `${shown} Nutzungen`),
+    engagementUnread: '„Gefällt mir“ und „Verfolgen“ konnten nicht geladen werden',
     followers: ({ count, shown }) => (count === 1 ? `${shown} Follower` : `${shown} Follower`),
     previewUnavailable: 'Hier ist keine visuelle Vorschau verfügbar.',
     exactContent: 'Was öffentlich wird',
@@ -984,6 +989,7 @@ const es: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} me gusta` : `${shown} me gusta`),
     verified: 'Verificado',
     uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usos`),
+    engagementUnread: 'No se pudieron cargar Me gusta y Seguir',
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
     previewUnavailable: 'Aquí no hay vista previa visual.',
     exactContent: 'Qué se hará público',
@@ -1184,6 +1190,7 @@ const fr: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} j’aime` : `${shown} j’aime`),
     verified: 'Vérifié',
     uses: ({ count, shown }) => (count === 1 ? `${shown} utilisation` : `${shown} utilisations`),
+    engagementUnread: 'Impossible de charger J’aime et Suivre',
     followers: ({ count, shown }) => (count === 1 ? `${shown} abonné` : `${shown} abonnés`),
     previewUnavailable: 'Aucun aperçu visuel ici.',
     exactContent: 'Ce qui devient public',
@@ -1384,6 +1391,7 @@ const it: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} mi piace` : `${shown} mi piace`),
     verified: 'Verificato',
     uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usi`),
+    engagementUnread: 'Impossibile caricare Mi piace e Segui',
     followers: ({ count,shown }) => `${shown} follower`,
     previewUnavailable: 'Qui non è disponibile un’anteprima visiva.',
     exactContent: 'Cosa diventa pubblico',
@@ -1584,6 +1592,7 @@ const ja: StoreCommunityTranslation = {
     likes: ({ shown }) => `${shown}件のいいね`,
     verified: '認証済み',
     uses: ({ shown }) => `${shown}回利用`,
+    engagementUnread: 'いいねとフォローを読み込めませんでした',
     followers: ({ shown }) => `${shown}人のフォロワー`,
     previewUnavailable: 'ここではビジュアルプレビューを表示できません。',
     exactContent: '公開される内容',
@@ -1805,6 +1814,7 @@ const pl: StoreCommunityTranslation = {
         ? `${shown} użycia`
         : `${shown} użyć`;
     },
+    engagementUnread: 'Nie udało się wczytać „Lubię to” i „Śledź”',
     followers: ({ count, shown }) => {
       if (count === 1) return `${shown} obserwujący`;
       const lastTwo = count % 100;
@@ -2012,6 +2022,7 @@ const pt: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} curtida` : `${shown} curtidas`),
     verified: 'Verificado',
     uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usos`),
+    engagementUnread: 'Não foi possível carregar Curtir e Acompanhar',
     followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
     previewUnavailable: 'Não há pré-visualização visual aqui.',
     exactContent: 'O que se torna público',
@@ -2230,6 +2241,7 @@ const ru: StoreCommunityTranslation = {
       if (last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)) return `${shown} использования`;
       return `${shown} использований`;
     },
+    engagementUnread: 'Не удалось загрузить «Нравится» и «Следить»',
     followers: ({ count, shown }) => {
       const lastTwo = count % 100;
       const last = count % 10;
@@ -2426,6 +2438,7 @@ const zhHans: StoreCommunityTranslation = {
     likes: ({ shown }) => `${shown}个赞`,
     verified: '已验证',
     uses: ({ shown }) => `${shown}次使用`,
+    engagementUnread: '无法加载“赞”和“跟随”',
     followers: ({ shown }) => `${shown}位关注者`,
     previewUnavailable: '此处无法显示可视预览。',
     exactContent: '将公开的内容',
@@ -2616,6 +2629,7 @@ const zhHant: StoreCommunityTranslation = {
     likes: ({ shown }) => `${shown}個讚`,
     verified: '已驗證',
     uses: ({ shown }) => `${shown}次使用`,
+    engagementUnread: '無法載入「讚」和「跟隨」',
     followers: ({ shown }) => `${shown}位追蹤者`,
     previewUnavailable: '此處無法顯示視覺預覽。',
     exactContent: '將公開的內容',

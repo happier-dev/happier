@@ -76,7 +76,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     const { destinations } = useStorePublishDestinations(scope, presented && Boolean(opened));
     const destination = storePublishDestinationForSource(destinations, source);
     const [listingRevision, refreshListing] = React.useReducer((revision: number) => revision + 1, 0);
-    const { follow, like } = useStoreListingEngagement(destination, opened?.listing.summary, refreshListing);
+    const { follow, like, retry: retryEngagement } = useStoreListingEngagement(destination, opened?.listing.summary, refreshListing);
     const reportTarget = useCommunityReportTarget(sourceId);
     const [failed, setFailed] = React.useState<AcquisitionFailure | null>(null);
     const rejectAcquisition = React.useCallback((failure: ActionExecuteFailure) => {
@@ -175,7 +175,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     return props.children({ kind: 'theme', view: {
         name: opened?.listing.summary.title ?? '', kicker: describeStoreThemeModes(faces?.map(face => face.mode) ?? []),
         byline: opened ? <StoreListingByline summary={opened.listing.summary} creatorProfile={opened.listing.creatorProfile}
-            follow={follow} showLikes={!like} /> : undefined,
+            follow={follow} showLikes={!like} onRetryEngagement={retryEngagement} /> : undefined,
         like: opened && like ? <StoreListingLikeButton like={like} likes={opened.listing.summary.adoption?.likes ?? null} /> : undefined,
         report: opened && reportTarget ? storeReportMenuAction({ target: reportTarget,
             slug: opened.listing.summary.itemId, name: opened.listing.summary.title }) : undefined,
