@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -98,6 +98,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
   let nativeLog: string;
   let nativeExecutable: string;
   let codexLog: string;
+  let releaseBackgroundQuestionTurn: string;
   let restoreFirstUseAnswer: (() => void) | undefined;
   const batchedArtifactReads: string[] = [];
 
@@ -126,8 +127,11 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     nativeLog = native.logPath;
     nativeExecutable = native.executablePath;
     codexLog = join(testDir, 'codex-native-requests.jsonl');
+    releaseBackgroundQuestionTurn = join(testDir, 'release-background-question-turn');
     const codexExecutable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: codexLog,
-      assistantReply: 'The release evidence is ready for review.' });
+      assistantReply: 'The release evidence is ready for review.', distinctThreadStarts: true,
+      asyncQuestionPrompt: 'B-13 background question',
+      holdTurn: { text: 'B-13 background question', untilFile: releaseBackgroundQuestionTurn } });
     [owner, requester, outsider] = await Promise.all([
       fixture.createAccount('crew-machine-custodian'), fixture.createAccount('crew-lead-requester'),
       fixture.createAccount('crew-outsider'),
@@ -185,6 +189,130 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     await waitForFakeClaudeUserText(nativeLog, text => text.includes(prompt), { timeoutMs: turnWaitMs });
     await waitForApi(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId))
       .latestTurnStatus === 'completed', { context: 'ordinary native turn settles', timeoutMs: turnWaitMs });
+  });
+
+  it.each(['owner', 'guest', 'session', 'two helpers'] as const)('routes Codex background answers for %s', async (scenario) => {
+    await rm(releaseBackgroundQuestionTurn, { force: true });
+    const isRun = scenario !== 'session';
+    const questions = Array.from({ length: scenario === 'two helpers' ? 2 : 1 }, () => {
+      const marker = randomUUID();
+      return { title: `Which environment for ${marker}?`, prompt: `B-13 background question ${marker}`,
+        answer: `Staging, confirmed by the ${scenario} ${randomUUID()}` };
+    });
+    const started = await owner.executeAsPerson('session.spawn_new', {
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+      agentTarget: isRun ? claude : codex,
+    });
+    const sessionId = readSessionId(succeeded(await joinSessionStart(owner, machine.target.serverId, started), 'session.spawn_new'));
+    const answerer = scenario === 'guest' ? requester : owner;
+    if (answerer !== owner) {
+      const accountId = readAccountIdFromToken(answerer.auth.token);
+      const ownerId = readAccountIdFromToken(owner.auth.token);
+      if (!accountId || !ownerId) throw new Error('Expected the two fixture Account identities');
+      await Promise.all([
+        setUsername(fixture.server.baseUrl, owner.auth.token, 'codex_question_owner'),
+        setUsername(fixture.server.baseUrl, answerer.auth.token, 'codex_question_guest'),
+      ]);
+      await addFriend(fixture.server.baseUrl, owner.auth.token, accountId);
+      await addFriend(fixture.server.baseUrl, answerer.auth.token, ownerId);
+      expect(await owner.executeAsPerson('session.access.grant.set', {
+        sessionId, subject: { kind: 'account', accountId }, accessLevel: 'edit', canApprovePermissions: true,
+      })).toMatchObject({ ok: true });
+    }
+
+    const runIds: string[] = [];
+    for (const { prompt } of questions) {
+      if (isRun) {
+        const started = succeeded(await nativeAction(sessionId, 'execution.run.start', {
+          sessionId, intent: 'agent', backendTarget: codex, instructions: prompt,
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+          permissionMode: 'default', connectedServices: 'native', modelId: 'gpt-5.4',
+        }), 'execution.run.start');
+        runIds.push(ExecutionRunStartResponseSchema.parse(started).runId);
+      } else {
+        expect(await owner.executeAsPerson('session.message.send', { sessionId, message: prompt, reply: 'none' }))
+          .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      }
+    }
+
+    const readCodexInputs = async () => (await readFakeCodexAppServerRequestLog(codexLog))
+      .filter(({ method }) => method === 'turn/start' || method === 'turn/steer');
+    const readAskers = async () => {
+      const inputs = await readCodexInputs();
+      return questions.map(({ prompt }) => inputs.find(row =>
+        JSON.stringify(row.params?.input ?? []).includes(prompt))?.params?.threadId);
+    };
+    await waitFor(async () => (await readAskers()).every(thread => typeof thread === 'string'), {
+      context: 'each Codex question comes from a distinct observed native thread', timeoutMs: turnWaitMs,
+    });
+    const askers = await readAskers();
+    expect(new Set(askers).size).toBe(questions.length);
+
+    await answerer.withPersonActionClient(async (execute, _compose, openSession) => {
+      const answerQuestion = async (requestId: string, answer: string, occurrence?: { createdAt: number; turnId?: string }) => {
+        const result = await execute('session.user_action.answer', {
+          sessionId, requestId,
+          ...(occurrence ? { requestCreatedAt: occurrence.createdAt, turnId: occurrence.turnId } : {}),
+          answers: [{ question: 'async-question-0', values: [], freeText: answer }],
+        });
+        expect(result).toMatchObject({ ok: true, result: { ok: true } });
+      };
+      if (isRun) {
+        const readPendingRunQuestions = async () => Promise.all(runIds.map(async runId => {
+          const result = succeeded(await owner.execute('execution.run.get', { sessionId, runId }), 'execution.run.get');
+          const { run } = ExecutionRunGetResponseSchema.parse(result);
+          if (run.attention?.kind !== 'user_action_required') return undefined;
+          expect(run.attention.requestIds).toHaveLength(1);
+          expect(run.attention.requests).toHaveLength(1);
+          return run.attention.requests?.[0];
+        }));
+        await waitFor(async () => (await readPendingRunQuestions()).every(Boolean), {
+          context: 'all helpers have published pending questions at the same time', timeoutMs: turnWaitMs,
+        });
+        const requests = await readPendingRunQuestions();
+        expect(new Set(requests.map(request => request?.requestId)).size).toBe(questions.length);
+        for (const [index, { answer }] of questions.entries()) {
+          const request = requests[index];
+          if (!request) throw new Error('Expected the Run question to remain pending until answered');
+          await answerQuestion(request.requestId, answer, { createdAt: request.createdAt });
+        }
+      } else {
+        const page = await openSession(sessionId);
+        try {
+          const { title, answer } = questions[0]!;
+          const readCard = async () => (await page.questions()).find(row => JSON.stringify(row.arguments).includes(title));
+          await waitFor(async () => Boolean(await readCard()), {
+            context: 'the Session Agent has a pending question card', timeoutMs: turnWaitMs,
+          });
+          const card = await readCard();
+          if (!card?.createdAt) throw new Error('Expected a dated question occurrence from the card');
+          await answerQuestion(card.id, answer, { createdAt: card.createdAt, turnId: card.turnId });
+        } finally { page.close(); }
+      }
+    });
+
+    await writeFile(releaseBackgroundQuestionTurn, '');
+    const recipients = async () => {
+      const inputs = await readCodexInputs();
+      const leadEvents = await readFakeClaudeLogEvents(nativeLog);
+      return questions.map(({ answer }) => {
+        const threads = inputs.filter(row => JSON.stringify(row.params?.input ?? []).includes(answer))
+          .map(row => ({
+            thread: row.params?.threadId,
+            nativeReply: JSON.stringify(row.params?.input ?? []).includes('<send_user_message_question_reply>'),
+          }));
+        for (const row of leadEvents) {
+          if (row.type !== 'sdk_stdin' || typeof row.userText !== 'string' || !row.userText.includes(answer)) continue;
+          threads.push({ thread: 'lead Session', nativeReply: row.userText.includes('<send_user_message_question_reply>') });
+        }
+        return threads;
+      });
+    };
+    await waitFor(async () => (await recipients()).every(threads => threads.length > 0), {
+      context: 'an Agent receives each answer', timeoutMs: turnWaitMs,
+    });
+    expect(await recipients(), 'each answer belongs to the Agent that asked its question')
+      .toEqual(askers.map(thread => [{ thread, nativeReply: true }]));
   });
 
   async function roster(sessionId: string, author = owner): Promise<string> {

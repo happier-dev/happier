@@ -518,6 +518,11 @@ export type SessionSendRequest =
       Readonly<{ kind: 'sessionSubagentLaunch' | 'sessionSubagentCommand' }>
     >, 'sessionId' | 'message'> & {
     kind: 'userText';
+    /** Include the ID returned by askQuestions for a reply in the runtime that asked. */
+    toolAnswerDelivery?: Exclude<
+        PluginActionInputById['session.message.send'],
+        Readonly<{ kind: 'sessionSubagentLaunch' | 'sessionSubagentCommand' }>
+    >['toolAnswerDelivery'] & { requestId?: string };
     /** Queue this input for its own turn, even when the Agent can accept a steer. */
     needsOwnTurn?: boolean;
     text: Exclude<

@@ -11,7 +11,6 @@ import {
 import {
   createMcpCatalogPermissionChoiceV1,
   InteractionTransientAuthorRequestV1Schema,
-  type InteractionOptions,
   type InteractionTransientAuthorQuestionV1,
   type InteractionTransientApprovalResultV1,
   type InteractionTransientQuestionAnswerV1,
@@ -42,6 +41,7 @@ type AsyncQuestionMessageSender = (request: Readonly<{
   idempotencyKey: string;
   text: string;
   toolCallId: string;
+  requestId: string;
 }>) => Promise<void>;
 type RecordLike = Readonly<Record<string, unknown>>;
 
@@ -265,9 +265,8 @@ async function askQuestionsRequest(
   ui: InteractionUi,
   request: InteractionTransientQuestionsAuthorRequestV1,
   signal?: AbortSignal,
-  lifetime?: InteractionOptions['lifetime'],
 ): Promise<Readonly<Record<string, InteractionTransientQuestionAnswerV1>> | null> {
-  const result = await ui.askQuestions(request, { signal, ...(lifetime ? { lifetime } : {}) });
+  const result = await ui.askQuestions(request, { signal });
   return result.status === 'answered' ? result.answers : null;
 }
 
@@ -432,11 +431,11 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
     if (handledAsyncQuestionItemIds.has(item.itemId)) return true;
     handledAsyncQuestionItemIds.add(item.itemId);
     void (async () => {
-      const answers = await askQuestionsRequest(ui, request, undefined, 'occurrence');
-      if (!answers) return;
+      const response = await ui.askQuestions(request, { signal: undefined, lifetime: 'occurrence' });
+      if (response.status !== 'answered') return;
       const answersByKey: Record<string, readonly string[]> = Object.create(null);
       for (const question of questions) {
-        answersByKey[question.id] = readAnswerValues(question, answers[question.id]);
+        answersByKey[question.id] = readAnswerValues(question, response.answers[question.id]);
       }
       const text = buildCodexAsyncUserInputReply({ item, answersByKey });
       if (!text) return;
@@ -445,6 +444,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         idempotencyKey: `codex-async-question:${digest}`,
         text,
         toolCallId: item.itemId,
+        requestId: response.requestId,
       });
     })().catch((error: unknown) => {
       params.onAsyncQuestionDeliveryError?.(error);

@@ -85,6 +85,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   captureTerminalEnvironment?: boolean;
   /** Canned vendor output for composed structured-task journeys. */
   assistantReply?: string;
+  /** Emit a native background question when this prompt marker is present. */
+  asyncQuestionPrompt?: string;
   /** Exact usage from the native provider's rawResponse/completed notification. */
   turnResponseUsage?: Readonly<{ inputTokens: number; outputTokens: number; totalTokens: number }>;
   /** Emit the native modelNotFound variant for this test prompt. */
@@ -157,6 +159,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'if (process.argv[2] === "features" || process.argv[2] === "login") process.exit(0);',
     `const terminalCommand = ${JSON.stringify(params.terminalCommand ?? null)};`,
     `const holdTurn = ${JSON.stringify(params.holdTurn ?? null)};`,
+    `const asyncQuestionPrompt = ${JSON.stringify(params.asyncQuestionPrompt ?? null)};`,
     `const askPermission = ${JSON.stringify(params.askPermission ?? null)};`,
     'let permissionRequests = 0;',
     'if (terminalCommand && process.argv.includes("--remote")) {',
@@ -649,6 +652,13 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    await keepMessage(threadId, "assistant", responseText ?? `reply:${promptText}:done`);',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '      if (asyncQuestionPrompt && promptText.includes(asyncQuestionPrompt)) {',
+    '        const marker = promptText.split(asyncQuestionPrompt)[1]?.trim().split(/\\s+/)[0];',
+    '        const title = `Which environment for ${marker}?`;',
+    '        const item = { id: `background-question-${threadId}-${turnId}`, type: "agentMessage", delivery: "async", text: title,',
+    '          questions: [{ title, options: ["Staging", "Production"] }] };',
+    '        write(JSON.stringify({ method: "item/completed", params: { threadId, turnId, item } }) + "\\n");',
+    '      }',
     '      if (terminalCommand) {',
     '        const command = { id: `cmd_${turnCounter}`, type: "commandExecution", command: terminalCommand, cwd: process.cwd() };',
     '        const items = [[{ id: `user_${turnCounter}`, type: "userMessage", clientId: msg.params.clientUserMessageId ?? null, content: input }], [command, { ...command, stdout: "ok\\n", exitCode: 0 }]];',

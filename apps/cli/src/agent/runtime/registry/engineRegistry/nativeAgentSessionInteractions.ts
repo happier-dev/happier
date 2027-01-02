@@ -98,6 +98,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     sessionId: string;
     admittedE2ee?: boolean;
     runSidechainId?: string;
+    deliverToolAnswer?: Parameters<typeof executePluginSessionMessageAction>[0]['deliverToolAnswer'];
     occurrenceId: string;
     immutableGenerationId?: string;
     sourceCustody?: PluginSourceCustodyV1;
@@ -605,6 +606,9 @@ export function createNativeAgentSessionServices(params: NativeAgentSessionInter
                     sourceCustody,
                     ...(params.resolveCallerMaterialization
                         ? { resolveCallerMaterialization: params.resolveCallerMaterialization }
+                        : {}),
+                    ...(sessionId === params.sessionId && params.deliverToolAnswer
+                        ? { deliverToolAnswer: params.deliverToolAnswer }
                         : {}),
                     sessionId,
                     request,

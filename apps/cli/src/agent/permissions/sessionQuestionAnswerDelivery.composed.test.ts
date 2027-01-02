@@ -26,7 +26,8 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { AgentStateRequestStore } from './agentStateRequestStore';
-import { registerSessionQuestionAnswerDelivery } from './sessionQuestionAnswerDelivery';
+import { deliverRunToolAnswer, registerSessionQuestionAnswerDelivery } from './sessionQuestionAnswerDelivery';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { BasePermissionHandler } from './BasePermissionHandler';
 import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPermissionRpcHandlerManager';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -134,6 +135,62 @@ async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
     const request = admitted[0]!;
     return { request, open, crypto };
 }
+
+it.each([
+    { title: 'the owner', answeredBy: { kind: 'person' as const, accountId: 'owner-account' } },
+    { title: 'a guest', answeredBy: { kind: 'person' as const, accountId: 'guest-account' } },
+    { title: 'an automation', answeredBy: { kind: 'automation' as const, accountId: 'automation-account' } },
+    { title: 'another Session', answeredBy: { kind: 'session' as const, sessionId: 'answering-session' } },
+])('attributes a native Run answer from $title and acknowledges an exact retry', async ({ answeredBy }) => {
+    const { credentials, open } = setupAnswerTransport('plain');
+    const runId = 'helper-run';
+    const requestId = buildRunScopedExecutionPermissionRequestId({
+        runId, controllerOccurrenceId: 'controller-occurrence', providerRequestId: 'host-question',
+    });
+    const admitted: Admission[] = [];
+    const localId = 'provider-stable-reply';
+    const text = '<native-answer>Yes</native-answer>';
+    const deliver = () => deliverRunToolAnswer({
+        requestId, localId, text, sessionId, serverId: 'home', serverUrl: 'https://home.test',
+        readCredentials: async () => credentials,
+        machineAdmissionTransport: async request => {
+            admitted.push(request);
+            return { status: admitted.length === 1 ? 'accepted' : 'alreadyAccepted', localId: request.localId };
+        },
+        row: {
+            tool: 'AskUserQuestion', kind: 'user_action', arguments: question, questionV1: context,
+            status: 'approved', createdAt: 1, completedAt: 2, answeredBy,
+            structuredAnswersV1: { plan: ['fix'] },
+            actionRequestAttributionV1: {
+                requestRef: 'initial-turn', requester: { serverId: 'home', accountId: 'initial-turn-account' },
+                persona: { serverId: 'home', sessionId }, origin: null,
+            },
+        } as NonNullable<AgentState['completedRequests']>[string],
+    });
+
+    await expect(deliver()).resolves.toEqual({ status: 'accepted', localId });
+    await expect(deliver()).resolves.toEqual({ status: 'alreadyAccepted', localId });
+    for (const request of admitted) {
+        expect(request).toMatchObject({ localId, recipient: { kind: 'execution_run', runId } });
+        const answer = open(request.content);
+        expect(answer.content.text).toBe(text);
+        expect(answer.meta.displayText).toBe('How should I go on?\nFix total() too\n\nWhat should I run?\n-');
+        const input = readSessionInputRequest(answer.meta, 'stored');
+        expect(input?.actionRequestAttributionV1).toEqual({
+            requestRef: localId,
+            requester: answeredBy.kind === 'person' ? { serverId: 'home', accountId: answeredBy.accountId } : null,
+            persona: { serverId: 'home', sessionId }, origin: null,
+        });
+        expect(input?.v === 1 ? input.returnedAnswer?.answeredBy : undefined).toEqual(answeredBy.kind === 'person'
+            ? { v: 1, kind: 'happierApp', actor: answeredBy }
+            : answeredBy.kind === 'session'
+                ? { v: 1, kind: 'happierSession', sourceSessionId: answeredBy.sessionId, via: 'action' }
+                : undefined);
+        expect(input?.v === 1 ? input.returnedAnswer?.senderSessionId : undefined).toBe(
+            answeredBy.kind === 'session' ? answeredBy.sessionId : undefined,
+        );
+    }
+});
 
 it('delivers the readable answer and the Workflow step that answered', async () => {
     const answeredBy = { v: 2, kind: 'workflow_invocation', runId: 'release-review', invocationRecordId: 'review-step' } as const;

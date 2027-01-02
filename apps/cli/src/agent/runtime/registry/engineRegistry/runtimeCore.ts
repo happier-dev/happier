@@ -965,6 +965,11 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             ...(credentials ? { credentials } : {}),
                                             ...(host.readOwnerAccountCredentials ? { readCredentials: host.readOwnerAccountCredentials } : {}),
                                             currentSessionUi: currentSession,
+                                            ...(runPermissionScope ? {
+                                                deliverToolAnswer: ({ requestId, ...answer }) => host.session.deliverRunToolAnswer?.({
+                                                    ...answer, requestId: runPermissionScope.scopeRequestId(requestId),
+                                                }) ?? Promise.resolve({ status: 'rejected', code: 'session_input_target_unavailable' }),
+                                            } : {}),
                                         }));
                                         const nativeHome = await resolveNativeAgentSessionNativeHomeService({
                                             agent: params.agent,

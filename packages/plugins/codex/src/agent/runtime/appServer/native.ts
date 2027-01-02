@@ -300,7 +300,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
           kind: 'userText',
           text: message.text,
           idempotencyKey: message.idempotencyKey,
-          toolAnswerDelivery: { toolCallId: message.toolCallId },
+          toolAnswerDelivery: { toolCallId: message.toolCallId, requestId: message.requestId },
         }, { signal: context.signal });
         if (result.status !== 'accepted' && result.status !== 'alreadyAccepted') {
           throw new Error(`Codex async question reply was not accepted (${result.status})`);

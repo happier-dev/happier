@@ -37,6 +37,12 @@ export async function executePluginSessionMessageAction(params: Readonly<{
    * signs as that requester; without it the write is this runtime's own work.
    */
   admittedAuthority?: Omit<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller' | 'signal'>;
+  deliverToolAnswer?: (input: Readonly<{
+    requestId: string;
+    localId: string;
+    text: string;
+    signal: AbortSignal;
+  }>) => Promise<SessionInputAdmissionResultV1>;
   sessionId: string;
   /** Public SDK input is validated and narrowed at this host boundary. */
   request: unknown;
@@ -73,6 +79,11 @@ export async function executePluginSessionMessageAction(params: Readonly<{
     sessionId: params.sessionId,
     idempotencyKey: request.data.idempotencyKey,
   });
+  if (params.deliverToolAnswer && request.data.kind === 'userText' && request.data.toolAnswerDelivery) {
+    const { requestId } = request.data.toolAnswerDelivery;
+    if (!requestId) return { status: 'rejected', code: 'session_input_invalid' };
+    return params.deliverToolAnswer({ requestId, localId, text: request.data.text, signal: params.signal });
+  }
   let result: ActionExecuteResult;
   try {
     result = await params.execute(
@@ -99,7 +110,9 @@ export async function executePluginSessionMessageAction(params: Readonly<{
               ...(request.data.source ? { source: request.data.source } : {}),
               ...(request.data.attachments ? { attachments: request.data.attachments } : {}),
               ...(request.data.forgeEvidence ? { forgeEvidence: request.data.forgeEvidence } : {}),
-              ...(request.data.toolAnswerDelivery ? { toolAnswerDelivery: request.data.toolAnswerDelivery } : {}),
+              ...(request.data.toolAnswerDelivery
+                ? { toolAnswerDelivery: { toolCallId: request.data.toolAnswerDelivery.toolCallId } }
+                : {}),
             },
       {
         ...params.admittedAuthority,

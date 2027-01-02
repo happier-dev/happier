@@ -243,6 +243,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
   /** Pre-provider cancellation/failure has no accepted turn. */
   acceptedTurnId?: string;
   requestKind?: 'question' | 'question_deferred' | 'session_input';
+  formattedToolAnswerLocalId?: string;
   recipient?: Parameters<typeof sendSessionMessage>[0]['recipient'];
   message: string;
   /** What a person reads where `message` is a payload for the Agent. */
@@ -263,10 +264,11 @@ export async function deliverSessionMessageReply(input: Readonly<{
   machineAdmissionTransport?: Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport'];
   machineResumeTransport?: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'];
 }>) {
-  const localId = input.requestKind !== 'session_input' && input.acceptedTurnId === undefined
-    ? deriveQuestionReplyLocalId(input)
-    : deriveSessionMessageReplyReturnLocalIdV1({ sessionId: input.requestSessionId,
-        localId: input.requestLocalId, acceptedTurnId: input.acceptedTurnId });
+  const localId = input.formattedToolAnswerLocalId
+    ?? (input.requestKind !== 'session_input' && input.acceptedTurnId === undefined
+      ? deriveQuestionReplyLocalId(input)
+      : deriveSessionMessageReplyReturnLocalIdV1({ sessionId: input.requestSessionId,
+          localId: input.requestLocalId, acceptedTurnId: input.acceptedTurnId }));
   const admission = buildTrustedHostSessionInputAdmissionV1('agent');
   const senderSessionId = input.requestKind === 'session_input' ? input.requestSessionId : input.senderSessionId;
   return sendSessionMessage({
@@ -274,7 +276,8 @@ export async function deliverSessionMessageReply(input: Readonly<{
     ...(input.displayText === undefined ? {} : { messageMeta: { displayText: input.displayText } }),
     ...(input.recipient ? { recipient: input.recipient } : {}),
     wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
-    informationDelivery: 'returned_answer', unattendedStart: true, requestedAction: { v: 1, kind: 'enqueue' },
+    informationDelivery: 'returned_answer', unattendedStart: true,
+    requestedAction: { v: 1, kind: input.formattedToolAnswerLocalId ? 'steer_if_active' : 'enqueue' },
     inputAdmission: { provenance: admission.provenance,
       request: SessionInputRequestV1Schema.parse({ ...admission.request,
         ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),

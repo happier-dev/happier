@@ -51,6 +51,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
 }>): Readonly<{
   handler: Omit<AcpPermissionHandler, 'handleToolCall'> & Pick<ExecutionRunPermissionHandler, 'handleToolCall' | 'settleObservedDecision'>;
   respondToPermissionRequest: ExecutionRunPermissionResponder;
+  scopeRequestId: (requestId: string) => string;
   /** The refused tool. An unavailable approval survives later allowed tools until the turn settles. */
   readRefusedTool: () => RefusedRunTool | null;
   settleTurnPermissions: () => Promise<void>;
@@ -127,6 +128,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   };
 
   return {
+    scopeRequestId: scopedRequestId,
     handler: {
       ...(params.handler.getImmediateDecision
         ? {

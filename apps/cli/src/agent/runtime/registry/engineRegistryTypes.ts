@@ -158,6 +158,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'ownAccountId'
         | 'getProjectKey'
         | 'getServerBinding'
+        | 'deliverRunToolAnswer'
         | 'getStoredContentEncryptionContext'
         | 'getMachineAdmissionTransport'
         | 'getServerFeaturesSnapshot'

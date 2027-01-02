@@ -305,6 +305,7 @@ describe('Codex app-server canonical interaction bridge', () => {
     expect(sendUserMessage).toHaveBeenCalledWith({
       idempotencyKey: expect.stringMatching(/^codex-async-question:/),
       toolCallId: 'message-1',
+      requestId: 'async-questions-1',
       text: '<send_user_message_question_reply>\n'
         + '[{"answer":"' + longChoice + '","question":"Choose an environment","questionItemId":"[\\"request_user_input_async\\",\\"message-1\\",0]"},{"answer":"Ship after tests","question":"Add release context","questionItemId":"[\\"request_user_input_async\\",\\"message-1\\",1]"}]\n'
         + '</send_user_message_question_reply>',

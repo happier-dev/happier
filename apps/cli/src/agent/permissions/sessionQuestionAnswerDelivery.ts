@@ -14,7 +14,9 @@ import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapte
 import type { AgentStateRequestStore } from './agentStateRequestStore';
 import { isAgentStructuredQuestionRequest, isExecutionRunWaitQuestion } from './requestKind';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
-import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { AgentState } from '@/api/types';
 
 const QuestionResponseTarget = z.strictObject({
     kind: z.literal('session_question_answer'),
@@ -34,6 +36,88 @@ function readableQuestionAnswer(question: unknown, answers: StructuredQuestionAn
     }).join('\n\n');
 }
 
+type ReplyDelivery = Parameters<typeof deliverSessionMessageReply>[0];
+
+function readCompletedQuestionAnswer(row: Readonly<{
+    structuredAnswersV1?: unknown;
+    answers?: unknown;
+    answerConsentOutcome?: unknown;
+    answerDetails?: unknown;
+}>) {
+    const consentOutcome = SessionAnswerConsentOutcomeV1Schema.safeParse(row.answerConsentOutcome).data;
+    const answers = StructuredQuestionAnswersV1Schema.safeParse(row.structuredAnswersV1 ?? row.answers ?? (consentOutcome ? {} : undefined));
+    const answerDetails = row.answerDetails === undefined ? undefined : StructuredQuestionAnswerDetailsV1Schema.safeParse(row.answerDetails);
+    if (!answers.success || (answerDetails && !answerDetails.success)) return null;
+    return { answers: answers.data, answerDetails: answerDetails?.data, consentOutcome };
+}
+
+function readQuestionAnswerSender(row: Readonly<{ answeredBy?: unknown; answeredByWorkflow?: unknown }>): Readonly<{
+    delivery: Pick<ReplyDelivery, 'answeredBy' | 'senderSessionId'>;
+    personAccountId?: string;
+}> | null {
+    const parsed = row.answeredBy === undefined ? undefined : SessionQuestionHandlerV1Schema.safeParse(row.answeredBy);
+    if (parsed && !parsed.success) return null;
+    const actor = parsed?.data;
+    if (actor?.kind === 'session') return { delivery: {
+        senderSessionId: actor.sessionId,
+        answeredBy: { v: 1, kind: 'happierSession', sourceSessionId: actor.sessionId, via: 'action' },
+    } };
+    if (actor?.kind === 'person' && actor.accountId) return {
+        personAccountId: actor.accountId,
+        delivery: { answeredBy: { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: actor.accountId } } },
+    };
+    const workflow = actor?.kind === 'automation' ? SessionMessageProvenanceV2Schema.safeParse(row.answeredByWorkflow).data : undefined;
+    return { delivery: workflow ? { answeredBy: workflow } : {} };
+}
+
+/** Return the native formatting of an answered occurrence to the runtime that asked. */
+export async function deliverRunToolAnswer(input: Pick<Parameters<typeof deliverSessionMessageReply>[0],
+    'exactSessionMaterial' | 'targetMachineId' | 'machineAdmissionTransport' | 'signal'> & Readonly<{
+    requestId: string;
+    localId: string;
+    text: string;
+    sessionId: string;
+    serverId: string | null | undefined;
+    serverUrl: string;
+    readCredentials: () => Promise<StoredCredentials | null>;
+    row: NonNullable<AgentState['completedRequests']>[string] | undefined;
+}>): Promise<SessionInputAdmissionResultV1> {
+    const run = readRunScopedExecutionPermissionRequestIdentity(input.requestId);
+    const row = input.row;
+    if (!run || row?.status !== 'approved' || !isAgentStructuredQuestionRequest({
+        toolName: row.tool, kind: row.kind, source: row.source, questionV1: row.questionV1,
+    })) return { status: 'rejected', code: 'session_input_invalid' };
+    const answer = readCompletedQuestionAnswer(row);
+    const sender = readQuestionAnswerSender(row);
+    if (!answer || !sender) return { status: 'rejected', code: 'session_input_invalid' };
+    const credentials = await input.readCredentials();
+    if (!credentials || !input.serverId) return { status: 'rejected', code: 'session_input_target_unavailable' };
+    const person = sender.personAccountId;
+    const actionRequestAttributionV1 = materializeActionRequestAttributionV1({
+        requestRef: input.localId,
+        requester: person ? { serverId: input.serverId, accountId: person } : null,
+        persona: { serverId: input.serverId, sessionId: input.sessionId },
+        origin: null,
+    });
+    const result = await runWithServerHttpBaseUrl(input.serverUrl, () => deliverSessionMessageReply({
+        credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,
+        requestLocalId: input.requestId, formattedToolAnswerLocalId: input.localId,
+        recipient: { kind: 'execution_run', runId: run.runId },
+        message: input.text, displayText: readableQuestionAnswer(row.arguments, answer.answers, answer.answerDetails),
+        outcome: 'answer', mode: row.questionV1?.mode ?? 'wait',
+        actionRequestAttributionV1,
+        ...sender.delivery,
+        ...(input.exactSessionMaterial ? { exactSessionMaterial: input.exactSessionMaterial } : {}),
+        ...(input.targetMachineId ? { targetMachineId: input.targetMachineId } : {}),
+        ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+    }));
+    if (!result.ok && result.admissionResult?.status === 'accepted') {
+        return { status: 'outcomeUnknown', localId: input.localId, code: 'session_input_action_execution_failed' };
+    }
+    return result.admissionResult ?? { status: 'outcomeUnknown', localId: input.localId, code: 'session_input_action_execution_failed' };
+}
+
 /** Adapt the existing durable response target to S3's sole returned-information owner. */
 export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typeof deliverSessionMessageReply>[0],
     'exactSessionMaterial' | 'targetMachineId' | 'machineAdmissionTransport'> & Readonly<{
@@ -45,8 +129,7 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
     readAdmittedCause: (source: Readonly<{ sourceTurnId?: string; sourceInputId?: string }>) => Promise<ActionRequestAttributionV1 | undefined>;
     signal: AbortSignal;
 }>): () => void {
-    type Delivery = Parameters<typeof deliverSessionMessageReply>[0];
-    const deliver = async (target: z.infer<typeof QuestionResponseTarget>, delivery: Pick<Delivery,
+    const deliver = async (target: z.infer<typeof QuestionResponseTarget>, delivery: Pick<ReplyDelivery,
         'requestLocalId' | 'questionOccurrenceKey' | 'mode' | 'outcome' | 'requestKind'
         | 'recipient' | 'message' | 'displayText' | 'answeredBy' | 'senderSessionId'>) => {
         const credentials = await input.readCredentials();
@@ -89,14 +172,11 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
         if (row.status === 'canceled' || row.status === 'denied') return true;
         if (row.status !== 'approved' || input.signal.aborted) return false;
         const question = SessionQuestionContextV1Schema.safeParse(row.questionV1 ?? { mode: 'wait', lasting: false });
-        const consentOutcome = SessionAnswerConsentOutcomeV1Schema.safeParse(row.answerConsentOutcome);
-        const answers = StructuredQuestionAnswersV1Schema.safeParse(row.structuredAnswersV1 ?? row.answers ?? (consentOutcome.success ? {} : undefined));
-        const answerDetails = row.answerDetails === undefined ? undefined : StructuredQuestionAnswerDetailsV1Schema.safeParse(row.answerDetails);
-        const actor = row.answeredBy === undefined ? undefined : SessionQuestionHandlerV1Schema.safeParse(row.answeredBy);
-        const workflow = actor?.success && actor.data.kind === 'automation'
-            ? SessionMessageProvenanceV2Schema.safeParse(row.answeredByWorkflow) : undefined;
-        if (!question.success || !answers.success || (answerDetails && !answerDetails.success) || (actor && !actor.success)) return false;
-        const displayText = readableQuestionAnswer(row.arguments, answers.data, answerDetails?.data);
+        const answer = readCompletedQuestionAnswer(row);
+        const sender = readQuestionAnswerSender(row);
+        if (!question.success || !answer || !sender) return false;
+        const { answers, answerDetails, consentOutcome } = answer;
+        const displayText = readableQuestionAnswer(row.arguments, answers, answerDetails);
         const route = routeQuestion(dispatch.requestId, row, row.questionReplyByOccurrence === true);
         const reportsOccurrence = route.recipient ? null : WorkerDirectionOccurrenceV1Schema.safeParse({
             kind: 'question_answer', requestId: dispatch.requestId, turnId: row.turnId, createdAt: row.createdAt,
@@ -105,19 +185,12 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             requestLocalId: dispatch.requestId, mode: question.data.mode, outcome: 'answer',
             ...route,
             message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
-                context: question.data, answers: answers.data,
-                ...(consentOutcome.success ? { answerConsentOutcome: consentOutcome.data } : {}),
+                context: question.data, answers,
+                ...(consentOutcome ? { answerConsentOutcome: consentOutcome } : {}),
                 ...(reportsOccurrence?.success ? { reportsOccurrence: reportsOccurrence.data } : {}),
-                ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
+                ...(answerDetails ? { answerDetails } : {}) }),
             ...(displayText ? { displayText } : {}),
-            ...(workflow?.success ? { answeredBy: workflow.data } : actor?.success && actor.data.kind === 'session' ? {
-                senderSessionId: actor.data.sessionId,
-                answeredBy: { v: 1 as const, kind: 'happierSession' as const,
-                    sourceSessionId: actor.data.sessionId, via: 'action' as const },
-            } : actor?.success && actor.data.kind === 'person' && actor.data.accountId ? {
-                answeredBy: { v: 1 as const, kind: 'happierApp' as const,
-                    actor: { kind: 'person' as const, accountId: actor.data.accountId } },
-            } : {}),
+            ...sender.delivery,
         });
     }, {
         application: 'beforeCompletion',

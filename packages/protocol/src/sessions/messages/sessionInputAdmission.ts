@@ -221,6 +221,10 @@ export const PluginSessionInputSourceV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type PluginSessionInputSourceV1 = z.infer<typeof PluginSessionInputSourceV1Schema>;
 
+const pluginToolAnswerDeliveryShape = () => ({
+  toolCallId: z.string().check(z.trim(), z.minLength(1)),
+});
+
 /**
  * Canonical authored fields shared by the trusted-plugin SessionHandle request
  * and its `session.message.send` Action projection. The two carriers
@@ -238,7 +242,7 @@ export const PluginSessionUserTextAuthoredFieldSchemasV1 = lazyDefinition(() => 
   /** Descriptive authored context only; neither its source nor author grants authority. */
   forgeEvidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)),
   /** Identifies a provider-facing reply whose visible answer belongs on its question tool. */
-  toolAnswerDelivery: z.optional(z.strictObject({ toolCallId: z.string().check(z.trim(), z.minLength(1)) })),
+  toolAnswerDelivery: z.optional(z.strictObject(pluginToolAnswerDeliveryShape())),
 }));
 
 /** Public plugin-authored intent. Caller identity and admitted authority are host-owned. */
@@ -251,6 +255,11 @@ const PluginSessionUserTextInputRequestV1Schema = lazyZodSchema(() => z.strictOb
   text: z.string(),
   needsOwnTurn: z.optional(z.boolean()),
   ...PluginSessionUserTextAuthoredFieldSchemasV1,
+  toolAnswerDelivery: z.optional(z.strictObject({
+    ...pluginToolAnswerDeliveryShape(),
+    /** Id returned by askQuestions, resolved only within the runtime's host-bound scope. */
+    requestId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  })),
 }).check(z.superRefine(requireSessionInputContent)));
 
 const PluginSessionSubagentLaunchInputRequestV1Schema = lazyZodSchema(() => z.strictObject({

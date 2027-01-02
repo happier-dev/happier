@@ -474,7 +474,7 @@ export type CodexAppServerRuntimeHost = Readonly<{
   accountUsage?: CodexAppServerAccountUsageService;
   subagents?: AgentSessionRuntimeContext['session']['services']['subagents'];
   ui?: Pick<AgentSessionRuntimeContext['services']['interactions'], 'requestApproval' | 'askQuestions' | 'bindNativeChildApproval'>;
-  sendUserMessage?(request: Readonly<{ idempotencyKey: string; text: string; toolCallId: string }>): Promise<void>;
+  sendUserMessage?(request: Readonly<{ idempotencyKey: string; text: string; toolCallId: string; requestId: string }>): Promise<void>;
   mcp?: Pick<
     NonNullable<AgentSessionRuntimeContext['services']['sessions']['current']>['mcp'],
     'elicit'

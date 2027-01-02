@@ -31,7 +31,7 @@ import { resolveUsageLimitRecoveryEnabled } from '@/features/usageLimitRecoveryF
 import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { SessionTurnPublicationRejectedError } from './client/transport/mutations/deliverSessionTurnMutation';
 import { logger } from '@/ui/logger'
-import { registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
+import { deliverRunToolAnswer, registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -1127,6 +1127,19 @@ export class ApiSessionClient extends EventEmitter {
             if (!settled || typeof settled !== 'object' || !('ok' in settled) || settled.ok !== true) return;
             this.pendingNativeAnswerSettlements.delete(answer.localId);
         }
+    }
+
+    deliverRunToolAnswer(input: Pick<Parameters<typeof deliverRunToolAnswer>[0], 'requestId' | 'localId' | 'text' | 'signal'>) {
+        return deliverRunToolAnswer({
+            ...input,
+            sessionId: this.sessionId,
+            serverId: this.getServerIdentityId(),
+            serverUrl: this.transport.serverUrl,
+            readCredentials: () => this.readSessionPersonCredentials(),
+            row: this.getAgentStateSnapshot()?.completedRequests?.[input.requestId],
+            ...(this.runtimePrincipalCredentials ? this.readHeldSessionSendTarget() : {}),
+            ...(this.machineAdmissionTransport ? { machineAdmissionTransport: this.machineAdmissionTransport } : {}),
+        });
     }
 
     bindAgentStateRequestStore(store: AgentStateRequestStore): void {
