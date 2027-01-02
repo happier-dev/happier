@@ -2938,7 +2938,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     }, { timeout: 5000 });
                     homeAway = false;
                 }
-                await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false), { timeout: 5000 });
+                // The Home's third check comes up to 4.8 s after the second failed one (reconnectBackoff).
+                await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false), { timeout: 10_000 });
                 expect({ describes, inventories }).toEqual({ describes: 3, inventories: 3 });
                 expect(relayedReviewStarts).toHaveLength(0);
             } finally { await footerScreen.unmount(); }
@@ -2946,7 +2947,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             cuts.forEach(cut => cut.resolve());
             restoreFetch();
         }
-    }, 20_000);
+    }, 30_000);
 
     it.each(['notice', 'footer'] as const)('reads everything again from the %s Retry when the reviewers and the computer both stayed unanswered', async place => {
         let away = true;
