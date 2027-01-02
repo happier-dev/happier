@@ -9,6 +9,7 @@ import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { TriageJobIssueScope, useTriageJobIssue } from './job/jobIssues.js';
 import type { TriageJobTask } from './job/jobModel.js';
 import { formatDiscussionTaskQuoteAuthor } from './formatDiscussionTaskBody.js';
+import { readTriageSourceDescriptorV1 } from './sourceSurface.js';
 
 type TaskDiscussion = NonNullable<TriageTaskFieldsV1['discussion']>;
 
@@ -24,7 +25,7 @@ export type TriageTaskOriginFactV1 = Readonly<{ key: string; text: string; prefi
 /** What a Task's detail tells its header's line: the Discussion it came from, and the issue its job has in a tracker. */
 export type TriageTaskOriginsV1 = Readonly<{
   discussion: TriageTaskOriginFactV1 | null;
-  issue: (TriageTaskOriginFactV1 & Readonly<{ source: TriageEntryRefV1['source'] }>) | null;
+  issue: (Readonly<{ source: TriageEntryRefV1['source'] }> & (TriageTaskOriginFactV1 | Readonly<{ text: string }>)) | null;
 }>;
 
 export type TriageLinkedTaskDiscussion = Readonly<{ address: TaskDiscussion; read: TaskDiscussionRead | null }>;
@@ -153,6 +154,7 @@ type OriginsProps = Readonly<{
   discussion: TriageLinkedTaskDiscussion | undefined;
   /** The job itself, where its tracker made an issue of it. */
   trackedJob: TriageJobTask | undefined;
+  sharedIssue?: TriageEntryRefV1;
   place: string | undefined;
   onChange: (origins: TriageTaskOriginsV1 | null) => void;
 }>;
@@ -161,7 +163,7 @@ type OriginsProps = Readonly<{
 export function TriageTaskOrigins(props: OriginsProps): React.ReactElement | null {
   const { discussion, trackedJob } = props;
   const tasks = React.useMemo(() => trackedJob === undefined ? undefined : [trackedJob], [trackedJob]);
-  return discussion === undefined && trackedJob === undefined ? null
+  return discussion === undefined && trackedJob === undefined && props.sharedIssue === undefined ? null
     : <TriageJobIssueScope tasks={tasks}>{discussion === undefined ? <ReportOrigins {...props} from={null} />
       : <ReportDiscussionOrigins {...props} discussion={discussion} />}</TriageJobIssueScope>;
 }
@@ -170,8 +172,17 @@ function ReportDiscussionOrigins(props: OriginsProps & Readonly<{ discussion: Tr
   return <ReportOrigins {...props} from={useTriageTaskDiscussionOrigin(props.discussion)} />;
 }
 
-function ReportOrigins({ from, trackedJob, place, onChange }: OriginsProps & Readonly<{ from: TriageTaskOriginFactV1 | null }>): null {
-  const issue = useTriageJobIssueOrigin(trackedJob, place);
+function ReportOrigins({ from, trackedJob, sharedIssue, place, onChange }: OriginsProps & Readonly<{ from: TriageTaskOriginFactV1 | null }>): null {
+  const linkedIssue = useTriageJobIssueOrigin(trackedJob, place);
+  const context = useSurfaceContext();
+  const text = usePluginTranslation();
+  const trackerName = sharedIssue === undefined ? undefined : readTriageSourceDescriptorV1(context, sharedIssue.source, text)?.displayName;
+  const issue = React.useMemo(() => {
+    if (linkedIssue !== null || sharedIssue === undefined) return linkedIssue;
+    const number = /^\d+$/.test(sharedIssue.entryId) ? `#${sharedIssue.entryId}` : undefined;
+    const words = [trackerName, number].filter(Boolean).join(' · ');
+    return words === '' ? null : { source: sharedIssue.source, text: words };
+  }, [linkedIssue, sharedIssue, trackerName]);
   React.useEffect(() => { onChange(from === null && issue === null ? null : { discussion: from, issue }); }, [from, issue, onChange]);
   React.useEffect(() => () => onChange(null), [onChange]);
   return null;

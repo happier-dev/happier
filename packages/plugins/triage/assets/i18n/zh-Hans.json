@@ -757,7 +757,7 @@
   "plugins.triage.tasks.earlier.title": "先前的结果",
   "plugins.triage.tasks.earlier.pullRequest": "打开拉取请求",
   "plugins.triage.tasks.earlier.session": "打开其会话",
-  "plugins.triage.tasks.give.started": "{session} 已开始处理。",
+  "plugins.triage.tasks.give.started": "工作已在{session}中开始。",
   "plugins.triage.tasks.give.given": "已交给 {session}。",
   "plugins.triage.tasks.give.handedOver": "已移交给 {session}。",
   "plugins.triage.tasks.give.undo": "撤销",

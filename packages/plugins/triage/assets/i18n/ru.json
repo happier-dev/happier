@@ -759,7 +759,7 @@
   "plugins.triage.tasks.earlier.title": "Предыдущий результат",
   "plugins.triage.tasks.earlier.pullRequest": "Открыть pull request",
   "plugins.triage.tasks.earlier.session": "Открыть его сессию",
-  "plugins.triage.tasks.give.started": "{session}: работа началась.",
+  "plugins.triage.tasks.give.started": "Работа началась ({session}).",
   "plugins.triage.tasks.give.given": "Передано: {session}.",
   "plugins.triage.tasks.give.handedOver": "Работу продолжит {session}.",
   "plugins.triage.tasks.give.undo": "Отменить",

@@ -11,7 +11,7 @@ import type { TriageOwnTaskDeleteArrival } from '../../taskDraftHandoff.js';
 import { useArrivedTaskDeletion } from './useHeldTaskDeletion.js';
 import { useTriageJobEditing, type TriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
-import { TriageJobIssueScope } from './jobIssues.js';
+import { TriageJobIssueScope, useTriageJobIssueDetails } from './jobIssues.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobQuietRow } from './JobRows.js';
 import { TriageFinishedPhasePicture, TriageJobTop } from './JobTop.js';
@@ -92,7 +92,7 @@ export function TriageJobStory(props: StoryProps): React.ReactElement {
   const { ownDelete, entryRef } = props;
   useArrivedTaskDeletion(showStory ? undefined : ownDelete, entryRef, read, undefined);
   return shown === null || key === null ? <>{props.children(null)}</>
-    : <TriageJobIssueScope tasks={model?.pieces}>
+    : <TriageJobIssueScope tasks={model?.pieces} trackerRefs={read.tracker?.issueRefs}>
       <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />
     </TriageJobIssueScope>;
 }
@@ -110,6 +110,7 @@ function JobStory(props: StoryProps & Readonly<{
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
   const words = useTriageJobWords(props.shown);
+  const issueDetails = useTriageJobIssueDetails();
   const { text } = words;
   const self = useTriageSelfAssigneeLabel(accountScope?.accountId);
   const [view, setView] = React.useState<TriageJobViewV1>('list');
@@ -274,7 +275,7 @@ function JobStory(props: StoryProps & Readonly<{
     picture: model === null || finishedPhase === null ? null : <TriageFinishedPhasePicture model={model} around={around} tally={finishedPhase.tally} words={words} onOpen={open} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
-        nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} tracker={props.read.tracker ?? null} editing={props.canEdit ? editing : null} />,
+        nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} tracker={props.read.tracker?.project(issueDetails) ?? null} editing={props.canEdit ? editing : null} />,
     subTasksView: model === null || narrow ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
     order: !inOrder ? null : {
       needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.reuseWaitsNothing', 'It waits for nothing'),

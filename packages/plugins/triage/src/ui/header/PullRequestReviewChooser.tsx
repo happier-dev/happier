@@ -240,7 +240,7 @@ export function TriagePullRequestReviewChooser(
           inline={{ fallback: failureFallback, diagnostics: failed.hostFailure.diagnostics }} />
       )}
       {holderTitle ? <Status tone="muted"
-        label={text('plugins.triage.tasks.give.started', '{session} started on it.', { session: holderTitle })} /> : null}
+        label={text('plugins.triage.tasks.give.started', 'Work started in {session}.', { session: holderTitle })} /> : null}
       <Row gap="small" align="center" wrap>
         {!recovering || retry ? (
           <Button titleKey="plugins.triage.surface.loadMore.retry" title="Try again" variant="primary"

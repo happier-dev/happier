@@ -758,7 +758,7 @@
   "plugins.triage.tasks.earlier.title": "Earlier result",
   "plugins.triage.tasks.earlier.pullRequest": "Open pull request",
   "plugins.triage.tasks.earlier.session": "Open its Session",
-  "plugins.triage.tasks.give.started": "{session} started on it.",
+  "plugins.triage.tasks.give.started": "Work started in {session}.",
   "plugins.triage.tasks.give.given": "Given to {session}.",
   "plugins.triage.tasks.give.handedOver": "Handed over to {session}.",
   "plugins.triage.tasks.give.undo": "Undo",

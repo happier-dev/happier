@@ -5,6 +5,7 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TriageJobStory } from '../ui/detail/job/useJobStory.js';
+import { TriageJobIssueScope } from '../ui/detail/job/jobIssues.js';
 import { useTriageJob } from '../ui/detail/job/useTriageJob.js';
 import { useTriageTaskInventory } from '../ui/detail/job/useTriageTaskInventory.js';
 import { fixture as taskStoreFixture, graphFixture } from '../internalTasks/taskGraph.test-support.js';
@@ -21,6 +22,7 @@ import {
     type TriageTaskWriteResultV1,
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
@@ -41,6 +43,7 @@ import { resolveTriageWorkItems, findLinkedTriageWorkItems, transitionTriageWork
 import { activate as activateTriageWorkClient, TRIAGE_ENTITY_DRAG_DROP_ARTIFACT_ID_V1 } from '../ui/list/entryDragDrop.js';
 import { TriageCopyJobResultV1Schema } from './tasksProtocol.js';
 import { projectTriageCopyJobPreviewV1 } from '../ui/detail/copyJobPreview.js';
+import { TriageRowBylinePublication } from '../ui/list/rowBylinePublication.js';
 import { settleTriageTaskDropResult } from '../ui/list/taskDropOutcome.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -1649,6 +1652,91 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                     await vi.waitFor(() => expect(notice('unknown')?.textContent).toContain('Loses reply'));
                     expect(buttons('unknown').every(button => button.textContent?.startsWith('Open '))).toBe(true);
                     expect(writes.filter(write => JSON.stringify(write.input).includes('Loses reply'))).toHaveLength(1);
+                } finally {
+                    await act(async () => reopened.dispose());
+                }
+            }, {
+                hostTaskAction: storage.execute,
+                createOutcome: title => title === 'Loses reply' ? 'uncertain' : undefined,
+            });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it('opens the tracker without repeating an uncertain copy on a freshly mounted Job page', async () => {
+        const storage = await graphFixture({ rows: new Map() });
+        try {
+            const saved = await storage.execute('tasks.internal.create', { plan: {
+                source: { kind: 'plan_run', id: 'mounted-copy' }, sessionId: 'lead', title: 'The job', trackerCopy: true,
+                tasks: [{ id: 'part', title: 'Loses reply', blockedBy: [] }],
+            } });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId) throw new Error('Expected saved plan job');
+            if (saved.trackerCopyTasks === undefined) throw new Error('Expected the saved plan copy intent');
+            const { jobTaskId, trackerCopyTasks } = saved;
+            const entryRef = storage.ref(jobTaskId);
+            const destination = { source, sourceInstanceId: instanceId, kindId: 'issue' };
+            function Job() {
+                const read = useTriageJob({ entryRef, inventory: useTriageTaskInventory(jobTaskId) });
+                const issue = read.model?.root.outsideRef;
+                return React.createElement(TriageJobIssueScope, { trackerRefs: issue === undefined ? undefined : [issue] },
+                    React.createElement(TriageJobStory, {
+                        entryRef, sourceInstanceId: 'internal', read, canEdit: false, onApplied: async () => {},
+                        children: job => job?.subTasks,
+                    }));
+            }
+            await withExternalTaskSource(async ({ aggregate, corpus, writes }) => {
+                const result = TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction('tasks/copy-job-v1', {
+                    v: 1, jobTaskId, destination, automaticTasks: trackerCopyTasks,
+                }, { surface: 'ui' }));
+                if (result.kind !== 'copied') throw new Error('Expected the provider to answer for each part');
+                expect(result.items.map(item => item.outcome.kind)).toEqual(expect.arrayContaining(['made', 'unknown']));
+                expect(writes).toHaveLength(2);
+                const made = result.items.find(item => item.taskId === jobTaskId)?.outcome;
+                if (made?.kind !== 'made' || made.url === undefined) throw new Error('Expected the job to have an issue URL');
+
+                const { configuredSources } = TriageListEntriesResultV1Schema.parse(await aggregate.invokeAction('tasks/list-v1', {
+                    v: 1, sources: await selectTestkitConfiguredSources([instanceId], corpus.collections.sourceInstances), limit: 0, order: 'newest',
+                }, { surface: 'ui' }));
+                const publication = { configuredSources, readRow: () => undefined, subscribeRow: () => () => {} };
+                const opened: string[] = [];
+                const observed: unknown[] = [];
+                async function mount(mountNonce: string) {
+                    let ui!: PluginUiTestkit;
+                    await act(async () => { ui = await createPluginUiTestkit({
+                        identity: { instanceId: jobTaskId, mountNonce },
+                        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                        surface: defineUiSurface(() => React.createElement(TriageRowBylinePublication.Provider,
+                            { value: publication }, React.createElement(Job))),
+                        surfaceContext: createSurfaceContextFixture(),
+                        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                        handlers: {
+                            executeAction: async ({ action, input }) => {
+                                const id = typeof action === 'string' ? action : action.localId;
+                                if (id === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) observed.push(input);
+                                const result = id === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1
+                                    ? await aggregate.invokeAction(id, input ?? null, { surface: 'ui', agentCaller: false, authority: 'present_user' })
+                                    : await storage.invoke(id, input);
+                                return projectNativeJsonValueForTransport(result);
+                            },
+                            openExternalLink: ({ url }) => { opened.push(url); },
+                        },
+                    }); });
+                    return ui;
+                }
+                const notice = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="triage-job-tracker-${kind}"]`);
+                const buttons = (kind: string) => Array.from(notice(kind)?.querySelectorAll<HTMLElement>('button, [role="button"]') ?? []);
+                const reopened = await mount('reopened-copy');
+                try {
+                    await vi.waitFor(() => {
+                        expect(notice('unknown')?.textContent).toContain('Loses reply');
+                        expect(buttons('unknown').map(button => button.textContent?.trim())).toEqual([expect.stringMatching(/^Open /)]);
+                    });
+                    expect(writes).toHaveLength(2);
+                    await act(async () => buttons('unknown')[0]?.click());
+                    expect(opened).toEqual([made.url]);
+                    expect(observed).toEqual([expect.objectContaining({ entryRef: made.entryRef, sourceInstanceId: instanceId })]);
+                    expect(writes).toHaveLength(2);
                 } finally {
                     await act(async () => reopened.dispose());
                 }

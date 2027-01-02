@@ -6,7 +6,7 @@ import type { useTriageJobTracker } from './useTriageJobTracker.js';
 export const TRIAGE_JOB_TRACKER_TEST_ID_V1 = 'triage-job-tracker';
 
 /** The tracker the whole job goes to: the issue of each of its Tasks, and what didn't arrive there. */
-export type TriageJobTracker = NonNullable<ReturnType<typeof useTriageJobTracker>>;
+export type TriageJobTracker = ReturnType<NonNullable<ReturnType<typeof useTriageJobTracker>>['project']>;
 type TriageJobTrackerNews = NonNullable<TriageJobTracker['copy']['news']>[number];
 
 export function TriageJobTrackerNotices({ tracker, words }: Readonly<{ tracker: TriageJobTracker; words: TriageJobWords }>): React.ReactElement | null {

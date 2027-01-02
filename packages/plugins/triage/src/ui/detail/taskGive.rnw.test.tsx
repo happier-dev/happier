@@ -20,14 +20,14 @@ const session = { v: 1, sessionId: attempt.sessionId, disposition: 'created' };
 const fixtures: PluginUiTestkit[] = [];
 afterEach(async () => { await Promise.all(fixtures.splice(0).map(fixture => fixture.dispose())); });
 
-async function mount(result: unknown, existing: boolean, execute = vi.fn(), onUndone = vi.fn()) {
+async function mount(result: unknown, existing: boolean, execute = vi.fn(), onUndone = vi.fn(), sessionName = 'Robin') {
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createTaskActionControlTestkit({
       identity: { instanceId: 'task-give-notice', mountNonce: 'notice' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => <TaskGiveNotice result={TriageStartEntrySessionResultV1Schema.parse(result)}
-        entry={entry} existing={existing} handedOver={false} sessionName="Robin" onUndone={onUndone} />),
+        entry={entry} existing={existing} handedOver={false} sessionName={sessionName} onUndone={onUndone} />),
       surfaceContext: createSurfaceContextFixture(),
       adapter: bindings => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, actionBindings: { commit: bindings.commit } }),
       handlers: { executeAction: ({ action, input }) => execute(action, input) },
@@ -56,6 +56,13 @@ it('opens an unused Session on the server named by the refusal', async () => {
     sessionAddress: { sessionId: session.sessionId, serverId: 'work-server' } }, false, execute);
   await act(async () => { await ui.press(await ui.getByRole('button', { name: 'Open the unused Session' })); });
   expect(execute).toHaveBeenCalledWith('session.open', { sessionId: session.sessionId, serverId: 'work-server' });
+});
+
+it('starts the notice with a sentence when the new Session has no name yet', async () => {
+  const ui = await mount({ ...session, type: 'opened', delivery: 'accepted', taskClaim: { attempt, version: 5 } },
+    false, undefined, undefined, 'the selected Session');
+  expect(document.body.textContent).toContain('Work started in the selected Session.');
+  expect(await ui.getByRole('button', { name: 'Undo' })).toBeDefined();
 });
 
 it.each([

@@ -757,7 +757,7 @@
   "plugins.triage.tasks.earlier.title": "以前の結果",
   "plugins.triage.tasks.earlier.pullRequest": "プルリクエストを開く",
   "plugins.triage.tasks.earlier.session": "そのセッションを開く",
-  "plugins.triage.tasks.give.started": "{session} が作業を始めました。",
+  "plugins.triage.tasks.give.started": "作業が始まりました（{session}）。",
   "plugins.triage.tasks.give.given": "{session} に任せました。",
   "plugins.triage.tasks.give.handedOver": "{session} に引き継ぎました。",
   "plugins.triage.tasks.give.undo": "元に戻す",

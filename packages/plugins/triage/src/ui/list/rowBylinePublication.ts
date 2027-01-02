@@ -8,7 +8,7 @@ import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 export type TriageRowBylinePublicationV1 = Readonly<{
   configuredSources: TriageListWindowSnapshotV1['configuredSources'];
   readRow(key: string): Pick<TriageListDisplayRowV1,
-    'entryRef' | 'designation' | 'identifierLabel' | 'scopeLabel' | 'scopeDisplayName'> | undefined;
+    'entryRef' | 'designation' | 'identifierLabel' | 'scopeLabel' | 'scopeDisplayName'> & Readonly<{ url?: string }> | undefined;
   subscribeRow(key: string, listener: () => void): () => void;
 }>;
 
@@ -23,7 +23,10 @@ export function createTriageRowBylinePublication(
     configuredSources,
     readRow(key) {
       const row = store?.getRow(key);
-      return row == null ? undefined : projectRow(row);
+      if (row === undefined || row === null) return undefined;
+      const display = projectRow(row);
+      const url = row.content?.outcome.locator.webUrl;
+      return display === undefined || url === undefined ? display : { ...display, url };
     },
     subscribeRow: (key, listener) => store?.subscribeRow(key, listener) ?? unsubscribe,
   };

@@ -2,14 +2,16 @@ import { useState } from 'react';
 import { useSurfaceContext, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 import {
-    mergeSavedJobTrackerCopy, projectSavedJobTrackerCopy, readSavedJobTrackerSource, TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1, TriageCopyJobResultV1Schema,
-    type SavedJobTrackerDestination, type SavedJobTrackerPress, type TriageCopyJobResultV1,
+    isSavedJobTrackerCopyDestination, mergeSavedJobTrackerCopy, projectSavedJobTrackerCopy, readSavedJobTrackerSource, TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1, TriageCopyJobResultV1Schema,
+    type SavedJobTrackerDestination, type SavedJobTrackerPress, type TriageCopyJobResultV1, type TriageEntryRefV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import { sameTriageSourceIdentity } from '../../../corpus/identity/components.js';
+import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { internalTaskOwnerAccountIdV1 } from '../../../internalTasks/identity.js';
 import { readTriageJobProgressPieces, type TriageJobModel } from './jobModel.js';
 import { readTriageSourceDescriptorV1 } from '../sourceSurface.js';
+import type { useTriageJobIssueDetails } from './jobIssues.js';
 import type { TriageTaskInventory } from './useTriageTaskInventory.js';
 
 export function useTriageJobTracker(
@@ -58,13 +60,26 @@ export function useTriageJobTracker(
         && sameTriageSourceIdentity(destination.source, source.source)
         && (!saved.attempt || destination.sourceInstanceId === saved.attempt.sourceInstanceId)
         ? destination : undefined;
-    return projectSavedJobTrackerCopy({
-        destination: source, place: readTriageSourceDescriptorV1(surface, source.source, text)?.displayName ?? '', job: job.root.title, tasks, press,
-        ...(retry && job.complete ? { send: taskIds => {
-            if (execution.status === 'pending') return;
-            setPressed({ accountId, serverId, jobTaskId, destination: retry, targets: taskIds,
-                previous: press?.kind === 'settled' ? press.result : press?.previous });
-            void execute({ v: 1, jobTaskId, destination: retry, taskIds });
-        } } : {}),
-    });
+    const place = readTriageSourceDescriptorV1(surface, source.source, text)?.displayName ?? '';
+    const needsTrackerLink = tasks.some(task =>
+        task.about === undefined && task.trackerCopyAttempt !== undefined && !task.trackerCopyAttempt.refused);
+    const issueRefs = needsTrackerLink ? tasks.flatMap(task => task.about && task.trackerCopyAttempt && !task.trackerCopyAttempt.refused
+        && isSavedJobTrackerCopyDestination(task.trackerCopyAttempt, source) ? [task.about] : []) : undefined;
+    return {
+        place, pluginId: source.source.pluginId, issueRefs,
+        project: (details: ReturnType<typeof useTriageJobIssueDetails>) => projectSavedJobTrackerCopy({
+            destination: source, place, job: job.root.title,
+            tasks: needsTrackerLink ? tasks.map(task => ({
+                ...task,
+                url: task.about === undefined ? undefined : details.get(triageEntryRowKey(task.about))?.url,
+            })) : tasks,
+            press,
+            ...(retry && job.complete ? { send: (taskIds: readonly string[]) => {
+                if (execution.status === 'pending') return;
+                setPressed({ accountId, serverId, jobTaskId, destination: retry, targets: taskIds,
+                    previous: press?.kind === 'settled' ? press.result : press?.previous });
+                void execute({ v: 1, jobTaskId, destination: retry, taskIds });
+            } } : {}),
+        }),
+    };
 }

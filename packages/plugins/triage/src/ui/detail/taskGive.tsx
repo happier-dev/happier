@@ -135,7 +135,7 @@ export function TaskGiveNotice(props: Readonly<{
   const given = props.handedOver
     ? text('plugins.triage.tasks.give.handedOver', 'Handed over to {session}.', { session: props.sessionName })
     : props.existing ? text('plugins.triage.tasks.give.given', 'Given to {session}.', { session: props.sessionName })
-      : text('plugins.triage.tasks.give.started', '{session} started on it.', { session: props.sessionName });
+      : text('plugins.triage.tasks.give.started', 'Work started in {session}.', { session: props.sessionName });
   return (
     <Stack gap="xsmall">
       <Row gap="small" align="center" wrap>

@@ -152,6 +152,9 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
                         return exact;
                     }
                     readRequests.push('get');
+                    const { localRef } = protocol.operations.get.declaration.input.schema.parse(raw);
+                    const exact = created.get(localRef.entryId);
+                    if (exact) return exact;
                     return options.requiredTransitionField ? { ...task, snapshot: { ...task.snapshot,
                         taskCapabilities: descriptor.kinds.find(kind => kind.id === task.localRef.kindId)?.taskCapabilities,
                     } } : task;

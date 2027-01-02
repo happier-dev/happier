@@ -447,10 +447,13 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
     },
 });
 
+/** A tracker the reader's Account knows by name, without a connection to it. */
+type NamedSourceFixture = Readonly<{ source: Readonly<{ pluginId: string; localId: string }>; displayName: string }>;
+
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean; discussionTaskDetail?: boolean;
     sharedTaskEdit?: boolean;
     fixPullRequestState?: 'unprojected' | 'unreachable'; exactPullRequestState?: () => 'open' | 'merged' | 'closed';
-    taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture; exactSource?: ExactSourceFixture }> = {}) {
+    taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture; exactSource?: ExactSourceFixture; namedSource?: NamedSourceFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     const exactSource = options.exactSource;
     return createSurfaceContextFixture({
@@ -516,7 +519,13 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             contributor: CONTRIBUTOR, role, action: { pluginId: SOURCE.pluginId, localId: role },
                         })) : [],
                         surfaces: contributesDetail ? [DETAIL_SURFACE] : [],
-                    }, ...(exactSource === undefined ? [] : [{
+                    }, ...(options.namedSource === undefined ? [] : [{
+                        contributor: { ...OTHER_CONTRIBUTOR, pluginId: options.namedSource.source.pluginId, contributionId: options.namedSource.source.localId },
+                        protocol: PROTOCOL,
+                        descriptor: { ...DESCRIPTOR, displayName: options.namedSource.displayName },
+                        operations: [],
+                        surfaces: [],
+                    }]), ...(exactSource === undefined ? [] : [{
                         contributor: { ...CONTRIBUTOR, pluginId: exactSource.instance.instance.source.pluginId,
                             contributionId: exactSource.instance.instance.source.localId },
                         protocol: PROTOCOL,
@@ -1165,6 +1174,7 @@ async function mountShell(
             executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
         };
         pinnedEntryIds?: readonly string[];
+        namedSource?: NamedSourceFixture;
         noScannedEntries?: boolean;
         noActiveSource?: boolean;
     unavailableSourceCode?: string;
@@ -6412,6 +6422,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     activeSurface?: boolean;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
+    namedSource?: NamedSourceFixture;
     taskShareSheet?: OwnHost['taskShareSheet'];
     discussionTask?: ReturnType<TaskGraphFixture['ref']>;
     launchInput?: JsonValue;
@@ -6419,7 +6430,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     parentMenu?: boolean;
     exactPullRequestState?: () => 'open' | 'merged' | 'closed';
 } = {}) {
-    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, activeSurface: options.activeSurface, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
+    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, namedSource: options.namedSource, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, activeSurface: options.activeSurface, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
         discussionTask: options.discussionTask,
         taskShareSheet: options.taskShareSheet,
         taskPageChrome: options.taskPageChrome,
@@ -6457,6 +6468,42 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         }) },
     });
 }
+
+it.each([
+    {
+        about: { source: { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 },
+            kindId: 'issue', collisionScope: buildGithubCollisionScope('8815'), entryId: '127' },
+        displayName: 'GitHub',
+        label: 'GitHub · #127',
+        hostedDetail: true,
+    },
+    {
+        about: { source: { pluginId: 'acme.unknown', localId: 'issues' }, kindId: 'issue', collisionScope: 'acme', entryId: '127' },
+        displayName: undefined,
+        label: '#127',
+        hostedDetail: false,
+    },
+    {
+        about: { ...linearLocalRef, source: linearInstance.instance.source, entryId: 'a53badec-991d-4c1a-8747-078c17d09b5f' },
+        displayName: 'Linear',
+        label: 'Linear',
+        hostedDetail: false,
+    },
+])('shows $label as plain text on the recipient’s shared Task', async ({ about, displayName, label, hostedDetail }) => {
+    const title = 'Shared issue work';
+    const graph = await graphFixture({ childOnly: true, access: 'view', rows: new Map([
+        ['todo.old', { value: createTodoItemV1({ id: 'old', title, about }, 1), version: 1 }],
+    ]) });
+    const page = await openGraphPage(graph, 'old', { activeSurface: true, hostedDetail, taskInventory: true,
+        ...(displayName === undefined ? {} : { namedSource: { source: about.source, displayName } }) });
+
+    await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+    expect(graph.requests.some(request => request.startsWith('GET /v1/tasks/') && request.endsWith('/old'))).toBe(true);
+    await vi.waitFor(async () => expect(await page.queryByText(label)).toBeDefined());
+    await expect(page.queryByRole('button', { name: label })).resolves.toBeUndefined();
+    await expect(page.queryByRole('link', { name: label })).resolves.toBeUndefined();
+    expect(currentHarness?.exactReads.filter(read => read.entryRef.source.pluginId === about.source.pluginId)).toEqual([]);
+});
 
 it.each([
     { target: 'Task', refusal: undefined },

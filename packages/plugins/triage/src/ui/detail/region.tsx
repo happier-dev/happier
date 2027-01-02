@@ -198,6 +198,7 @@ import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { readTriageActionPromptV1 } from '../../sessions/actionResolution.js';
 import { writeTriageTaskHandoverTextV1 } from '../../internalTasks/handoverText.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
+import { TriageJobIssueScope } from './job/jobIssues.js';
 import { TriageTaskOrigins, TriageTaskOriginText, type TriageTaskOriginFactV1, type TriageTaskOriginsV1 } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { TriageJobPath } from './job/JobPath.js';
@@ -1374,8 +1375,10 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
   /** Where a Task came from, once its detail has said it (`onOriginChange`). */
   origin?: TriageTaskOriginsV1 | null;
 }>): CollectionDetailHeader {
+  const issue = input.origin?.issue;
+  const issueFact = issue && ('onPress' in issue ? issue : issue.text);
   // Separate facts, so the host header wraps between them and never inside an address or a branch name.
-  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input, input.origin?.discussion, input.origin?.issue).map(fact => typeof fact === 'string' || 'onPress' in fact ? fact
+  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input, input.origin?.discussion, issueFact).map(fact => typeof fact === 'string' || 'onPress' in fact ? fact
     : { key: triageEntryRowKey(fact.opens), text: fact.text, place: true as const, onPress: () => { void openTriageLinkedEntry(input.host, fact.opens); } });
   // A reason that adds information, else the source's speaking status, leads the line as one word with its dot
   // (owner decision 4, polish-1130; lab p7Issues/issue).
@@ -1846,7 +1849,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ...(props.trackerDestination === undefined ? {} : { trackerDestination: props.trackerDestination }) });
   // The opened Task is the whole job, and its tracker made an issue of it.
   const jobRoot = job.parent === null ? job.model?.root : undefined;
-  const trackedJob = jobRoot?.outsideRef !== undefined && jobRoot.outsideRef.source.pluginId === job.tracker?.copy.pluginId ? jobRoot : undefined;
+  const trackedJob = jobRoot?.outsideRef !== undefined && jobRoot.outsideRef.source.pluginId === job.tracker?.pluginId ? jobRoot : undefined;
+  const trackedJobRef = trackedJob?.outsideRef;
+  const trackedJobRefs = React.useMemo(() => trackedJobRef === undefined ? undefined : [trackedJobRef], [trackedJobRef]);
+  const taskAccess = job.task?.access;
+  const taskSubject = job.task?.outsideRef;
+  const sharedIssue = taskAccess !== undefined && taskAccess !== 'owner' && taskSubject?.kindId === 'issue' ? taskSubject : undefined;
   const prepareJobAccept = React.useRef<TriageJobEditing['prepareOwnAccept']>(undefined);
   const prepareAccept = (signal: AbortSignal) => {
     const piece = job.job?.pieces.find(({ key }) => key === job.key);
@@ -2768,9 +2776,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       />}
     </Stack>
   ) : (
+    <TriageJobIssueScope trackerRefs={trackedJobRefs}>
     <Stack gap="none" style={DETAIL_FILL_STYLE_V1}>
     {/* Said once for the whole detail: on a phone each tab draws its own copy of the header above its story. */}
-    <TriageTaskOrigins discussion={task.linkedDiscussion} trackedJob={trackedJob} place={job.tracker?.copy.place} onChange={reportOrigin} />
+    <TriageTaskOrigins discussion={task.linkedDiscussion} trackedJob={trackedJob}
+      {...(sharedIssue === undefined ? {} : { sharedIssue })} place={job.tracker?.place} onChange={reportOrigin} />
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={(answering || pinned) && sessionFocus && openTask === null ? DETAIL_ABOVE_FOOT_STYLE_V1 : DETAIL_FILL_STYLE_V1}>
@@ -2797,6 +2807,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     </Stack>
     </TriageJobNoticeSeat>
     </Stack>
+    </TriageJobIssueScope>
   );
   };
   if (trackerUnavailable) {

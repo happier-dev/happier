@@ -132,6 +132,23 @@ describe('createTaskShareAdapter', () => {
       .toBe(t('plugins.triage.sessionLinks.kind.pullRequest'));
   });
 
+  it('shows only the issue tracker when the shared identity has an opaque ID', () => {
+    const disclosure = taskSnapshot({
+      title: 'Review the report',
+      about: {
+        source: { pluginId: 'happier.linear', localId: 'linear-issues' },
+        kindId: 'issue',
+        collisionScope: 'linear',
+        entryId: 'a53badec-991d-4c1a-8747-078c17d09b5f',
+      },
+    });
+    const section = createTaskShareAdapter({ ...base, disclosure })
+      .sections?.({ idPrefix: '', editable: true, onExpand: () => {} }).leading?.[0];
+    if (section?.kind !== 'static') throw new Error('Expected the task preview');
+    expect(section.options.find(option => option.id === 'disclosure:issue'))
+      .toMatchObject({ label: t('plugins.triage.sessionLinks.kind.issue'), subtitle: 'Linear' });
+  });
+
   it('names every other set field on one row and opens them there, people by name', () => {
     const notes = 'First line\n\nMore details on the third line';
     const howTested = 'First test\nSecond test\nThird test';

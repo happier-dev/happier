@@ -339,7 +339,7 @@ export function readTriageDetailContextSegmentsV1(
   /** Where a Task came from; like its job, it says more than who opened it. */
   origin: TriageTaskOriginFactV1 | null = null,
   /** The issue this job has in its tracker. That is where it lives for its people, so it stands in the address's place. */
-  issue: TriageTaskOriginFactV1 | null = null,
+  issue: string | TriageTaskOriginFactV1 | null = null,
 ): readonly (TriageDetailContextFactV1 | TriageTaskOriginFactV1)[] {
   const age = header.openedAtMs === null
     ? null

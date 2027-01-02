@@ -54,10 +54,11 @@ type TaskShareFacts = Record<Exclude<keyof TaskShareSnapshot, TaskShareTechnical
  */
 export type TaskShareRecipientState = TaskRecipientReadinessV1;
 
-/** The tracker by its name and the issue there, a number as "#397". */
+/** The tracker by its name and the issue there, a number as "#397". An issue's opaque id says nothing to a person. */
 function formatReference(ref: NonNullable<TaskShareSnapshot['about']>): string {
-  return [readBundledPluginName(ref.source.pluginId) ?? ref.source.pluginId,
-    /^\d+$/.test(ref.entryId) ? `#${ref.entryId}` : ref.entryId].join(' · ');
+  const name = readBundledPluginName(ref.source.pluginId) ?? ref.source.pluginId;
+  if (/^\d+$/.test(ref.entryId)) return `${name} · #${ref.entryId}`;
+  return ref.kindId === 'issue' ? name : `${name} · ${ref.entryId}`;
 }
 
 type TaskShareNames = ReadonlyMap<string, string> | null;
