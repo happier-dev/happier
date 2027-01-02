@@ -386,7 +386,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 .resolves.toMatchObject({ chart, trustStatus: 'draft' });
             expect(saved).toBeUndefined();
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { definition }, bindRequester('refused', 'refused-agent-session')))
-                .rejects.toMatchObject({ code: sourceRefusalCode });
+                .rejects.toMatchObject({ code: 'database_connection_not_shared' });
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, definition, bindRequester(surface.accountId)))
                 .resolves.toMatchObject({ artifactId });
             const range = { from: Date.parse('2026-12-10T00:00:00Z'), to: Date.parse('2026-12-11T00:00:00Z') };
@@ -402,7 +402,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 kind: 'chart', style: chart.style, data: { kind: 'value', value: { rows } },
             })]));
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('refused')))
-                .rejects.toMatchObject({ code: sourceRefusalCode });
+                .rejects.toMatchObject({ code: 'database_connection_not_shared' });
             clock.mockReturnValue(Date.parse('2026-12-11T12:00:00Z'));
             for (const [window, value] of [[range, 2], [
                 { from: range.from - 86_400_000, to: range.from }, 4,
@@ -918,7 +918,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     }
                 },
             });
-            await expect(resource.read(denied)).rejects.toMatchObject({ code: sourceRefusalCode });
+            await expect(resource.read(denied)).rejects.toMatchObject({ code: 'database_connection_not_shared' });
             expect(workbench.readSecretsFor).toEqual(['second-viewer', 'second-viewer', 'agent-account']);
             expect(statementRequests).toHaveLength(4);
             expect(definitionRequests).toEqual([]);
@@ -1070,7 +1070,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
             const writesBeforeRefusal = artifactWrites;
             grants.connectionViewers = grants.connectionViewers.filter(accountId => accountId !== surface.accountId);
-            await expect(repinChart(reorderedQuery)).rejects.toMatchObject({ code: sourceRefusalCode });
+            await expect(repinChart(reorderedQuery)).rejects.toMatchObject({ code: 'database_connection_not_shared' });
             expect(artifactWrites).toBe(writesBeforeRefusal);
             await expect(reopenChart()).resolves.toMatchObject(renderedQuery(marketQuery, 'FR', 'retail', 'discard me'));
             await repinChart(reorderedQuery, textValues('retail', 'store', 'FR'));

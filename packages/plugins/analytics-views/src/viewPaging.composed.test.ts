@@ -5,7 +5,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { AnalyticsViewRevisionV1Schema, encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { expect, it } from 'vitest';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
-import { createRegisteredWorkbenchFixture, sourceRefusalCode } from './databaseWorkbench.testkit.js';
+import { createRegisteredWorkbenchFixture } from './databaseWorkbench.testkit.js';
 import { plugin } from './manifest.js';
 
 it('binds an Agent table continuation to its View, parameters, and range', async () => {
@@ -91,7 +91,7 @@ it('binds an Agent table continuation to its View, parameters, and range', async
         await expect(firstRowOrError({ artifactId, range, page: next.page })).resolves.toEqual({ code: 'analytics_view_invalid' });
         await expect(firstRowOrError({ ...next, artifactId: otherArtifactId })).resolves.toEqual({ code: 'analytics_view_invalid' });
         await expect(firstRowOrError({ ...next, range: { ...range, from: range.from + 1 } })).resolves.toEqual({ code: 'analytics_view_invalid' });
-        await expect(read(next, refusedAccount)).rejects.toMatchObject({ code: sourceRefusalCode });
+        await expect(read(next, refusedAccount)).rejects.toMatchObject({ code: 'database_connection_not_shared' });
         await expect(read({ ...next, page: { revision: { ...nextRevision, bodyVersion: nextRevision.bodyVersion + 1 }, cursor } }))
             .rejects.toMatchObject({ code: 'version_mismatch' });
         expect(workbench.readSecretsFor).toEqual([agentAccount, agentAccount]);
