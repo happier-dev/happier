@@ -987,15 +987,34 @@ export function useSessionComposerController({
 
         reservations.add(sessionId);
         let held = true;
-        const release = () => {
+        let inSameTick = true;
+        let releaseRequestedInSameTick = false;
+        const releaseNow = () => {
             if (!held) return;
             held = false;
             reservations.delete(sessionId);
         };
+        const release = () => {
+            if (!held) return;
+            // Keep the reservation held for the entire synchronous tick even when the
+            // fast plain-send path hands off the draft before its first await, so a
+            // same-tick double Enter or double tap can never admit a second send.
+            if (inSameTick) {
+                releaseRequestedInSameTick = true;
+                return;
+            }
+            releaseNow();
+        };
         try {
-            return submit(release).finally(release);
+            const promise = submit(release);
+            inSameTick = false;
+            if (releaseRequestedInSameTick) {
+                queueMicrotask(releaseNow);
+            }
+            return promise.finally(releaseNow);
         } catch (error) {
-            release();
+            inSameTick = false;
+            releaseNow();
             throw error;
         }
     }, [sessionId]);
