@@ -376,14 +376,14 @@ it.each(['wide', 'narrow'] as const)('offers to type into one cell, not into sev
     await vi.waitFor(() => expect(page.element('office-type')).not.toBeNull());
 });
 
-it.each(['wide', 'narrow'] as const)('offers no Edit for a workbook with macros, and says why to somebody who wants to type (%s)', async width => {
+it.each(['wide', 'narrow'] as const)('offers no Edit for a workbook with macros, and says why as soon as it is open (%s)', async width => {
     pageIs(width);
     const file = fileFixture(undefined, undefined, undefined, false, false, { cannot: { reason: 'macros' } });
     const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
     const page = await file.open({ setHead, async onHeadPress() { return { dispose() {} }; } });
     await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view' })));
     expect(setHead.mock.calls.some(([head]) => head?.edit)).toBe(false);
-    expect(page.element('office-typing-cannot')).toBeNull();
+    await vi.waitFor(() => expect(page.element('office-typing-cannot')?.textContent).toBe('This workbook has macros, so it can only be viewed here.'));
     await file.select();
     await vi.waitFor(() => expect(page.element('office-type')).not.toBeNull());
     await page.press('office-type');

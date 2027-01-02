@@ -54,7 +54,7 @@
 .office-typing-value:focus { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 1px; }
 @media (max-width: 480px) {
     .office-typing-notice { margin: 6px 10px; }
-    .office-typing-cannot { margin: 8px 10px 10px; font-size: 14px; line-height: 20px; }
+    .office-typing-cannot { margin: 8px 10px 10px; }
     .office-card[data-typing=which] { width: auto; }
     .office-card[data-typing=which] .office-card-answers { flex-wrap: wrap; }
     .office-card[data-typing=which] .office-card-answers > :first-child:not(:last-child) { order: 1; flex: 1 0 100%; }

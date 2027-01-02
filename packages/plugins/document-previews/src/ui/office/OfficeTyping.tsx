@@ -124,7 +124,7 @@ export function OfficeTypingNotice({ state, sheet }: Readonly<{ state: OfficeTyp
     if (!state) return null;
     if (state.phase.kind !== 'changed') {
         const { cannot, editing } = state;
-        const reason = editing ? editing.editable?.ok === false && editing.editable.reason === 'locked' ? 'locked' : undefined
+        const reason = state.viewOnly ? 'macros' : editing ? editing.editable?.ok === false && editing.editable.reason === 'locked' ? 'locked' : undefined
             : cannot?.reason === 'locked' && cannot.sheet !== sheet ? undefined : cannot?.reason;
         return reason ? <div className="office-typing-cannot" data-testid="office-typing-cannot" role="status">
             <OfficeGlyph name={reason === 'macros' ? 'info' : 'lock'} size={16} /><span>{copy(why[reason])}</span>

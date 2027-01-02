@@ -354,6 +354,27 @@ it.each(['save', 'saveCopy', 'cancel'] as const)('%s settles while a numeric hin
     expect(typing.get().following).toEqual([]);
 });
 
+it.each([['the same cell keeps it', 'B6', [{ place: cell('B6'), typed: '19' }], '19'], ['no other cell gets it', 'B7', [], '5']] as const)(
+    'typing while a pressed cell is still read: %s', async (_case, pressed, drafts, shown) => {
+        const { typing, adapter } = await setup();
+        await typing.begin(cell('B6'));
+        const held = Promise.withResolvers<void>();
+        const read = adapter.read;
+        vi.spyOn(adapter, 'read').mockImplementationOnce(async place => {
+            await held.promise;
+            return read(place);
+        });
+        const press = typing.begin(cell(pressed));
+        await settle();
+        typing.type('19');
+        await settle();
+        held.resolve();
+        await press;
+        await settle();
+        expect(typing.get().drafts).toMatchObject(drafts);
+        expect(typing.get().editing).toMatchObject({ place: cell(pressed), editable: { ok: true, typed: shown } });
+    });
+
 it('keeps the newer hint when the older typed value finishes last', async () => {
     const { typing, holdFollowing } = await setup();
     const first = holdFollowing();

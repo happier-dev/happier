@@ -498,14 +498,17 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                     return;
                 }
                 if (state.phase.kind === 'saved') clearFollowing();
-                active = undefined;
                 if (!place) {
+                    active = undefined;
                     publish({ editing: { place: null, editable: null }, phase: ready, cannot: undefined });
                     return;
                 }
-                const entry = entries.get(keyOf(place));
-                const editable = entry?.base ?? await adapter.read(place);
-                if (editable.ok) active = { place, base: editable, label: label ?? entry?.draft.label ?? '', applied: entry };
+                const key = keyOf(place);
+                // Pressed again, an open field keeps what is typed meanwhile. Another place never gets it.
+                if (active && keyOf(active.place) !== key) active = undefined;
+                const editable = entries.get(key)?.base ?? await adapter.read(place);
+                const entry = entries.get(key);
+                if (!active || !entry) active = editable.ok ? { place, base: editable, label: label ?? entry?.draft.label ?? '', applied: entry } : undefined;
                 publish({ phase: ready, cannot: undefined, editing: { place,
                     editable: entry && editable.ok ? { ...editable, typed: entry.draft.typed, shown: entry.draft.shown } : editable } });
             });
