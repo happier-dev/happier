@@ -515,55 +515,65 @@ export async function readAdmittedReviewRoundFactsInTx(tx: Tx, rounds: readonly 
     const facts = new Map<string, ReviewRoundEvidenceFactsV1>();
     if (rounds.length === 0) return facts;
     const vetoes = await readAdmittedReviewRoundVetoesInTx(tx, rounds);
-    const findingVetoes = await readAdmittedReviewRoundFindingVetoesInTx(tx, rounds);
+    const findings = await readAdmittedReviewRoundFindingsInTx(tx, rounds);
     for (const address of rounds) {
         const { reviewId, roundOrdinal } = address;
         const key = reviewRoundEvidenceKeyV1(address);
-        const findingVeto = findingVetoes.get(key);
+        const findingFacts = findings.get(key);
         facts.set(key, {
             roundOrdinal,
             requiredRepliesSettled: !vetoes.requiredOpen.get(reviewId)?.has(roundOrdinal),
             changesRequested: vetoes.changesRequested.get(reviewId)?.has(roundOrdinal) ?? false,
-            hasOpenFinding: findingVeto === undefined ? false : findingVeto,
+            ...findingFacts,
+            hasOpenFinding: findingFacts === undefined ? false : findingFacts.hasOpenFinding,
         });
     }
     return facts;
 }
 
 /** A finding keeps its Review-local decision even if a later round does not report it again. */
-async function readAdmittedReviewRoundFindingVetoesInTx(tx: Tx, rounds: readonly ReviewRoundEvidenceAddressV1[]) {
-    const vetoes = new Map<string, true | null>();
+async function readAdmittedReviewRoundFindingsInTx(tx: Tx, rounds: readonly ReviewRoundEvidenceAddressV1[]) {
+    const findings = new Map<string, Pick<ReviewRoundEvidenceFactsV1, 'hasFinding' | 'hasOpenFinding'>>();
     const { col, identifier, mysql } = dialect();
     const conditions = [
         needsDecision('c'),
         sql`${col('c', 'review_triage_status')} = ${'accept'}`,
         sql`${col('c', 'finding_severity')} = ${'blocker'}`,
     ];
-    // The global Resolved state does not carry an edition. A live veto outranks that unknown.
-    // Bind each pair once, then use the same address for original and recurring appearances.
+    // A finding was reported in each round of its appearances and in the round stored on its root, where there is one.
+    const unattributed = sql`c.round_ordinal IS NULL AND a.round_ordinal IS NULL`;
+    // A live veto outranks a resolution without edition evidence. Both carry forward from the first report.
+    // Presence is exact: an observed finding outranks an unattributed root, which leaves absence unknown.
     for (const chunk of portableQueryChunks({ values: rounds, bindingsPerValue: 2, compoundSelectsPerValue: 1,
         fixedBindings: REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + 4 })) {
         const integer = prismaRuntime.raw(mysql ? 'SIGNED' : 'INTEGER');
         const addresses = chunk.map(({ reviewId, roundOrdinal }) =>
             sql`SELECT ${reviewId} AS review_id, CAST(${roundOrdinal} AS ${integer}) AS round_ordinal`);
-        const rows = await tx.$queryRaw<{ reviewId: string; roundOrdinal: number | bigint; severity: number | bigint | null }[]>(sql`
+        const rows = await tx.$queryRaw<{ reviewId: string; roundOrdinal: number | bigint;
+            severity: number | bigint; presence: number | bigint }[]>(sql`
             SELECT r.review_id AS ${identifier('reviewId')}, r.round_ordinal AS ${identifier('roundOrdinal')},
-                (SELECT MAX(CASE WHEN c.state = ${'resolved'} THEN 1 ELSE 2 END) FROM review_comments c
-                    WHERE c.review_id = r.review_id AND ${roots('c')}
+                MAX(CASE WHEN (a.round_ordinal <= r.round_ordinal OR c.round_ordinal <= r.round_ordinal OR (${unattributed}))
                         AND (${unsettled('c')} OR c.state = ${'resolved'})
                         AND (${prismaRuntime.join(conditions, ' OR ')})
-                        AND (c.round_ordinal <= r.round_ordinal OR c.round_ordinal IS NULL OR EXISTS (
-                            SELECT 1 FROM review_comment_appearances a
-                            WHERE a.review_id = r.review_id AND a.comment_id = c.id AND a.round_ordinal <= r.round_ordinal
-                        ))) AS ${identifier('severity')}
-            FROM (${prismaRuntime.join(addresses, ' UNION ALL ')}) r`);
+                    THEN CASE WHEN c.state = ${'resolved'} THEN 1 ELSE 2 END
+                    ELSE 0 END) AS ${identifier('severity')},
+                MAX(CASE WHEN a.round_ordinal = r.round_ordinal OR c.round_ordinal = r.round_ordinal THEN 2
+                    WHEN c.id IS NOT NULL AND ${unattributed} THEN 1
+                    ELSE 0 END) AS ${identifier('presence')}
+            FROM (${prismaRuntime.join(addresses, ' UNION ALL ')}) r
+            LEFT JOIN review_comments c ON c.review_id = r.review_id AND ${roots('c')}
+            LEFT JOIN review_comment_appearances a ON a.review_id = r.review_id AND a.comment_id = c.id
+            GROUP BY r.review_id, r.round_ordinal`);
         for (const row of rows) {
-            if (row.severity === null) continue;
-            const key = reviewRoundEvidenceKeyV1({ ...row, roundOrdinal: Number(row.roundOrdinal) });
-            vetoes.set(key, Number(row.severity) === 2 ? true : null);
+            const severity = Number(row.severity);
+            const presence = Number(row.presence);
+            findings.set(reviewRoundEvidenceKeyV1({ ...row, roundOrdinal: Number(row.roundOrdinal) }), {
+                hasOpenFinding: severity === 2 ? true : severity === 1 ? null : false,
+                ...(presence === 1 ? {} : { hasFinding: presence === 2 }),
+            });
         }
     }
-    return vetoes;
+    return findings;
 }
 
 /** Exact identities across the selected workflow's authorized earlier Reviews; decisions remain Review-local. */

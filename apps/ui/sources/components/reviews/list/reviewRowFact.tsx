@@ -40,12 +40,12 @@ const reviewGlanceWords = () => ({
  */
 export function reviewRowFact(item: ReviewRow, waits = false, round?: AddressedRound): ReviewRowFact | null {
     if (round?.facts.changesRequested) return { label: t('reviewWalkthrough.detail.verdictChangesRequested'), tone: 'attention' };
-    // The list's participation and finding counts describe its current round. An earlier round with nothing open
-    // still says how it came out; anything else says its state alone.
+    // An earlier round can say how it came out once its obligations are settled and its finding presence is known.
     if (round && round.facts.roundOrdinal !== item.currentRoundOrdinal) {
-        const settled = round.facts.hasOpenFinding === false && round.facts.requiredRepliesSettled;
-        const sentence = settled ? projectHappierReviewGlance(undefined,
-            { state: round.state, counts: { total: item.counts.total, needsDecision: 0 } }, reviewGlanceWords())?.sentence : undefined;
+        const { hasFinding, hasOpenFinding, requiredRepliesSettled } = round.facts;
+        const settled = hasOpenFinding === false && requiredRepliesSettled;
+        const sentence = settled && hasFinding !== undefined ? projectHappierReviewGlance(undefined,
+            { state: round.state, counts: { total: hasFinding ? 1 : 0, needsDecision: 0 } }, reviewGlanceWords())?.sentence : undefined;
         return sentence ? { label: sentence, tone: 'secondary' }
             : { label: reviewStateLabel(round.state), tone: 'secondary', saysState: true };
     }

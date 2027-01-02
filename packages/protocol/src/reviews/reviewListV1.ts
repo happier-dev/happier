@@ -35,6 +35,8 @@ const ReviewRoundEvidenceFactsV1Schema = z.strictObject({
   changesRequested: z.boolean(),
   /** Null when a saved resolution has no proven association with this round. */
   hasOpenFinding: z.nullable(z.boolean()),
+  /** Whether this round reported a finding. Omitted when attribution is unknown. */
+  hasFinding: z.optional(z.boolean()),
 });
 export type ReviewRoundEvidenceFactsV1 = z.infer<typeof ReviewRoundEvidenceFactsV1Schema>;
 

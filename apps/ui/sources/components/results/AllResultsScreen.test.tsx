@@ -585,7 +585,9 @@ describe('/projects/results', () => {
             search: true, externalSessions: false, inbox: false, workflows: false, friends: false,
         } });
         const subject = { artifactId: id(1), bodyVersion: 1 };
-        const finished = ofDocument('finished-reading', id(1), 1, updatedAt + 30, { state: 'partial', startedAt: updatedAt + 1 });
+        const finished = ofDocument('finished-reading', id(1), 1, updatedAt + 30, {
+            state: 'partial', startedAt: updatedAt + 1, hasFinding: false,
+        });
         const reviews = running
             ? [{ ...finished, updatedAt: updatedAt + 40, rounds: [
                 ...finished.rounds, { state: 'running' as const, finishedAt: null, startedAt: updatedAt + 40, subject },
@@ -783,6 +785,28 @@ describe('/projects/results', () => {
                 { reviewId: 'notes', roundOrdinal: 1 },
             ],
         }]);
+    });
+
+    it('shows each returned edition’s own findings when a later round has a finding to decide', async () => {
+        fixture.inventory = [document(1, 'Notice', { returned }, 2), document(2, 'Schedule', { returned }, 2)];
+        const at = updatedAt + 1;
+        holdReviews([false, true].map((hasFinding, index) => {
+            const artifactId = id(index + 1);
+            return { ...ofDocument(`review-${index}`, artifactId, 2, at + 1), rounds: [
+                { state: 'completed', finishedAt: at, subject: { artifactId, bodyVersion: 1 }, hasFinding },
+                { state: 'completed', finishedAt: at + 1, subject: { artifactId, bodyVersion: 2 }, hasFinding: true, toDecide: 1 },
+            ] };
+        }));
+        const page = await openPage({ serverId: serverId(), sessionId });
+        const standing = (index: number) => textOf(page.findHostByTestId(`${row(index)}:standing`)!);
+        await vi.waitFor(() => {
+            expect(standing(1)).toContain(t('sessionWork.allResults.reviewed', {
+                version: 1, outcome: t('reviewWalkthrough.detail.glanceNoFindings'),
+            }));
+            expect(standing(2)).toContain(t('sessionWork.allResults.reviewed', {
+                version: 1, outcome: t('reviewWalkthrough.detail.glanceAllDecided'),
+            }));
+        });
     });
 
     it('finds the Review of an old document behind sixty newer ones, and stops there', async () => {
