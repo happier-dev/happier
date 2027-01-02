@@ -760,26 +760,40 @@ test('the types of the small packages do not hold up the ordinary tests', async 
 });
 
 test('the page tells what a worker says, and that its files did not land', async t => {
-  const home = mkdtempSync(join(tmpdir(), 'landed-'));
+  const { home, repo, git, write } = landingRepository(t);
+  // The empty local origin deterministically refuses the fixture's revision.
+  mkdirSync(join(repo, 'apps/stack/bin'), { recursive: true });
+  write('apps/stack/bin/hstack-exec', '#!/bin/sh\n[ "$1" = --target=nowhere ] || exit 2\necho "[hstack-exec] fixture worker unavailable" >&2\nexit 1\n');
+  chmodSync(join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
   mkdirSync(join(home, 'worker/repo/scripts/landed'), { recursive: true });
   // The worker hands over a file it made, at a revision nobody can land from. Before it, a line that was cut off when a connection ended.
   writeFileSync(join(home, 'worker/repo/scripts/landed/check.mjs'), `if (!process.argv.includes('newest')) throw new Error('?'); console.log('{"state":{"gen'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
   mkdirSync(join(home, 'out'));
   writeFileSync(join(home, 'out/NOW.md'), '# Now\n- one\n');
   const settings = { Steps: 'generated tests', Worker: 'here', WorkerDir: join(home, 'worker'), Note: 'Types pause.', Sweeps: 'nowhere' };
-  const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
-  Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
-  const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
-  t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
-  let page = '';
-  for (let i = 0; i < 300 && !/files NOT landed[\s\S]*not run: tests(?: of [^:\n]+)?:/u.test(page); i += 1) {
-    await new Promise(next => setTimeout(next, 100));
-    try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
+  for (const [name, value] of Object.entries(settings)) git('config', `happier.landed${name}`, value);
+  const follower = spawn(process.execPath, ['scripts/landed/check.mjs', '--follow', join(home, 'out')], { cwd: repo, stdio: 'inherit', detached: true });
+  const closed = once(follower, 'close');
+  try {
+    const pageFile = join(home, 'out/LANDED.md');
+    const logFile = join(home, 'out/LANDED.log');
+    const sweep = /disk of nowhere: \[hstack-exec\] fixture worker unavailable/u;
+    let page = '';
+    let log = '';
+    for (let i = 0; i < 300; i += 1) {
+      if (follower.exitCode !== null || follower.signalCode !== null) assert.fail('the follower exited before reporting its round');
+      if (existsSync(pageFile)) page = readFileSync(pageFile, 'utf8');
+      if (existsSync(logFile)) log = readFileSync(logFile, 'utf8');
+      if (/files NOT landed[\s\S]*not run: tests(?: of [^:\n]+)?:/u.test(page) && sweep.test(log)) break;
+      await new Promise(next => setTimeout(next, 100));
+    }
+    assert.match(log, sweep, 'the hourly sweep of a worker says how it went');
+    assert.match(readFileSync(join(home, 'out/NOW.md'), 'utf8'), /^# Now\n- [^\n]*standing still since[^\n]*NOT landed[^\n]*\n- one\n$/u);
+    assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests(?: of [^:\n]+)?:/u);
+  } finally {
+    if (follower.exitCode === null && follower.signalCode === null && follower.pid !== undefined) process.kill(-follower.pid);
+    await closed;
   }
-  for (let i = 0; i < 300 && !/disk of/u.test(readFileSync(join(home, 'out/LANDED.log'), 'utf8')); i += 1) await new Promise(next => setTimeout(next, 100));
-  assert.match(readFileSync(join(home, 'out/LANDED.log'), 'utf8'), /disk of nowhere: \[hstack-exec\] /u, 'the hourly sweep of a worker says how it went');
-  assert.match(readFileSync(join(home, 'out/NOW.md'), 'utf8'), /^# Now\n- [^\n]*standing still since[^\n]*NOT landed[^\n]*\n- one\n$/u);
-  assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests(?: of [^:\n]+)?:/u);
 });
 
 test('a program keeps one line of its own in the note others share, for as long as it has something to say', async t => {
