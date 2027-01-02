@@ -4115,6 +4115,8 @@ jobs:
       # Both Core E2E jobs restore the same native binaries and publication records.
       - *setup-process-custody-go
       - *prepare-native-custody
+      - name: Build the Iroh addon Core E2E uses for Machine connections
+        run: node packages/iroh-native/scripts/build-node-addon.mjs --addon-only
 
       - *adopt-prepared-install
       - *archive-prepared-workspace
