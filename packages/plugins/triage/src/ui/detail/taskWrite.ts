@@ -139,7 +139,8 @@ export function readTriageTaskWriteStatus(write: TaskWriteSnapshot, sourceInstan
 export function projectTriageTaskWriteFields(write: TaskWriteSnapshot, sourceInstanceId: string, version: number | undefined,
   fields: TriageTaskFieldsV1 | undefined) {
   const confirmed = confirmedTaskWrite(write, sourceInstanceId, version);
-  const pending = write.pending?.sourceInstanceId === sourceInstanceId ? write.pending.fields : undefined;
+  // The Remove control lives in the blocker row. Keep that row mounted through Action preparation.
+  const { blockedBy: _blockedBy, ...pending } = (write.pending?.sourceInstanceId === sourceInstanceId ? write.pending.fields : undefined) ?? {};
   return {
     fields: fields === undefined ? undefined : { ...fields, ...confirmed?.fields, ...pending },
     version: confirmed?.answer.version ?? version,

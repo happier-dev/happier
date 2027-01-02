@@ -9094,6 +9094,36 @@ it.each([
     } finally { await graph.kit.dispose(); }
 });
 
+it.each([false, true])('removes a finished prerequisite from a saved plan Task (encrypted: %s)', async encrypted => {
+    const graph = await graphFixture({ encrypted });
+    try {
+        const saved = await graph.execute('tasks.internal.create', { plan: {
+            title: 'Checkout plan', sessionId: 'lead', source: { kind: 'plan_run', id: 'checkout' },
+            tasks: [
+                { id: 'keep', title: 'Keep the basket for thirty days' },
+                { id: 'restore', title: 'Show the saved basket after signing in', blockedBy: ['keep'] },
+                { id: 'verify', title: 'Verify checkout', blockedBy: ['restore'] },
+            ],
+        } });
+        expect(saved).toMatchObject({ status: 'plan_applied' });
+        if (saved.status !== 'plan_applied') throw new Error('Expected the saved checkout plan');
+        const [keep, restore, verify] = saved.tasks;
+        const before = graph.rows.get(`todo.${keep!.taskId}`)!;
+        await expect(graph.execute('tasks.internal.transition', {
+            taskId: keep!.taskId, expectedVersion: before.version, state: 'completed',
+        })).resolves.toMatchObject({ status: 'applied' });
+
+        const task = await openGraphPage(graph, restore!.taskId);
+        await seesText('Needs');
+        await pressGraphButton(task, 'Remove, Keep the basket for thirty days');
+        await vi.waitFor(() => expect(graph.readStored(restore!.taskId).blockedBy, document.body.textContent).toEqual([]));
+        await expect(task.queryByRole('button', { name: 'Remove, Keep the basket for thirty days' })).resolves.toBeUndefined();
+        expect(graph.readStored(keep!.taskId).state).toBe('completed');
+        expect(graph.readStored(verify!.taskId).blockedBy).toEqual([restore!.taskId]);
+        expect(document.body.textContent).not.toContain('Request failed.');
+    } finally { await graph.kit.dispose(); }
+});
+
 it('says on a Task what its job waits for, until somebody has begun it', async () => {
     const graph = await graphFixture();
     try {
