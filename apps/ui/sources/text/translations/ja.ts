@@ -9425,6 +9425,7 @@ localTailscale: {
     workspaceSyncClientRequired: 'この同期は Happier アプリまたはご自身のコンピューターから開始してください。',
     secretUseClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの使用をもう一度お試しください。',
     rolePolicyUnenforceable: "このエージェントは、ファイルの読み取りだけに制限できません。別のエージェントを選んでください。",
+    agentModeUnavailable: "このエージェントでは、選んだモードを使えません。別のモードか別のエージェントを選んでください。",
     machineAdminAccessRequired: 'このマシンの管理者アクセスを設定してから、ドメインの追加をもう一度お試しください。',
     machineNetworkReviewRequired: "このマシンのネットワーク設定を確認してから、ドメインの追加をもう一度お試しください。",
     machineChangeInProgress: "このマシンでは別の変更がまだ実行中か、管理者パスワードの入力を待っています。「アクティビティ」で完了または停止してから、もう一度お試しください。",

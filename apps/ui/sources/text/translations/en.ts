@@ -9417,6 +9417,7 @@ const enErrors = {
   workspaceSyncClientRequired: 'Start this Sync from the Happier app or your own computer.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',
   rolePolicyUnenforceable: "This Agent can’t be limited to reading files. Choose another Agent.",
+  agentModeUnavailable: "This Agent doesn’t offer the chosen mode. Choose another mode or another Agent.",
   machineAdminAccessRequired: 'Set up administrator access for this machine, then try adding the domain again.',
   machineNetworkReviewRequired: "Review this machine’s Network settings, then try adding the domain again.",
   machineChangeInProgress: "Another change is still running on this Machine or waiting for its administrator password. Finish or stop it in Activity, then try again.",

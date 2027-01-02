@@ -311,6 +311,8 @@ function resolveSessionStartupFailureCause(
     if (providerCreditRequired) return providerCreditRequired;
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
+    // The Mode the person or their Agent chose isn't among those this Agent reported.
+    if (code === 'native_agent_session_mode_unavailable') return t('errors.agentModeUnavailable');
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');
     // #890: the Agent on the controller needs workspace tools its adapter lacks; the person runs it in the workspace.
     if (code === 'controller_workspace_agent_unavailable') return t('session.startFailure.cause.controller_workspace_agent_unavailable');

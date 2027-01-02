@@ -280,6 +280,17 @@ describe('createPluginSurfaceHostApi', () => {
         expect(await reason()).toBe(t('common.requestFailed'));
     });
 
+    it('says what to change when a step’s Agent doesn’t have the chosen mode', async () => {
+        const errorCode = 'native_agent_session_mode_unavailable';
+        const hostApi = createPluginSurfaceHostApi({ surfaceContext, handlers: {} });
+        await expect(hostApi.handleRequest({
+            ...request('presentActionFailure'),
+            payload: { ok: false, errorCode, failureCause: { phase: 'workflow.step', errorClass: 'Error', errorCode, httpStatus: null } },
+        } as never)).resolves.toMatchObject({
+            reason: 'This Agent doesn’t offer the chosen mode. Choose another mode or another Agent.',
+        });
+    });
+
     it('says a plugin’s own failure in the person’s language and keeps the author’s sentence as detail', async () => {
         const { getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
         const authored = 'The database request to host.example was canceled.';

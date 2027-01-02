@@ -26,6 +26,7 @@ import {
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { describeKnownWorkflowRunFailure, describeWorkflowStepStop, presentWorkflowStepFailure, resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -815,6 +816,23 @@ describe('managed workflow Run presentation', () => {
             logicalInvocationRecordId: root.id, invocationPath: { blockId: '$root', scope: [] } });
         expect(projectWorkflowInvocationRecovery({ ...params, progress: rootProgress }).failureCause)
             .toMatchObject({ code: 'code_step_failed', headline: 'A required result was missing' });
+    });
+    it('says on the step and on its Run that the Agent doesn’t have the chosen mode', () => {
+        const code = 'native_agent_session_mode_unavailable';
+        const message = 'The selected native Agent mode is not available in this Session.';
+        const expected = 'This Agent doesn’t offer the chosen mode. Choose another mode or another Agent.';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+            logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'draft', scope: [] },
+            reason: { code, message },
+        });
+        const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+            structure: new Map(), projection: null });
+        expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(expected);
+        expect(describeKnownWorkflowRunFailure(code)?.message).toBe(expected);
+        expect(presentExecutionRunFailure({ code, message })?.message).toBe(expected);
     });
     it('shows how to repair an automatic Deploy with a changed Environment owner in the selected language', async () => {
         const code = 'source_unavailable';

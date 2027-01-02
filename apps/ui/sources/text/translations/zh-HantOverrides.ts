@@ -7975,6 +7975,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         workspaceSyncClientRequired: '請從 Happier App 或你自己的電腦啟動此同步。',
         secretUseClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試使用機密資料。',
         rolePolicyUnenforceable: "無法將此 Agent 限制為只讀取檔案。請選擇其他 Agent。",
+        agentModeUnavailable: "此 Agent 不提供所選模式。請選擇其他模式或其他 Agent。",
         machineAdminAccessRequired: '請為這台機器設定管理員存取權限，然後重新嘗試新增網域。',
         machineNetworkReviewRequired: "請檢查這台機器的網路設定，然後重新嘗試新增網域。",
         machineChangeInProgress: "這台機器上還有另一項變更正在執行，或正在等待管理員密碼。請在「活動」中完成或停止它，然後重試。",

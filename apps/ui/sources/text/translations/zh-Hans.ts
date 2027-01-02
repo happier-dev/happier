@@ -8833,6 +8833,7 @@ export const zhHans: TranslationStructure = {
     workspaceSyncClientRequired: '请从 Happier 应用或你自己的电脑启动此同步。',
     secretUseClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试使用机密信息。',
     rolePolicyUnenforceable: "无法将此 Agent 限制为只读取文件。请选择其他 Agent。",
+    agentModeUnavailable: "此 Agent 不提供所选模式。请选择其他模式或其他 Agent。",
     machineAdminAccessRequired: '请为这台机器配置管理员访问权限，然后重新尝试添加域名。',
     machineNetworkReviewRequired: "请检查这台机器的网络设置，然后重新尝试添加域名。",
     machineChangeInProgress: "这台机器上还有另一项更改正在运行，或正在等待管理员密码。请在“活动”中完成或停止它，然后重试。",
