@@ -6654,11 +6654,13 @@ describe('Studio tools on a brand-new Work', () => {
         expect(texts).toEqual(expect.arrayContaining(['My heading', 'My note']));
     });
 
-    it('saves an unplaced checkout picture with the conflict draft and places it after reopening in Home', async () => {
+    it('saves a readable unplaced checkout picture when another upload is missing and places it after reopening in Home', async () => {
         const placed = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
         const unplaced = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
-        const { ref, directory, opened, invoke, editFrameFile, siblingId, copies, readPaths } = await checkoutStudioFixture(placed, undefined, unplaced);
+        const missing = createDesignPackageAssetV1('image/png', new Uint8Array([0]));
+        const { ref, directory, opened, invoke, editFrameFile, siblingId, copies, readPaths } = await checkoutStudioFixture(placed, undefined, unplaced, missing);
         const unplacedFile = opened.repoSaveBasis.assetFiles![unplaced.assetId]!;
+        const missingFile = opened.repoSaveBasis.assetFiles![missing.assetId]!;
         const unplacedReads = () => readPaths.filter(path => path.endsWith(unplacedFile)).length;
         const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
         let reopened: Awaited<ReturnType<typeof mountBlank>> | undefined;
@@ -6684,15 +6686,18 @@ describe('Studio tools on a brand-new Work', () => {
         await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Local checkout draft');
         await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
         expect(unplacedReads()).toBe(0);
-        const { writeFile } = await import('node:fs/promises');
+        const { unlink, writeFile } = await import('node:fs/promises');
         const placedFile = opened.repoSaveBasis.assetFiles![placed.assetId]!;
         await writeFile(resolve(directory, ref.path, '..', placedFile), unplaced.bytes);
+        await unlink(resolve(directory, ref.path, '..', missingFile));
         await act(async () => studio.button('Save copy to Happier Home').click());
         await vi.waitFor(() => expect(onStatus).toHaveBeenLastCalledWith(
-            'Copy saved to Happier Home.', expect.objectContaining({ label: 'Open' }),
+            'Copy saved to Happier Home without unused uploads that couldn’t be read from the checkout.',
+            expect.objectContaining({ label: 'Open' }),
         ));
         const copy = [...copies.values()][0]!;
         expect(copy.work.assets).toEqual([placed.assetId, unplaced.assetId]);
+        expect(readPaths.filter(path => path.endsWith(missingFile))).toHaveLength(1);
         expect([placed, unplaced].map(asset => copy.media?.assets.get(asset.assetId)?.bytes)).toEqual(checkoutPictures);
         expect(unplacedReads()).toBe(1);
 
@@ -6726,7 +6731,9 @@ describe('Studio tools on a brand-new Work', () => {
             const openWork = vi.fn(async (_artifactId: string) => {});
             const studio = await mountBlank({ opened, onStatus, openWork, executeAction: async (id, value) => {
                 if (id === 'discussion.list') return emptyDiscussions;
-                const fullRead = id === DESIGN_ACTION_IDS.read && (value as { includeAssets?: boolean }).includeAssets === true;
+                const demand = (value as { includeAssets?: boolean | { recover: string[] } }).includeAssets;
+                const fullRead = id === DESIGN_ACTION_IDS.read && (demand === true || typeof demand === 'object');
+                if (typeof demand === 'object') expect(demand.recover).toEqual([image.assetId]);
                 if (fullRead) fullReads++;
                 if (offline && (id === DESIGN_ACTION_IDS.edit || (recovery === 'checkout offline' && id === DESIGN_ACTION_IDS.read))) {
                     throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });

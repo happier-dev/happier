@@ -990,6 +990,7 @@ export const designActions = {
                 return DesignRepoWorkReadResultSchema.parse(result);
             }
             if (input.repoSaveBasis) fail('design_invalid_edit', 'An exact repository revision needs a repository Design reference.');
+            if (typeof input.includeAssets === 'object') fail('design_invalid_edit', 'Asset transfer is only supported for repository Works.');
             const basis = await openSelectedWork(context, input.ref, input.revision, { includeAssets: input.includeAssets === true });
             const { work } = basis;
             const { breakpoints, personalBreakpoints, sharedBreakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis, preferences);

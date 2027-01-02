@@ -2195,7 +2195,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const missingIds = new Set(draft.draft.assets.filter(id => !copyMedia?.assets.has(id)));
         if (missingIds.size > 0) {
           // A checkout read failure can still leave enough local media to save the draft.
-          const checkout = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal, true).catch(() => undefined);
+          const checkout = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal, { recover: [...missingIds] })
+            .catch(() => undefined);
           if (!root || input.signal.aborted) return;
           if (checkout?.media) {
             copyMedia = mergeDesignPackageMedia(copyMedia, {

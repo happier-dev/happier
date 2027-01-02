@@ -5,7 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import {
   DESIGN_REPO_DIRECTORY, DesignRepoAssetChunkResultSchema, DesignRepoWorkReadResultSchema, DesignRepoRefSchema,
-  resolveDesignRepoActionMedia, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
+  resolveDesignRepoActionMedia, type DesignRepoAssetDemand, type DesignRepoMarkupDiagnostic, type DesignRepoRef, type DesignRepoSaveBasis,
 } from '../actions/designRepoContracts.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1, type DesignLayerV1 } from '../artifacts/designMarkup.js';
@@ -32,7 +32,7 @@ export async function readRepoDesignEditor(
   executeAction: DesignEditorMountInput['executeAction'],
   ref: DesignRepoRef,
   signal: AbortSignal,
-  includeAssets: 'scene' | true = 'scene',
+  includeAssets: Exclude<DesignRepoAssetDemand, false> = 'scene',
 ): Promise<DesignRepoEditorOpened> {
   const result = await executeAction(DESIGN_ACTION_IDS.read, { ref, includeAssets }, { signal });
   const { header, media, breakpoints, breakpointProjection, work, diagnostics, repoSaveBasis, repoTokenModes } = DesignRepoWorkReadResultSchema.parse(result);

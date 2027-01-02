@@ -50,7 +50,9 @@ export const DesignBulkOutputRowsSchema = z.array(DesignBulkRowOutcomesSchema.el
 })));
 export type DesignBulkOutputRow = z.infer<typeof DesignBulkOutputRowsSchema.element>;
 export const DesignRepoBulkCreatedSchema = z.strictObject({ works: z.array(DesignRepoBulkWorkSchema), outcomes: DesignBulkOutputRowsSchema });
-export const DesignRepoAssetDemandSchema = z.union([z.boolean(), z.literal('scene')]);
+export const DesignRepoAssetDemandSchema = z.union([
+    z.boolean(), z.literal('scene'), z.strictObject({ recover: z.array(designId) }),
+]);
 export type DesignRepoAssetDemand = z.infer<typeof DesignRepoAssetDemandSchema>;
 
 export const DesignRepoMarkupConfirmationSchema = z.union([z.boolean(), z.array(operandPath)]);

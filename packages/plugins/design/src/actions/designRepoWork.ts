@@ -132,10 +132,11 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     const requireObservation = Boolean(expected && verifyAllObserved && requireSceneBasis && includeAssets !== false);
     const assets = Object.entries(manifest.assets);
     const observed = expected?.files ?? {};
+    const recover = typeof includeAssets === 'object' ? new Set(includeAssets.recover) : undefined;
     const manifestSceneAssets = includeAssets === 'scene' ? collectManifestSceneAssetIds(manifest) : undefined;
     const framePaths = Object.values(manifest.frames).flatMap(frameFiles);
     const assetPaths = assets.filter(([id, { file }]) =>
-        includeAssets === true
+        includeAssets === true || recover?.has(id)
         || (includeAssets === 'scene' && manifestSceneAssets?.has(id))
         || (includeAssets !== 'scene' && verifyAllObserved && Object.hasOwn(observed, file)),
     ).map(([, { file }]) => file);
@@ -190,7 +191,12 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
         }
     } else {
         const requiredFiles = new Set(assets.filter(([id]) => requireObservation && demanded?.has(id)).map(([, { file }]) => file));
-        assetPaths.forEach((file, index) => addOperand(file, bytes[framePaths.length + index], requiredFiles.has(file)));
+        assetPaths.forEach((file, index) => {
+            const value = bytes[framePaths.length + index];
+            if (recover && value === undefined) return;
+            addOperand(file, value, requiredFiles.has(file));
+        });
+        if (recover) mediaAssets = assets.filter(([id, { file }]) => recover.has(id) && files.has(file));
     }
     if (verifyAllObserved && includeAssets !== 'scene') {
         for (const [file, hash] of Object.entries(observed)) {
@@ -201,7 +207,10 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
         assets: new Map(mediaAssets.map(([assetId, { file, mime }]) => [assetId, {
             assetId, mime, bytes: files.get(file)!, sha256: hashes.get(file)!,
         }])),
-        fontFaces: manifest.fontFaces,
+        fontFaces: recover ? manifest.fontFaces.filter(face => {
+            const file = manifest.assets[face.assetId]?.file;
+            return recover.has(face.assetId) && file !== undefined && files.has(file);
+        }) : manifest.fontFaces,
     } : undefined;
     const opened = { ref, title: manifest.title, work, diagnostics, media, designSystemRef: manifest.designSystemRef,
         mediaTransferPaths: Object.fromEntries(mediaAssets.map(([id, entry]) => [id, folder + entry.file])),

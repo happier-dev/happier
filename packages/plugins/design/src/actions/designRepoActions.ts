@@ -92,6 +92,9 @@ export const designRepoActions = {
             if (assetChunk) {
                 return readDesignRepoAssetChunk(context, assetChunk);
             }
+            if (typeof options.includeAssets === 'object' && (requested || options.repoSaveBasis)) {
+                throw new PluginError({ code: 'design_invalid_edit' });
+            }
             const checkout = await admitDesignRepoCheckout(context, ref, 'read');
             // A render target pins the scene's assets even when the caller only wants the Work and address.
             const { media, designSystemRef, mediaTransferPaths, ...opened } = await openDesignRepoWork(checkout, ref,
