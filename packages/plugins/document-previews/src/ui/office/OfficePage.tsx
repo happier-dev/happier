@@ -24,6 +24,7 @@ import { useDeckPictures } from '../../office/page/useDeckPictures.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 import { officePlaceWords, paragraphWords } from './placeWords.js';
 import { useOfficeHead } from './useOfficeHead.js';
+import { usePointedPlaceForHost } from './usePointedPlaceForHost.js';
 import { useWordMenu } from './useWordMenu.js';
 import { OfficeRemarksMenu } from './OfficeRemarksMenu.js';
 import { OfficeWorkbookFindBar } from './OfficeWorkbookFindBar.js';
@@ -310,6 +311,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         if (result.status === 'cancelled') { setMessage(null); return; }
         setMessage({ of: pointed, adding: false, status: copy(result.status === 'composerUnavailable' ? 'officePage.noMessage' : 'officePage.notAdded') });
     };
+
+    usePointedPlaceForHost(context.hostApi, office.source && pointed && !fromLayout && content.status === 'ready' ? {
+        source: office.source, sha256: content.sha256, pointed, outline: parts?.labels,
+        label: officePlaceWords(copy, pointed.place, pointed.kind, pointed.paragraph),
+    } : null);
 
     const copyable = pointed ? selectedText(pointed) : null;
     const { hostApi } = context;

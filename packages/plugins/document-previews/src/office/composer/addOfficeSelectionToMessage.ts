@@ -8,11 +8,10 @@ import type { ComposerRefV1, PluginUiHostApi, SurfaceContext } from '@happier-de
 import { describeOfficeSelection, OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, type OfficeSelectionAttachmentValue } from './officeSelectionAttachment.js';
 import { OFFICE_SELECTION_DRAG_SOURCE_ID } from './officeSelectionDragSource.js';
 
-function authorSelection(
-    selection: Omit<OfficeSelectionAttachmentValue, 'omittedCellCount'>,
-    key: string,
-) {
+/** The attachment a message takes for this place of this version. */
+export function authorOfficeSelection(selection: Omit<OfficeSelectionAttachmentValue, 'omittedCellCount'>) {
     const { address, cells } = selection;
+    const key = computeSha256HexDigest(createCanonicalJsonSigningInput([address.source, address.sha256, address.place]));
     let outline = selection.outline;
     const presentation = describeOfficeSelection(address);
     const candidate = (count: number) => ({
@@ -68,9 +67,8 @@ export async function addOfficeSelectionToMessage(
         : target.kind === 'session'
             ? { kind: 'session' as const, sessionId: target.sessionId }
             : null;
-    const { source, sha256, place } = selection.address;
-    const key = computeSha256HexDigest(createCanonicalJsonSigningInput([source, sha256, place]));
-    const attachment = authorSelection(selection, key);
+    const attachment = authorOfficeSelection(selection);
+    const { key } = attachment;
     const read = composer && await host.readComposer(composer);
     // A file alone in its own tab, as one from a Project: it goes into the message that stands on the screen, and people choose between several.
     if (!composer || !read || (read.status === 'unavailable' && read.reason === 'scopeClosed')) {

@@ -460,7 +460,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     };
     const officeScope = fileSourceLifetime?.scope ?? activeFileSourceScope;
     const computerAway = officeScope && !earlier && operations.canEdit && body.state === 'ready'
-        ? <ArtifactOfficeComputerAway artifact={body.result?.artifact ?? artifact} scope={officeScope} /> : null;
+        ? <ArtifactOfficeComputerAway artifact={body.result?.artifact ?? artifact} scope={officeScope} readSelection={bodyActions?.readSelection} /> : null;
     const unreachable = <>
         <DocHomeUnreachable serverId={addressedScope?.serverId} />
         {computerAway}

@@ -720,6 +720,8 @@ export const PluginUiHostedFileHeadV1Schema = lazyZodSchema(() => z.readonly(z.s
   find: z.optional(z.boolean()),
   unsaved: z.optional(z.boolean()),
   menu: z.optional(z.readonly(z.array(PluginUiHostedFileHeadMenuItemV1Schema))),
+  /** What is pointed at in the file, as the attachment a message takes; it goes along when the file is given to another computer. */
+  selection: z.optional(PluginUiNewSessionSeedAttachmentV1Schema),
 })));
 export type PluginUiHostedFileHeadV1 = z.infer<typeof PluginUiHostedFileHeadV1Schema>;
 

@@ -4719,6 +4719,28 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(fileHead.read()).toBeNull();
     });
 
+    it('takes what is pointed at in a kept file, and offers it no head of its own', async () => {
+        const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
+        const pointedAt = createPluginSurfaceHostedFileHead({ presses: false });
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, rendererKind: 'hostedWeb' },
+            binding: { fileHead: pointedAt, openableContent: {
+                ref: { kind: 'artifact', handle: 'kept_file' },
+                stat: async () => ({ status: 'unsupported' as const }), read: async () => ({ status: 'unsupported' as const }),
+            } },
+        });
+        onTestFinished(() => viewer.dispose());
+        expect(viewer.installedMethods).toContain('setHead');
+        expect(viewer.installedMethods).not.toContain('onHeadPress');
+        const selection = { attachmentLocalId: 'office-selection', value: { key: 'title', value: { slide: 2 }, presentation: { label: 'Title, slide 3' } } };
+        await viewer.hostApi.handleRequest(request('setHead', { head: { mode: 'view', selection } }));
+        expect(pointedAt.read()?.selection).toEqual(selection);
+        await viewer.hostApi.handleRequest(request('setHead', { head: { mode: 'view', selection: { ...selection, pluginId: 'somebody.else' } } }));
+        expect(pointedAt.read()?.selection).toEqual(selection);
+        viewer.dispose();
+        expect(pointedAt.read()).toBeNull();
+    });
+
     const officeHostedViews = (documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer))
         .flatMap(renderer => renderer.kind === 'hostedWeb'
             ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({

@@ -24,6 +24,7 @@ import { formatFilePageBytes } from '@/components/workspaces/files/file/FilePage
 import type { PdfPageInfo } from '@/components/ui/media/pdf/PdfViewerStates';
 import type { PdfZoom } from '@/components/ui/media/pdf/pdfZoom';
 import { usePublishArtifactBodyActions, type ArtifactBodyActions } from './artifactBodyActions';
+import { createPluginSurfaceHostedFileHead, type PluginSurfaceHostedFileHead } from '@/components/plugins/surfaces/pluginSurfaceHostedFileHead';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces/LazyPluginSurfaceHost';
 import type { ArtifactFilePosition } from './artifactDetailsTab';
 import { resolveArtifactFileViewer } from './artifactFileViewer';
@@ -68,9 +69,10 @@ type ArtifactViewerMountProps = Pick<React.ComponentProps<typeof PluginSurfacePl
     edition?: Parameters<ReturnType<NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['bind']>['follow']>[0];
     /** This page doesn't follow its file: the newest version needs a page of its own. */
     onOutdated?: () => void;
+    pointedAt: PluginSurfaceHostedFileHead;
 }>;
 
-function ArtifactViewerMount({ bind, source, fallback, maxHeight, authorName, launch: currentLaunch, edition, onOutdated, ...host }: ArtifactViewerMountProps) {
+function ArtifactViewerMount({ bind, source, fallback, maxHeight, authorName, launch: currentLaunch, edition, onOutdated, pointedAt, ...host }: ArtifactViewerMountProps) {
     const [mounted] = React.useState(() => ({ bind, source, launch: currentLaunch }));
     const [openableContent, setOpenableContent] = React.useState<ReturnType<typeof bind>>();
     React.useEffect(() => {
@@ -83,7 +85,7 @@ function ArtifactViewerMount({ bind, source, fallback, maxHeight, authorName, la
     }, [openableContent, edition, onOutdated]);
     // Later versions reach the page through its binding; its launch stays the one it was opened with.
     const launch = edition ? mounted.launch : currentLaunch;
-    const binding = React.useMemo(() => openableContent ? { openableContent } : undefined, [openableContent]);
+    const binding = React.useMemo(() => openableContent ? { openableContent, fileHead: pointedAt } : undefined, [openableContent, pointedAt]);
     const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source,
         ...launch, ...(openableContent.reviewRef ? { reviewRef: openableContent.reviewRef } : {}), ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, launch, authorName]);
     const frame = useArtifactFrame(maxHeight);
@@ -204,9 +206,15 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
         ...(pdfPageCount === null ? [] : [t('files.viewer.pdfPageCount', { count: pdfPageCount })])].join(' · ');
     // Download reads the same bytes, so it is not offered once the read has failed for good.
     const hasBodyActions = (previewable || pluginViewer !== null) && !readFailedForGood;
+    const [pointedAt] = React.useState(() => createPluginSurfaceHostedFileHead({ presses: false }));
+    const viewerPluginId = pluginViewer?.placement.pluginId;
+    const readSelection = React.useCallback(() => {
+        const selection = pointedAt.read()?.selection;
+        return viewerPluginId && selection ? { pluginId: viewerPluginId, attachment: selection } : null;
+    }, [pointedAt, viewerPluginId]);
     const bodyActions = React.useMemo((): ArtifactBodyActions | null => hasBodyActions ? {
-        facts: previewable ? facts : undefined, openFullScreen, download, downloading, previousPictureMayRemain,
-    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading, previousPictureMayRemain]);
+        facts: previewable ? facts : undefined, openFullScreen, download, downloading, previousPictureMayRemain, readSelection,
+    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading, previousPictureMayRemain, readSelection]);
     // In the Artifact view these sit in its action row beside Share; a History version keeps them under its body.
     const hosted = usePublishArtifactBodyActions(bodyActions);
     const scrollingWellHeight = useArtifactWorkHeight();
@@ -246,7 +254,7 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
                     ? [props.artifactId, props.writableRevision !== undefined, props.filePosition, pages]
                     : [key, props.bodyVersion, props.name, props.writableRevision?.headerVersion])])}
                 bind={pluginViewer.bind} source={pluginViewer.source} placement={pluginViewer.placement}
-                edition={edition} onOutdated={openAnotherPage} authorName={wordAuthorName} launch={pluginViewer.launch} pluginUiProjection={projection}
+                edition={edition} onOutdated={openAnotherPage} pointedAt={pointedAt} authorName={wordAuthorName} launch={pluginViewer.launch} pluginUiProjection={projection}
                 serverId={scope?.serverId} platform={platform} formFactor={formFactor}
                 fallback={binaryFallback} maxHeight={scrollingWellHeight} /> : binaryFallback : card}
         {!hasBodyActions || hosted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>

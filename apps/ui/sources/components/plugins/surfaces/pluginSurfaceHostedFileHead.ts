@@ -7,8 +7,11 @@ import type { PluginSurfaceHostApiHandlers } from './createPluginSurfaceHostApi'
 
 type HeadPublisher = (press: PluginUiHostedFileHeadPressV1) => void;
 
-/** One store connects the File page's header to its current physical viewer. */
-export function createPluginSurfaceHostedFileHead() {
+/**
+ * One store connects the File page's header to its current physical viewer. Where the App draws no header
+ * (`presses: false`, a kept file), the viewer keeps its own controls and only says what is pointed at.
+ */
+export function createPluginSurfaceHostedFileHead({ presses = true }: Readonly<{ presses?: boolean }> = {}) {
     let active: object | undefined;
     let head: PluginUiHostedFileHeadV1 | null = null;
     let publish: HeadPublisher | undefined;
@@ -44,7 +47,7 @@ export function createPluginSurfaceHostedFileHead() {
                     setHead(parsed.data.head);
                     return null;
                 },
-                onHeadPress(_request, options) {
+                ...(presses ? { onHeadPress(_request, options) {
                     const carrier = options?.headPressSubscription;
                     if (!isCurrent() || !carrier) return null;
                     const deliver: HeadPublisher = press => { if (isInteractionCurrent()) carrier.publish(press); };
@@ -56,7 +59,7 @@ export function createPluginSurfaceHostedFileHead() {
                         clear();
                     });
                     return null;
-                },
+                } } satisfies Pick<PluginSurfaceHostApiHandlers, 'onHeadPress'> : {}),
             } satisfies Pick<PluginSurfaceHostApiHandlers, 'setHead' | 'onHeadPress'>;
             return { handlers, dispose: clear };
         },

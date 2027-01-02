@@ -362,6 +362,13 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
                     const { router } = await import('expo-router');
                     const push = vi.mocked(router.push);
                     push.mockClear();
+                    // The page beside a kept file says what is pointed at in the version it shows.
+                    const pointed = { attachmentLocalId: 'office-selection', value: { key: 'second-paragraph', presentation: { label: 'Paragraph 2' },
+                        value: { address: { v: 1, source: { kind: 'artifact', artifactId, revision: String(edition.bodyVersion) },
+                            sha256: hashArtifactBinaryContent(edition.bytes), place, label: 'Paragraph 2' }, outline: [], cells: [] } } };
+                    const { binding: shown } = screen.findByType(PluginSurfacePlacementHost).props;
+                    shown!.fileHead!.bind(() => true, () => true).handlers.setHead({ version: 1, requestId: 'pointed', method: 'setHead',
+                        payload: { head: { mode: 'view', selection: pointed } } } as Parameters<NonNullable<ReturnType<NonNullable<NonNullable<typeof shown>['fileHead']>['bind']>['handlers']['setHead']>>[0]);
                     await screen.pressByTestIdAsync(choose);
                     const use = 'office-computer-choice-use';
                     await waitForHomeGovernance(() => expect(screen.findByTestId(use)?.props.disabled).toBe(false));
@@ -373,7 +380,9 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
                     const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
                     const { buildComposerEntityReferenceSelection } = await import('@/sync/domains/input/composerReferenceSelection');
                     const reference = buildComposerEntityReferenceSelection('artifact', artifactId, title);
-                    expect(readNewSessionDraftFromRepository({ scope, draftId: href.params.draftId })?.input.trimEnd()).toBe(reference.token);
+                    const draft = readNewSessionDraftFromRepository({ scope, draftId: href.params.draftId });
+                    expect(draft?.input.trimEnd()).toBe(reference.token);
+                    expect(draft?.composerAttachmentSeeds).toEqual([expect.objectContaining({ pluginId: 'happier.document-previews', ...pointed })]);
                     expect(writeRequests).not.toHaveBeenCalled();
                     await act(async () => { await publishMachineInventoryForTest(scope, [sourceMachine(true), laptop]); });
                     await waitForHomeGovernance(() => expect(screen.findByTestId(away)).toBeNull());

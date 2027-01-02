@@ -221,7 +221,7 @@ async function setup(input: 'text' | 'number' = 'text') {
     return {
         options, stat, read, action, open, goTo, mark, dispose, loadAdapter, save, following,
         view: () => current,
-        select: (selection: OfficeSelection) => act(async () => { select?.(selection); }),
+        select: (selection: OfficeSelection | null) => act(async () => { select?.(selection); }),
         async mount() {
             root = createRoot(document.createElement('div'));
             mounted.push(root);
@@ -624,6 +624,33 @@ it.each([
     expect(edits).toHaveLength(narrow ? 1 : 2);
     for (const edit of edits) expect(edit).toEqual([{ kind: 'replacePicture', place: operationPlace, image: { kind: 'sent', base64: expect.any(String) } }]);
     expect(container.textContent).not.toContain('still here');
+});
+
+it('tells an App that draws no head for a kept file what is pointed at, once for each place', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const setHead = vi.fn<NonNullable<PluginUiHostApi['setHead']>>(async () => {});
+    const kept = { kind: 'artifact', artifactId: 'prices', revision: '3' } as const;
+    await act(async () => root.render(officeSurface({ file: { ...file, source: kept, ref: { kind: 'artifact', handle: 'opaque' } }, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ target: { kind: 'app' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, setHead, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    expect(setHead).not.toHaveBeenCalled();
+    const cells = { kind: 'cells' as const, place: places[0], cells: [{ ref: 'B4', value: 12, text: '€12' }] };
+    await page.select({ ...cells, rects: [] });
+    expect(setHead.mock.calls).toEqual([[{ mode: 'view', selection: { attachmentLocalId: 'office-selection', value: expect.objectContaining({
+        value: { address: expect.objectContaining({ source: kept, sha256: computeSha256HexDigest(workbook), place: places[0] }), outline: [], cells: cells.cells },
+    }) } }]]);
+    // The sheet scrolls under the same cell.
+    await page.select({ ...cells, rects: [{ x: 1, y: 40, width: 10, height: 10 }] });
+    expect(setHead).toHaveBeenCalledTimes(1);
+    await page.select(null);
+    expect(setHead).toHaveBeenLastCalledWith(null);
 });
 
 it('copies the pointed cells as rows and columns, an empty cell included', async () => {

@@ -1,5 +1,7 @@
 import * as React from 'react';
 
+import type { KeptOfficeFileSelection } from '@/components/workspaces/files/file/openKeptOfficeFileOnComputer';
+
 /** What a file body can do beyond reading it: open it full screen once its viewer is ready, and download it. */
 export type ArtifactBodyActions = Readonly<{
   /** What the file is, its size and its pages, said once: in the document's own facts. */
@@ -9,6 +11,8 @@ export type ArtifactBodyActions = Readonly<{
   download: (() => void) | null;
   downloading: boolean;
   previousPictureMayRemain?: true;
+  /** What the person points at in the file right now, asked when it is given to another computer. */
+  readSelection?: () => KeptOfficeFileSelection | null;
 }>;
 
 type Publish = (actions: ArtifactBodyActions | null) => void;

@@ -899,12 +899,14 @@ export async function createPluginUiHostApiClientFromTransport(
             if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Unsaved changes must be a boolean.');
             await request('setUnsavedChanges', payload.data, options?.signal);
         },
-        ...(advertises('setHead') && advertises('onHeadPress') ? {
+        ...(advertises('setHead') ? {
             setHead: async (head, options) => {
                 const payload = PluginUiSetHeadRequestV1Schema.safeParse({ head });
                 if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'File head is invalid.');
                 await request('setHead', projectNativeJsonValueForTransport(payload.data), options?.signal);
             },
+        } satisfies Pick<PluginUiHostApi, 'setHead'> : {}),
+        ...(advertises('setHead') && advertises('onHeadPress') ? {
             onHeadPress: async (listener, options) => {
                 const subscription = await subscribe('onHeadPress', undefined, event => {
                     const press = PluginUiHostedFileHeadPressV1Schema.safeParse(event);
@@ -913,7 +915,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 }, options?.signal);
                 return { dispose: subscription.dispose };
             },
-        } satisfies Pick<PluginUiHostApi, 'setHead' | 'onHeadPress'> : {}),
+        } satisfies Pick<PluginUiHostApi, 'onHeadPress'> : {}),
         admitAction: async (action, input, options) => {
             const payload = PluginUiExecuteActionRequestV1Schema.safeParse({ action, ...(input === undefined ? {} : { input }) });
             if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Action admission input is invalid.');

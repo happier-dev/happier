@@ -1097,7 +1097,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ? binding?.fileHead?.bind(isCurrent, isInteractionCurrent) : undefined;
     if (fileHead) {
         viewerMethods.add('setHead');
-        viewerMethods.add('onHeadPress');
+        if (fileHead.handlers.onHeadPress) viewerMethods.add('onHeadPress');
     }
 
     // Semantic mount handlers are derived only after this controller owns the
