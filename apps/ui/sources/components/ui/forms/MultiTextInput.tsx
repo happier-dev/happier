@@ -46,6 +46,8 @@ export type MultiTextInputSubmitBehavior = 'newline' | 'submit' | 'blurAndSubmit
 
 export interface MultiTextInputHandle {
     setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
+    editAtSelection?: (edit: (state: TextInputState) => TextInputState) => boolean
+        | ((signal: AbortSignal, canWrite: () => boolean) => Promise<boolean>);
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
     flushPendingTextChange: (reason?: 'submit') => string;

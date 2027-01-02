@@ -39,12 +39,20 @@ export function useSessionAuthoringComposerDictation(input: Readonly<{
         transcriptionSessionId: input.transcriptionSessionId,
         onDictationHandback: input.onDictationHandback,
         onTranscription(text) {
+            const field = input.inputRef.current;
+            if (!field) return false;
+            if (field.editAtSelection) {
+                const delivery = field.editAtSelection(state => applyDictationToComposer({ input: null, state, text }));
+                if (delivery === true && input.presented) field.focus();
+                return delivery;
+            }
             input.stateRef.current = applyDictationToComposer({
-                input: input.inputRef.current,
+                input: field,
                 state: input.stateRef.current,
                 text,
                 focus: input.presented,
             });
+            return true;
         },
     });
 }

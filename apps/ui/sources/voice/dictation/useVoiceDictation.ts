@@ -5,6 +5,7 @@ import type {
     VoiceDictationController,
     VoiceDictationDelivery,
     VoiceDictationFailure,
+    VoiceDictationMountedDelivery,
     VoiceDictationSnapshot,
     VoiceDictationToggleResult,
 } from './VoiceDictationController';
@@ -29,7 +30,7 @@ export function useVoiceDictation(
         enabled = true,
         releaseOnUnmount = voiceDictationController.releaseComposer,
     }: Readonly<{
-        deliver?: VoiceDictationDelivery;
+        deliver?: VoiceDictationMountedDelivery;
         handBack?: VoiceDictationDelivery;
         enabled?: boolean;
         releaseOnUnmount?: VoiceDictationController['releaseComposer'];

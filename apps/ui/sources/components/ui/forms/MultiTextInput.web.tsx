@@ -28,6 +28,8 @@ export type KeyPressEvent = KeyboardKeyPressEvent & Readonly<{ inputState?: Text
 export type OnKeyPressCallback = (event: KeyPressEvent) => boolean;
 export interface MultiTextInputHandle {
     setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
+    editAtSelection?: (edit: (state: TextInputState) => TextInputState) => boolean
+        | ((signal: AbortSignal, canWrite: () => boolean) => Promise<boolean>);
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
     flushPendingTextChange: (reason?: 'submit') => string;
@@ -478,6 +480,17 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
     });
     React.useImperativeHandle(ref, () => ({
         setTextAndSelection: (text, selection, references, history) => { controllerRef.current?.setTextAndSelection(text, selection, references, history); flush(); },
+        editAtSelection: edit => {
+            const controller = controllerRef.current;
+            if (!controller) return false;
+            return controller.afterComposition(() => {
+                if (controllerRef.current !== controller || currentProps.current.editable === false) return false;
+                const next = edit(controller.read());
+                if (!controller.setTextAndSelection(next.text, next.selection)) return false;
+                flush();
+                return true;
+            });
+        },
         setSelection: selection => { if (controllerRef.current?.read().text === currentProps.current.value) controllerRef.current.setSelection(selection); },
         getText: () => controllerRef.current?.read().text ?? currentProps.current.value,
         flushPendingTextChange: flush,

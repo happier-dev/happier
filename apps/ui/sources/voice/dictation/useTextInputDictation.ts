@@ -5,7 +5,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { useVoiceDictation } from './useVoiceDictation';
-import type { VoiceDictationController, VoiceDictationDelivery } from './VoiceDictationController';
+import type { VoiceDictationController, VoiceDictationDelivery, VoiceDictationMountedDelivery } from './VoiceDictationController';
 import { presentVoiceDictationFailure, resolveVoiceDictationStartErrorTranslationKey,
     voiceDictationFailureNeedsSetup } from './voiceDictationErrorCopy';
 import { useCurrentUiContextFocusedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -58,7 +58,7 @@ export function useTextInputDictation(input: Readonly<{
     presented: boolean;
     editable: boolean;
     transcriptionSessionId: string | null;
-    onTranscription(text: string): void;
+    onTranscription(text: string): void | boolean | ((signal: AbortSignal, canWrite: () => boolean) => Promise<boolean>);
     onDictationHandback?(text: string): boolean;
     releaseOnUnmount?: VoiceDictationController['releaseComposer'];
 }>): TextInputDictation {
@@ -76,24 +76,29 @@ export function useTextInputDictation(input: Readonly<{
         { text, cleanupFailure }: Parameters<VoiceDictationDelivery>[0],
         handBack: typeof input.onDictationHandback,
     ) => {
-        const owner = authorityRef.current;
-        if (!text || owner.controlId !== input.controlId || !owner.enabled || !owner.editable) return false;
-        if (handBack) {
-            if (!handBack(text)) return false;
-        } else {
-            owner.onTranscription(text);
+        const isCurrent = () => {
+            const owner = authorityRef.current;
+            return owner.controlId === input.controlId && owner.enabled && owner.editable;
+        };
+        if (!text || !isCurrent()) return false;
+        const accepted = (written: boolean) => {
+            if (written && cleanupFailure && isCurrent()) {
+                showMessage(t(presentProviderError(cleanupFailure.providerError ?? cleanupFailure.errorCode).titleKey));
+            }
+            return written;
+        };
+        const result = handBack ? handBack(text) : authorityRef.current.onTranscription(text);
+        if (typeof result === 'function') {
+            return async (signal: AbortSignal) => accepted(await result(signal, () => isCurrent() && authorityRef.current.presented));
         }
-        if (cleanupFailure) {
-            showMessage(t(presentProviderError(cleanupFailure.providerError ?? cleanupFailure.errorCode).titleKey));
-        }
-        return true;
+        return accepted(result !== false);
     }, [input.controlId, showMessage]);
-    const deliver = React.useCallback<VoiceDictationDelivery>((completion) => {
+    const deliver = React.useCallback<VoiceDictationMountedDelivery>((completion) => {
         const owner = authorityRef.current;
         return deliverToField(completion, owner.presented ? undefined : owner.onDictationHandback);
     }, [deliverToField]);
     const handBack = React.useCallback<VoiceDictationDelivery>((completion) =>
-        deliverToField(completion, authorityRef.current.onDictationHandback), [deliverToField]);
+        deliverToField(completion, authorityRef.current.onDictationHandback) === true, [deliverToField]);
     const dictation = useVoiceDictation(input.controlId || undefined, input.presented, input.editable, input.transcriptionSessionId, {
         deliver,
         handBack,

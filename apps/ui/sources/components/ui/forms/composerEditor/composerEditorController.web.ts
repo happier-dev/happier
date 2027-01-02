@@ -229,6 +229,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
     let dropOffset: number | null = null;
     let mounted = false;
     let destroyed = false;
+    let compositionEvents: EventTarget | undefined;
     let historyScope = {};
     const isComposing = () => composing || editor.view.composing;
     let previousAttachmentIds = new Set(initial.attachmentIds ?? []);
@@ -462,6 +463,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
                     heldChange = false;
                     options.onChange?.(read(), false);
                 }
+                if (!isComposing()) compositionEvents?.dispatchEvent(new Event('settled'));
             });
             return false;
         },
@@ -603,9 +605,32 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
     mounted = true;
     return {
         editor, read, update,
+        afterComposition(edit: () => boolean): boolean
+            | ((signal: AbortSignal, canWrite: () => boolean) => Promise<boolean>) {
+            if (destroyed) return false;
+            if (!isComposing()) return edit();
+            return async (signal, canWrite) => {
+                if (signal.aborted || destroyed) return false;
+                if (isComposing()) {
+                    // Subscribe to this editor's composition or teardown. The dictation
+                    // attempt still owns the words while the editor holds its marked text.
+                    const events = compositionEvents ??= new EventTarget();
+                    await new Promise<void>(resolve => {
+                        const done = () => {
+                            events.removeEventListener('settled', done);
+                            signal.removeEventListener('abort', done);
+                            resolve();
+                        };
+                        events.addEventListener('settled', done);
+                        signal.addEventListener('abort', done);
+                    });
+                }
+                return !signal.aborted && !destroyed && !isComposing() && canWrite() && edit();
+            };
+        },
         setTextAndSelection(text: string, selection: ComposerEditorSelection, bindings?: readonly ComposerEditorReference[],
             effect?: ComposerEditorHistoryEffect) {
-            if (isComposing()) return;
+            if (destroyed || isComposing()) return false;
             deferred = null;
             const previous = read();
             const references = bindings ?? reconcileStructuredInputMentionsWithTextChange({
@@ -616,6 +641,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             }).map(({ tokenText: _tokenText, ...reference }) => reference);
             replaceDocument(text, references, selection, true, effect);
             options.onChange?.(read(), false);
+            return true;
         },
         setSelection(selection: ComposerEditorSelection) {
             if (isComposing()) return;
@@ -639,6 +665,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         destroy() {
             if (destroyed) return;
             destroyed = true;
+            compositionEvents?.dispatchEvent(new Event('settled'));
             host.delegate = INACTIVE_DELEGATE;
             deferred = null;
             mappedDocument = null;

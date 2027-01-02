@@ -167,6 +167,8 @@ export type VoiceDictationToggleResult =
     | Readonly<{ kind: 'cancelled' }>;
 
 export type VoiceDictationDelivery = (completion: VoiceDictationCompletion) => boolean;
+export type VoiceDictationMountedDelivery = (completion: VoiceDictationCompletion) =>
+    boolean | ((signal: AbortSignal) => Promise<boolean>);
 
 export type VoiceDictationTarget = Readonly<{
     /** Exact live capture/control owner. This need not be a Session. */
@@ -226,7 +228,7 @@ export type FinalizedDictationCleanup = (input: Readonly<{
 
 export type VoiceDictationController = Readonly<{
     cancel: (sessionId?: string | null) => Promise<void>;
-    attachComposer: (sessionId: string, deliver: VoiceDictationDelivery, handBack?: VoiceDictationDelivery) => () => void;
+    attachComposer: (sessionId: string, deliver: VoiceDictationMountedDelivery, handBack?: VoiceDictationDelivery) => () => void;
     releaseComposer: (sessionId: string) => Promise<void>;
     suspendComposer: (sessionId: string) => Promise<void>;
     discard: (sessionId: string) => Promise<void>;
@@ -270,7 +272,7 @@ export function createVoiceDictationController(deps: Readonly<{
     let latestAttemptGeneration = 0;
     let nextFailureId = 1;
     let nativeLifecycleWork = Promise.resolve();
-    const composers = new Map<string, { deliver?: VoiceDictationDelivery; handBack?: VoiceDictationDelivery; pendingText?: string }>();
+    const composers = new Map<string, { deliver?: VoiceDictationMountedDelivery; handBack?: VoiceDictationDelivery; pendingText?: string }>();
     let accountRetirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | null = null;
 
     const publish = (next: VoiceDictationSnapshot): void => {
@@ -602,9 +604,23 @@ export function createVoiceDictationController(deps: Readonly<{
                     const text = `${composer.pendingText} ${completed.text}`;
                     if (composer.handBack?.({ ...completed, text })) delete composer.pendingText;
                     else composer.pendingText = text;
-                } else if (!composer.deliver?.(completed)) {
-                    composer.pendingText = completed.text;
-                    composers.set(attempt.sessionId, composer);
+                } else {
+                    const delivery = composer.deliver?.(completed);
+                    let accepted = delivery === true;
+                    if (typeof delivery === 'function') {
+                        void stopSessionAfterCapture(attempt);
+                        accepted = await delivery(attempt.abortController.signal);
+                        if (!accepted && (attempt.cancelled || attempt.failed || attempt.abortController.signal.aborted)) {
+                            return { kind: 'cancelled' };
+                        }
+                        if (!accepted) accepted = composers.get(attempt.sessionId)?.handBack?.(completed) === true;
+                    }
+                    if (!accepted) {
+                        const current = composers.get(attempt.sessionId) ?? {};
+                        current.pendingText = completed.text;
+                        composers.set(attempt.sessionId, current);
+                        if (typeof delivery === 'function') return { kind: 'cancelled' };
+                    }
                 }
             }
             if (captureError) failAttempt(attempt, resolveDictationCaptureFailure(captureError));
@@ -813,7 +829,7 @@ export function createVoiceDictationController(deps: Readonly<{
 
     return {
         cancel,
-        attachComposer: (sessionId, deliver, handBack = deliver) => {
+        attachComposer: (sessionId, deliver, handBack = completion => deliver(completion) === true) => {
             const id = sessionId.trim();
             const composer = composers.get(id) ?? {};
             composer.deliver = deliver;
@@ -948,7 +964,8 @@ export function createVoiceDictationController(deps: Readonly<{
                 await cleanup(attempt);
                 return await startAfterTeardown();
             }
-            if (attempt.sessionId !== sessionId && (attempt.finishPromise || attempt.phase === 'transcribing')) {
+            if (attempt.sessionId !== sessionId
+                && (attempt.finishPromise || attempt.phase === 'transcribing' || attempt.retryableRecording)) {
                 // Finish hands back the microphone and the words before a new field starts.
                 await attempt.finishPromise?.catch(() => {});
                 if (attempt.cancelled || canStartAfterHandoff?.() === false) return { kind: 'cancelled' };

@@ -1047,6 +1047,60 @@ describe('AgentInput mounts the Voice composer', () => {
         await screen.unmount();
     });
 
+    it.each(['retry', 'discard'] as const)('shows a second field why it must wait for the first field to %s', async (resolution) => {
+        voiceSettingState.current = READY_VOICE_SETTING;
+        seedComposerSettings();
+        await registerLocalConversationAdapter();
+        const { PluginDictationButton } = await import('@/components/plugins/surfaces/PluginDictationButton');
+        const first = 'dictation-field-a';
+        const second = 'dictation-field-b';
+        const firstTranscript = vi.fn();
+        const screen = await renderScreen(<>
+            <PluginDictationButton testID={first} onTranscription={firstTranscript} />
+            <PluginDictationButton testID={second} onTranscription={() => {}} />
+        </>);
+        try {
+            await screen.pressByTestIdAsync(first);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(first)?.props.accessibilityLabel).toBe(t('voiceAssistant.endDictation')));
+            if (resolution === 'retry') {
+                const respond = machineRpc.getMockImplementation()!;
+                machineRpc.mockImplementation((request: { method: string }) => {
+                    if (request.method.endsWith('stt.transcribe')) {
+                        machineRpc.mockImplementation(respond);
+                        throw new Error('test transcription failed');
+                    }
+                    return respond(request);
+                });
+                await screen.pressByTestIdAsync(first);
+            } else {
+                // Capture can report retained audio before the person presses Finish.
+                const controlSessionId = voiceDictationController.getSnapshot().sessionId!;
+                await act(async () => voiceDictationController.reportCaptureError({
+                    controlSessionId, kind: 'provider_error', reason: 'transcription_failed', recordingKept: true,
+                }));
+            }
+            await waitForHomeGovernance(() =>
+                expect(screen.findByTestId(`${first}-retry`)?.props).toMatchObject({ disabled: false }));
+            expect(screen.findByTestId(`${first}-discard`)).not.toBeNull();
+
+            await screen.pressByTestIdAsync(second);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${second}-notice`)?.props.accessibilityLabel ?? '')
+                .toContain(t('voiceAssistant.dictationErrors.microphoneOwnedByDictation')));
+            expect(screen.findByTestId(`${first}-retry`)).not.toBeNull();
+            expect(screen.findByTestId(`${first}-discard`)).not.toBeNull();
+
+            await screen.pressByTestIdAsync(`${first}-${resolution}`);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${first}-discard`)).toBeNull());
+            if (resolution === 'retry') expect(firstTranscript).toHaveBeenCalledExactlyOnceWith('fresh words');
+            else expect(firstTranscript).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(`${second}-notice`);
+            await screen.pressByTestIdAsync(second);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(second)?.props.accessibilityLabel).toBe(t('voiceAssistant.endDictation')));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('discards a plugin recording while Retry is transcribing and ignores its late result', async () => {
         voiceSettingState.current = READY_VOICE_SETTING;
         seedComposerSettings();
