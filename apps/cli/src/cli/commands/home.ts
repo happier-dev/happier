@@ -26,6 +26,7 @@ import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskJsonValue, System
 
 import { type CliSystemTasksRunnerAdapter, runSystemTaskToCompletion } from './systemTaskCliRunner';
 import type { CliDirectHomeQrResult } from '@/auth/directHomeQr/runCliDirectHomeQr';
+import { AccountServiceContentKeyMissingError } from '@/auth/accountService/accountServiceContentKey';
 import type { CliHomeLinkResult, CliHomeLinkUnavailableReason, linkCliHomeToAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
 import type { CliAccountServiceSelectionAuthority } from '@/auth/accountService/cliAccountServiceSession';
 import type { resolveCliSelectedAccountServicePresentation } from '@/auth/accountService/cliAccountServicePresentation';
@@ -2168,6 +2169,7 @@ export async function handleHomeCliCommand(
       'credential_request_redirect_refused',
       'organization_policy_locked',
       'link_account_failed',
+      AccountServiceContentKeyMissingError.code,
     ]);
     const mapped = rawCode && (errorRecord?.personalHomeTaskFailure === true || expectedHomeCodes.has(rawCode))
       ? { code: rawCode, unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) }

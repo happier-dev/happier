@@ -1,4 +1,11 @@
 import { randomBytes } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { DEFAULT_AUTH_CAPABILITIES } from '@happier-dev/protocol/features';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { once } from 'node:events';
 import { copyFile, readFile, unlink } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -6,7 +13,7 @@ import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
-import { createHomeCredentialDestinationDigestV1, encodeBase64 } from '@happier-dev/protocol';
+import { createHomeCredentialDestinationDigestV1 } from '@happier-dev/protocol';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import {
   ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
@@ -20,7 +27,7 @@ import {
 } from '@happier-dev/protocol/auth/accountDirectory';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
-import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { expect, it, vi } from 'vitest';
@@ -39,18 +46,49 @@ import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { handleAuthServiceCommand } from './auth/service';
+import { handleHomeCliCommand } from './home';
 
 const serverIdentityId = 'srv_directory_certificate';
 const homeServerIdentityId = 'srv_linked_certificate_home';
 const advertisedMethods = { keyLoginAvailable: false, oauthProviderIds: [], preferredProvisionProviderId: null };
 const homeLinkPath = buildAccountDirectoryLinkHttpPathV1(serverIdentityId);
 const directoryHomePath = buildAccountDirectoryHomeHttpPathV1(homeServerIdentityId);
-const access = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-fixture', exp: 1 })).toString('base64url')}.fixture`;
+const fixtureAccess = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub, exp: 1 })).toString('base64url')}.fixture`;
+const access = fixtureAccess('account-fixture');
+const otherAccountAccess = fixtureAccess('different-account');
+
+async function createDirectoryRecipient(recoverySecret: Uint8Array, directorySigningKey: Uint8Array) {
+  const accountId = 'account-fixture';
+  const ed25519Pk = encodeBase64(directorySigningKey, 'base64url');
+  const facts = { homeId: serverIdentityId, accountId, ed25519Pk, predecessorInstallations: [] };
+  let enrollment: AccountPqEnrollmentV1 | undefined;
+  await enrollAccountFromRecoverySecretV1({
+    ...facts, recoverySecret, randomBytes: bytes => new Uint8Array(bytes).fill(42), credentialIsCurrent: async () => true,
+    mutate: async request => {
+      if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+      const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+      enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+      return { status: 'enrolled', enrollment };
+    },
+  });
+  if (!enrollment) throw new Error('Missing fixture Account enrollment');
+  return {
+    account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+    readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    envelopeStatus: 'missing', signedXWingRecipient: enrollment, recipientEd25519Pk: ed25519Pk,
+  };
+}
 
 async function withCertificateGateway(
-  options: { preferredMountedHome?: () => string; initiallyActive?: boolean; mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  options: { recoverySecret?: Uint8Array; keyLoginAvailable?: boolean; preferredMountedHome?: () => string; initiallyActive?: boolean; mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
   run: (input: { origin: string; homeDir: string; otherOrigin: string; replacementOrigin: string; replacementCalls: string[]; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
 ) {
+  const directorySigningKey = options.recoverySecret && tweetnacl.sign.keyPair.fromSeed(options.recoverySecret).publicKey;
+  const keyLoginAvailable = options.keyLoginAvailable ?? Boolean(directorySigningKey);
+  const keyChallenges = new Map<string, { expectedAccountId?: string }>();
+  const recipient = options.recoverySecret && directorySigningKey
+    ? await createDirectoryRecipient(options.recoverySecret, directorySigningKey)
+    : null;
   const [server, client, unrelatedClient] = await Promise.all([
     createEphemeralTlsServerFixture(),
     createEphemeralTlsServerFixture({ usage: 'client' }),
@@ -188,6 +226,11 @@ async function withCertificateGateway(
         clientBoxPublicKeyBase64, issuedAtMs: now, expiresAtMs: now + 120_000,
         keyId: 'a'.repeat(64), signatureBase64Url: 'A'.repeat(4412) });
     }
+    const challenge = {
+      challengeId: `directory_certificate_recovery_${keyChallenges.size}`, nonce: 'bm9uY2U',
+      audience: { origin: new URL(serviceEndpoint).origin, serverIdentityId: serviceIdentity },
+      issuedAt: new Date(0).toISOString(), expiresAt: new Date(60_000).toISOString(),
+    };
     switch (path) {
       case '/redirect': return response.writeHead(307, { location: otherOrigin }).end();
       case '/same-origin-307': return response.writeHead(307, { location: '/same-origin-308' }).end();
@@ -196,6 +239,9 @@ async function withCertificateGateway(
       case '/v1/features':
         return json({ accountServicePresentation: { v: 1, displayName: 'Certificate Directory' }, features: {}, capabilities: {
           ...CURRENT_HOME_CAPABILITIES,
+          ...(options.keyLoginAvailable !== undefined ? { auth: { ...DEFAULT_AUTH_CAPABILITIES, methods: [
+            { id: 'key_challenge', actions: [{ id: 'login', mode: 'keyed', enabled: keyLoginAvailable }] },
+          ] } } : {}),
           serverIdentity: { serverIdentityId: serviceIdentity },
           server: { canonicalServerUrl: serviceEndpoint },
           accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
@@ -206,14 +252,39 @@ async function withCertificateGateway(
       case '/v1/auth/entry': {
         const tuple = { methodId: 'mtls', action: options.action ?? 'login', mode: 'keyless' };
         return json({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: tuple,
-          actions: [{ ...tuple, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Certificate' } }] });
+          actions: [
+            { ...tuple, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Certificate' } },
+            ...(keyLoginAvailable ? [{ methodId: 'key_challenge', action: 'login', mode: 'keyed',
+              kind: 'authenticate', origin: 'home', presentation: { displayName: 'Account key' } }] : []),
+          ] });
       }
       case '/v1/auth/mtls': return json({ success: true, token: access });
+      case '/v1/auth/account-directory/challenge':
+        keyChallenges.set(challenge.challengeId, { expectedAccountId: (body as { expectedAccountId?: string }).expectedAccountId });
+        return json(challenge);
+      case '/v1/auth/account-directory': {
+        const proof = KeyChallengeV2AuthRequestSchema.parse(body);
+        const accountId = directorySigningKey && proof.publicKey === encodeBase64(directorySigningKey)
+          ? 'account-fixture' : 'different-account';
+        const issued = keyChallenges.get(proof.challengeId);
+        const locator = decodeBase64(proof.publicKey);
+        if (proof.proofSuite !== 'ed25519' || !issued || issued.expectedAccountId !== proof.expectedAccountId
+          || (issued.expectedAccountId && issued.expectedAccountId !== accountId) || !tweetnacl.sign.detached.verify(
+          createKeyChallengeProofSigningInputV3({
+            proofSuite: proof.proofSuite, purpose: 'account_directory', credentialKind: 'account_directory', locator,
+            challenge: { ...challenge, challengeId: proof.challengeId, expectedAccountId: issued.expectedAccountId, requireExistingAccount: true },
+          }),
+          decodeBase64(proof.signature), locator,
+        )) return response.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Invalid signature' }));
+        return json({ token: accountId === 'account-fixture' ? access : otherAccountAccess });
+      }
       case ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1:
         if (options.resetBootstrap) return request.socket.destroy();
         return json({ token: access, refreshCredential: 'fixture-refresh' });
       case ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1: return json({ token: access, refreshCredential: 'fixture-refresh' });
-      case '/v1/account-directory/me': return json({ v: 1, accountId: 'account-fixture', encryptionMode: 'plain',
+      case '/v1/account-directory/me': return json({ v: 1,
+        accountId: request.headers.authorization === `Bearer ${otherAccountAccess}` ? 'different-account' : 'account-fixture',
+        encryptionMode: directorySigningKey ? 'e2ee' : 'plain',
         displayName: null, avatar: null, linkedAuthenticationMethods: [] });
       case '/v1/account-directory/homes': {
         const preferred = options.preferredMountedHome?.();
@@ -228,12 +299,15 @@ async function withCertificateGateway(
       case ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH:
         if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
         return json({ contentEncryptionMode: 'plain', recipients: [] });
+      case ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH:
+        if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
+        return json({ contentEncryptionMode: 'e2ee', recipients: recipient ? [recipient] : [] });
       case directoryHomePath:
       case buildAccountDirectoryHomeHttpPathV1(serverIdentityId): {
         if (request.headers.authorization !== `Bearer ${access}`) return response.writeHead(403).end();
         const { connectionDescriptor, label } = AccountDirectoryHomePutRequestV1Schema.parse(body);
         return json({ v: 1, homeServerIdentityId: connectionDescriptor.homeServerIdentityId, canonicalServerUrl: connectionDescriptor.canonicalServerUrl, connectionDescriptor,
-          label: { content: label.content, recipientEnvelope: null }, preferred: false, createdAtMs: 1, updatedAtMs: 1 });
+          label: { content: label.content, recipientEnvelope: label.recipients[0]?.envelope ?? null }, preferred: false, createdAtMs: 1, updatedAtMs: 1 });
       }
       default: return options.preferredMountedHome
         ? replyMountedHome(path, body, origin, serverIdentityId, request, response)
@@ -736,7 +810,9 @@ it.each(['files disappear', 'gateway closes'] as const)('saves the completed sig
     const selected = await session.readSelection();
     expect(selected && await session.readCredential(selected)).toMatchObject({ token: access });
     expect(output.mock.calls.flat().join('\n')).toContain(`Signed in to ${origin}.`);
-    expect(calls.map(call => call.path).at(-1)).toBe(removeFiles ? '/v1/auth/mtls' : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1);
+    expect(calls.map(call => call.path).slice(removeFiles ? -1 : -2)).toEqual(removeFiles
+      ? ['/v1/auth/mtls']
+      : [ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, '/v1/account-directory/me']);
     expect(tlsFailures()).toBe(0);
   });
 }, 60_000);
@@ -812,5 +888,197 @@ it('uses the named Home without files for link and unlink at the focused Home TL
     expect((await getActiveServerProfile()).id).toBe(focused.id);
     await fetchWithConfiguredHomeTransport(`${otherOrigin}/focused/peer`);
     expect(otherRequests.at(-1)).toBe(true);
+  });
+}, 60_000);
+
+it('finishes certificate sign-in after logout and restores encrypted linking only with this Account’s key', async () => {
+  const recoverySecret = new Uint8Array(32).fill(17);
+  let serviceUnavailable = false;
+  await withCertificateGateway({
+    recoverySecret,
+    refuse: path => serviceUnavailable && path === '/v1/account-directory/me' ? { status: 503 } : undefined,
+  }, async ({ origin, homeDir, otherOrigin, homeLinks, calls }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const use = ['use', origin];
+    const certificateTerminal = { isInteractiveTerminal: () => true, promptInput: async () => 'c' };
+    const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+    const descriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl: otherOrigin, revision: 1,
+      endpoints: [{ kind: 'https' as const, url: otherOrigin }] };
+    const { profile } = await adoptServerProfileHomeConnectionDescriptor({
+      descriptor, createIfMissing: true, observation: 'exact', suggestedName: 'Linked Home',
+    });
+    await writeStoredCredentialsForServerId(profile.id, { token: 'fixture-home', encryption: null });
+    await handleAuthServiceCommand(use, undefined, certificateTerminal);
+    const selection = await session.readSelection();
+    if (!selection) throw new Error('Certificate sign-in did not save its selection');
+    await handleAuthServiceCommand(['logout']);
+    expect((await session.readCredential(selection)) === null).toBe(true);
+    output.mockClear();
+    await handleAuthServiceCommand(use, undefined, certificateTerminal);
+    const command = `happier auth service use ${origin} --recovery-key`;
+    const missingKey = `This computer can't open your Account's encrypted content yet. To add your recovery key, run: ${command}`;
+    const signInOutput = output.mock.calls.flat();
+    expect.soft(signInOutput.slice(-2)).toEqual([`Signed in to ${origin}.`, missingKey]);
+    expect.soft(calls.filter(call => call.path === '/v1/auth/mtls')).toHaveLength(2);
+    expect.soft((await session.readCredential(selection))?.accountContentPrivateKey === undefined).toBe(true);
+
+    const jsonLines: string[] = [];
+    const captureStdout: typeof process.stdout.write = (
+      chunk: string | Uint8Array,
+      encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
+      callback?: (error?: Error | null) => void,
+    ) => {
+      jsonLines.push(String(chunk));
+      const done = typeof encodingOrCallback === 'function' ? encodingOrCallback : callback;
+      done?.();
+      return true;
+    };
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(captureStdout);
+    const context = (args: string[]) => ({ args, rawArgv: args, terminalRuntime: null });
+    try {
+      await handleHomeCliCommand(context(['home', 'link-account', '--home', homeServerIdentityId, '--json']));
+      expect.soft(JSON.parse(jsonLines.pop() ?? 'null')).toMatchObject({
+        ok: false, error: { code: 'account_service_content_key_missing', message: missingKey },
+      });
+      expect(homeLinks).toHaveLength(0);
+      const expectedJsonSignIn = {
+        v: 1, ok: true, kind: 'account_service_sign_in',
+        data: { kind: 'signed_in', endpoint: origin, contentKeyStatus: 'missing' },
+      };
+      await handleAuthServiceCommand([...use, '--json']);
+      expect.soft(jsonLines).toHaveLength(1);
+      expect.soft(JSON.parse(jsonLines.pop() ?? 'null')).toEqual(expectedJsonSignIn);
+      await handleAuthServiceCommand(['logout']);
+      await handleAuthServiceCommand([...use, '--json'], undefined, certificateTerminal);
+      expect(jsonLines).toHaveLength(1);
+      expect(JSON.parse(jsonLines.pop() ?? 'null')).toEqual(expectedJsonSignIn);
+      expect(calls.filter(call => call.path === '/v1/auth/mtls')).toHaveLength(3);
+    } finally {
+      stdout.mockRestore();
+    }
+
+    output.mockClear();
+    serviceUnavailable = true;
+    await handleAuthServiceCommand(use, undefined, certificateTerminal);
+    expect(output.mock.calls.flat()).toContain('The sign-in service did not answer as expected. Check its address and your connection, then try again.');
+    expect(output.mock.calls.flat()).not.toContain(missingKey);
+    serviceUnavailable = false;
+
+    const recover = async (secret: Uint8Array) => {
+      const terminal = { ...certificateTerminal, promptSecretInput: async () => formatRecoveryKey(secret) };
+      await handleAuthServiceCommand([...use, '--recovery-key'], undefined, terminal);
+    };
+    const before = await session.readCredential(selection);
+    output.mockClear();
+    await recover(new Uint8Array(32).fill(31));
+    expect(output.mock.calls.flat()).toContain('No account on that sign-in service uses this account key. Check the key, or that this is the right sign-in service.');
+    const after = await session.readCredential(selection);
+    expect(after?.token === before?.token && after?.refreshCredential === before?.refreshCredential
+      && after?.accountContentPrivateKey === undefined && after?.accountContentRoot === undefined).toBe(true);
+    expect(calls.some(call => call.path === '/v1/auth/account-directory')).toBe(true);
+    await recover(recoverySecret);
+    const key = (await session.readCredential(selection))?.accountContentPrivateKey;
+    expect(key !== undefined && Buffer.from(key).equals(deriveAccountMachineKeyFromRecoverySecret(recoverySecret))).toBe(true);
+    await expect(linkCliHomeToAccountService({ homeServerIdentityId, relink: false })).resolves.toMatchObject({ kind: 'linked' });
+    expect(homeLinks).toEqual([expect.objectContaining({ issuerSubjectId: 'account-fixture' })]);
+    const publishedHome = calls.find(call => call.path === buildAccountDirectoryHomeHttpPathV1(homeServerIdentityId));
+    expect(publishedHome?.body).toMatchObject({
+      label: { recipients: [{ accountId: 'account-fixture' }] },
+    });
+
+    await handleAuthServiceCommand(['logout']);
+    const afterLogout = await session.readCredential(selection);
+    expect(afterLogout === null).toBe(true);
+    expect(await session.readSelection()).toEqual(selection);
+    await expect(unlinkCliHomeFromAccountService({ homeServerIdentityId })).resolves.toMatchObject({ kind: 'unlinked' });
+  });
+}, 60_000);
+
+it('omits the recovery instruction for a checked plain certificate Account', async () => {
+  await withCertificateGateway({}, async ({ origin }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await handleAuthServiceCommand(['use', origin], undefined, { isInteractiveTerminal: () => true, promptInput: async () => 'c' });
+    expect(output.mock.calls.flat().at(-1)).toBe(`Signed in to ${origin}.`);
+  });
+}, 60_000);
+
+it('explains unavailable recovery keys after certificate sign-in and when linking', async () => {
+  await withCertificateGateway({
+    recoverySecret: new Uint8Array(32).fill(17), keyLoginAvailable: false,
+  }, async ({ origin, otherOrigin, calls, homeLinks }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const use = ['use', origin];
+    const terminal = { isInteractiveTerminal: () => true, promptInput: async () => 'c' };
+    const refusal = "This Account Service doesn't accept recovery keys.";
+    const missing = "This computer can't open your Account's encrypted content yet, and this Account Service doesn't accept recovery keys.";
+
+    await handleAuthServiceCommand(use, undefined, terminal);
+    expect.soft(output.mock.calls.flat().slice(-2)).toEqual([`Signed in to ${origin}.`, missing]);
+
+    output.mockClear();
+    const promptSecretInput = vi.fn(async () => '');
+    await handleAuthServiceCommand([...use, '--recovery-key'], undefined, { ...terminal, promptSecretInput });
+    expect.soft(output.mock.calls.flat()).toEqual([refusal]);
+    expect(promptSecretInput).not.toHaveBeenCalled();
+
+    const jsonLines: string[] = [];
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, encoding, callback) => {
+      jsonLines.push(String(chunk));
+      (typeof encoding === 'function' ? encoding : callback)?.();
+      return true;
+    });
+    try {
+      await handleAuthServiceCommand([...use, '--recovery-key', '--json']);
+      expect.soft(JSON.parse(jsonLines.pop() ?? 'null')).toMatchObject({
+        ok: false, error: { code: 'recovery_key_unavailable', message: refusal },
+      });
+
+      const descriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl: otherOrigin, revision: 1,
+        endpoints: [{ kind: 'https' as const, url: otherOrigin }] };
+      const { profile } = await adoptServerProfileHomeConnectionDescriptor({
+        descriptor, createIfMissing: true, observation: 'exact', suggestedName: 'Linked Home',
+      });
+      await writeStoredCredentialsForServerId(profile.id, { token: 'fixture-home', encryption: null });
+      const linkStart = calls.length;
+      const args = ['home', 'link-account', '--home', homeServerIdentityId, '--json'];
+      await handleHomeCliCommand({ args, rawArgv: args, terminalRuntime: null });
+      expect.soft(JSON.parse(jsonLines.pop() ?? 'null')).toMatchObject({
+        ok: false, error: { code: 'account_service_content_key_missing', message: missing },
+      });
+      expect(calls.slice(linkStart).map(call => call.path)).not.toContain('/v1/auth/entry');
+      expect(homeLinks).toHaveLength(0);
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+}, 60_000);
+
+it('tells the caller to sign in before adding a recovery key', async () => {
+  await withCertificateGateway({ keyLoginAvailable: true }, async ({ origin, calls }) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const use = ['use', origin, '--recovery-key'];
+    const message = `Sign in first: happier auth service use ${origin}`;
+    const promptSecretInput = vi.fn(async () => '');
+    await handleAuthServiceCommand(use, undefined, {
+      isInteractiveTerminal: () => true, promptInput: async () => 'c', promptSecretInput,
+    });
+    expect.soft(output.mock.calls.flat()).toEqual([message]);
+    expect(promptSecretInput).not.toHaveBeenCalled();
+
+    const jsonLines: string[] = [];
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, encoding, callback) => {
+      jsonLines.push(String(chunk));
+      (typeof encoding === 'function' ? encoding : callback)?.();
+      return true;
+    });
+    try {
+      await handleAuthServiceCommand([...use, '--json']);
+      expect.soft(JSON.parse(jsonLines.pop() ?? 'null')).toMatchObject({
+        ok: false, error: { code: 'account_service_sign_in_required', message },
+      });
+      expect(calls.map(call => call.path)).not.toContain('/v1/auth/account-directory/challenge');
+    } finally {
+      stdout.mockRestore();
+    }
   });
 }, 60_000);

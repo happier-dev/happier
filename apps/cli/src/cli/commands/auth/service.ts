@@ -1,3 +1,5 @@
+import { AccountServiceContentKeyMissingError, formatAccountServiceUseCommand } from '@/auth/accountService/accountServiceContentKey';
+import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { describeAccountServiceKeyRequired, USAGE } from './serviceHelp';
@@ -9,7 +11,7 @@ import {
   runCliAccountServiceSetupEntry,
   type CliAccountServiceSetupEntryOutcome,
 } from '@/auth/accountService/cliAccountServiceSetupEntry';
-import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
+import { isInteractiveTerminal, promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type AuthServiceCommandDeps = Readonly<{
@@ -18,6 +20,7 @@ export type AuthServiceCommandDeps = Readonly<{
   runSetupEntry?: typeof runCliAccountServiceSetupEntry;
   isInteractiveTerminal?: typeof isInteractiveTerminal;
   promptInput?: typeof promptInput;
+  promptSecretInput?: typeof promptSecretInput;
 }>;
 
 
@@ -36,6 +39,10 @@ function describeUnfinishedSignIn(outcome: Exclude<CliAccountServiceSetupEntryOu
       return describeAccountServiceKeyRequired(outcome.service.endpoint);
     case 'signup-disabled':
       return 'This sign-in service does not allow creating an account with that method.';
+    case 'recovery_key_unavailable':
+      return "This Account Service doesn't accept recovery keys.";
+    case 'account_service_sign_in_required':
+      return `Sign in first: ${formatAccountServiceUseCommand(outcome.endpoint)}`;
     case 'account-not-found':
       return 'No account on that sign-in service uses this account key. Check the key, or that this is the right sign-in service.';
     case 'update_required':
@@ -66,6 +73,10 @@ export async function handleAuthServiceCommand(
     await runAuthServiceCommand(args, signal, deps);
   } catch (error) {
     if (!(error instanceof HomeClientCertificateUnavailableError)) throw error;
+    if (args[0] === 'use' && wantsJson(args)) {
+      await printJsonEnvelope({ ok: false, kind: 'account_service_sign_in', error: { code: error.code, message: error.message } });
+      return;
+    }
     console.log(error.message);
     process.exitCode = 1;
   }
@@ -110,8 +121,21 @@ async function runAuthServiceCommand(
 
   if (subcommand === 'use') {
     const endpoint = args[1]?.trim();
-    if (!endpoint || args.length > 2) throw Object.assign(new Error(USAGE), { code: 'invalid_params' });
-    const interactive = (deps.isInteractiveTerminal ?? isInteractiveTerminal)();
+    const flags = args.slice(2);
+    if (!endpoint || endpoint.startsWith('-') || flags.some(flag => flag !== '--json' && flag !== '--recovery-key')) {
+      throw Object.assign(new Error(USAGE), { code: 'invalid_params' });
+    }
+    const json = wantsJson(flags);
+    const recoverContentKey = flags.includes('--recovery-key');
+    const interactive = (deps.isInteractiveTerminal ?? isInteractiveTerminal)(json ? 'stderr' : undefined);
+    const readInput = deps.promptInput ?? promptInput;
+    const readSecret = deps.promptSecretInput ?? promptSecretInput;
+    const readJsonInput: typeof promptInput = (message, options) => readInput(
+      message, { ...options, output: 'stderr' },
+    );
+    const readJsonSecret: typeof promptSecretInput = (message, options) => readSecret(
+      message, { ...options, output: 'stderr' },
+    );
     // Sign-in only: a still-valid stored credential is reused without asking,
     // and the Home directory journey (entering or focusing a Home) belongs to
     // `happier setup`, not to this command.
@@ -119,18 +143,37 @@ async function runAuthServiceCommand(
       endpoint,
       context: { kind: 'none' },
       stopAfter: 'sign_in',
-      ...(interactive ? { promptInputFn: deps.promptInput ?? promptInput } : {}),
+      ...(interactive ? {
+        promptInputFn: json ? readJsonInput : readInput,
+        ...((json || deps.promptSecretInput) ? { promptSecretInputFn: json ? readJsonSecret : readSecret } : {}),
+      } : {}),
+      ...(recoverContentKey ? { recoverContentKey: true } : {}),
+      ...(json ? { output: 'stderr' } : {}),
       ...(signal ? { signal } : {}),
     });
     if (outcome.kind === 'signed_in') {
-      console.log(`Signed in to ${outcome.endpoint}.`);
+      if (json) {
+        const { kind, endpoint, contentKeyStatus } = outcome;
+        await printJsonEnvelope({ ok: true, kind: 'account_service_sign_in', data: { kind, endpoint, contentKeyStatus } });
+      } else {
+        console.log(`Signed in to ${outcome.endpoint}.`);
+        if (outcome.contentKeyStatus === 'missing') {
+          console.log(new AccountServiceContentKeyMissingError(outcome.endpoint, outcome.keyLoginAvailable).message);
+        }
+      }
       return;
     }
-    if (!interactive && outcome.kind === 'cancelled') {
-      console.log(`Signing in needs an interactive terminal. Run \`${readCliToolName()} auth service use ${endpoint}\` in a terminal.`);
-    } else {
-      console.log(describeUnfinishedSignIn(outcome));
+    const needsTerminal = !interactive && outcome.kind === 'cancelled';
+    const message = needsTerminal
+      ? `Signing in needs an interactive terminal. Run \`${readCliToolName()} auth service use ${endpoint}${recoverContentKey ? ' --recovery-key' : ''}\` in a terminal.`
+      : describeUnfinishedSignIn(outcome);
+    if (json) {
+      await printJsonEnvelope({
+        ok: false, kind: 'account_service_sign_in', error: { code: needsTerminal ? 'interactive_required' : outcome.kind, message },
+      });
+      return;
     }
+    console.log(message);
     process.exitCode = 1;
     return;
   }

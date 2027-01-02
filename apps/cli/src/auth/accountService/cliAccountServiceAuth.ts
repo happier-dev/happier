@@ -93,10 +93,13 @@ function expectedBinding(service: CliAccountServiceSelection): Omit<CallbackBind
   };
 }
 
+class RecoveryKeyAccountMismatchError extends Error {}
+
 function mapError(error: unknown): CliAccountServiceAuthOutcome {
   if (error instanceof CredentialRequestRedirectError || error instanceof HomeClientCertificateUnavailableError
     || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
   if (error instanceof RestrictedMachineRecoveryKeySignInError) return { kind: error.code };
+  if (error instanceof RecoveryKeyAccountMismatchError) return { kind: 'account-not-found' };
   if (error instanceof Error && error.name === 'AbortError') return { kind: 'cancelled' };
   if (error instanceof Error && /timeout/iu.test(error.message)) return { kind: 'timed_out' };
   return { kind: 'account_service_unavailable' };
@@ -215,6 +218,7 @@ export async function authenticateCliAccountService(
     service: CliAccountServiceSelection;
     method: CliAccountServiceRequestedMethod;
     key?: CliAccountServiceRecoveryKey;
+    expectedAccountId?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
   }>,
@@ -275,6 +279,9 @@ export async function authenticateCliAccountService(
       if (error instanceof CredentialRequestRedirectError) throw error;
       return null;
     }) : await read();
+    if (input.expectedAccountId && account?.accountId !== input.expectedAccountId) {
+      throw new RecoveryKeyAccountMismatchError();
+    }
     if (account?.encryptionMode === 'plain') {
       const prior = await deps.readPriorCredential?.();
       const priorAccountId = prior && readAccountIdFromToken(prior.token);
@@ -419,11 +426,15 @@ export async function authenticateCliAccountService(
       const locator = rotatedKey?.locator ?? keyPair?.publicKey;
       if (!locator) return { kind: 'key_required' };
       let signUpSent = false;
+      const { expectedAccountId } = input;
       const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         input.signal?.throwIfAborted();
         const issue = KeyChallengeV2IssueResponseSchema.safeParse(await readJson(await request(
           '/v1/auth/account-directory/challenge',
-          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: input.signal },
+          {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ expectedAccountId }), signal: input.signal,
+          },
         )));
         if (!issue.success) return { kind: 'update_required' as const };
         if (issue.data.audience.origin !== canonicalOrigin
@@ -432,7 +443,11 @@ export async function authenticateCliAccountService(
         }
         input.signal?.throwIfAborted();
         const proof = await signCliRecoveryChallenge({ key, locator, legacySigningKey: keyPair?.secretKey, proofSuite,
-          credentialKind: 'account_directory', challenge: { ...issue.data, ...(bootstrap ? {} : { requireExistingAccount: true }) } });
+          credentialKind: 'account_directory', challenge: {
+            ...issue.data,
+            ...(expectedAccountId ? { expectedAccountId } : {}),
+            ...(bootstrap ? {} : { requireExistingAccount: true }),
+          } });
         input.signal?.throwIfAborted();
         signUpSent = bootstrap;
         const response = await request('/v1/auth/account-directory', {
@@ -457,7 +472,8 @@ export async function authenticateCliAccountService(
         if (attempt.kind !== 'response') return attempt;
         authPayload = await attempt.response.json();
         if (typeof authPayload === 'object' && authPayload !== null && 'error' in authPayload) {
-          if (attempt.response.status === 401 && authPayload.error === 'account-not-found') {
+          if (attempt.response.status === 401 && (authPayload.error === 'account-not-found'
+            || (expectedAccountId && authPayload.error === 'Invalid signature'))) {
             return { kind: 'account-not-found' };
           }
           if (attempt.response.status === 403 && authPayload.error === 'signup-disabled') {

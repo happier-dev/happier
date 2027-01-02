@@ -72,13 +72,14 @@ import {
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { resolveCliHomeEnrollmentSelection, resolveCliHomeTarget, type CliKeptHomeEnrollment } from '@/server/homeTarget';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
+import { fetchExactCliAccountServiceFeatures, projectAccountServiceKeyMethods } from './cliAccountServiceFeatures';
 import {
   createCliAccountServiceSessionOwner,
   matchesCliAccountServiceAuthority,
   type CliAccountServiceSelection,
   type CliAccountServiceSelectionAuthority,
 } from './cliAccountServiceSession';
+import { isAccountServiceContentKeyMissing } from './accountServiceContentKey';
 import { renewAccountServiceCredential } from './renewAccountServiceCredential';
 import {
   runCliAccountServiceHomeEntry,
@@ -140,10 +141,12 @@ export type CliAccountServiceSetupEntryInput = Readonly<{
   /** Setup has already offered the service and the person chose a Home directly. */
   directHomeOnly?: true;
   /**
-   * `sign_in` stops once the sign-in service credential is committed: no Home
-   * directory read, no Home entered, and the active Home is left unchanged.
+   * `sign_in` commits the service credential and reports content access.
+   * It leaves the active Home unchanged.
    */
   stopAfter?: 'sign_in';
+  recoverContentKey?: true;
+  output?: 'stderr';
 }>;
 
 /** The private HTTP Home the person named, when it lets a new person create an encrypted Account with a key. */
@@ -156,7 +159,9 @@ export type PrivateHomeKeySignup = Readonly<{
 
 export type CliAccountServiceSetupEntryOutcome =
   | CliAccountServiceHomeEntryOutcome
-  | Readonly<{ kind: 'signed_in'; endpoint: string }>;
+  | Readonly<{ kind: 'signed_in'; endpoint: string; contentKeyStatus?: 'missing'; keyLoginAvailable?: boolean }>
+  | Readonly<{ kind: 'recovery_key_unavailable' }>
+  | Readonly<{ kind: 'account_service_sign_in_required'; endpoint: string }>;
 
 function endpointUrl(endpoint: string, path: string): string {
   return `${endpoint.replace(/\/+$/u, '')}${path}`;
@@ -283,15 +288,7 @@ function discoverMethods(
       })
       : [])
     : [];
-  const keyMethods = catalog.methods
-    .flatMap((method, methodIndex) => method.id === 'key_challenge'
-      ? method.enabledActions.flatMap((action, actionIndex) => (
-      (action.id === 'login' || action.id === 'provision')
-        && (action.mode === 'keyed' || action.mode === 'either')
-        ? [{ action: action.id, mode: 'keyed' as const, catalogOrder: [methodIndex, actionIndex] as const }]
-        : []
-      ))
-      : []);
+  const { keyMethods, keyLoginAvailable } = projectAccountServiceKeyMethods(catalog);
   const oauthMethods = catalog.methods.flatMap((method, methodIndex) => {
     // Native email/password has its own secret-safe CLI command surface. This
     // coordinator cannot execute it, so never treat it as generic OAuth.
@@ -324,7 +321,7 @@ function discoverMethods(
   }
   return {
     advertisedMethods: {
-      keyLoginAvailable: keyMethods.some((method) => method.action === 'login'),
+      keyLoginAvailable,
       oauthProviderIds,
       preferredProvisionProviderId: oauthMethods.find((method) => method.action === 'provision')?.providerId ?? null,
     },
@@ -499,9 +496,13 @@ async function chooseMethod(
         }
       : null;
   }
-  const raw = await (input.promptSecretInputFn ?? promptSecretInput)('Account key: ');
+  return await promptForAccountServiceRecoveryKey(input);
+}
+
+async function promptForAccountServiceRecoveryKey(input: CliAccountServiceSetupEntryInput) {
+  const raw = await (input.promptSecretInputFn ?? promptSecretInput)('Account key: ', { signal: input.signal });
   const key = parseCliAccountServiceRecoveryKey(raw);
-  return key ? { method: { kind: 'key', action: 'login', mode: 'keyed' }, key } : null;
+  return key ? { method: { kind: 'key', action: 'login', mode: 'keyed' } as const, key } : null;
 }
 
 export async function runCliAccountServiceSetupEntry(
@@ -776,12 +777,39 @@ export async function runCliAccountServiceSetupEntry(
       }
     }
   }
-  if (input.stopAfter === 'sign_in' && existingAuthentication) {
-    return { kind: 'signed_in', endpoint: service.endpoint };
+  const finishSignIn = async (
+    credential: NonNullable<typeof existingAuthentication>['credential'],
+    subject?: AccountDirectoryMeResponseV1,
+  ): Promise<Extract<CliAccountServiceSetupEntryOutcome, { kind: 'signed_in' }>> => {
+    if (!subject && !credential.accountContentPrivateKey) {
+      // The credential has already been committed. A failed mode read cannot undo sign-in.
+      const validation = await validateStoredAccountServiceCredential({
+        requestOrigin, credential, fetchImpl: accountServiceFetch, signal: input.signal,
+      }).catch((error: unknown) => {
+        if (error instanceof HomeClientCertificateUnavailableError) return;
+        throw error;
+      });
+      if (validation?.kind === 'valid') subject = validation.subject;
+    }
+    return {
+      kind: 'signed_in', endpoint: service.endpoint,
+      ...(isAccountServiceContentKeyMissing(subject?.encryptionMode, credential)
+        ? { contentKeyStatus: 'missing', keyLoginAvailable: service.advertisedMethods.keyLoginAvailable }
+        : {}),
+    };
+  };
+  const recoverContentKey = input.stopAfter === 'sign_in' && input.recoverContentKey;
+  if (recoverContentKey) {
+    if (!service.advertisedMethods.keyLoginAvailable) return { kind: 'recovery_key_unavailable' };
+    if (!storedAccountSubject) return { kind: 'account_service_sign_in_required', endpoint: service.endpoint };
+    if (!input.promptInputFn) return { kind: 'cancelled' };
+  }
+  if (input.stopAfter === 'sign_in' && existingAuthentication && !recoverContentKey) {
+    return await finishSignIn(existingAuthentication.credential, storedAccountSubject);
   }
   const profileIds = new Map<string, string>();
   const homeLabels = new Map<string, string>();
-  const progress = setupProgress = createStepPrinter({ appearance: 'planet' });
+  const progress = setupProgress = createStepPrinter({ appearance: 'planet', enabled: input.output !== 'stderr' });
   // The animated step printer owns its own terminal rows and redraws over
   // anything written under it. Every message and prompt this entry emits goes
   // through `announce`/`withoutProgress`, which yield the terminal first and
@@ -792,6 +820,10 @@ export async function runCliAccountServiceSetupEntry(
     progress.start(label);
   };
   const announce = (line: string): void => {
+    if (input.output === 'stderr') {
+      console.error(line);
+      return;
+    }
     progress.info(line);
     progress.start(currentStage);
   };
@@ -815,15 +847,16 @@ export async function runCliAccountServiceSetupEntry(
     ?? (async () => ({ kind: 'failed' as const }));
 
   const target = { endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId };
+  const recoveryAccountId = recoverContentKey ? storedAccountSubject?.accountId : undefined;
   const authenticateExactMethod: CliAccountServiceHomeEntryPorts['authenticateExactMethod'] = async ({ method, key, signal, timeoutMs }) => {
     const auth = await session.authenticate({
       service,
       timeoutMs: timeoutMs ?? 300_000,
-      credentialCustody: usesTargetDerivedService ? 'transient' : 'selected_service',
+      credentialCustody: usesTargetDerivedService || recoveryAccountId ? 'transient' : 'selected_service',
       ...(signal ? { signal } : {}),
       acquireCredential: async (authSignal) => {
         const result = await authenticateCliAccountService(
-          { service, method, ...(key ? { key } : {}), signal: authSignal, timeoutMs },
+          { service, method, ...(key ? { key } : {}), expectedAccountId: recoveryAccountId, signal: authSignal, timeoutMs },
           {
             request: async (path, init) => await fetchWithCredentialRedirectRefusal(endpointUrl(requestOrigin, path), init, accountServiceFetch),
             readPriorCredential: async () => storedCredential,
@@ -891,20 +924,22 @@ export async function runCliAccountServiceSetupEntry(
       const result = await authenticateExactMethod({ service: target, method: automaticMethod, ...waitOptions })
         .finally(() => progress.pause());
       if (result.kind === 'authenticated') {
-        if (input.stopAfter === 'sign_in') return { kind: 'signed_in', endpoint: service.endpoint };
+        if (input.stopAfter === 'sign_in') return await finishSignIn(result.credential);
         existingAuthentication = result;
       } else if (input.signal?.aborted || result.kind === 'identity_mismatch' || result.kind === 'destination_mismatch') {
         return result;
       } else {
-        progress.info('Automatic sign-in did not finish. Choose a way to continue.');
+        announce('Automatic sign-in did not finish. Choose a way to continue.');
       }
     }
   }
   const preferredSignInMethod = getOrganizationPolicySignInMethodPreference(organizationPolicy, 'accountService', service.endpoint);
-  const selected = existingAuthentication
-    ? null
-    : await withoutProgress(() => chooseMethod(service, discovery.methods, input, preferredSignInMethod));
-  const authenticationInput = existingAuthentication ? { existingAuthentication } as const : selected;
+  const selected = recoverContentKey
+    ? await withoutProgress(() => promptForAccountServiceRecoveryKey(input))
+    : existingAuthentication
+      ? null
+      : await withoutProgress(() => chooseMethod(service, discovery.methods, input, preferredSignInMethod));
+  const authenticationInput = existingAuthentication && !recoverContentKey ? { existingAuthentication } as const : selected;
   if (!authenticationInput) {
     progress.pause();
     return { kind: 'cancelled' };
@@ -913,7 +948,11 @@ export async function runCliAccountServiceSetupEntry(
   if (input.stopAfter === 'sign_in' && 'method' in authenticationInput) {
     try {
       const signedIn = await authenticateExactMethod({ service: target, ...authenticationInput, ...waitOptions });
-      return signedIn.kind === 'authenticated' ? { kind: 'signed_in', endpoint: service.endpoint } : signedIn;
+      if (signedIn.kind !== 'authenticated') return signedIn;
+      if (recoverContentKey && (!existingAuthentication || !await session.settleCredentialRefresh({
+        service, previous: existingAuthentication.credential, credential: signedIn.credential,
+      }))) return { kind: 'cancelled' };
+      return await finishSignIn(signedIn.credential);
     } finally {
       progress.pause();
     }

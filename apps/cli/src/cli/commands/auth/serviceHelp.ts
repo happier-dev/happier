@@ -1,7 +1,7 @@
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 
-export const USAGE = 'Usage: happier auth service status | use <endpoint> | logout';
+export const USAGE = 'Usage: happier auth service status | use <endpoint> [--recovery-key] [--json] | logout';
 
 
 export function describeAccountServiceKeyRequired(endpoint: string): string {

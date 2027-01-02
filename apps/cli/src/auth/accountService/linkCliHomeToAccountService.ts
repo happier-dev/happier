@@ -7,7 +7,7 @@ import { OrganizationPolicyActionError } from '@happier-dev/protocol/organizatio
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { CliPrivateLabelError, prepareCliPrivateLabel } from '@/api/privateLabels';
+import { prepareCliPrivateLabel } from '@/api/privateLabels';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 
 import { TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
@@ -20,7 +20,8 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
-import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
+import { AccountServiceContentKeyMissingError, isAccountServiceContentKeyMissing } from './accountServiceContentKey';
+import { fetchExactCliAccountServiceFeatures, readAdvertisedAccountServiceKeyLogin } from './cliAccountServiceFeatures';
 import {
   createCliAccountServiceSessionOwner,
   matchesCliAccountServiceAuthority,
@@ -47,7 +48,7 @@ export type CliHomeLinkResult =
   | Readonly<{ kind: 'cancelled' }>
   | Readonly<{
       kind: 'failed';
-      refusal?: CliAccountModeDowngradeUnverifiedError | CredentialRequestRedirectError;
+      refusal?: AccountServiceContentKeyMissingError | CliAccountModeDowngradeUnverifiedError | CredentialRequestRedirectError;
     }>;
 
 export type CliHomeUnlinkResult =
@@ -242,8 +243,11 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
           scope: 'account_service',
           encryption: credential.accountContentPrivateKey ?? null,
         });
-        if (encryptionMode === 'e2ee' && !credential.accountContentPrivateKey) {
-          throw new CliPrivateLabelError();
+        if (isAccountServiceContentKeyMissing(encryptionMode, credential)) {
+          throw new AccountServiceContentKeyMissingError(
+            selection.endpoint,
+            readAdvertisedAccountServiceKeyLogin(snapshot.features),
+          );
         }
         return { accountId: me.accountId, encryptionMode };
       },
@@ -331,7 +335,7 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
     || (result.error instanceof HomeCarrierPolicyError && result.error.code === 'identity_mismatch')) {
     throw result.error;
   }
-  if (result.error instanceof CliAccountModeDowngradeUnverifiedError) {
+  if (result.error instanceof CliAccountModeDowngradeUnverifiedError || result.error instanceof AccountServiceContentKeyMissingError) {
     return { kind: 'failed', refusal: result.error };
   }
   if (result.error instanceof CliHomeRelinkConflictError && !input.relink) {
