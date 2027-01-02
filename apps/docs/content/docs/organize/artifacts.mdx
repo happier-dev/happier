@@ -88,7 +88,14 @@ asks before discarding them.
 
 In a Session, ask an Agent with access to `artifact.create` to save a plan or
 report as a document. For a file in its workspace, it can use
-`artifact.publish_from_file`. Review any approval before the save proceeds.
+`artifact.publish_from_file`. By default, a Session's Agent can save a new private
+document from a file in its own workspace without asking. A saved **Ask first**
+rule still applies. Saving from an explicitly selected workspace or requesting
+network or host access still follows the usual approval policy.
+
+A picture saved this way stays private even when the Session is in a shared
+Project. The Agent can attach it to the Session's question without filing it in
+the Project.
 
 On a shared computer, your Agent can save a file from the workspace where
 that computer launched your Session. The document is saved in your Account.

@@ -32,6 +32,7 @@ type ActionSettingsAudienceStatus = Readonly<{
     allowedCount: number;
     askFirstCount: number;
     offCount: number;
+    conditionalCount?: number;
     /** Some surface of this audience was set away from its default (a choice, or a surface turned off). */
     departed?: boolean;
 }>;
@@ -59,11 +60,13 @@ export function resolveAccountAnswer(params: Readonly<{
         ? readActionSettingsEnablementDefinition(actionId, target?.contributedAction) : undefined);
     const selected = enabled && (params.selected ?? getActionSettingsTargetSelected({ ...params, actionEnabled: enabled }));
     const control = resolveActionSettingsTargetControlState({ ...params, selected });
-    if (control.value === 'off') return { answer: 'off' as const, control };
+    if (control.value === 'off') return { answer: 'off' as const, control, conditional: false };
     // A visibility switch can still carry an execution approval policy.
     const asks = control.kind === 'approval' ? control.approvalRequiredByPolicy
         : getActionTargetApprovalPolicy(params).approvalRequiredByPolicy;
-    return { answer: asks ? 'ask_first' as const : 'allowed' as const, control };
+    const conditional = control.kind === 'approval' && control.value === 'default'
+        && control.approvalWaivable && control.approvalSurface === 'agent' && control.approvalAskedForInput === true;
+    return { answer: asks ? 'ask_first' as const : 'allowed' as const, control, conditional };
 }
 
 export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
@@ -91,7 +94,7 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
             continue;
         }
 
-        const { answer, control: controlState } = resolveAccountAnswer({
+        const { answer, control: controlState, conditional } = resolveAccountAnswer({
             settings: params.settings,
             profilePreview: params.profilePreview,
             actionId: params.actionId,
@@ -106,7 +109,9 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
         const key = answer === 'off' ? 'offCount' : answer === 'ask_first' ? 'askFirstCount' : 'allowedCount';
         summary[key] += 1;
         const index = audiences.findIndex((entry) => entry.audience === audience);
-        const previous = index === -1 ? { audience, allowedCount: 0, askFirstCount: 0, offCount: 0 } : audiences[index]!;
+        const previous: ActionSettingsAudienceStatus = index === -1
+            ? { audience, allowedCount: 0, askFirstCount: 0, offCount: 0 } : audiences[index]!;
+        const audienceKey = conditional ? 'conditionalCount' : key;
         // A departure is a choice away from the target's own default: a target turned away from where it starts
         // (opt-in placements start off), or an approval other than the inherited default. A target that can't
         // skip review asks first by default, so that is no choice (WAVE-ACCEPT-1118D).
@@ -117,7 +122,8 @@ export function resolveActionSettingsEntryStatusSummary(params: Readonly<{
         const on = controlState.value !== 'off';
         const departs = params.settings.actions[params.actionId]?.enabled === false || on !== startsOn
             || (on && controlState.kind === 'approval' && controlState.approvalWaivable && controlState.value !== 'default');
-        const next = { ...previous, [key]: previous[key] + 1, ...(departs || previous.departed ? { departed: true } : {}) };
+        const next = { ...previous, [audienceKey]: (previous[audienceKey] ?? 0) + 1,
+            ...(departs || previous.departed ? { departed: true } : {}) };
         if (index === -1) audiences.push(next);
         else audiences[index] = next;
     }
@@ -138,10 +144,10 @@ export function listActionSettingsEntryStatusParts(
         // marked partial when some surfaces differ, so a row never repeats "Some integrations".
         // A row shows only what departs from the defaults; an audience left on its defaults says nothing.
         : summary.audiences.filter((audience) => show === 'callers' ? audience.audience !== 'human' : audience.departed === true).flatMap((audience) => {
-            const total = audience.allowedCount + audience.askFirstCount + audience.offCount;
+            const total = audience.allowedCount + audience.askFirstCount + audience.offCount + (audience.conditionalCount ?? 0);
             const [key, suffix] = ([['offCount', 'Off'], ['askFirstCount', 'AskFirst'], ['allowedCount', 'Allowed']] as const)
                 .reduce((best, candidate) => audience[candidate[0]] > audience[best[0]] ? candidate : best);
-            return total === 0 ? [] : [{ labelKey: `settingsActions.status.${audience.audience}${suffix}` as const, partial: audience[key] < total }];
+            return audience[key] === 0 ? [] : [{ labelKey: `settingsActions.status.${audience.audience}${suffix}` as const, partial: audience[key] < total }];
         });
     if (summary.danger) parts.push({ labelKey: `settingsActions.status.${summary.danger}`, partial: false });
     return parts;

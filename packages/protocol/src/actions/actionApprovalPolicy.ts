@@ -2,6 +2,7 @@ import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import { readSessionAttentionRunCauseV1 } from '../automations/automationRunCause.js';
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1, ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
@@ -273,6 +274,20 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   reviewedParentActionId?: ActionId;
 }>;
 
+/** The private workspace write is direct by default only for the Session's own Agent. */
+export function readApprovalInputSafetyV1(
+  spec: Pick<ActionSpec, 'id' | 'safetyForInput'>,
+  input: unknown,
+  ctx: ApprovalInvocationContext | null | undefined,
+): ActionSpec['safety'] | undefined {
+  if (spec.id === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 && (
+    ctx?.surface !== 'agent' || ctx.actionCaller?.kind !== 'session' || ctx.externalActionCredential
+    || ctx.callerSurface === 'foreign_session_html' || ctx.contentFromAnotherPerson
+    || ctx.approvalProfileTeamOrGroupDerived || isSharedRequesterActionV1(ctx)
+  )) return undefined;
+  return spec.safetyForInput?.(input);
+}
+
 /**
  * Person-class Actions default to Ask on the automation request surfaces (agent, MCP, plugin
  * and the declared carve-outs). Per-surface, never caller detection: CLI and UI follow their
@@ -284,9 +299,9 @@ function defaultsPersonClassActionToAsk(
   spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody' | 'approvalPolicy' | 'safety' | 'safetyForInput'>,
   input: unknown,
 ): boolean {
-  // A use the Action itself declares safe (a preview) shares nothing and changes nothing, so its Agent doesn't ask.
+  // The Action's safe input classification can answer the default for the Session's own work.
   // Work another person asked for still asks this Account's person.
-  if (spec.safety === 'danger' && spec.safetyForInput?.(input) === 'safe' && ctx && !isSharedRequesterActionV1(ctx)
+  if (spec.safety === 'danger' && readApprovalInputSafetyV1(spec, input, ctx) === 'safe' && ctx && !isSharedRequesterActionV1(ctx)
     && sharesAgentApprovalDefault(resolveApprovalSurface(ctx))) return false;
   // A step of the person's own Workflow whose Action says that this use reaches nobody else: their start answered it.
   if (isOwnWorkflowStepV1(ctx?.actionCaller) && spec.approvalPolicy?.ownWorkflowStepDirect?.(input) === true) return false;
@@ -355,7 +370,8 @@ function requiresDefaultApprovalFloor(
 ): boolean {
   const surface = resolveApprovalSurface(ctx);
   const { id: actionId, approvalPolicy: policy } = spec;
-  const safety = defaultSafety ?? spec.safetyForInput?.(input) ?? spec.safety;
+  const inputSafety = readApprovalInputSafetyV1(spec, input, ctx) ?? spec.safety;
+  const safety = defaultSafety ?? inputSafety;
   // The person's own UI press answers the automation approval floor. Product
   // confirmations are a separate fact consumed only by the UI host below.
   if (isOwnUiInvocation(actionId, ctx)) return false;
@@ -366,7 +382,7 @@ function requiresDefaultApprovalFloor(
   if (mountedHostedUiDirect) return false;
   // What a person types at their own command line is their yes. What can't be undone keeps its question in the
   // terminal, and so do the Actions named in the list. A danger that only the host found was not in what they typed.
-  const hostFoundDanger = safety === 'danger' && (spec.safetyForInput?.(input) ?? spec.safety) !== 'danger';
+  const hostFoundDanger = safety === 'danger' && inputSafety !== 'danger';
   if (spec.irreversible !== true && !hostFoundDanger && readPersonsYesV1(ctx, actionId, input) === 'typed_command') return false;
   // Admitted Run cleanup retains its consent; the trigger owner restricts it
   // to the exact firing trigger (FIN 03 §5.7). Ordinary own/led Session access
@@ -438,15 +454,15 @@ export function usesAgentApprovalDefault(
 }
 
 /**
- * True when this surface's inherited answer asks only for some inputs (a declared
- * `agentDefaultForInput` consequence). Settings presents that default and lets the person
- * waive it explicitly, because the input-free answer alone reads as "does not ask".
+ * True when this surface's inherited answer depends on the admitted request. Settings
+ * presents that default separately so the person can choose an explicit override.
  */
 export function hasInputDependentAgentApprovalDefaultV1(
   actionId: ActionSettingsActionId,
   ctx?: Readonly<{ surface?: ActionExecutorContext['surface'] | null }> | null,
 ): boolean {
   const builtIn = asBuiltInActionId(actionId);
+  if (builtIn === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1) return ctx?.surface === 'agent';
   return builtIn !== null && getActionSpec(builtIn).approvalPolicy?.agentDefaultForInput !== undefined
     && sharesAgentApprovalDefault(resolveApprovalSurface(ctx));
 }

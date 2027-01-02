@@ -82,10 +82,13 @@ export const ActionSettingsTargetModeControl = React.memo(function ActionSetting
     }
     const state = props.controlState;
     const stacked = props.layout === 'stacked';
+    const ownDefault = state.approvalWaivable
+        && (state.spokenDefault === 'reads_back' || state.approvalSurface === 'agent' && state.approvalAskedForInput === true);
     const approvalTabs: readonly SegmentedTab<ActionSettingsApprovalControlValue>[] = state.approvalWaivable
         ? [
             { id: 'off', label: t('settingsActions.modes.off') },
-            ...(state.spokenDefault === 'reads_back' ? [{ id: 'default' as const, label: t('settingsActions.modes.readBack') }] : []),
+            ...(ownDefault ? [{ id: 'default' as const,
+                label: t(state.spokenDefault === 'reads_back' ? 'settingsActions.modes.readBack' : 'common.default') }] : []),
             { id: 'ask_first', label: t('settingsActions.modes.askFirst'),
                 ...(state.approvalPromptUnavailable ? { disabled: true,
                     unavailableReason: t('settingsActions.targets.foreign_session_html_resources.subtitle') } : {}) },
@@ -97,8 +100,7 @@ export const ActionSettingsTargetModeControl = React.memo(function ActionSetting
         ];
     // Inheriting is how the value is held, not a fourth choice: the segment it resolves to is chosen on the
     // outlined (default) thumb, which announces "default". The settings writer restores inheritance when that answer is chosen.
-    // Voice's own default for a serious Action is no other segment's answer, so it has its own and is chosen like one.
-    const ownDefault = state.spokenDefault === 'reads_back' && state.approvalWaivable;
+    // A default that depends on the request, or reads it back, has its own segment.
     const inheriting = state.value === 'default' && !ownDefault;
     const activeTabId: ActionSettingsApprovalControlValue = inheriting
         ? (state.approvalRequiredByPolicy && state.spokenDefault === undefined ? 'ask_first' : 'allowed')

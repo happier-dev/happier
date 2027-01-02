@@ -23,12 +23,12 @@ export const ActionPickerAccountAnswers = React.memo(function ActionPickerAccoun
         const actionId = props.actionId as ActionSettingsActionId;
         const entry = buildActionSettingsEntry({ actionId, settings, availability, contributedActions: props.contributedActions, translate: t });
         return entry?.targets.filter((target) => target.definition.kind === 'surface' && target.state !== 'unavailable').map((target) => {
-            const { answer, control } = resolveAccountAnswer({
+            const { answer, control, conditional } = resolveAccountAnswer({
                 settings, actionId, targetId: target.id, target: target.definition, selected: target.selected, scmRemoteConfirmPolicy, voiceCanApproveRequests,
             });
             const spoken = control.kind === 'approval' && control.value === 'default' ? control.spokenDefault : undefined;
             return { key: target.id, label: t(target.titleKey),
-                value: t(spoken === 'reads_back' ? 'settingsActions.modes.readBack' : spoken ? 'settingsActions.modes.allowed' : answer === 'off' ? 'settingsActions.modes.off' : answer === 'ask_first' ? 'settingsActions.modes.askFirst' : 'settingsActions.modes.allowed') };
+                value: t(spoken === 'reads_back' ? 'settingsActions.modes.readBack' : spoken ? 'settingsActions.modes.allowed' : conditional ? 'common.default' : answer === 'off' ? 'settingsActions.modes.off' : answer === 'ask_first' ? 'settingsActions.modes.askFirst' : 'settingsActions.modes.allowed') };
         }) ?? [];
     }, [availability, props.actionId, props.contributedActions, settings, scmRemoteConfirmPolicy, voiceCanApproveRequests]);
     return facts.length > 0 ? <RecordFacts testID="action-picker.details.account" facts={facts} /> : null;

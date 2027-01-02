@@ -6,6 +6,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { ARTIFACT_ACCESS_ACTION_IDS_V1, ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
 import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
+import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '../../artifacts/artifactHtmlV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { PublicShareCommentModeV1Schema } from '../../sharing/storedContentPublicShareV1.js';
@@ -127,6 +128,23 @@ export function isAnsweringClientArtifactExport(input: unknown): boolean {
   return Object.hasOwn(readRecord(input), 'portable') || readRecord(input).destination === 'client';
 }
 
+// These fields can only describe a new Account document from the admitted Session's workspace.
+// `filing` is ignored by this save. If it ever files the document, a shared Project has to ask.
+const PRIVATE_WORKSPACE_PUBLICATION_FIELDS: ReadonlySet<string> =
+  new Set(['path', 'title', 'mime', 'kind', 'checks', 'filing', 'expectedSha256']);
+
+// A prepared page file can carry its own network permission, which this input doesn't show.
+function isPreparedHtmlBundleMime(mime: unknown): boolean {
+  return typeof mime === 'string' && mime.split(';', 1)[0].trim().toLowerCase() === ARTIFACT_HTML_BUNDLE_MIME_V1;
+}
+
+function privateWorkspacePublicationSafety(input: unknown): 'safe' | 'danger' {
+  const fields = readRecord(input);
+  return typeof fields.path === 'string' && fields.path.length > 0
+    && Object.keys(fields).every(field => PRIVATE_WORKSPACE_PUBLICATION_FIELDS.has(field))
+    && !isPreparedHtmlBundleMime(fields.mime) ? 'safe' : 'danger';
+}
+
 export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly<{
   requiredAuthority: 'account_automation';
 }>)[] = lazyActionSpecArray(() => ARTIFACT_ACTION_IDS_V1.map((id): PreNormalizedActionSpec & Readonly<{ requiredAuthority: 'account_automation' }> => {
@@ -182,6 +200,8 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     } : {}),
     ...(id === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
       ? { originalExecution: { machineAdmission: 'requester_own_work' as const } } : {}),
+    ...(id === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
+      ? { safetyForInput: privateWorkspacePublicationSafety } : {}),
     // Publishing from a file creates a private Account document.
     // Public-link creation carries its own in-page network choice (owner ruling
     // 2026-10-16); revocation keeps its destructive confirmation.
@@ -193,8 +213,10 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2],
     description: id === 'artifact.public_link.create' ? `${ARTIFACT_ACTION_COPY[id][1]} ${PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1}`
+      : id === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
+        ? `${ARTIFACT_ACTION_COPY[id][1]} By default, a Session’s Agent can save a file from its own workspace as a private document without asking. ${MAKER_CHECKS_AGENT_NOTE}`
       : id === 'artifact.export' ? ARTIFACT_EXPORT_AGENT_DESCRIPTION
-      : id === 'artifact.create' || id === 'artifact.update' || id === 'artifact.publish_from_file'
+      : id === 'artifact.create' || id === 'artifact.update'
         ? `${ARTIFACT_ACTION_COPY[id][1]} ${MAKER_CHECKS_AGENT_NOTE}` : ARTIFACT_ACTION_COPY[id][1],
     safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
     // Every document lies in the executing Account. A copy saved to the Session's files or to the App changes none; it is refused where `artifact.get` is.

@@ -29,6 +29,7 @@ import { stripArtifactVersionDetailsFromHeaderV1 } from '@happier-dev/protocol/a
 import { listHomeActionArtifacts } from './listHomeActionArtifacts';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { createProjectSourceInTx, readProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { eventRouter } from '@/app/events/eventRouter';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
@@ -459,6 +460,60 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect(published?.t).toBe('update-artifact');
             if (published?.t !== 'update-artifact' || !published.provenance) throw new Error('Expected published version details');
             expect(decodeDetails(id, 2, published.provenance)).toEqual(expected(2));
+        });
+    });
+
+    it('keeps pictures out of a Project member’s reads and lists even when their provenance names the Project', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Shared workspace' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        const serverId = 'home';
+        const project = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Shared workspace', audience: [],
+            owner: { kind: 'team', teamId: team.id },
+            repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub',
+                baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'example/workspace',
+                cloneUrl: 'https://github.com/example/workspace.git', visibility: 'private' }, protocol: 'https' },
+        }));
+        if (!project.ok) throw new Error(project.error);
+        const projectSourceId = project.source.id;
+        expect(await inTx(tx => readProjectSourceInTx(tx, member.id, { serverId, sourceId: projectSourceId })))
+            .toMatchObject({ ok: true, source: { id: projectSourceId } });
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = (accountId: string) => ({ 'x-test-user-id': accountId });
+            for (const filing of [undefined, { projectSourceId, projectKey: crypto.randomUUID() }]) {
+                const artifactId = crypto.randomUUID();
+                const source = { machineId: 'owner-machine', sessionId: 'owner-session', path: 'picture.svg', sha: 'a'.repeat(64) };
+                const provenance = encodeDetails({ v: 1, artifactId, bodyVersion: 1, provenance: {
+                    source, savedBy: { kind: 'agent', accountId: owner.id, sessionId: source.sessionId }, ...filing,
+                } });
+                const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                    id: artifactId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, provenance,
+                    header: encodePlainArtifactStoredContent({ title: source.path, mime: 'image/svg+xml' }),
+                    body: encodePlainArtifactStoredContent({ body: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+                const url = `/v1/artifacts/${artifactId}`;
+                const opened = await app.inject({ url, headers: headers(owner.id) });
+                expect(opened.statusCode, opened.body).toBe(200);
+                expect(decodeDetails(artifactId, 1, opened.json().provenance)?.provenance)
+                    .toMatchObject({ source, ...filing });
+                for (const candidate of [url, `${url}?projectSourceId=${projectSourceId}`]) {
+                    const refused = await app.inject({ url: candidate, headers: headers(member.id) });
+                    expect(refused.statusCode, refused.body).toBe(404);
+                }
+                const ownList = await app.inject({ url: '/v1/artifacts', headers: headers(owner.id) });
+                expect(ownList.statusCode, ownList.body).toBe(200);
+                expect(ownList.json()).toContainEqual(expect.objectContaining({ id: artifactId }));
+                const sharedList = await app.inject({ url: '/v1/artifacts', headers: headers(member.id) });
+                expect(sharedList.statusCode, sharedList.body).toBe(200);
+                expect(sharedList.json()).toEqual([]);
+            }
         });
     });
 

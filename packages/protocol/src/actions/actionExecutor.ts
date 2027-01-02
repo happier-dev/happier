@@ -488,7 +488,7 @@ import { parseInputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { readInputFieldOptionsSourceId } from '../inputs/inputTypeRuntime.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { readUnattendedPresetPreparationEvidenceV1 } from './managedPresetPreparationApproval.js';
-import { isOwnUiInvocation, isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readReviewAnswerRunUpdateV1, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, readWorkflowTokenApprovalSurface, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
+import { isOwnUiInvocation, isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readApprovalInputSafetyV1, readReviewAnswerRunUpdateV1, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, readWorkflowTokenApprovalSurface, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
 import { readActionCallerLedSubtreeSessionIds } from './executor/sessionLedSubtree.js';
 import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview, type PluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
 import { resolveRequestedSessionModeId } from './sessionModeIds.js';
@@ -6696,7 +6696,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // The review projection consumes the classification already resolved here,
     // rather than reclassifying contextual effects from their declaration. Voice binds "*" to scope.
     const reviewClassification = options?.reviewOnly
-      ? { safety: contextualSafety ?? spec.safetyForInput?.(admittedInput) ?? spec.safety,
+      ? { safety: contextualSafety ?? readApprovalInputSafetyV1(spec, admittedInput, ctx) ?? spec.safety,
         ...(approvalRouting.askStored || (approvalRouting.required && ctx.surface === 'voice'
           && actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1
           && (readRecord(input).file !== undefined || readRecord(input).scope !== undefined))

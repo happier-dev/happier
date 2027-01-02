@@ -73,6 +73,15 @@ describe('ActionSettingsTargetModeControl', () => {
         expect(inherited?.props.accessibilityLabel).toContain('capabilities.detail.inheritedValue');
     });
 
+    it('distinguishes the default for a Session agent’s private save from an explicit Ask first', async () => {
+        const screen = await renderScreen(<ControlHarness Control={ActionSettingsTargetModeControl}
+            actionId="artifact.publish_from_file" targetId="agent" />);
+        await screen.pressByTestIdAsync('confirmation:mode:default');
+        expect(screen.findByTestId('confirmation:mode:default')?.props.accessibilityState.checked).toBe(true);
+        await screen.pressByTestIdAsync('confirmation:mode:ask_first');
+        expect(screen.findByTestId('confirmation:mode:ask_first')?.props.accessibilityState.checked).toBe(true);
+    });
+
     it('lets a saved Session agent Allowed answer personal Ask me and restores the question on Use default', async () => {
         const actionId = 'session.title.set';
         const targetId = 'agent';

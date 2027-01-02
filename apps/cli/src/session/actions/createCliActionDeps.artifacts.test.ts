@@ -3080,6 +3080,37 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(http.post).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, { projectKey: 'shared-project' }])(
+    'saves the Session Agent’s own picture without an approval (filing: %j)',
+    async (filing) => {
+      await writeFile(join(root, 'workspace', 'picture.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+      http.post.mockImplementation(async (_url: string, value: unknown) => ({ status: 200,
+        data: { id: readCarrierMutation(value).id, headerVersion: 1, bodyVersion: 1 } }));
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+      const projectKey = 'shared-project';
+      const metadata = { machineId: 'local-machine', path: join(root, 'workspace'), projectKey };
+      const host = createCliActionDeps({ token, credentials: { token, encryption: null },
+        sessionId: 'session', mode: 'plain', ctx: null, rawSession: { ...metadata, metadata: JSON.stringify(metadata) } });
+      const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-approval' }));
+      const executor = createActionExecutor({ ...host, approvalsCreate,
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) });
+      const result = await executor.execute('artifact.publish_from_file',
+        { path: 'picture.png', ...(filing ? { filing } : {}) },
+        { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner', expectedAccountId: 'owner',
+          actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+          defaultSessionId: 'session', callerPermissionMode: 'default', defaultSessionMachineId: 'local-machine', actionRequestId: 'save-picture' });
+
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { revision: { headerVersion: 1, bodyVersion: 1 } } });
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      expect(http.post).toHaveBeenCalledTimes(1);
+      const written = readCarrierMutation(http.post.mock.calls[0]?.[1]);
+      expect(openCreatedDetails(written)).toMatchObject({ source: { sessionId: 'session', path: 'picture.png' } });
+      expect(openCreatedDetails(written)).not.toHaveProperty('projectKey');
+      expect(openCreatedDetails(written)).not.toHaveProperty('projectSourceId');
+    },
+  );
+
   it('publishes only the authenticated caller workspace and refuses retargeting identity or another machine', async () => {
     await writeFile(join(root, 'workspace', 'result.txt'), 'result');
     http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });

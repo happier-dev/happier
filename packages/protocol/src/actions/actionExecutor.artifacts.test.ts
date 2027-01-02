@@ -3,6 +3,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/
 import { describe, expect, it, vi } from 'vitest';
 
 import { ActionIdSchema, type ActionId } from './actionIds.js';
+import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
@@ -96,6 +97,112 @@ function openedArtifactBoundary(initial: z.infer<typeof ArtifactDocumentV1Schema
 
 const ids = ['artifact.create', 'artifact.get', 'artifact.list', 'artifact.update', 'artifact.delete',
   'artifact.publish_from_file', 'artifact.revisions.list', 'artifact.revisions.restore', 'storage.inventory.read'] as const;
+
+describe('private workspace publication approval', () => {
+  const actionId = 'artifact.publish_from_file';
+  const picture = { path: 'picture.png' };
+  const page = { path: 'review.html', requestedCapabilities: { networkOrigins: ['https://example.test'] } };
+  const accountAsk = normalizeActionsSettingsV1({ v: 1,
+    actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } });
+  const profileAsk = { profile: { id: 'careful', name: 'Careful',
+    actions: { [actionId]: { approvalRequiredSurfaces: ['agent' as const] } } },
+    resolution: { status: 'available' as const, requestedId: 'careful' } };
+  const teamProfile = { ...profileAsk, profile: { ...profileAsk.profile, actions: {} } };
+  const agent: ActionExecutorContext = {
+    surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner', expectedAccountId: 'owner',
+    serverId: 'home', defaultSessionId: 'session', defaultSessionMachineId: 'machine', callerPermissionMode: 'default',
+    actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+    actionRequestId: 'publish-test',
+  };
+
+  it.each([
+    { name: 'Account Ask', input: picture, context: { actionsSettings: accountAsk } },
+    { name: 'profile Ask', input: picture, context: { approvalProfile: profileAsk } },
+    { name: 'Team profile', input: picture, context: { approvalProfile: teamProfile, approvalProfileTeamOrGroupDerived: true } },
+    { name: 'an explicit workspace', input: { ...picture, workspace: { machineId: 'other-machine', rootPath: '/work/other' } }, context: {} },
+    { name: 'a page asking for network access', input: page, context: {} },
+    { name: 'a prepared page file with its own permissions', input: { path: 'page.json',
+      mime: 'application/vnd.happier.html-bundle+json' }, context: {} },
+    { name: 'a prepared page file named another way', input: { path: 'page.json',
+      mime: ' Application/Vnd.Happier.Html-Bundle+Json; charset=utf-8' }, context: {} },
+    { name: 'a directory entrypoint', input: { path: 'bundle', entrypoint: 'index.html' }, context: {} },
+    { name: 'a previous picture', input: { path: 'retained.html', previousPictureMayRemain: true }, context: {} },
+    { name: 'an agent surface without a Session caller', input: picture, context: { actionCaller: { kind: 'host' } } },
+    { name: 'an external MCP caller', input: picture, context: { surface: 'mcp', actionCaller: { kind: 'host' } } },
+    { name: 'Voice', input: picture, context: { surface: 'voice', actionCaller: { kind: 'host' } } },
+  ] satisfies Array<{ name: string; input: unknown; context: Partial<ActionExecutorContext> }>)(
+    'keeps the existing approval for $name', async ({ input, context }) => {
+      const approve = vi.fn(async () => ({ artifactId: 'publish-approval' }));
+      const write = vi.fn(async () => ({ artifactId: usageNoticeArtifact().artifactId,
+        revision: { headerVersion: 1, bodyVersion: 1 } }));
+      const executor = createActionExecutor({ artifactAction: write, approvalsCreate: approve,
+        readActionsSettings: usageNoticeApprovalPolicy });
+      const result = await executor.execute(actionId, input, { ...agent, ...context });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
+        kind: 'approval_request_created', artifactId: 'publish-approval',
+      } });
+      expect(approve).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps API-token admission and an admitted plugin’s approval in front of publication', async () => {
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'plugin-picture-approval' }));
+    const artifactAction = vi.fn();
+    const executor = createActionExecutor({ artifactAction, approvalsCreate, readActionsSettings: usageNoticeApprovalPolicy });
+    const token = { accountId: 'owner', principalId: 'token', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1 };
+    const api = { ...agent, surface: 'api', actionCaller: { kind: 'host' }, externalActionCredential: token } as const;
+    expect(await executor.execute(actionId, picture, api)).toMatchObject({ ok: false });
+    expect(approvalsCreate).not.toHaveBeenCalled();
+
+    const plugin = await executor.execute(actionId, picture, { ...agent, surface: 'plugin',
+      serverIdentityId: 'stable-home', actionCaller: {
+        kind: 'plugin', pluginId: 'acme.review', contributionLocalId: 'surface',
+        sourceCustody: { kind: 'development', registeredRootId: 'review-root' },
+      },
+    });
+    expect(plugin, JSON.stringify(plugin)).toMatchObject({ ok: true, result: {
+      kind: 'approval_request_created', artifactId: 'plugin-picture-approval',
+    } });
+    expect(approvalsCreate).toHaveBeenCalledOnce();
+    expect(artifactAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing Voice review classification before any approval or save', async () => {
+    const approvalsCreate = vi.fn();
+    const artifactAction = vi.fn();
+    const executor = createActionExecutor({ artifactAction, approvalsCreate, readActionsSettings: usageNoticeApprovalPolicy });
+    const review = await executor.prepare(actionId, picture, { ...agent, surface: 'voice',
+      actionCaller: { kind: 'host' } }, { reviewOnly: true });
+    expect(review).toMatchObject({ kind: 'ready', operation: { safety: 'danger' } });
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(artifactAction).not.toHaveBeenCalled();
+  });
+
+  it('refuses another Account’s work before creating an approval or saving', async () => {
+    const approve = vi.fn();
+    const write = vi.fn();
+    const executor = createActionExecutor({ artifactAction: write, approvalsCreate: approve, readActionsSettings: usageNoticeApprovalPolicy });
+    const result = await executor.execute(actionId, picture, { ...agent,
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'message',
+        requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'session' }, origin: null }),
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'permission_denied', effectAttempted: false,
+      error: expect.stringContaining('Ask the Session owner to send this request') });
+    expect(approve).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unknown field out of both the direct save and approval replay', async () => {
+    const approve = vi.fn();
+    const write = vi.fn();
+    const executor = createActionExecutor({ artifactAction: write, approvalsCreate: approve, readActionsSettings: usageNoticeApprovalPolicy });
+    expect(await executor.execute(actionId, { ...picture, futureSharingField: true }, agent))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(approve).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+});
 
 describe('ordinary Artifact Actions', () => {
   it('opens an addressed Review for its owner and shared recipient while preserving transport refusal', async () => {

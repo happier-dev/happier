@@ -197,6 +197,24 @@ describe('resolveActionSettingsEntryStatusSummary', () => {
             danger: null,
         }, 'callers').map(({ labelKey }) => labelKey)).toEqual(['settingsActions.status.agentAllowed', 'settingsActions.status.integrationAskFirst']);
     });
+    it('uses a compact Ask first label only for a definite Agent answer', () => {
+        const actionId = 'artifact.publish_from_file';
+        const agent = target('agent', 'on', actionId);
+        const mcp = target('mcp', 'on', actionId);
+        const status = (settings: ReturnType<typeof normalizeActionsSettings>) => listActionSettingsEntryStatusParts(
+            resolveActionSettingsEntryStatusSummary({ settings, actionId, targets: [agent, mcp] }),
+            'callers',
+        );
+
+        expect(status(normalizeActionsSettings({ v: 1, actions: {} }))).toEqual([
+            { labelKey: 'settingsActions.status.integrationAskFirst', partial: false },
+        ]);
+        expect(status(normalizeActionsSettings({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }))).toEqual([
+            { labelKey: 'settingsActions.status.agentAskFirst', partial: false },
+            { labelKey: 'settingsActions.status.integrationAskFirst', partial: false },
+        ]);
+    });
+
     it('does not count an opt-in placement left at its default (off) as a change', () => {
         const settings = normalizeActionsSettings({ v: 1, actions: {} });
         const summary = resolveActionSettingsEntryStatusSummary({
