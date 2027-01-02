@@ -41,6 +41,8 @@ export type RestoreIndexEmbeddedProps = Readonly<{
     initialView?: RestoreView;
     reverseTargetProfileId?: string | null;
     repairAccountId?: string;
+    /** The person's certificate was recognized; the step says so and why this device still needs the key. */
+    certificateVerified?: boolean;
     onBack: () => void;
     onOpenSecretKeyLogin?: () => void;
     returnTo?: RestoreQrViewProps['returnTo'];
@@ -241,12 +243,15 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
             </View>
         ) : (
             <View style={VIEW_STYLE}>
-            <UnauthenticatedStepHeading title={t('connect.approveFromDeviceTitle')} subtitle={t('connect.approveFromDeviceSubtitle')} />
+            {props.certificateVerified
+                ? <UnauthenticatedStepHeading title={t('welcome.certificateUnlockTitle')} subtitle={t('welcome.certificateUnlockBody')} />
+                : <UnauthenticatedStepHeading title={t('connect.approveFromDeviceTitle')} subtitle={t('connect.approveFromDeviceSubtitle')} />}
             <StepEntranceBody>
                 <RestoreQrView
                     entryIntent={props.entryIntent}
                     targetProfileId={reverseTargetProfileId}
                     repairAccountId={props.repairAccountId}
+                    certificateVerified={props.certificateVerified}
                     returnTo={props.returnTo}
                     embedded
                     onBack={onBack}

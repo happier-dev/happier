@@ -684,6 +684,16 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(onOpenSecretKeyLogin).toHaveBeenCalledOnce();
         expect(onOpenPairingLinkEntry).not.toHaveBeenCalled();
     });
+    it('names the code and the recovery key as the two ways on after a recognized certificate', async () => {
+        const onOpenSecretKeyLogin = vi.fn();
+        const screen = await mount({ certificateVerified: true, onOpenSecretKeyLogin });
+        expect(readRenderedQrLink(screen)).toEqual(expect.any(String));
+        expect(screen.getTextContent()).toContain(t('connect.approveFromDeviceTitle'));
+        expect(screen.getTextContent()).toContain(t('connect.approveFromDeviceSubtitle'));
+        expect(screen.getTextContent()).toContain(t('connect.secretKeyInputLabel'));
+        await screen.pressByTestIdAsync('restore-open-manual');
+        expect(onOpenSecretKeyLogin).toHaveBeenCalledOnce();
+    });
     it('starts a fresh requester invite when the presentation requires a new QR', async () => {
         const screen = await mount();
         const oldLink = link;

@@ -1437,6 +1437,26 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(boundary.push).toHaveBeenCalledWith({ pathname: '/restore/manual', params: { returnTo } });
     });
 
+    it.each([390, 1280])('says why a recognized certificate needs another step and offers the named recovery key at %i px', async (width) => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const returnTo = '/setup/wizard';
+        const screen = await mountRestoreRoute('/restore?' + new URLSearchParams({ returnTo, reason: 'certificate_verified' }), false);
+
+        expect(screen.getTextContent()).toContain('welcome.certificateUnlockTitle');
+        expect(screen.getTextContent()).toContain('welcome.certificateUnlockBody');
+        // The key's name is readable, not only its well's accessible name.
+        expect(screen.getTextContent()).toContain('connect.secretKeyInputLabel');
+        await screen.pressByTestIdAsync('restore-open-manual');
+        expect(boundary.push).toHaveBeenCalledWith({ pathname: '/restore/manual', params: expect.objectContaining({ returnTo }) });
+    });
+
+    it.each(['/restore', '/restore?reason=something_else'])('keeps an ordinary visit to %s as it is', async (href) => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
+        const screen = await mountRestoreRoute(href, false);
+        expect(screen.findByTestId('unauth-shell-route-restore')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('welcome.certificateUnlock');
+    });
+
     it('leaves the root-owned protected destination available after a phone QR signs in', async () => {
         // The root gate supplied this entry to the embedded Welcome scanner.
         const returnTo = '/?' + new URLSearchParams({

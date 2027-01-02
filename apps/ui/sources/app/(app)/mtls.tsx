@@ -44,7 +44,7 @@ import {
 } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { completeTeamSignInBrowserReturn, teamSignInReturnPath } from '@/components/teams/entry/teamSignInPath';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
-import { admitInternalRouteHref, admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitInternalRouteHref, admitOpaqueInternalReturnPath, withInternalRouteQueryParams } from '@/utils/path/routeUtils';
 
 type CertificateProblem =
     | { kind: 'certificate-transport'; code: HomeClientCertificateFailureCode }
@@ -339,7 +339,9 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     }
                     const restoreHref = admitInternalRouteHref(failureReturnTo === '/' ? '/restore'
                         : '/restore?returnTo=' + encodeURIComponent(failureReturnTo));
-                    await continueToHome(serverId, () => { if (mounted) router.replace(restoreHref); });
+                    // The step that asks for the key says that the certificate was recognized.
+                    const unlockHref = admitInternalRouteHref(withInternalRouteQueryParams(String(restoreHref), { reason: 'certificate_verified' }));
+                    await continueToHome(serverId, () => { if (mounted) router.replace(unlockHref); });
                 };
                 const proof = pending.proof;
                 const code = typeof params.code === 'string' ? params.code : '';

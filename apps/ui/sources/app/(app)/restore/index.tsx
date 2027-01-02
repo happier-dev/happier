@@ -116,6 +116,7 @@ export default function RestoreIndex() {
     const hasProviderRestoreRedirect = restoreRedirectReason === 'provider_already_linked'
         && typeof restoreRedirectProvider === 'string'
         && restoreRedirectProvider.trim().length > 0;
+    const certificateVerified = restoreRedirectReason === 'certificate_verified';
     const returnTo = admitOpaqueInternalReturnPath(Array.isArray(params.returnTo) ? params.returnTo[0] : params.returnTo) ?? undefined;
     const handleBack = React.useCallback(() => {
         safeRouterBack({
@@ -162,7 +163,8 @@ export default function RestoreIndex() {
                         <RestoreIndexEmbedded
                             entryIntent={entryIntent}
                             returnTo={returnTo}
-                            initialView={hasProviderRestoreRedirect ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
+                            certificateVerified={certificateVerified}
+                            initialView={hasProviderRestoreRedirect || certificateVerified ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
                             onBack={handleBack}
                             initialPairingLink={initialPairingLink}
                             initialResult={legacyPairingUpdateRequired ? 'legacy_pairing' : expiredTrustedResult}

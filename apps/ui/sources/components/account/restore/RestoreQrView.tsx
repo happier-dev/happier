@@ -110,6 +110,23 @@ const stylesheet = StyleSheet.create((theme) => ({
     embeddedNoticeCard: {
         marginBottom: theme.space.s16,
     },
+    embeddedWayName: {
+        alignSelf: 'center',
+        width: '100%',
+        maxWidth: STEP_DOOR_WIDTH_PX,
+        marginBottom: theme.space.s16,
+        gap: theme.space.s4,
+    },
+    embeddedWayTitle: {
+        ...Typography.variant('label', 'semiBold'),
+        color: theme.colors.text.primary,
+        textAlign: 'center',
+    },
+    embeddedWayHelp: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
+    },
     embeddedStatusCard: {
         marginTop: 0,
         borderWidth: 0,
@@ -146,6 +163,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     embeddedPrimary: {
         width: '100%',
+    },
+    embeddedNamedWay: {
+        width: '100%',
+        maxWidth: STEP_DOOR_WIDTH_PX,
     },
     qrBlock: {
         alignItems: 'center',
@@ -213,6 +234,8 @@ export type RestoreQrViewProps = Readonly<{
     /** Where the sign-in that led here started; both this approval and the recovery key go on there. */
     returnTo?: string;
     embedded?: boolean;
+    /** A certificate was recognized and only the encryption key is missing: this code and the recovery key are each named. */
+    certificateVerified?: boolean;
     onBack?: () => void;
     onExit?: () => void;
     onOpenSecretKeyLogin?: () => void;
@@ -493,6 +516,13 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                     </Text>
                 )}
 
+                {props.certificateVerified && (pendingCode || code) ? (
+                    <View style={styles.embeddedWayName}>
+                        <Text accessibilityRole="header" aria-level={2} style={styles.embeddedWayTitle}>{t('connect.approveFromDeviceTitle')}</Text>
+                        <Text style={styles.embeddedWayHelp}>{t('connect.approveFromDeviceSubtitle')}</Text>
+                    </View>
+                ) : null}
+
                 {/* On the step column an empty status block (no progress, Home or QR) draws nothing. */}
                 {embedded && !hasStatusContent ? null : <View
                     style={[styles.statusCard, embedded ? styles.embeddedStatusCard : null]}
@@ -552,13 +582,19 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                 <RoundButton {...button} size="large" />
                             </View>
                         ))}
+                        {props.certificateVerified ? (
+                            <View style={styles.embeddedNamedWay}>
+                                <RoundButton testID={RESTORE_MANUAL_TEST_ID} size="large" display="secondary"
+                                    title={t('connect.secretKeyInputLabel')} disabled={approvalVisible} onPress={openSecretKeyLogin} />
+                            </View>
+                        ) : null}
                         {/* The ways row (owner 2026-11-19): Back on a computer, the recovery key (its own step), the
                             code's pairing link, then the model's ways with "New account" last. Leaving cancels the code. */}
                         {(() => {
                             const onLeave = () => { void reversePairing.cancel(); };
                             const leading: StepWay[] = [
                                 ...(rowBack ? [stepRowBackWay(() => { onLeave(); rowBack(); }, approvalVisible)] : []),
-                                ...(!props.repairAccountId ? [{
+                                ...(!props.repairAccountId && !props.certificateVerified ? [{
                                     testID: RESTORE_MANUAL_TEST_ID,
                                     title: t('connect.secretKeyInputLabel'),
                                     iconName: 'key',
