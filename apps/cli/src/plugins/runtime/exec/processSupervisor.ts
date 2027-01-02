@@ -213,7 +213,7 @@ function failedTermination(error: unknown, failure?: ReturnType<typeof projectPl
         diagnostic: Object.freeze({
             code: 'PLUGIN_EXEC_PROCESS_FAILED',
             severity: 'error' as const,
-            message: failure?.message ?? 'Process failed after its handle was created',
+            message: failure?.message ?? 'The process stopped unexpectedly',
             ...(errorCode || failure ? { details: {
                 ...(errorCode ? { errorCode } : {}),
                 ...(failure ? { ...failure.details, failureCause: failure.failureCause } : {}),
@@ -484,7 +484,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     child.once('error', (error) => {
         const failure = projectPluginExecSpawnFailure(error, {
             cwd: input.cwd, limits: input.readSpawnFailureLimits?.(),
-        }, 'Process failed after its handle was created');
+        }, 'The process stopped unexpectedly');
         freezeObserved(failedTermination(error, failure));
         if (!child.pid) confirmSettlement();
     });
