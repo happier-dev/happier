@@ -468,15 +468,18 @@ describe('managed workflow Run presentation', () => {
             says: 'A person needs to start this Backlog Task.' },
         { actionId: 'tasks.internal.transition', code: 'blocker_not_terminal', message: undefined,
             says: 'This Task is waiting for another Task to finish.' },
+        { actionId: 'tasks.internal.transition', code: 'blocker_not_terminal', message: undefined,
+            result: { status: 'refused', reason: 'blocker_not_terminal', blockerTitles: ['Prepare the deployment', 'Update the changelog'] },
+            says: 'This Task is waiting for Prepare the deployment and 1 more to finish.' },
         { actionId: 'review.apply', code: 'session_input_permission_ceiling_rejected', message: undefined,
             says: t('session.pendingMessages.admissionRejected.permissionCeilingRejected') },
-    ])('says why $actionId was refused instead of only that the step did not finish', ({ actionId, code, message, says }) => {
+    ])('says why $actionId was refused instead of only that the step did not finish', ({ actionId, code, message, result, says }) => {
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
             blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
             invocationPath: { blockId: 'refused', scope: [] }, reason: { code, ...(message ? { message } : {}) },
-            execution: { kind: 'action', actionId, actionRequestId: 'request', localInputId: 'input', input: {} } });
+            result, execution: { kind: 'action', actionId, actionRequestId: 'request', localInputId: 'input', input: {} } });
         const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
             structure: new Map(), projection: null });
         expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(says);

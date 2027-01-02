@@ -12051,6 +12051,7 @@ const enSession = {
     trackerElsewhere: ({ title, count, place }: { title: string | null; count: number; place: string | null }) => place === null ? (title !== null ? `“${title}” was already sent elsewhere` : `${count} issues were already sent elsewhere`) : title !== null ? `“${title}” was already sent to ${place}` : `${count} issues were already sent to ${place}`,
     trackerElsewhereDetail: ({ named }: { named: boolean }) => named ? 'No answer came yet, so no second issue is made.' : 'No answer came from there yet, so no second issue is made.',
     trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `${place} wasn’t asked: your computer isn’t connected.` : reason === null ? `${place} refused it.` : `${place} refused it: ${{ authentication: 'sign in there again', permission: 'your account may not make issues there', rateLimit: 'too many at once' }[reason]}.`,
+    trackerAddressUnavailable: ({ place }: { place: string }) => `Choose a repository or a destination that ${place} supports.`,
     trackerOthers: ({ count }: { count: number }) => count === 1 ? 'The other one is there.' : `The other ${count} are there.`,
     trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `“${title}” may already have an issue` : `${count} issues may already be there`,
     trackerUnsureDetail: ({ place }: { place: string }) => `${place} didn’t answer. Look there for the issue.`,

@@ -20,6 +20,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { WorkflowJsonValue } from '../../../../../cli/src/daemon/workflows/input';
+import { taskEvents } from '../../../../../../packages/plugins/triage/src/internalTasks/automationEvents.js';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 /**
@@ -2313,11 +2314,8 @@ describe('changing a saved Event start', () => {
     const labeled = { pluginId: 'happier.triage', localId: 'task-labeled' };
     const ready = { pluginId: 'happier.triage', localId: 'task-ready' };
     const assigned = { pluginId: 'happier.linear', localId: 'automation/issue-assigned-v1' };
-    const task: PluginJsonSchemaV2 = { type: 'object', properties: { ownerAccountId: { type: 'string' }, taskId: { type: 'string' } },
-        required: ['ownerAccountId', 'taskId'], additionalProperties: false };
-    const taskPayload: PluginJsonSchemaV2 = { type: 'object', properties: { task }, required: ['task'], additionalProperties: false };
-    const labeledPayload: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false, properties: { task, labels: { type: 'array', items: { type: 'string' } } },
-        required: ['task', 'labels'] };
+    const taskPayload = taskEvents[ready.localId]!.declaration.payloadSchema;
+    const labeledPayload = taskEvents[labeled.localId]!.declaration.payloadSchema;
     const issuePayload: PluginJsonSchemaV2 = { type: 'object', properties: { issue: { type: 'object', properties: { id: { type: 'string' } } } } };
     const reference = (event: typeof created, ...path: string[]) => ({ kind: 'trigger_event' as const, event, path });
     const trigger = (eventRef: typeof created) => ({ kind: 'pluginEvent', enabled: true, eventRef,
@@ -2421,6 +2419,24 @@ describe('changing a saved Event start', () => {
         await act(async () => { body().onChangeView('flow'); });
         expect(screen.findByTestId('workflow-editor-flow-node-check-0-issue')).toBeNull();
         expect(screen.findByTestId('workflow-editor-flow-node-check-1-issue')?.props.accessibilityRole).toBe('alert');
+        expect(screen.getTextContent()).toContain('workflows.issue.triggerFieldMissing(field=Labels)');
+        await act(async () => { body().onChangeView('steps'); });
+        const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+        const steps = screen.findAllByType(WorkflowBlockListEditor)[0];
+        if (!steps) throw new Error('Expected the Code step list');
+        await act(async () => steps.props.onCustomize('check-1', React.createRef()));
+        await screen.pressByTestIdAsync('workflow-editor-step-io-tabs:input');
+        expect(screen.findByTestId('workflow-editor-step-io-code-0-issue')?.props.children)
+            .toBe('workflows.issue.triggerFieldMissing(field=Labels)');
+    });
+
+    it('lists the labels declared by the real Task labels changed Event', async () => {
+        const { screen, detailId } = await open([labeled], [[reference(labeled, 'labels')]]);
+        await screen.pressByTestIdAsync(detailId);
+        const inputTab = `${detailId}-step-io-tabs:input`;
+        if (screen.findByTestId(inputTab)) await screen.pressByTestIdAsync(inputTab);
+        const { Item } = await import('@/components/ui/lists/Item');
+        expect(screen.findAllByType(Item).some(item => item.props.title === 'Labels')).toBe(true);
     });
 
     it('opens fresh Source setup when a saved Event is replaced by another Event', async () => {

@@ -16,7 +16,7 @@ export function readBundledAssignmentEventName({ pluginId, localId }: Automation
  * start's title both read it here.
  */
 export function readOfflineTriggerEventName(event: AutomationPluginEventDefinitionTrigger['eventRef']): string | null {
-    return isFolderFileArrivedEventRefV1(event)
-        ? t('workflows.triggers.summary.folderFileArrivedName')
-        : readBundledAssignmentEventName(event) ?? readOfflineAutomationEventName(event, getPreferredLanguage());
+    if (isFolderFileArrivedEventRefV1(event)) return t('workflows.triggers.summary.folderFileArrivedName');
+    if (event.pluginId === 'happier.triage' && event.localId === 'task-ready') return t('plugins.triage.text.taskBecomesReady');
+    return readBundledAssignmentEventName(event) ?? readOfflineAutomationEventName(event, getPreferredLanguage());
 }

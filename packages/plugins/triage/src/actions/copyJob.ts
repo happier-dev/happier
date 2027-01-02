@@ -2,7 +2,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { INTERNAL_TASK_SOURCE_V1, type TriageEntryRefV1 } from '@happier-dev/plugin-sdk/protocol';
-import { isSavedJobTrackerCopyDestination } from '@happier-dev/triage-protocol/v1';
+import { isSavedJobTrackerAddressRefusal, isSavedJobTrackerCopyDestination } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { configuredSourceInstanceIsOwnedBy, findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { sameTriageEntryReference, sameTriageSourceIdentity } from '../corpus/identity/components.js';
@@ -191,7 +191,10 @@ async function copyItem(
         if (result.kind === 'uncertain') return unknown(result.failure);
         if (result.kind === 'refused' && result.reason === 'task_tracker_copy_pending') return unknown();
         if (started !== undefined) {
-            const stopped = await settleCopy({ kind: 'refused', id: started }, result.kind === 'failed' ? result.failure : undefined);
+            const reason = result.kind === 'refused' ? result.reason : result.failure.code;
+            const stopped = await settleCopy({ kind: 'refused', id: started,
+                ...(isSavedJobTrackerAddressRefusal(reason) ? { addressUnavailable: true } : {}),
+            }, result.kind === 'failed' ? result.failure : undefined);
             if (stopped) return stopped;
         }
         return result.kind === 'refused'

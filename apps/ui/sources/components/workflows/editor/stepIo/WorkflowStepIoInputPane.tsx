@@ -127,6 +127,7 @@ export function WorkflowStepIoInputPane(
     /** An editable block's input action. */
     onInsert?: (option: WorkflowConditionValueOption) => void;
     onEditCodeInput?: (index: number, reference?: WorkflowValueReference) => void;
+    readInputIssues?: (draft: WorkflowEditorDraft) => Readonly<Record<string, string>>;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
@@ -136,6 +137,7 @@ export function WorkflowStepIoInputPane(
   const codeInputs = block?.kind === 'code' ? block.input : undefined;
   const allowStructuredTriggerEvent = codeInputs !== undefined;
   const [mode, setMode] = React.useState<InputMode>('schema');
+  const codeIssues = mode === 'schema' && props.onEditCodeInput !== undefined ? props.readInputIssues?.(draft) : undefined;
   const selectedRun = props.runId != null;
   const recordedDraft = React.useMemo(() => !selectedRun || props.runDefinition == null ? null
     : buildWorkflowEditorDraftFromDefinition({ draftId: draft.draftId, name: draft.name, definition: props.runDefinition }),
@@ -309,6 +311,8 @@ export function WorkflowStepIoInputPane(
             allowStructuredTriggerEvent
             onChange={value => props.onEditCodeInput?.(index, value)}
             onRemove={() => props.onEditCodeInput?.(index)} />
+          {codeIssues?.[index] === undefined ? null : <Text accessibilityRole="alert" style={styles.noteText}
+            testID={`${testIDPrefix}-code-${index}-issue`}>{codeIssues[index]}</Text>}
         </View>;
       })}
       <View style={styles.tools}>

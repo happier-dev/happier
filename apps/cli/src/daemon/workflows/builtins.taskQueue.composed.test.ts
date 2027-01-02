@@ -195,7 +195,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
             },
           })).toMatchObject({ status: 'applied', todo: { state: 'started' } });
           expect(await ownerAction('tasks.internal.read', { taskId: targetId, start: {} })).toEqual({
-            status: 'refused', reason: 'blocker_not_terminal',
+            status: 'refused', reason: 'blocker_not_terminal', blockerTitles: ['Prepare the deployment'],
           });
         }
         if (scenario === 'merged predecessor' || scenario === 'reopened after merge') {
@@ -370,7 +370,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           const reason = ungranted ? 'task_not_found'
             : ordinaryBlocker || reopened || scenario === 'never returned' ? 'blocker_not_terminal' : 'on_hold';
           expect(h.store.list().find(row => row.blockId === 'read-task')).toMatchObject({
-            reason, result: { status: 'refused', reason },
+            reason, result: { status: 'refused', reason,
+              ...(reason === 'blocker_not_terminal' ? { blockerTitles: ['Prepare the deployment'] } : {}) },
           });
         }
         return;

@@ -156,10 +156,11 @@ export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strict
   fields: z.optional(z.never()),
   trackerCopy: z.discriminatedUnion('kind', [
     z.strictObject({
-      kind: z.literal('begin'), attempt: z.omit(TodoTrackerCopyAttemptV1Schema, { refused: true }),
+      kind: z.literal('begin'), attempt: z.omit(TodoTrackerCopyAttemptV1Schema, { refused: true, addressUnavailable: true }),
       replacesAttemptId: z.optional(TodoTrackerCopyAttemptV1Schema.shape.id),
     }),
-    z.strictObject({ kind: z.literal('refused'), id: TodoTrackerCopyAttemptV1Schema.shape.id }),
+    z.strictObject({ kind: z.literal('refused'), id: TodoTrackerCopyAttemptV1Schema.shape.id,
+      addressUnavailable: TodoTrackerCopyAttemptV1Schema.shape.addressUnavailable }),
     z.strictObject({ kind: z.literal('bind'), id: TodoTrackerCopyAttemptV1Schema.shape.id, entryRef: asProtocolZod(TriageEntryRefV1Schema) }),
   ]),
 })]));
@@ -203,7 +204,10 @@ export const InternalTaskPrepareInputSchema = lazyZodSchema(() => z.strictObject
 const unavailable = z.strictObject({ status: z.literal('unavailable') });
 const failed = z.strictObject({ status: z.literal('failed'), reason: z.string() });
 const refused = z.strictObject({ status: z.literal('refused'), reason: z.string() });
-const startRefused = lazyZodSchema(() => z.extend(refused, { baseUnavailable: z.optional(InternalTaskBaseUnavailableV1Schema) }));
+const startRefused = lazyZodSchema(() => z.extend(refused, {
+  baseUnavailable: z.optional(InternalTaskBaseUnavailableV1Schema),
+  blockerTitles: z.optional(z.array(z.string())),
+}));
 export const InternalTaskListOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ok'), scope: InternalTaskScopeSchema, todos: z.array(InternalTaskSnapshotSchema), undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
     descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean(), claimedByOfferRecipient: z.optional(z.literal(true)), savedPlan: z.optional(z.literal(true)) })),

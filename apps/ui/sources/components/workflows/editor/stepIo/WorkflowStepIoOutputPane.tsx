@@ -227,7 +227,7 @@ export function WorkflowStepIoOutputPane(
   const specificReason = describeWorkflowResultContractFailure(reason?.code) ?? run.actionInputFailure ?? null;
   const knownReason = specificReason ?? (reason
     ? describeWorkflowSavedContentAuthorshipProblem(reason.code, reason.failureCause, 'step')?.message
-      ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
+      ?? describeKnownWorkflowRunFailure(reason.code, reason.message, undefined, run.state === 'ready' ? run.output : undefined)?.message
       ?? presentSessionRuntimeIssue(reason.runtimeIssueV1, { sessionRestart: 'unavailable' }).summary : null);
   // An occurrence that ended other than by finishing (failed, stopped, skipped, superseded) is said through its
   // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.

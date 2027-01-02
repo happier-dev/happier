@@ -421,7 +421,16 @@ export function describeTaskActionRefusal(code: unknown, details?: unknown): str
     }
     switch (code) {
         case 'task_in_backlog': return t('inbox.actionOperations.taskInBacklog');
-        case 'blocker_not_terminal': return t('inbox.actionOperations.taskWaitingForBlocker');
+        case 'blocker_not_terminal': {
+            const titles = asRecord(details)?.blockerTitles;
+            if (Array.isArray(titles) && titles.every(title => typeof title === 'string')) {
+                const [name, ...others] = titles;
+                if (typeof name === 'string' && name.trim() !== '') {
+                    return t('inbox.actionOperations.taskWaitingForNamedBlockers', { name, others: others.length });
+                }
+            }
+            return t('inbox.actionOperations.taskWaitingForBlocker');
+        }
         case 'blocker_unreadable': return t('inbox.actionOperations.taskBlockerUnavailable');
         case 'task_not_ready': return t('inbox.actionOperations.taskNotReady');
         case 'task_group': return t('inbox.actionOperations.taskGroupCannotStart');

@@ -28225,6 +28225,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         emptyPrompt: 'Escriu què ha de fer aquest pas.',
         emptyWaitPrompt: 'Escriu què has de comprovar o decidir aquí.',
         fieldMissing: ({ field }) => `${field} és obligatori.`,
+        triggerFieldMissing: ({ field }) => `Aquest activador no proporciona ${field}.`,
         fieldInvalid: ({ field }) => `${field} necessita un valor vàlid.`,
     },
 

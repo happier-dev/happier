@@ -72,6 +72,7 @@ import {
     type WorkflowCommandBlockedReason,
     type WorkflowDraftValidation,
     type WorkflowExistingSessionOption,
+    workflowIssuesForBlock,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { readSuiteRepairAgentPlace } from '@/sync/domains/workflows/workflowSuiteRepairAgent';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
@@ -168,7 +169,7 @@ import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { ZoomableViewportPlace } from '@/components/ui/media/zoom/useZoomableViewport';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { formatWorkflowIssueText, isWorkflowDefaultAgentIssue, readWorkflowIssueSettingsPart } from '../editor/workflowIssueText';
+import { collectWorkflowFieldIssueTexts, formatWorkflowIssueText, isWorkflowDefaultAgentIssue, readWorkflowIssueSettingsPart } from '../editor/workflowIssueText';
 import { WorkflowSettingsOpenerContext, type WorkflowSettingsPart, type WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
 import { PaneMainTopAnchor } from '@/components/ui/panels/paneMainComposerAnchor';
 import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
@@ -1939,6 +1940,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
             onInsertPromptValue={composerCustody.insertPromptValue}
             editable={stepIoEditable}
+            {...(stepIoEditable && revealIssues && settingsBlockKind === 'code' ? {
+                readInputIssues: (draft: WorkflowEditorDraft) => collectWorkflowFieldIssueTexts(
+                    workflowIssuesForBlock(readValidation(draft), settingsPopover.blockId, draft), draft),
+            } : {})}
             {...(stepIoRunSlots?.openFields === undefined ? {} : { stepNote: stepIoRunSlots.state })}
             outputNote={props.documentPresentation?.outputNote}
             stepActions={stepIoRunSlots?.actions}

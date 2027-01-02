@@ -28236,6 +28236,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         emptyPrompt: 'Napisz, co ma zrobić ten krok.',
         emptyWaitPrompt: 'Napisz, co masz tu sprawdzić lub zdecydować.',
         fieldMissing: ({ field }) => `${field} jest wymagane.`,
+        triggerFieldMissing: ({ field }) => `Ten wyzwalacz nie udostępnia pola ${field}.`,
         fieldInvalid: ({ field }) => `${field} wymaga poprawnej wartości.`,
     },
 

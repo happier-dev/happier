@@ -12,7 +12,7 @@ import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
   isExternalActionResultWithinResponseEnvelopeLimitV1,
   measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/plugin-sdk/actions';
-import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, readTriageSourceOperationOutcomeV1 } from '@happier-dev/triage-protocol/v1';
+import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, projectSavedJobTrackerCopy, readTriageSourceOperationOutcomeV1 } from '@happier-dev/triage-protocol/v1';
 
 import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from './contribution.js';
 import { GithubPreviewResultV1Schema } from './detail/contracts.js';
@@ -56,6 +56,7 @@ import {
   addGithubPullRequestReviewersAction,
   closeGithubIssueAction,
   closeGithubPullRequestAction,
+  createGithubIssueAction,
   createGithubIssueCommentAction,
   createGithubPullRequestReviewCommentAction,
   editGithubCommentAction,
@@ -93,6 +94,24 @@ import {
  * requests NOT sent, and the refusal to claim an effect the confirming read did
  * not observe.
  */
+
+it('explains an unusable plan tracker address without offering the same copy again', async () => {
+  const instance = configuredInstance();
+  const stub = createStubGithubTransport({ respond: () => { throw new Error('An unusable address must not reach GitHub'); } });
+  const result = await createGithubIssueAction({
+    v: 1, instance, kindId: 'issue', fields: { title: 'Paint the shop fence', scopeId: 'invalid-address' },
+  }, stub.context);
+  if (result.kind !== 'refused') throw new Error(`Expected an address refusal, got ${JSON.stringify(result)}`);
+  expect(result.reason).toBe('scope_required');
+  expect(stub.requests).toEqual([]);
+
+  const { copy } = projectSavedJobTrackerCopy({
+    destination: { ...instance.instance, kindId: 'issue' }, place: 'GitHub', job: 'Paint the shop fence',
+    tasks: [{ taskId: 'job', title: 'Paint the shop fence' }], send: vi.fn(),
+    press: { kind: 'settled', result: { kind: 'copied', jobTaskId: 'job', items: [{ taskId: 'job', outcome: result }] } },
+  });
+  expect(copy.news).toEqual([{ kind: 'refused', reason: 'address', titles: ['Paint the shop fence'] }]);
+});
 
 describe('GitHub preview-status registered Action', () => {
   async function invoke(input: unknown, stub: StubGithubTransport, requestId?: string) {

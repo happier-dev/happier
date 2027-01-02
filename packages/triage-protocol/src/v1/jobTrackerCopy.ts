@@ -82,7 +82,7 @@ export type SavedJobTrackerTask = Readonly<{
     title: string;
     about?: TriageEntryRefV1;
     creationIntent?: 'ordinary' | 'adopted' | 'tracker_copy';
-    trackerCopyAttempt?: Omit<SavedJobTrackerDestination, 'placeId' | 'initialStatusId'> & Readonly<{ refused?: true; recoveryScope?: string }>;
+    trackerCopyAttempt?: Omit<SavedJobTrackerDestination, 'placeId' | 'initialStatusId'> & Readonly<{ refused?: true; recoveryScope?: string; addressUnavailable?: true }>;
     designation?: string;
     url?: string;
 }>;
@@ -112,7 +112,11 @@ export type SavedJobTrackerIssue = Readonly<{ kind: 'made'; number: string }>
  * Why there is no issue, where the person can do something about it. Codes are for diagnosis and are never shown.
  * `computer`: no computer was there to ask the tracker.
  */
-export type SavedJobTrackerRefusal = 'computer' | 'authentication' | 'permission' | 'rateLimit';
+export type SavedJobTrackerRefusal = 'computer' | 'authentication' | 'permission' | 'rateLimit' | 'address';
+
+export function isSavedJobTrackerAddressRefusal(reason: string): boolean {
+    return reason === 'scope_required' || reason === 'github_repository_not_included' || reason === 'unsupported_address';
+}
 
 type TrackerNews = Readonly<{ kind: 'waiting' }>
     | Readonly<{ kind: 'alreadyCopying'; titles: readonly string[]; place?: string }>
@@ -143,6 +147,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
     const outcomes = new Map(result?.kind === 'copied' ? result.items.map(item => [item.taskId, item.outcome]) : []);
     const issues = new Map<string, SavedJobTrackerIssue>();
     const refused: SavedJobTrackerTask[] = [];
+    const wrongAddress: string[] = [];
     const unsent: SavedJobTrackerTask[] = [];
     const uncertain: SavedJobTrackerTask[] = [];
     const otherPlaces = new Map<string | undefined, string[]>();
@@ -192,6 +197,13 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
         }
         if ((outcome?.kind === 'refused' && (!pending || sending))
             || (!outcome && !lostReply && about === undefined && attempt?.refused)) {
+            if (outcome?.kind === 'refused'
+                ? isSavedJobTrackerAddressRefusal(outcome.reason)
+                : attempt?.addressUnavailable === true && isSavedJobTrackerCopyDestination(attempt, destination)) {
+                wrongAddress.push(task.title);
+                issues.set(task.taskId, { kind: 'missing' });
+                continue;
+            }
             const why = outcome?.kind === 'refused' ? outcome.failure?.class : undefined;
             if (outcome?.kind === 'refused' && outcome.reason === 'plugin_action_machine_required') reason ??= 'computer';
             else if (why === 'authentication' || why === 'permission' || why === 'rateLimit') reason ??= why;
@@ -222,6 +234,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
             ...(inFlight && targets && taskIds.some(id => targets.has(id)) ? { sending: true } : {}),
         });
     };
+    if (wrongAddress.length) news.push({ kind: 'refused', reason: 'address', titles: wrongAddress });
     add('refused', refused);
     add('unsent', unsent);
     add('unknown', uncertain);

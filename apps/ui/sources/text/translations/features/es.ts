@@ -28147,6 +28147,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         emptyPrompt: 'Escribe qué debe hacer este paso.',
         emptyWaitPrompt: 'Escribe qué debes comprobar o decidir aquí.',
         fieldMissing: ({ field }) => `${field} es obligatorio.`,
+        triggerFieldMissing: ({ field }) => `Este desencadenador no proporciona ${field}.`,
         fieldInvalid: ({ field }) => `${field} necesita un valor válido.`,
     },
 

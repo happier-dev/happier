@@ -24,7 +24,7 @@ import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
 import { hasResourceAccessLevelV1, type ResourceCallerAccessV1 } from '../teams/resourceGrantAccessV1.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
-import { readTodoPlanOriginSessionIdV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
+import { readTodoPlanOriginSessionIdV1, type TodoReadinessV1, type TodoWorkflowPlanOriginV1 } from './todoSessionLinkV1.js';
 import { executeTodoPlanSaveV1, readTodoSavedPlanPartIds } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, projectTodoReturnTimeV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
@@ -47,6 +47,14 @@ export type AccountJsonKvCollectionPort = Readonly<{
 }>;
 
 const indexSchema = TodoIndexV1StoredSchema;
+
+function describeReadinessRefusal(readiness: Extract<TodoReadinessV1, { ready: false }>) {
+  return {
+    reason: readiness.reason,
+    ...(readiness.reason === 'blocker_not_terminal' && readiness.blockerTitles !== undefined
+      ? { blockerTitles: readiness.blockerTitles } : {}),
+  };
+}
 function readSavedLead(todo: TodoItemV1, ownerAccountId: string): string | undefined {
   if (todo.createdBy !== ownerAccountId || !todo.planOrigin) return undefined;
   // A Task saved alone keeps its origin when it becomes a part; from then on its job says who leads.
@@ -434,7 +442,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const replacementMatches = replaceAttempt !== undefined
         && sameTodoAttempt(replaceAttempt, row.todo.attemptBinding ?? row.todo.settledClaim?.attempt);
       if (!decision.readiness.ready && !(replacementMatches && (decision.readiness.reason === 'task_claimed'
-        || decision.readiness.reason === 'task_review_pending'))) return refused(decision.readiness.reason);
+        || decision.readiness.reason === 'task_review_pending'))) {
+        return { status: 'refused' as const, ...describeReadinessRefusal(decision.readiness) };
+      }
       if (replaceAttempt && !replacementMatches) return refused('task_claim_lost');
       if (!permitsPickup(row.todo)) return refused('task_in_backlog');
       if (decision.missingBase) {
@@ -1062,8 +1072,13 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const projectMutationRefusal = (failure: Readonly<{
       reason: string;
       startRefusal?: Exclude<Awaited<ReturnType<typeof admitExactStart>>, { status: 'admitted' }>;
-    }>, todo?: TodoItemV1): InternalTaskActionOutput =>
-      failure.startRefusal ?? refuseTransition(failure.reason, todo);
+      blockerTitles?: string[];
+    }>, todo?: TodoItemV1): InternalTaskActionOutput => {
+      if (failure.startRefusal) return failure.startRefusal;
+      const refusal = refuseTransition(failure.reason, todo);
+      return refusal.status === 'refused' && failure.blockerTitles !== undefined
+        ? { ...refusal, blockerTitles: failure.blockerTitles } : refusal;
+    };
     const applyMutation = async (existing: TodoItemV1, version: number, useResources: boolean) => {
       const now = Date.now();
       if (handover) {
@@ -1090,7 +1105,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (attempt?.id !== trackerCopy.id || attempt.refused === true) {
           return { ok: false as const, reason: 'task_tracker_copy_attempt_changed' };
         }
-        if (trackerCopy.kind === 'refused') return { ok: true as const, todo: { ...todo, trackerCopyAttempt: { ...attempt, refused: true as const } } };
+        if (trackerCopy.kind === 'refused') {
+          return { ok: true as const, todo: { ...todo, trackerCopyAttempt: { ...attempt, refused: true as const,
+            ...(trackerCopy.addressUnavailable === true ? { addressUnavailable: true as const } : {}) } } };
+        }
         const { entryRef } = trackerCopy;
         if (entryRef.source.pluginId !== attempt.source.pluginId || entryRef.source.localId !== attempt.source.localId
           || entryRef.kindId !== attempt.kindId || isInternalTaskReferenceV1(entryRef)
@@ -1191,7 +1209,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             : { ok: true as const, todo: transitionTodoItemV1(existing, state, now, completedBy) };
       if (!result.ok) {
         if (result.reason === 'task_not_ready' && readiness?.ready === false && args.workflowAutomationCause?.kind === 'trigger') {
-          return { ...result, reason: readiness.reason };
+          return { ...result, ...describeReadinessRefusal(readiness) };
         }
         return result;
       }

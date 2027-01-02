@@ -58,7 +58,8 @@ function wordsFor(news: PlanTrackerNews, { place, total, made = 0 }: PlanTracker
         };
         case 'refused': return {
             ...names, title: missing(),
-            detail: [t('session.planOutput.trackerRefused', { place, reason: news.reason ?? null }), others].filter(Boolean).join(' '),
+            detail: [news.reason === 'address' ? t('session.planOutput.trackerAddressUnavailable', { place })
+                : t('session.planOutput.trackerRefused', { place, reason: news.reason ?? null }), others].filter(Boolean).join(' '),
         };
         case 'unsent': return { ...names, title: missing(), detail: others };
         case 'unknown': return {

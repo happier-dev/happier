@@ -896,6 +896,9 @@ export function createTriageBulkEntrySessionsController(
                 if (retired.current) return;
                 if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
                 const registryComplete = registry.status === 'read' && registry.complete;
+                const mixesTaskProjects = request.destination === 'oneSessionPerEntry'
+                    && action.workspaceMode !== 'pull_request'
+                    && request.entries.some(entry => isInternalTaskReferenceV1(entry.entryRef) && entry.startWorkspaceRefId !== undefined);
                 const placementFor = (entries: readonly TriageBulkSelectedEntryV1[]) => {
                     const projectEntries = entries.map(entry => {
                         const projectId = action.workspaceMode === 'pull_request' ? undefined : entry.startWorkspaceRefId;
@@ -904,9 +907,10 @@ export function createTriageBulkEntrySessionsController(
                             repository: entry.repository,
                             checkingMachine: checkingMachines.get(entry.key),
                             defaultProject,
-                            needsProjectChoice: projectId !== undefined
+                            needsProjectChoice: preferences?.placement === 'ask' || (projectId !== undefined
                                 ? !registryComplete || defaultProject === undefined
-                                : isInternalTaskReferenceV1(entry.entryRef) && !isPersonalTaskReferenceV1(entry.entryRef),
+                                : isInternalTaskReferenceV1(entry.entryRef)
+                                    && (mixesTaskProjects || !isPersonalTaskReferenceV1(entry.entryRef))),
                         };
                     });
                     return {
@@ -918,7 +922,7 @@ export function createTriageBulkEntrySessionsController(
                             registryComplete,
                             ...(request.selectedMachine === undefined ? {} : { selectedMachine: request.selectedMachine }),
                         }),
-                        needsProjectChoice: preferences?.placement === 'ask' || projectEntries.some(entry => entry.needsProjectChoice),
+                        needsProjectChoice: projectEntries.some(entry => entry.needsProjectChoice),
                     };
                 };
 
@@ -993,14 +997,14 @@ export function createTriageBulkEntrySessionsController(
                     // A Review whose own code can't be placed has no place to share, so each is asked about.
                     const place = explicitSettlement !== undefined || (placement.kind === 'none'
                         && unit.entries.some((entry) => isReviewTriageEntryRefV1(entry.entryRef))) ? undefined
-                        : JSON.stringify([placement, unit.entries.map((entry) => entry.repository ?? null)]);
+                        : JSON.stringify([placement, needsProjectChoice, unit.entries.map((entry) => entry.repository ?? null)]);
                     return { unit, explicitSettlement, placement, place, needsProjectChoice };
                 });
                 let previousChoice: unknown;
                 let directAgent: ReturnType<typeof readTriageAgentExecutionTargetV1> | undefined;
                 const preferredAgentKey = references.profile?.preferredAgentTargetKey;
                 for (const question of questions) {
-                    const { unit, explicitSettlement, placement, place } = question;
+                    const { unit, explicitSettlement, placement, place, needsProjectChoice } = question;
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
                     const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
                         ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
@@ -1015,9 +1019,7 @@ export function createTriageBulkEntrySessionsController(
                         : checkoutIntent;
                     if (retired.current) return;
                     if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
-                    // Settle a shared question before an automatic answer can claim that place.
-                    const needsChoice = samePlace.some(candidate => candidate.needsProjectChoice);
-                    const directory = !needsChoice && action.workspaceMode === 'repository'
+                    const directory = !needsProjectChoice && action.workspaceMode === 'repository'
                         ? readTriageActionLaunchDirectoryV1(exactPlacement, unitCheckout, fixCheckout !== undefined) : undefined;
                     const agent = answered === undefined && explicitSettlement === undefined && directory !== undefined
                         && (repositoryFix || preferredAgentKey !== undefined)

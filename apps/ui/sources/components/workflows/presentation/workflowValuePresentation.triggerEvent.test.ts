@@ -35,6 +35,11 @@ describe('a trigger event reference read as words (#184 F3)', () => {
       .toBe('Issue transition');
   });
 
+  it('uses the picker name for the built-in Task becomes Ready Event offline', () => {
+    expect(formatWorkflowTriggerEventLabel({ pluginId: 'happier.triage', localId: 'task-ready' }, null))
+      .toBe('plugins.triage.text.taskBecomesReady');
+  });
+
   it('names an Action phase event in words', () => {
     const label = formatWorkflowValueReference(
       { blocks: [] },

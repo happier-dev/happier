@@ -24,6 +24,21 @@ describe('saved job tracker copy', () => {
         expect(readSavedJobTrackerSource([tasks[0], { ...tasks[2], trackerCopyAttempt: second }]).source).toMatchObject(second);
     });
 
+    it('reopens an address refusal without offering to resend that Task', () => {
+        const send = vi.fn();
+        const result = projectSavedJobTrackerCopy({
+            destination, job: 'The job', place: 'Linear', send,
+            tasks: [tasks[1], { taskId: 'wrong-place', title: 'Wrong place',
+                trackerCopyAttempt: { ...destination, refused: true, addressUnavailable: true } }],
+        });
+        expect(result.copy.news).toEqual([
+            { kind: 'refused', reason: 'address', titles: ['Wrong place'] },
+            { kind: 'refused', titles: ['A'], onSend: expect.any(Function) },
+        ]);
+        result.copy.news?.[1]?.kind === 'refused' && result.copy.news[1].onSend?.();
+        expect(send).toHaveBeenCalledExactlyOnceWith(['part-a']);
+    });
+
     it('uses the displayed number, carries a refusal, and keeps the unanswered part without a resend', () => {
         const send = vi.fn();
         const result = projectSavedJobTrackerCopy({

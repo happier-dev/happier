@@ -61,6 +61,13 @@ export function formatWorkflowIssueText(
         const block = draft === undefined || blockId == null ? null : findWorkflowBlock(draft, blockId);
         return t('workflows.issue.conversationAgentDiffers', { step: block === null ? blockId ?? '' : workflowBlockCardName(block) });
     }
+    if (draft !== undefined && issue.code === 'missing_required_input' && last === 'event') {
+        const [reference] = readDraftReferences(draft, issue.path.slice(0, -'/event'.length));
+        if (reference?.kind === 'trigger_event' && reference.path.length > 0) {
+            const field = reference.path.map(segment => formatWorkflowFieldLabel(String(segment))).join(' · ');
+            return t('workflows.issue.triggerFieldMissing', { field });
+        }
+    }
     const goneInput = draft === undefined ? null : readGoneInput(draft, issue);
     if (goneInput !== null) return t('workflows.issue.inputGone', { input: goneInput });
     // The whole list is refused only while it is empty: a workflow has at least one step.
@@ -177,7 +184,7 @@ export function collectWorkflowFieldIssueTexts(
         const segments = issue.path.split('/').filter((segment) => segment.length > 0);
         const at = segments.lastIndexOf('input');
         const field = at >= 0 ? segments[at + 1] : undefined;
-        if (field === undefined || /^\d+$/u.test(field) || byField[field] !== undefined) continue;
+        if (field === undefined || byField[field] !== undefined) continue;
         byField[field] = formatWorkflowIssueText(issue, draft);
     }
     return byField;

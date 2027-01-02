@@ -326,6 +326,8 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         taskCapabilities: TriageTaskCapabilitiesV1Schema.optional(),
         /** The Task owner's readiness decision. An omitted decision is unknown. */
         taskReadiness: TodoReadinessV1ProtocolSchema.optional(),
+        /** The saved Project of an internal Task, when known to its reader. */
+        startWorkspaceRefId: TriageIdentifierV1ProtocolSchema.optional(),
         facts: defineProtocolArray(TriageRowFactV1Schema),
         /**
          * Present only for source rows that are pull/merge requests. This carries

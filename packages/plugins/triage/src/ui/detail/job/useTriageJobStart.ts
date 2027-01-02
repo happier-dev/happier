@@ -52,7 +52,7 @@ export function useTriageJobStart(input: Readonly<{
   const configuring = React.useRef<JobStartPress | null>(null);
   const entries = React.useMemo<TriageBulkSessionsRequestV1['entries']>(() => {
     if (!canStart || model === null || disabledReason !== undefined) return [];
-    return buildStartEntries(model, sourceInstanceId, canRefresh);
+    return buildStartEntries(model.pieces, sourceInstanceId, canRefresh);
   }, [canStart, model, sourceInstanceId, disabledReason, canRefresh]);
   const entryKeys = React.useMemo(() => new Set(entries.map(entry => entry.key)), [entries]);
   const actions = React.useMemo(() => entries.length === 0 ? []
@@ -157,7 +157,8 @@ export function useTriageJobStart(input: Readonly<{
         if (entries.some(entry => entry.take === undefined)) {
           const fresh = await refreshStartModel?.();
           if (configuring.current !== submitted) return 'cancelled';
-          const refreshed = new Map(buildStartEntries(fresh ?? null, sourceInstanceId, false).map(entry => [entry.key, entry]));
+          const refreshedPieces = fresh?.pieces.filter(piece => entryKeys.has(piece.key)) ?? [];
+          const refreshed = new Map(buildStartEntries(refreshedPieces, sourceInstanceId, false).map(entry => [entry.key, entry]));
           selected = entries.flatMap(entry => {
             const ready = entry.take === undefined ? refreshed.get(entry.key) : entry;
             return ready === undefined ? [] : [ready];
@@ -196,17 +197,22 @@ export function presentTriageJobStartPiece(piece: TriageJobPiece, readyKeys?: Re
 }
 
 export function canStartTriageJobPiece(piece: TriageJobPiece): boolean {
-  return piece.group === 'can_start' || (piece.group === 'backlog' && piece.readiness?.ready === true)
+  return piece.group === 'can_start'
     || (piece.group === 'stopped' && piece.access !== 'view' && piece.releasedClaim !== undefined);
 }
 
 // A projected Task can still be offered while its deletion rewrite is waiting for a new version.
-function buildStartEntries(model: TriageJobModel | null, sourceInstanceId: string, allowRewritten: boolean): TriageBulkSessionsRequestV1['entries'] {
-  return model?.pieces.flatMap(piece => {
-    if (!canStartTriageJobPiece(piece) || piece.access === 'view' || (piece.version === undefined && !allowRewritten)) return [];
+export function readTriageJobStartPieces(pieces: readonly TriageJobPiece[], allowRewritten: boolean): readonly TriageJobPiece[] {
+  const eligible = pieces.filter(piece => piece.access !== 'view' && (piece.version !== undefined || allowRewritten));
+  const ready = eligible.filter(canStartTriageJobPiece);
+  return ready.length > 0 ? ready : eligible.filter(piece => piece.group === 'backlog' && piece.readiness?.ready === true);
+}
+
+function buildStartEntries(pieces: readonly TriageJobPiece[], sourceInstanceId: string, allowRewritten: boolean): TriageBulkSessionsRequestV1['entries'] {
+  return readTriageJobStartPieces(pieces, allowRewritten).map(piece => {
     const { ref, title, version, startWorkspaceRefId } = piece;
     const display = projectInternalTaskSessionDisplayV1(ref.entryId, title);
-    return [{
+    return {
       key: piece.key,
       entryRef: ref,
       sourceInstance: { source: ref.source, sourceInstanceId },
@@ -217,6 +223,6 @@ function buildStartEntries(model: TriageJobModel | null, sourceInstanceId: strin
       ...(version === undefined ? {} : { take: { expectedVersion: version,
         ...(piece.releasedClaim === undefined ? {} : { replaceAttempt: piece.releasedClaim.attemptBinding }) } }),
       ...(startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId }),
-    }];
-  }) ?? [];
+    };
+  });
 }

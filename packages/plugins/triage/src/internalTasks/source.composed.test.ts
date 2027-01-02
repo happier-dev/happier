@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { buildAgentTargetKeyV2, type AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
+import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, REVIEW_TRIAGE_SOURCE_V1, TriageConfiguredSourceInstanceV1Schema, TriageGetResultV1Schema, TriageScanResultV1Schema, TriageTaskWriteResultV1Schema, TriageReadConfiguredSourceInstancesResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
@@ -15,9 +18,15 @@ import { buildTriageTaskHandoverFactsV1 } from './handover.js';
 import { fixture, graphFixture } from './taskGraph.test-support.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { runTriageScanPass } from '../projection/scanPass.js';
-import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
+import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey } from '../projection/listWindow.js';
 import { planTriageFilterFacetsV1 } from '../ui/filters/plan.js';
 import { readTriageFilterConditionModelV1 } from '../ui/filters/rail.js';
+import { projectTriageBulkSelectedEntriesV1 } from '../ui/list/bulkSelectionEntries.js';
+import { projectTriageSourceWorkflowSubjectV1 } from '../ui/detail/sourceSurface.js';
+import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
+import { createTriageBulkEntrySessionsController } from '../sessions/bulkEntrySessionsController.js';
+import { testkitTriageActionId } from '../sessions/testkit/entrySessionTestkit.test-support.js';
+import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { planTriageListItemsV1 } from '../ui/list/sections.js';
 import { planTriageTaskViewInventoryV1 } from '../ui/list/viewInventory.js';
 import { TriageSavedViewsCatalogValueV1Schema } from '../actions/savedViewsProtocol.js';
@@ -78,6 +87,108 @@ async function withSource(run: (kit: Awaited<ReturnType<typeof createPluginTestk
 }
 
 describe('registered internal Happier task source', () => {
+  it('starts three listed Tasks in their saved Project and asks only for the unplaced Task', async () => {
+    const startWorkspaceRefId = 'fair';
+    const todos = ['first', 'second', 'third', 'unplaced'].map(id => ({
+      ...predecessor, id, title: id, done: false, state: 'unstarted',
+      ...(id === 'unplaced' ? {} : { startWorkspaceRefId }),
+    }));
+    const { kit, execute } = await fixture(undefined, new Map(todos.map(todo => [
+      `todo.${todo.id}`, { value: todo, version: 1 },
+    ])));
+    try {
+      const configured = TriageConfiguredSourceInstanceV1Schema.parse(instance);
+      const sourceInstanceId = configured.instance.sourceInstanceId;
+      const pass = await runTriageScanPass({
+        lanes: [{ sourceInstanceId, source, declaredKindIds: ['task'], configured,
+          scan: async input => TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', input)) }],
+        pageLimit: 10, observationBudget: 10, nowMs: () => 100,
+      });
+      const { rows } = foldTriageListWindow({
+        ...pass, configuredSourcesStatus: 'complete', activeSourceInstanceIds: [sourceInstanceId],
+        lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 100,
+      });
+      expect(rows).toHaveLength(4);
+      const { entries } = projectTriageBulkSelectedEntriesV1({ rows, keys: rows.map(row => triageEntryRowKey(row.entryRef)) });
+      const executionTarget = { serverId: scope.serverId, machineId: 'computer' };
+      const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
+      const asked: unknown[] = [];
+      const calls: string[] = [];
+      const started = new Map<string, unknown>();
+      const targetKey = buildAgentTargetKeyV2(agentTarget);
+      const ui = await createPluginUiTestkit({
+        identity: { instanceId: 'listed-task-start', mountNonce: 'listed-task-start-mount' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: {},
+        surfaceContext: createSurfaceContextFixture({
+          accountScope: scope,
+          targetedContributions: {
+            target: { pluginId: 'happier.triage', occurrenceId: 'triage-generation',
+              sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } }, points: [],
+          },
+        }),
+        adapter: { async mount() {
+          return { async snapshot() { return { revision: 1, nodes: [] }; },
+            async update() {}, async invoke() {}, async dispose() {} };
+        } },
+        handlers: {
+          async executeAction({ action, input }) {
+            const id = testkitTriageActionId(action);
+            calls.push(id);
+            switch (id) {
+              case 'projects.list':
+                return { truncated: false, items: [{ ...executionTarget, projectKey: { id: startWorkspaceRefId },
+                  rootPath: '/projects/fair', reachable: true, worktrees: [] }] };
+              case 'sessions.spawn.profiles.list':
+                return { items: [{
+                  id: 'my-profile', name: 'My profile', placement: { fixed: executionTarget, directory: '/projects/market' },
+                }] };
+              case 'agents.backends.list':
+                return { defaultTargetKey: targetKey, items: [{ targetKey, enabled: true, agentTarget }] };
+              case 'tasks.internal.list':
+                return projectNativeJsonValueForTransport(await execute(id, input));
+              case 'sessions/start-entry-v1': {
+                const start = TriageStartEntrySessionInputV1Schema.parse(input);
+                if (start.destination.kind !== 'new') throw new Error('Expected to start a new Session');
+                started.set(start.entryRef.entryId, start.destination.materialization);
+                return { v: 1, type: 'linked', sessionId: `session-${start.entryRef.entryId}`,
+                  disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
+              }
+              default:
+                throw new Error(`Unexpected host Action ${id}`);
+            }
+          },
+          async selectActionInput({ request }) {
+            if (!('hostAction' in request) || request.hostAction?.projection !== 'serverStartDraft') {
+              throw new Error('Expected the New Session form');
+            }
+            asked.push(request.draft);
+            return { kind: 'serverStartDraft', draft: {
+              executionTarget, agentTarget, directory: { kind: 'path', path: '/projects/market' },
+            } };
+          },
+        },
+      });
+      const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
+      const bulk = createTriageBulkEntrySessionsController(ui.context.hostApi);
+      try {
+        bulk.getSnapshot().run({ action: { ...fix, profileId: 'my-profile' }, destination: 'oneSessionPerEntry',
+          entries: entries.map(entry => ({ ...entry,
+            workflowSubject: projectTriageSourceWorkflowSubjectV1(INTERNAL_TASK_DESCRIPTOR_V1, entry.entryRef.kindId),
+          })),
+        });
+        const result = await bulk.waitForSettled();
+        expect(result.phase.kind, JSON.stringify({ phase: result.phase, calls, asked, entries: entries.map(entry => ({ version: entry.taskVersion, project: entry.startWorkspaceRefId })) })).toBe('settled');
+        expect(asked).toMatchObject([{ subjectLabel: 'unplaced' }]);
+        expect(Object.fromEntries(started)).toMatchObject({
+          first: { directory: '/projects/fair' },
+          second: { directory: '/projects/fair' },
+          third: { directory: '/projects/fair' },
+          unplaced: { directory: '/projects/market' },
+        });
+      } finally { bulk.dispose(); await ui.dispose(); }
+    } finally { await kit.dispose(); }
+  });
   it('preserves host read refusal Code and Request ID through each registered source read', async () => {
     const error = new PluginError({ code: 'task_storage_unavailable', retryable: true, details: { requestId: 'task-read-17' } });
     await withSource(async kit => {

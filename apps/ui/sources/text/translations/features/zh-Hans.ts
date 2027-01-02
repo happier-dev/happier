@@ -28084,6 +28084,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         emptyPrompt: '写下这一步要做什么。',
         emptyWaitPrompt: '写下你需要在这里检查或决定什么。',
         fieldMissing: ({ field }) => `${field} 为必填项。`,
+        triggerFieldMissing: ({ field }) => `此触发器不提供“${field}”。`,
         fieldInvalid: ({ field }) => `${field} 需要有效的值。`,
     },
 

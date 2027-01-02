@@ -250,6 +250,7 @@ export const TodoTrackerCopyAttemptV1Schema = lazyZodSchema(() => z.strictObject
   kindId: z.string().check(z.minLength(1)),
   recoveryScope: z.optional(z.string().check(z.minLength(1))),
   refused: z.optional(z.literal(true)),
+  addressUnavailable: z.optional(z.literal(true)),
 }));
 
 export const TodoItemV1Schema = lazyZodSchema(() => z.extend(TodoItemBodyV1Schema, {

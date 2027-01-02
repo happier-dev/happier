@@ -28247,6 +28247,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         emptyPrompt: 'Напишите, что должен сделать этот шаг.',
         emptyWaitPrompt: 'Напишите, что здесь нужно проверить или решить.',
         fieldMissing: ({ field }) => `${field}: обязательное поле.`,
+        triggerFieldMissing: ({ field }) => `Этот триггер не передаёт поле «${field}».`,
         fieldInvalid: ({ field }) => `${field}: нужно допустимое значение.`,
     },
 

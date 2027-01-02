@@ -75,14 +75,14 @@ it('offers the counted Tasks, starts with the chosen action and shows progress w
   expect(stop).toHaveBeenCalledOnce();
 });
 
-it('leads a whole job to the next phase nobody has begun, and starts nothing by that', async () => {
+it.each(['can_start', 'backlog'] as const)('leads a whole job to the next phase with Tasks that can start (%s)', async group => {
   const resolveForExecution = vi.fn();
   const opens: unknown[] = [];
-  const phase = (key: string, title: string, group: 'working' | 'can_start') => {
+  const phase = (key: string, title: string, group: 'working' | 'can_start' | 'backlog') => {
     const piece = { ...model.pieces[0]!, key: `${key}-piece`, phaseKey: key, group };
     return { ...model.phases[0]!, key, task: { ...model.root, key, title }, pieces: [piece] };
   };
-  const phases = [phase('understand', 'Understand', 'working'), phase('build', 'Build', 'can_start')];
+  const phases = [phase('understand', 'Understand', 'working'), phase('build', 'Build', group)];
   const job = withPhases(phases);
   await mount(() => <TriageJobStartScope model={job}
     sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart configuredActions={{ actions, resolveForExecution }}>
@@ -235,6 +235,44 @@ function PhasePage({ whole = model }: Readonly<{ whole?: typeof model }>) {
 }
 const Phase = () => <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart
   configuredActions={{ actions, resolveForExecution: vi.fn() }}><PhasePage /></TriageJobStartScope>;
+it.each([
+  { label: 'a ready Task and ready Backlog', regular: true, expected: 'one' },
+  { label: 'only ready Backlog', regular: false, expected: 'later' },
+])('offers and dispatches one Task from a phase with $label', async ({ regular, expected }) => {
+  const backlog = { ...piece, id: 'later', title: 'Leave in Backlog', state: 'backlog' } as const;
+  const phaseList = { ...list, todos: [root, ...(regular ? [list.todos[1]!] : []), backlog] };
+  const whole = buildTriageJob(phaseList, internalTaskRef(root.id, 'owner', 'owner'))!;
+  const fix = actions.find(action => action.actionId === 'fix')!;
+  const started: string[] = [];
+  const drafts: unknown[] = [];
+  await mount(() => <TriageJobStartScope model={whole} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+    canStart isPhase configuredActions={{ actions: [fix], resolveForExecution: async () => ({ status: 'resolved', action: fix }) }}>
+    <PhasePage whole={whole} />
+  </TriageJobStartScope>, {
+    executeAction({ action, input }) {
+      const id = testkitTriageActionId(action);
+      if (id === 'projects.list') return { items: [], truncated: false };
+      if (id === 'tasks.internal.list') return phaseList;
+      expect(id).toBe('sessions/start-entry-v1');
+      started.push(TriageStartEntrySessionInputV1Schema.parse(input).entryRef.entryId);
+      return { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
+    },
+    selectActionInput({ request }) {
+      if ('draft' in request) drafts.push(request.draft);
+      return { kind: 'serverStartDraft', draft: {
+        executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+        directory: { kind: 'path', path: '/workspace' },
+      } };
+    },
+  });
+  if (regular) expect(document.body.textContent).toContain('1 can start');
+  expect(document.querySelector('[data-testid="triage-job-start"]')?.textContent).toBe('Start 1 Task');
+  await pressButton('Start 1 Task');
+  expect(drafts).toMatchObject([{ subjectLabel: regular ? 'Build the cart' : 'Leave in Backlog' }]);
+  expect(started).toEqual([expected]);
+});
+
 const startButton = () => document.querySelector('[data-testid="triage-job-start"]')!;
 
 it.each(taskTakeRefusalCases)('shows the stale Task’s current %s refusal on a 390px Job page', async (refusal, sentence) => {

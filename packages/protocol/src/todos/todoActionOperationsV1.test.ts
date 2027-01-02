@@ -53,9 +53,15 @@ describe('Internal Task Action revisions', () => {
     rows.set('todo.piece', { key: 'todo.piece', version: 2, value });
     rows.set('todo.predecessor', { key: 'todo.predecessor', version: 1,
       value: createTodoItemV1({ id: 'predecessor', title: 'Predecessor' }, 1) });
-    const read = (expectedVersion: number) => executeInternalTaskAction({ actionId: 'tasks.internal.read',
-      input: { taskId: task.id, start: { expectedVersion } }, scope, port, requireCurrent() {}, createId: () => 'unused' });
+    const read = (expectedVersion: number, replaceAttempt?: { sessionId: string }) => executeInternalTaskAction({ actionId: 'tasks.internal.read',
+      input: { taskId: task.id, start: { expectedVersion, ...(replaceAttempt === undefined ? {} : { replaceAttempt }) } },
+      scope, port, requireCurrent() {}, createId: () => 'unused' });
     expect(await read(1)).toMatchObject({ status: 'refused', reason });
+    if (scenario === 'waiting') {
+      expect(InternalTaskReadOutputSchema.parse(await read(1, { sessionId: 'lost' }))).toEqual({
+        status: 'refused', reason: 'blocker_not_terminal', currentTask: { version: 2, title: 'The piece' }, blockerTitles: ['Predecessor'],
+      });
+    }
     if (scenario === 'renamed') expect(await read(2)).toMatchObject({ status: 'applied', todo: { title: 'Renamed' } });
     expect(rows.get('todo.piece')?.version).toBe(2);
   });
@@ -73,13 +79,17 @@ describe('Internal Task Action revisions', () => {
       createId: () => 'unused', claimant: { sessionId: 'worker' } };
     const cause = { kind: 'trigger', triggerId: 'schedule', triggerRevision: 1, triggerKind: 'schedule',
       occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } } as const;
-    for (const [taskId, reason] of [['backlog', 'task_in_backlog'], ['waiting', 'blocker_not_terminal']] as const) {
+    for (const [taskId, reason, blockerTitles] of [
+      ['backlog', 'task_in_backlog', undefined],
+      ['waiting', 'blocker_not_terminal', ['Backlog item']],
+    ] as const) {
+      const refusal = { status: 'refused', reason, ...(blockerTitles === undefined ? {} : { blockerTitles }) };
       expect.soft(await executeInternalTaskAction({ ...base, workflowAutomationCause: cause, actionId: 'tasks.internal.read',
         input: { taskId, start: { expectedVersion: 1 } },
-      })).toEqual({ status: 'refused', reason });
+      })).toEqual(refusal);
       expect.soft(await executeInternalTaskAction({ ...base, workflowAutomationCause: cause, actionId: 'tasks.internal.transition',
         input: { taskId, expectedVersion: 1, state: 'started', claim: { kind: 'take' } },
-      })).toEqual({ status: 'refused', reason });
+      })).toEqual(refusal);
     }
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.transition',
       input: { taskId: 'backlog', expectedVersion: 1, state: 'started', claim: { kind: 'take' } },
@@ -2147,8 +2157,8 @@ describe('Internal Task Action revisions', () => {
     expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_unreadable' });
     expect(await run()).not.toHaveProperty('baseUnavailable');
     predecessorState = 'unstarted';
-    expect(await run()).toEqual({ status: 'refused', reason: 'blocker_not_terminal' });
-    expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_not_terminal' });
+    expect(await run()).toEqual({ status: 'refused', reason: 'blocker_not_terminal', blockerTitles: ['Implement'] });
+    expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_not_terminal', blockerTitles: ['Implement'] });
     predecessorState = 'no-branch';
     expect(await run()).toMatchObject({ status: 'refused', reason: 'task_base_unavailable',
       baseUnavailable: { predecessor, title: 'Implement', choices: ['branch', 'default'] },

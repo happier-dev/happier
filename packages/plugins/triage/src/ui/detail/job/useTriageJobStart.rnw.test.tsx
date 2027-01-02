@@ -17,7 +17,7 @@ import { createTestkitAccountKv } from '../../../settings/testkit/accountKv.test
 import { useTriageActions } from '../../actions/useTriageActions.js';
 import { TriageJobLead, TriageJobStartScope, useTriageJobStartHere } from './JobStart.js';
 import { buildTriageJob } from './jobModel.js';
-import { TriageJobTop } from './JobTop.js';
+import { TRIAGE_JOB_TOP_TEST_ID_V1, TriageJobTop } from './JobTop.js';
 import { useTriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
 import german from '../../../../assets/i18n/de.json';
@@ -142,14 +142,15 @@ it('starts on the other computer the person chose while the page’s own is offl
 });
 
 it.each([
-  { name: 'starts three ready Backlog Tasks in the saved Project on one press', scenario: 'direct', count: 3, questions: 0 },
+  { name: 'starts three ready Tasks in the saved Project on one press', scenario: 'direct', count: 3, questions: 0 },
   { name: 'starts in the saved Project rather than the fixed Preset folder', scenario: 'direct', count: 1, questions: 0 },
-  { name: 'starts Tasks in their own Projects even in a mixed selection', scenario: 'mixed', count: 3, questions: 0 },
+  { name: 'asks only about the Task without a Project', scenario: 'mixed', count: 3, questions: 1 },
   { name: 'asks once when the saved Project is unreachable', scenario: 'unreachable', count: 3, questions: 1 },
   { name: 'asks once when the Project registry cannot establish exact placement', scenario: 'partial', count: 3, questions: 1 },
   { name: 'asks once when the saved Agent is unavailable', scenario: 'missingAgent', count: 3, questions: 1 },
   { name: 'asks once when the Preset asks for a checkout', scenario: 'askCheckout', count: 3, questions: 1 },
   { name: 'asks once when the Preset asks for placement', scenario: 'askPlacement', count: 3, questions: 1 },
+  { name: 'offers one manual Start for a ready Backlog Task', scenario: 'backlog', count: 1, questions: 0 },
   { name: 'asks a colleague who has no Project for the shared job', scenario: 'shared', count: 3, questions: 1 },
 ])('$name', async ({ scenario, count, questions }) => {
   const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } };
@@ -164,11 +165,18 @@ it.each([
   const grant = scenario === 'shared' ? { ownerAccountId: 'owner', access: 'edit' as const } : {};
   const each = Array.from({ length: count }, (_, index) => {
     const project = scenario === 'shared' ? undefined : scenario === 'mixed' ? ['project-b', 'project-c'][index] : 'project-b';
-    return { ...piece, ...grant, id: `task-${index}`, state: 'backlog' as const,
+    return { ...piece, ...grant, id: `task-${index}`,
+      ...(scenario === 'backlog' ? { state: 'backlog' as const } : {}),
       ...(project === undefined ? {} : { startWorkspaceRefId: project }) };
   });
   const list: TaskList = { status: 'ok', scope: { accountId: viewer, serverId: 'server-a' },
     todos: [{ ...root, ...grant, group: true }, ...each,
+      ...(scenario === 'backlog'
+        ? [
+          { ...root, id: 'working', parentId: root.id, state: 'started' as const },
+          ...Array.from({ length: 6 }, (_, index) => ({ ...root, id: `done-${index}`, parentId: root.id, state: 'completed' as const, done: true })),
+        ]
+        : [{ ...piece, ...grant, id: 'ready-backlog', state: 'backlog' as const }]),
       { ...piece, ...grant, id: 'blocked-backlog', state: 'backlog',
         readiness: { ready: false, reason: 'blocker_not_terminal' } },
     ], undoneOrder: [], completedOrder: [] };
@@ -247,12 +255,17 @@ it.each([
   }); });
   try {
     const button = await fixture.getByRole('button', { name: count === 1 ? '1 Aufgabe starten' : `${count} Aufgaben starten` });
+    if (scenario === 'backlog') {
+      const summary = document.querySelector(`[data-testid="${TRIAGE_JOB_TOP_TEST_ID_V1}"]`)?.textContent;
+      expect(summary).toContain(german['plugins.triage.tasks.backlog']);
+      expect(summary).not.toContain(german['plugins.triage.tasks.job.nothingFree']);
+    }
     await act(async () => { await fixture.press(button); });
     expect(drafts).toHaveLength(questions);
     if (questions > 0) {
       expect(drafts[0]).toMatchObject({
-        directory: scenario === 'shared' || scenario === 'unreachable' ? '/project-a' : '/project-b',
-        ...(count === 1 ? {} : { subjectLabel: 'Build +2' }),
+        directory: ['shared', 'unreachable', 'mixed'].includes(scenario) ? '/project-a' : '/project-b',
+        ...(count === 1 ? {} : { subjectLabel: scenario === 'mixed' ? 'Build' : 'Build +2' }),
         ...(scenario === 'askCheckout' ? { checkoutIntent: 'ask' } : {}),
       });
     }

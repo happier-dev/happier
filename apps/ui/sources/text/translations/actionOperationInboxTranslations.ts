@@ -16,6 +16,7 @@ export const actionOperationInboxTranslations = {
         taskAlreadyClaimed: 'Somebody already works on this task. Nothing was sent.',
         taskInBacklog: "A person needs to start this Backlog Task.",
         taskWaitingForBlocker: "This Task is waiting for another Task to finish.",
+        taskWaitingForNamedBlockers: ({ name, others }: { name: string; others: number }) => others === 0 ? `This Task is waiting for ${name} to finish.` : `This Task is waiting for ${name} and ${others} more to finish.`,
         taskBlockerUnavailable: "This Task is waiting for another Task that can’t be read here.",
         taskNotReady: "This Task isn’t ready to start.",
         taskGroupCannotStart: "Start a sub-task instead of this Task group.",

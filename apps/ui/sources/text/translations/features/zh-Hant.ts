@@ -28105,6 +28105,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         emptyPrompt: '寫下這一步要做什麼。',
         emptyWaitPrompt: '寫下你需要在這裡檢查或決定什麼。',
         fieldMissing: ({ field }) => `${field} 為必填。`,
+        triggerFieldMissing: ({ field }) => `此觸發條件不提供「${field}」。`,
         fieldInvalid: ({ field }) => `${field} 需要有效的值。`,
     },
 

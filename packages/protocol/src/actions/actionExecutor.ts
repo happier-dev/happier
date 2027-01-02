@@ -10547,7 +10547,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 || (claim.takeKey !== undefined && claim.returnVersion === undefined)));
           if (!savesPlan && result.status === 'refused' && (ruleStartsTask || (!settlesTaskTake
             && (result.reason === 'task_version_conflict' || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')))) {
-            return { ok: false, errorCode: result.reason, error: result.reason };
+            return {
+              ok: false, errorCode: result.reason, error: result.reason,
+              ...('blockerTitles' in result && result.blockerTitles !== undefined
+                ? { details: { blockerTitles: result.blockerTitles } } : {}),
+            };
           }
           if (actionId === 'tasks.internal.transition' && result.status === 'applied') {
             const transition = InternalTaskTransitionInputSchema.safeParse(admittedInput);

@@ -427,6 +427,8 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             // The continued Session may live on another Machine than the Run's, so this names neither.
             ?? (execution?.kind !== 'action' && params.progress.blockKind === 'step' && params.progress.reason.code === 'machine_offline'
                 ? t('session.machineOfflineCannotResume') : null)
+            ?? (params.progress.reason.code === 'blocker_not_terminal'
+                ? describeKnownWorkflowRunFailure(params.progress.reason.code, undefined, undefined, params.progress.result)?.message : null)
             // Private refusal details can identify the setting that needs review.
             ?? (reason?.details ? formatWorkflowReasonDetails(reason.details) : null)
             ?? (targetDiagnostic && targetDiagnostic.reason !== 'workspace_unavailable'

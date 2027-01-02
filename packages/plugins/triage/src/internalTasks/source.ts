@@ -428,6 +428,7 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: TaskC
       ...(task.access === 'view' ? { taskCapabilities: { editFields: [], transitions: [] } } : {}),
       ...(task.version === undefined ? {} : { version: task.version }),
       ...(task.readiness === undefined ? {} : { taskReadiness: task.readiness }),
+      ...(task.startWorkspaceRefId === undefined ? {} : { startWorkspaceRefId: task.startWorkspaceRefId }),
       ...(assigneeLabel === undefined ? {} : { assigneeLabel }),
       ...(assignee === undefined ? {} : { assigneeAccountId: assignee }),
       ...(dueDate === null ? {} : { dueDate }),

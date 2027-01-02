@@ -67,7 +67,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
     try {
       expect(await plugin.invokeAction('github/issue/create', { v: 1, instance, kindId: 'issue',
         initialStatusId: 'native-state', fields: { title: 'Created task', scopeId: route },
-      })).toEqual({ kind: 'refused', reason: 'unsupported_field' });
+      })).toEqual({ kind: 'refused', reason: 'unsupported_address' });
       expect(transport.requests).toHaveLength(0);
       const createdRaw = await plugin.invokeAction('github/issue/create', {
         v: 1, instance: { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1,
@@ -80,7 +80,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       const beforeRefusal = transport.requests.length;
       expect(await plugin.invokeAction('github/issue/create', { v: 1, instance, kindId: 'issue',
         placeId: 'octo-org/other-app', fields: { title: 'Must not create', scopeId: route },
-      })).toEqual({ kind: 'refused', reason: 'unsupported_field' });
+      })).toEqual({ kind: 'refused', reason: 'unsupported_address' });
       expect(transport.requests).toHaveLength(beforeRefusal);
       const edited = TriageTaskWriteResultV1Schema.parse(await plugin.invokeAction('github/issue/edit', {
         v: 1, instance, localRef, lastKnownLocator: locator,

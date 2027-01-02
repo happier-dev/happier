@@ -983,9 +983,9 @@ const UNREADABLE_REPORT_CODES: ReadonlySet<string> = new Set<Extract<WorkflowRea
 
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(
-    code: string, recordedMessage?: string, machineLabel?: string | null,
+    code: string, recordedMessage?: string, machineLabel?: string | null, result?: unknown,
 ): WorkflowProblemPresentation | null {
-    const taskRefusal = describeTaskActionRefusal(code);
+    const taskRefusal = describeTaskActionRefusal(code, result);
     if (taskRefusal !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: taskRefusal };
     if (code === WORKFLOW_TEST_EVENT_VALUE_MISSING) return present(code, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.testEventValueMissing',

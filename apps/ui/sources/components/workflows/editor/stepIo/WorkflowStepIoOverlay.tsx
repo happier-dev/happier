@@ -214,6 +214,7 @@ export function WorkflowStepIoOverlay(
     /** The block's settings (Step options in the overlay's presentation). */
     settings: WorkflowStepIoSettings;
     valueContext?: WorkflowValueContext;
+    readInputIssues?: (draft: WorkflowEditorDraft) => Readonly<Record<string, string>>;
     /** The Run "Last run" reads: the debugged Run, the latest test run, or the workflow's most recent Run. */
     runId: string | null;
     runChoices: readonly Readonly<{ id: string; title: string; subtitle?: string }>[];
@@ -423,6 +424,7 @@ export function WorkflowStepIoOverlay(
         : { valueContext: props.valueContext })}
       {...(insert !== undefined && (kind === 'step' || kind === 'code') ? { onInsert: insert } : {})}
       {...(insert !== undefined && kind === 'code' ? { onEditCodeInput: editCodeInput } : {})}
+      {...(props.readInputIssues === undefined ? {} : { readInputIssues: props.readInputIssues })}
       testIDPrefix={id}
     />
   );

@@ -28144,6 +28144,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         emptyPrompt: 'このステップで行うことを書いてください。',
         emptyWaitPrompt: 'ここで確認または判断することを書いてください。',
         fieldMissing: ({ field }) => `${field} は必須です。`,
+        triggerFieldMissing: ({ field }) => `このトリガーは「${field}」を提供しません。`,
         fieldInvalid: ({ field }) => `${field} に有効な値が必要です。`,
     },
 

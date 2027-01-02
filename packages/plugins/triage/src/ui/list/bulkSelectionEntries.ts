@@ -77,7 +77,8 @@ export function projectTriageBulkSelectedEntriesV1(input: Readonly<{
             continue;
         }
         const observation = selected.observation;
-        const reviewRevision = observation.snapshot.reviewRevision;
+        const { reviewRevision, startWorkspaceRefId, version } = observation.snapshot;
+        const internalTask = isInternalTaskReferenceV1(row.entryRef);
         entries.push(Object.freeze({
             key,
             entryRef: row.entryRef,
@@ -92,8 +93,8 @@ export function projectTriageBulkSelectedEntriesV1(input: Readonly<{
                 scopeLabel: observation.snapshot.scopeLabel,
             }),
             lastKnownLocator: observation.locator,
-            ...(isInternalTaskReferenceV1(row.entryRef) && observation.snapshot.version !== undefined
-                ? { taskVersion: observation.snapshot.version } : {}),
+            ...(internalTask && version !== undefined ? { taskVersion: version } : {}),
+            ...(internalTask && startWorkspaceRefId !== undefined ? { startWorkspaceRefId } : {}),
             ...(reviewRevision === undefined
                 ? {}
                 : {

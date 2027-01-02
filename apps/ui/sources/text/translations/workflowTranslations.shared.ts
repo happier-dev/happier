@@ -1483,6 +1483,7 @@ export const en = {
         emptyPrompt: 'Write what this step should do.',
         emptyWaitPrompt: 'Write what you should check or decide here.',
         fieldMissing: ({ field }: { field: string }) => `${field} is required.`,
+        triggerFieldMissing: ({ field }: { field: string }) => `This trigger doesn’t provide ${field}.`,
         fieldInvalid: ({ field }: { field: string }) => `${field} needs a valid value.`,
     },
 
