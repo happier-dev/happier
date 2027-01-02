@@ -1,6 +1,7 @@
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExecutionRunLaunchOriginSchema, type ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/index';
 import { isSideQuestionTranscriptCallId, SIDE_QUESTION_TRANSCRIPT_META_KEY, SideQuestionTranscriptRefV1Schema } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 
 import { resolveToolTranscriptSidechainId } from '@/components/tools/shell/views/resolveToolTranscriptSidechainId';
@@ -62,6 +63,20 @@ function readBackendTargetRef(value: unknown): BackendTargetRefV1 | null {
 function readLaunchOrigin(value: unknown): ExecutionRunLaunchOrigin | null {
     const parsed = createStoredReadSchema(ExecutionRunLaunchOriginSchema).safeParse(value);
     return parsed.success ? parsed.data : null;
+}
+
+/** The attached Run's initial task is carried by its Session Agent's tool call. */
+export function readSessionAgentRunLaunchTask(tool: ToolCall): Readonly<{
+    sourceSessionId: string;
+    instructions: string;
+}> | null {
+    if (tool.name !== 'SubAgentRun' || !tool.input || typeof tool.input !== 'object'
+        || !('launchOrigin' in tool.input) || !('instructions' in tool.input)) return null;
+    const origin = readLaunchOrigin(tool.input.launchOrigin);
+    const instructions = tool.input.instructions;
+    if (origin?.kind !== 'session' || isExecutionRunDraftLaunchOriginV1(origin)
+        || typeof instructions !== 'string' || !instructions.trim()) return null;
+    return { sourceSessionId: origin.sessionId, instructions };
 }
 
 /** The name a Run was started with. */

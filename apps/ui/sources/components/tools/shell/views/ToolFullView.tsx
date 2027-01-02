@@ -90,6 +90,8 @@ interface ToolFullViewProps {
     transcriptActivity?: React.ComponentProps<typeof ChainTranscriptList>['activity'];
     /** A tool-details header can use the same projected call as the body. */
     header?: React.ReactNode | ((tool: ToolCall) => React.ReactNode);
+    /** The message a conversation opens with when it has no committed row: it scrolls as the first one, with the rows' own spacing. */
+    openingRow?: React.ReactNode;
     /** The same matched Action approval decision that the page header displays. */
     declinedApproval?: DeclinedApprovalDisposition | null;
 }
@@ -121,7 +123,7 @@ function useContributedActionToolSettlement(tool: ToolCall, serverId: string | n
     }, [receipt, scope, sessionId, snapshot, tool]);
 }
 
-function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, transcriptActivity, header, declinedApproval }: ToolFullViewProps) {
+function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metadata, messages = [], jumpChildId, forcePermissionFooterInTranscript = false, pendingMessages, discardedMessages, pendingRecipient, pendingRunTurnInFlight, transcriptActivity, header, openingRow, declinedApproval }: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
     const teamTool = useTeamToolForPresentation(tool, interaction.machineOffline);
@@ -347,7 +349,8 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
             ) : null;
         // The page header stands a section apart from the conversation it names.
         const pageHeader = renderedHeader ? <View style={styles.transcriptPageHeader}>{renderedHeader}</View> : null;
-        const transcriptHeader = pageHeader && toolTranscriptHeader ? <>{pageHeader}{toolTranscriptHeader}</> : pageHeader ?? toolTranscriptHeader;
+        const transcriptHeader = pageHeader || openingRow || toolTranscriptHeader
+            ? <>{pageHeader}{openingRow}{toolTranscriptHeader}</> : null;
 
         return (
             <View style={[styles.container, { paddingHorizontal: widePadding ? 16 : 0 }]}>

@@ -359,14 +359,14 @@ async function setActionPolicy(actionsSettingsV1: NonNullable<typeof settingsDef
     await sync.prepareAccountSettingsForDaemonSpawn();
     expect(getStorage().getState().settings.actionsSettingsV1).toMatchObject(actionsSettingsV1);
 }
-function publishMarker(status: ExecutionRunPublicState['status'] | null = 'running') {
+function publishMarker(status: ExecutionRunPublicState['status'] | null = 'running', input: Record<string, unknown> = {}) {
     const marker: NormalizedMessage = {
         id: 'tool-msg-1', localId: null, createdAt: 1, seq: 1, role: 'agent', isSidechain: false,
         content: [{ type: 'tool-call', id: 'toolu_1', name: 'SubAgentRun', description: null,
             uuid: 'run-marker', parentUUID: null, input: {
                 runId: 'run_1', backendTarget: runState.backendTarget, intent: runState.intent,
                 runClass: runState.runClass, ioMode: runState.ioMode, permissionMode: runState.permissionMode,
-                retentionPolicy: runState.retentionPolicy, label: 'Reviewer A',
+                retentionPolicy: runState.retentionPolicy, label: 'Reviewer A', ...input,
             } }],
     };
     const result: NormalizedMessage = {
@@ -2457,6 +2457,51 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
         expect(screen.getTextContent()).toContain('Why keep the selection?');
         expect(screen.getTextContent()).not.toContain('Captured evidence for the Run.');
+    });
+
+    it.each([
+        { reason: 'a Session Agent start', launchOrigin: { kind: 'session', sessionId: 's1' }, showTask: true },
+        { reason: 'a Session Agent start that failed before its reply', launchOrigin: { kind: 'session', sessionId: 's1' }, showTask: true, failed: true },
+        { reason: 'a person’s Session Run draft', launchOrigin: { kind: 'session', sessionId: 's1', draftCorrelationId: 'draft_1' }, showTask: false },
+        { reason: 'an external start', launchOrigin: { kind: 'external', source: 'cli' }, showTask: false },
+    ] as const)('uses the committed Run marker with the correct task attribution for $reason', async ({ launchOrigin, showTask, ...start }) => {
+        const failed = 'failed' in start;
+        recyclerBoundary.measured = true;
+        const lastLine = 'Report the last finding too.';
+        const shownTask = 'Review the **recovery** evidence.';
+        const instructions = [shownTask, ...Array.from({ length: 60 }, (_, index) => `Check record ${index}.`), lastLine].join('\n\n');
+        const answer = 'The Run can be recovered.';
+        const senderLine = t('message.provenanceFrom', { source: 'Lead Session' });
+        runState = liveRun({ intent: 'agent', launchOrigin, ...(failed ? {
+            status: 'failed' as const, error: { code: 'execution_run_failed' },
+        } : {}) });
+        const store = getStorage().getState();
+        const session = store.sessions.s1!;
+        store.applySessions([{ ...session, updatedAt: session.updatedAt + 1, metadata: { ...session.metadata!,
+            summary: { text: 'Lead Session', updatedAt: 1 } } }]);
+        publishMarker(failed ? 'failed' : 'running', { instructions, launchOrigin });
+        if (!failed) store.applyMessages('s1', [{
+            id: 'run-answer', localId: null, createdAt: 3, seq: 25, role: 'agent', isSidechain: true, sidechainId: 'toolu_1',
+            content: [{ type: 'text', text: answer, uuid: 'answer-text', parentUUID: null }],
+        }]);
+
+        await mount(); await loaded();
+
+        await vi.waitFor(() => {
+            const transcript = screen.getTextContent();
+            if (!failed) expect(transcript).toContain(answer);
+            if (showTask) {
+                expect(transcript).toContain(senderLine);
+                // Said once, and a long task is shown whole. (The test renderer prints Markdown as written.)
+                expect(transcript.split(shownTask)).toHaveLength(2);
+                expect(transcript).toContain(lastLine);
+                expect(transcript.indexOf(senderLine)).toBeLessThan(transcript.indexOf(shownTask));
+                if (!failed) expect(transcript.indexOf(lastLine)).toBeLessThan(transcript.indexOf(answer));
+            } else {
+                expect(transcript).not.toContain(senderLine);
+                expect(transcript).not.toContain(shownTask);
+            }
+        });
     });
 
     it('shows only the Run activity after its tool marker arrives with tool calls hidden', async () => {

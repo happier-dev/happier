@@ -53,6 +53,7 @@ import {
     type ExecutionRunTranscriptFallback,
 } from '@/components/sessions/runs/details/resolveDaemonExecutionRunFallback';
 import { resolveExecutionRunGetFailureLoadedState } from '@/components/sessions/runs/details/resolveExecutionRunGetFailureLoadedState';
+import { MessageView } from '@/components/sessions/transcript/MessageView';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
 import { TranscriptFailureNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
@@ -73,7 +74,7 @@ import type { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { useDeviceType } from '@/utils/platform/responsive';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { findTranscriptExecutionRunState } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
+import { findTranscriptExecutionRunState, readSessionAgentRunLaunchTask } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
 import { buildExecutionRunPublicStateFromTranscriptState } from '@/sync/domains/session/subagents/executionRuns/executionRunPublicStateFromTranscript';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { describeRunStartContentOmissions } from '@/components/capabilities/status/capabilityNoticeReason';
@@ -809,6 +810,17 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const resolvedTranscriptMessageId = useResolvedSessionMessageRouteId(props.sessionId ?? '', transcriptToolRouteId ?? '');
     const transcriptMessageFromStore = useMessage(props.sessionId ?? '', resolvedTranscriptMessageId ?? transcriptToolRouteId ?? '');
     const transcriptMessage = transcriptMessageFromStore ?? transcriptFallback?.message ?? null;
+    const markerTool = props.sessionId !== null && transcriptMessage?.kind === 'tool-call' ? transcriptMessage.tool : null;
+    // The task a Session's Agent started this Run with has no committed row of its own. It reads as the message that
+    // Session sent here; without a sequence or server id, and read only, its row offers no fork, pin or reaction.
+    const launchTaskMessage = React.useMemo<Extract<Message, { kind: 'user-text' }> | null>(() => {
+        const task = markerTool ? readSessionAgentRunLaunchTask(markerTool) : null;
+        return markerTool && task ? {
+            kind: 'user-text', id: `run-task:${props.runId}`, localId: null, createdAt: markerTool.createdAt, text: task.instructions,
+            meta: { executionRunInputActor: { actorKind: 'agent', sessionId: task.sourceSessionId } },
+        } : null;
+    }, [markerTool, props.runId]);
+    const launchTaskInteraction = React.useMemo(() => deriveReadOnlyTranscriptInteraction(interaction, true), [interaction]);
     const executionRunRecipient = React.useMemo(() => ({
         kind: 'execution_run' as const,
         runId: props.runId,
@@ -1419,7 +1431,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     );
     const showsConversation = props.sessionId === null ? hasDetachedTranscript
         : Boolean(session) && transcriptToolId !== null && !structuredCard
-            && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
+            && !renderMarker && (!failedBeforeReply || launchTaskMessage !== null || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
     const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
     const accountRecovery = turnFailure?.recovery ? <RoundButton
         testID="session-run-details-turn-failure-action" size="small" display="default" title={turnFailure.recovery}
@@ -1556,6 +1568,16 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ) : null}
         </View>
     );
+    const launchTaskRow = launchTaskMessage && props.sessionId !== null ? (
+        <MessageView
+            message={launchTaskMessage}
+            metadata={session?.metadata ?? null}
+            sessionId={props.sessionId}
+            serverId={pendingScopeServerId}
+            interaction={launchTaskInteraction}
+        />
+    ) : null;
+    const chainHeader = notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null;
     const chainTranscript = showsConversation ? (
         <ChainTranscriptList
             key={props.sessionId === null ? runAddressKey : runTranscriptDatasetKey}
@@ -1567,7 +1589,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             interaction={deriveReadOnlyTranscriptInteraction(interaction, state.status === 'error')}
             isInitialLoadInFlight={isRunSidechainHydrating}
             loadOlder={props.sessionId === null ? readOlderDetachedRun : loadOlderRunSidechain}
-            header={notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null}
+            header={launchTaskRow ? <>{chainHeader}{launchTaskRow}</> : chainHeader}
             pendingMessages={state.status === 'loaded' ? targetPending.messages : undefined}
             discardedMessages={state.status === 'loaded' ? targetPending.discarded : undefined}
             pendingRecipient={executionRunRecipient}
@@ -1919,6 +1941,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     presentedRunQuestionCallIds={presentedQuestionCallIds}
                     bottomCleared
                     header={notifyScrolls ? notifyChoice : null}
+                    openingRow={launchTaskRow}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
                     transcriptActivity="run"
                     pendingRunTurnInFlight={targetRunTurnInFlight}
