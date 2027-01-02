@@ -1276,6 +1276,13 @@ A Bot appears once its row is shown or opened if the Account switches to E2EE
 without access to the retained Bot record, or if a shared row lacks an inline
 display or a locally available key. A write that projects the owner leaf from
 the Bot record populates the display hint.
+Both openers of the compact display leave out fields they don't know, so a
+title written by a newer App stays readable. Known fields, the envelope kind,
+audience and purpose stay exact, as do writes, the Home's admission and the
+inventory for an encryption change. A new value of a known field still makes an
+older reader refuse the leaf: add a new field instead, but never one that
+restricts something, such as hiding a title, because an older reader drops it
+silently.
 The App can show an opened compact owner display while full owner metadata is
 locked if the Home, Account, audience, key and source metadata revision match.
 The in-memory evidence cannot establish a current display for a newer observed

@@ -8,6 +8,7 @@ import {
   type SessionOwnerDisplayEnvelopeV1, type SessionSharedDisplayEnvelopeV1,
   type SessionSharedDisplayPayloadV1, type SessionDisplayFailureV1,
 } from './sessionDisplaySchemasV1.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 
 export * from './sessionDisplayProjectionV1.js';
 
@@ -15,6 +16,13 @@ export type OpenSessionSharedDisplayEnvelopeV1Result = Readonly<{ ok: true; disp
 export type OpenSessionOwnerDisplayEnvelopeV1Result = Readonly<{ ok: true; display: SessionOwnerDisplayV1 }> | SessionDisplayFailureV1;
 export type SealSessionSharedDisplayEnvelopeV1Result = Readonly<{ ok: true; envelope: SessionSharedDisplayEnvelopeV1 }> | SessionDisplayFailureV1;
 export type SealSessionOwnerDisplayEnvelopeV1Result = Readonly<{ ok: true; envelope: SessionOwnerDisplayEnvelopeV1 }> | SessionDisplayFailureV1;
+
+// A reader leaves out fields a newer writer added, so a title stays readable. Known fields, the envelope kind,
+// audience and purpose stay exact, and so does everything written.
+const sharedEnvelopeReader = answerReader(SessionSharedDisplayEnvelopeV1Schema);
+const sharedPayloadReader = answerReader(SessionSharedDisplayPayloadV1Schema);
+const ownerEnvelopeReader = answerReader(SessionOwnerDisplayEnvelopeV1Schema);
+const ownerPayloadReader = answerReader(SessionOwnerDisplayPayloadV1Schema);
 
 /** Leaves precede final Session identity; no tuple revision belongs in a reusable leaf. */
 export function createSessionSharedDisplayPayloadV1(params: Readonly<{
@@ -28,7 +36,7 @@ export function createSessionSharedDisplayPayloadV1(params: Readonly<{
 export function openSessionSharedDisplayPayloadV1(params: Readonly<{
   payload: unknown;
 }>): OpenSessionSharedDisplayEnvelopeV1Result {
-  const parsed = SessionSharedDisplayPayloadV1Schema.safeParse(params.payload);
+  const parsed = sharedPayloadReader.safeParse(params.payload);
   if (!parsed.success) return { ok: false, reason: 'invalid_envelope' };
   return { ok: true, display: parsed.data.display };
 }
@@ -36,7 +44,7 @@ export function openSessionSharedDisplayPayloadV1(params: Readonly<{
 function sharedEnvelopeAdmission(params: Readonly<{
   sessionMode: 'plain' | 'e2ee'; envelope: unknown;
 }>): Readonly<{ ok: true; envelope: SessionSharedDisplayEnvelopeV1 }> | SessionDisplayFailureV1 {
-  const parsed = SessionSharedDisplayEnvelopeV1Schema.safeParse(params.envelope);
+  const parsed = sharedEnvelopeReader.safeParse(params.envelope);
   if (!parsed.success) return { ok: false, reason: 'invalid_envelope' };
   return parsed.data.t === (params.sessionMode === 'plain' ? 'plain' : 'encrypted')
     ? { ok: true, envelope: parsed.data }
@@ -145,7 +153,7 @@ export function createSessionOwnerDisplayOpenerV1(params: Readonly<{
     ? createAccountScopedBlobOpener({ kind: SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND, material: params.material, predecessorHistory: params.predecessorHistory })
     : null;
   return (value) => {
-    const parsed = SessionOwnerDisplayEnvelopeV1Schema.safeParse(value);
+    const parsed = ownerEnvelopeReader.safeParse(value);
     if (!parsed.success) return { ok: false, reason: 'invalid_envelope' };
     const envelope = parsed.data;
     if (envelope.t !== (params.accountMode === 'plain' ? 'plain' : 'encrypted')) return { ok: false, reason: 'account_mode_mismatch' };
@@ -157,7 +165,7 @@ export function createSessionOwnerDisplayOpenerV1(params: Readonly<{
       if (!opened || opened.kindTag !== 'canonical') return { ok: false, reason: 'invalid_ciphertext' };
       payload = opened.value;
     }
-    const bound = SessionOwnerDisplayPayloadV1Schema.safeParse(payload);
+    const bound = ownerPayloadReader.safeParse(payload);
     if (!bound.success) return { ok: false, reason: 'invalid_envelope' };
     return { ok: true, display: bound.data.display };
   };

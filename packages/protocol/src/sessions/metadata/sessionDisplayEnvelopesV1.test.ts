@@ -107,6 +107,35 @@ describe('Session display content envelopes', () => {
       .toEqual({ ok: true, envelope });
   });
 
+  it('reads a title written with fields it does not know, and still refuses a wrong known field', async () => {
+    const cipher = sessionCipher(sharedKey);
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const sharedPayload = (display: object) => ({ v: 1, audience: 'shared', purpose: 'session_shared_display', display, later: 1 });
+    const ownerPayload = (display: object) => ({ v: 1, audience: 'owner', purpose: 'session_owner_display', display, later: 1 });
+    const sealOwner = (payload: unknown) => ({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writePolicy, kind: 'session_owner_display', material, randomBytes, payload }) });
+    const sealShared = (payload: unknown) => ({ t: 'encrypted', c: cipher.encryptPayload(payload) });
+    const laterShared = sharedPayload({ ...sharedDisplay, later: 'x', sessionTurnProgressV1: {
+      turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed', nextRetryAtMs: 5, later: true } });
+    const readShared = { ...sharedDisplay, sessionTurnProgressV1: {
+      turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed', nextRetryAtMs: 5 } };
+    const laterOwner = ownerPayload({ ...ownerDisplay, later: 'x' });
+
+    expect(await openSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', envelope: sealShared(laterShared), ...cipher })).toEqual({ ok: true, display: readShared });
+    expect(openSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'e2ee', envelope: sealShared(laterShared), ...cipher })).toEqual({ ok: true, display: readShared });
+    expect(openSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', envelope: { t: 'plain', v: laterShared } })).toEqual({ ok: true, display: readShared });
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: sealOwner(laterOwner), material })).toEqual({ ok: true, display: ownerDisplay });
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', envelope: { t: 'plain', v: laterOwner } })).toEqual({ ok: true, display: ownerDisplay });
+
+    const refused = { ok: false, reason: 'invalid_envelope' };
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: sealOwner(ownerPayload({ ...ownerDisplay, name: 7 })), material })).toEqual(refused);
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: sealOwner({ ...laterOwner, audience: 'shared' }), material })).toEqual(refused);
+    expect(await openSessionSharedDisplayEnvelopeV1({ sessionMode: 'e2ee', envelope: sealShared({ ...laterShared, purpose: 'session_owner_display' }), ...cipher })).toEqual(refused);
+    expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: { t: 'plain', v: laterOwner }, material })).toEqual({ ok: false, reason: 'account_mode_mismatch' });
+    // What is written stays exact.
+    expect(() => sealSessionOwnerDisplayEnvelopeV1({ writePolicy, accountMode: 'e2ee', material, randomBytes, display: { ...ownerDisplay, later: 'x' } as typeof ownerDisplay })).toThrow();
+  });
+
   it('keeps Account mode independent of plain Session mode and never needs a key for plain Account content', () => {
     const shared = sealSessionSharedDisplayEnvelopeV1Sync({ sessionMode: 'plain', display: sharedDisplay });
     const encryptedOwner = sealSessionOwnerDisplayEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountMode: 'e2ee', display: ownerDisplay, material, randomBytes });
