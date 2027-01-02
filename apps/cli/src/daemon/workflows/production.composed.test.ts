@@ -10,7 +10,7 @@ import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protoc
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { createTestWorkflowCoordinator as createWorkflowCoordinator, unchangedExperimentMeasurement } from './workflowCoordinator.testkit';
+import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -2386,7 +2386,7 @@ it.each([
   const { definition: recipe, inputs } = bindReviewedExperimentCommandsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, {
     objective: 'Reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Latency', measure: 'p95', unit: 'ms',
       subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }], measurement: fixtureCommand,
-    mode: 'keep_trying', afterRound: 'ask_me', boldness: 'careful', maxTries: 3, maxElapsedMs: 60_000,
+    measurementFiles: ['fixture'], mode: 'keep_trying', afterRound: 'ask_me', boldness: 'careful', maxTries: 3, maxElapsedMs: 60_000,
   });
   const definition: WorkflowDefinitionV1 = { ...recipe, homeViewCheck };
   const artifacts: Parameters<Parameters<typeof createWorkflowDefinitionActions>[0]['artifactStore']['create']>[0][] = [];
@@ -2425,6 +2425,10 @@ it.each([
     normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account needs no keys'); },
   });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    scmActionExecute: async ({ actionId }) => {
+      if (actionId !== 'scm.diffSummary.capture') throw new Error('Unexpected SCM action');
+      return { success: true, changedPaths: [] };
+    },
     machineCommandRun: async ({ command }) => {
       expect(command).toBe(fixtureCommand);
       const isCandidate = commands.length > 0;
@@ -2459,7 +2463,7 @@ it.each([
     }),
       observeRun: async () => { throw new Error('Unexpected awaited Run'); } },
     detachedRun: { ...baseExecution.detachedRun, actionExecutor: { execute: async (id, input) => {
-      if (id !== 'action.invoke') return await unchangedExperimentMeasurement.execute(id, input);
+      if (id !== 'action.invoke') throw new Error(`Unexpected detached Action: ${id}`);
       const range = (input as { input: { range: { from: number; to: number } } }).input.range;
       return { ok: true, result: { periods: [{ period: range, value: 91.25 }],
         provenance: { queryRef: viewRef.artifactId, completeness: { complete: true } } } };

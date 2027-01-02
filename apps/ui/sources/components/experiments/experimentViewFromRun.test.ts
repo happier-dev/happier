@@ -9,9 +9,9 @@ import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/w
 
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
-import { describeExperimentEnd, describeExperimentHeadline, describeExperimentIdeas, describeExperimentSideBySide, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { describeExperimentEnd, describeExperimentHeadline, describeExperimentIdeas, describeExperimentSideBySide, describeExperimentMeasurementChanged, describeExperimentMeasurementUnverified, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { listExperimentOpenIds, listExperimentOpenTries, readExperimentIdeaBoard, readExperimentNextOrder, readExperimentTryBase, readExperimentTryMeasure } from './experimentView';
 import { readExperimentView, readKeptExperimentVersion, type ExperimentViewLabels } from './experimentViewFromRun';
@@ -38,6 +38,7 @@ const labels: ExperimentViewLabels = {
     title: 'Checkout experiment', maxTries: 6, paused: false, tryName: (order) => `Try ${order}`,
     versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, notGoodEnough: (target) => `Not yet: ${target}`, unresolvedName: (name) => `Nobody knows: ${name}`, unanswered: 'No answer', endedUnmeasured: 'Ended unmeasured', endedUnjudged: 'Ended unjudged',
     measurementChanged: describeExperimentMeasurementChanged(),
+    measurementUnverified: describeExperimentMeasurementUnverified(),
     target: (comparator, value) => `${comparator} ${value}`,
     describeUsage: () => null, describeUnmeasured: ({ reason }) => reason?.code,
     describeReadingProblem: (problem) => JSON.stringify(problem), nothingToCompare: 'Nothing to compare with',
@@ -49,13 +50,13 @@ const at = (blockId: string, index: number) => ({ kind: 'iteration' as const, bl
 function recipe(primary: Measure, guards: readonly Measure[], repeats: number) {
     return {
         objective: 'Improve checkout', conditions: [primary, ...guards], goodEnough: primary, aimFor: '',
-        measurement: 'measure-checkout', confirmation: 'own-check', confirmationReset: '', repeats,
+        measurement: 'measure-checkout', measurementFiles: ['fixture.json'], confirmation: 'own-check', confirmationReset: '', repeats,
     };
 }
 
 // These are retained invocation rows, with the exact addressed readings the evaluator received.
 // The experiment operation supplies every rule, evaluation and confirmation result.
-function occurrence(readChangedPaths?: Parameters<typeof executeWorkflowExperimentV1>[3]) {
+function occurrence(readChangedPaths: Parameters<typeof executeWorkflowExperimentV1>[3] = async () => []) {
     const run = createWorkflowRunSummaryFixture();
     const rows: WorkflowInvocationBindingRowV1[] = [];
     const held = new Map<string, WorkflowInvocationBindingRowV1>();
@@ -145,7 +146,7 @@ function occurrence(readChangedPaths?: Parameters<typeof executeWorkflowExperime
     const project = (state: WorkflowRunSummaryV1['state'] = 'succeeded') =>
         projectExperimentRun(createWorkflowRunSummaryFixture({ state }), rows);
     return { execute, row, measurements, heldVersion, loop, skipOtherWay, project,
-        view: (state?: WorkflowRunSummaryV1['state']) => readExperimentView(project(state), labels),
+        view: (state?: WorkflowRunSummaryV1['state'], copy = labels) => readExperimentView(project(state), copy),
     };
 }
 
@@ -153,12 +154,12 @@ type Observation = { metric: Measure; value: number };
 const samples = (metric: Measure, ...values: number[]): Observation[] => values.map((value) => ({ metric, value }));
 
 function improve({
-    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained, readChangedPaths, objective,
-}: { objective?: string; retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure | null; guards?: Measure[]; repeats?: number; before?: Observation[]; readChangedPaths?: Parameters<typeof executeWorkflowExperimentV1>[3] } = {}) {
+    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained, readChangedPaths, objective, measurementFiles = ['fixture.json'],
+}: { objective?: string; measurementFiles?: string[]; retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure | null; guards?: Measure[]; repeats?: number; before?: Observation[]; readChangedPaths?: Parameters<typeof executeWorkflowExperimentV1>[3] } = {}) {
     const run = occurrence(readChangedPaths);
     run.skipOtherWay('compare');
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
-    const config = { ...recipe(primary, guards, repeats), goodEnough, ...(objective ? { objective } : {}), ...(readChangedPaths ? { measurementFiles: ['fixture.json'] } : {}) };
+    const config = { ...recipe(primary, guards, repeats), goodEnough, measurementFiles, ...(objective ? { objective } : {}) };
     /** On another computer the round measures there what the round before kept, and starts from it. */
     const retainedMeasurements = retained && run.measurements('retained', [], retained.revision, retained.observations, 'retained-repeats');
     const starting = retainedMeasurements && baseline.then(async (today) => {
@@ -258,12 +259,13 @@ async function confirmVersion(run: ReturnType<typeof occurrence>, selection: unk
 async function compareRun(primary: Measure, values: readonly number[], confirmation?: number | null, keepVersion = '', measuredRevision?: string, versionRevisions = revisions) {
     const run = occurrence();
     run.skipOtherWay('improve');
-    const prepared = await run.execute({ phase: 'prepare_compare', ...recipe(primary, [], 1),
+    const config = recipe(primary, [], 1);
+    const prepared = await run.execute({ phase: 'prepare_compare', ...config,
         versions: values.map((value, index) => run.heldVersion(index, ['Today', 'Tuned', 'Rebuilt'][index]!, primary, [value], versionRevisions[index]!)),
     });
     run.row('compare-rule', [], { input: json({ phase: 'prepare_compare', objective: 'Improve checkout' }), result: json(prepared) });
     if (!prepared || !('versions' in prepared) || !prepared.versions) throw new Error('Expected the named versions to be reopened');
-    const input = { phase: 'evaluate_compared' as const, conditions: [primary], repeats: 1, versions: prepared.versions, keepVersion };
+    const input = { phase: 'evaluate_compared' as const, conditions: [primary], repeats: 1, measurementFiles: config.measurementFiles, versions: prepared.versions, keepVersion };
     const compared = await run.execute(input);
     run.row('evaluate-compared', [], { input: json(input), result: json(compared) });
     if (confirmation !== undefined) {
@@ -573,6 +575,25 @@ describe('experiment Run page evidence', () => {
         // It was judged: it doesn't count, so "No try could be decided" would be wrong.
         expect(describeExperimentOutcome(view.tries[0]!, view)).toBe(t('experiments.measurementChangedOutcome'));
         expect(describeExperimentHeadline({ ...view, end: 'tries' }).tally).not.toBe(t('experiments.rounds.tallyUnresolved'));
+    });
+
+    it('uses the App labels for an unverified measurement reason and verdict', async () => {
+        const run = improve({ measurementFiles: [] });
+        await run.trial(samples(speed, 1.8));
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const view = run.view(undefined, { ...labels, measurementUnverified: describeExperimentMeasurementUnverified() });
+            const reason = t('experiments.measurementUnverified');
+            const verdict = { word: t('experiments.measurementChangedOutcome'), said: t('experiments.measurementUnverifiedBody') };
+            expect(reason).toBe('Es ließ sich nicht prüfen, ob gleich gemessen wurde. Deshalb zählt der Messwert nicht.');
+            expect(view).toMatchObject({ bestId: null, tries: [{ outcome: 'unresolved', value: 1.8, reason, verdict }] });
+            expect(describeExperimentReason(view.tries[0]!, view)).toBe(reason);
+            expect(describeExperimentOutcome(view.tries[0]!, view)).toBe(verdict.word);
+        } finally {
+            setPreferredLanguageFromSettings(previousLanguage);
+        }
     });
 
     it('keeps a version that made a file as the best one, as it does without a file', async () => {

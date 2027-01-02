@@ -17,7 +17,8 @@ export async function createFallenExperimentRows(runId: string, again: number | 
     const opened = (row: WorkflowInvocationBindingRowV1 | undefined) => row && { row, readRun: async () => { throw new Error('Nobody asked for this Run'); } };
     const execute = async (input: unknown) => json(await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
         async (address) => opened(rows.find(({ index }) => index.id === address.invocationRecordId)),
-        async (blockId) => opened([...rows].reverse().find(({ progress }) => progress.invocationPath.blockId === blockId))) ?? null);
+        async (blockId) => opened([...rows].reverse().find(({ progress }) => progress.invocationPath.blockId === blockId)),
+        async () => []) ?? null);
     const row = (blockId: string, scope: readonly object[], { input, ...progress }: Record<string, unknown>, lifecycle: WorkflowInvocationLifecycleV1 = 'completed') => {
         const id = `${blockId}-${rows.length}`;
         const index = createWorkflowInvocationIndexFixture({ id, runId, sequence: String(rows.length), lifecycle });
@@ -30,7 +31,7 @@ export async function createFallenExperimentRows(runId: string, again: number | 
         row(blockId, [...scope, at(repeats, 0)], { reading });
         return [{ results: { [`${blockId === 'confirm-independent' ? 'confirm-measure' : blockId}-evidence`]: await execute({ phase: 'sample', reading1: reading }) } }];
     };
-    const recipe = { objective: 'Product page under 2 seconds', conditions: [speed], goodEnough: speed, aimFor: '', measurement: 'measure', confirmation: 'own-check', confirmationReset: '', repeats: 1 };
+    const recipe = { objective: 'Product page under 2 seconds', conditions: [speed], goodEnough: speed, aimFor: '', measurement: 'measure', measurementFiles: ['measure'], confirmation: 'own-check', confirmationReset: '', repeats: 1 };
     for (const blockId of ['compare-rule', 'compare-trials', 'evaluate-compared']) row(blockId, [], {}, 'skipped');
     const baseline = await measure('baseline', [], 'baseline-repeats', 'a', 3.4);
     let carried: Record<string, unknown> = {};

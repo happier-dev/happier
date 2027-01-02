@@ -5,7 +5,7 @@ import { accountId, agentTarget, createDirectRunKeyFixture, currentness, freshSe
 import { type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRevisionSubmissionV1Schema, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { unchangedExperimentMeasurement } from './workflowCoordinator.testkit';
+import { ScmComparisonCaptureActionInputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { expect, it, vi } from 'vitest';
 import axios, { AxiosError } from 'axios';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -141,7 +141,7 @@ it.each([
   await expect(owner.execute({ actionId: 'workflow.run.start', context: startContext, input: { runId,
     source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
     inputs: { objective, conditions: [condition], ...(changesTarget ? { goodEnough: condition } : {}), measurement: './measure',
-      mode: 'keep_trying', boldness: 'careful', afterRound: limitsOnly || changesTarget ? 'continue' : 'ask_me', maxTries, maxElapsedMs: 60_000 },
+      measurementFiles: ['measure'], mode: 'keep_trying', boldness: 'careful', afterRound: limitsOnly || changesTarget ? 'continue' : 'ask_me', maxTries, maxElapsedMs: 60_000 },
   } })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
 
   const gates = [2, 3].map(() => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }));
@@ -170,7 +170,18 @@ it.each([
     } };
   };
   const action: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['action']> = {
-    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun,
+      scmActionExecute: async ({ input }) => {
+        const { source, projection } = ScmComparisonCaptureActionInputSchema.parse(input);
+        if (source?.kind !== 'revisionRange' || typeof source.baseOid !== 'string'
+          || typeof source.headOid !== 'string' || projection?.kind !== 'changedPaths') {
+          throw new Error('Expected measurement paths between two revisions');
+        }
+        return { success: true, changedPaths: runGit(directory, [
+          'diff', '--name-only', source.baseOid, source.headOid, '--', ...projection.paths,
+        ]).split('\n').filter(Boolean) };
+      },
+    }),
     buildContext: async execution => ({
       ...buildWorkflowActionContext(execution), serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: accountId,
       bypassApprovals: true,
@@ -247,8 +258,6 @@ it.each([
   } };
   const coordinate = (attempt: number) => workflowDaemonProcess({
     directory, storage: workerStorage, sessionInput, sessionStartup, action, encryption, credentials,
-    detachedRun: { actionExecutor: unchangedExperimentMeasurement,
-      buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
     prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
   })({
     runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: encryption.witness,

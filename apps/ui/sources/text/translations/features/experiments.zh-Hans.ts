@@ -92,6 +92,8 @@ export const experiments: ExperimentsCopy = {
   measurementChanged: "这次改动改变了测量方式，因此测量结果不计入比较。",
   measurementChangedOutcome: "不计入",
   measurementChangedBody: "这次改动改变了测量方式。",
+  measurementUnverified: "无法确认是否采用了相同的测量方式，因此测量结果不计入比较。",
+  measurementUnverifiedBody: "无法确认是否采用了相同的测量方式。",
   notHeldBody: ({ first, again }) => `尝试时 ${first}，之后 ${again}。所以不算数。`,
   mustStay: "必须保留的",
   notChecked: "未检查",

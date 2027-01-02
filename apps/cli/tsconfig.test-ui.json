@@ -35,6 +35,7 @@
     "src/machines/managed/devcontainer.lifecycle.integration.test.ts",
     "src/session/services/sendSessionMessage.target.test.ts",
     "src/daemon/workflows/workflowMachineTransport.test.ts",
+    "src/daemon/workflows/coordinator.loops.test.ts",
     "src/plugins/authoring/sourceModule.test.ts",
     "src/plugins/runtime/lifecycle/contributions/targetServiceLaunchEnvironments.test.ts",
     "src/cli/pluginCommandAliasDispatch.test.ts",

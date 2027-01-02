@@ -95,6 +95,8 @@ export const experiments: ExperimentsCopy = {
   measurementChanged: "Ha canviat com es mesura, així que el seu resultat no compta.",
   measurementChangedOutcome: "No compta",
   measurementChangedBody: "Ha canviat com es mesura.",
+  measurementUnverified: "No s’ha pogut comprovar si es va mesurar de la mateixa manera, així que el seu resultat no compta.",
+  measurementUnverifiedBody: "No s’ha pogut comprovar si es va mesurar de la mateixa manera.",
   notHeldBody: ({ first, again }) => `${first} durant l’intent, ${again} després. Per tant, no compta.`,
   mustStay: "El que ha de continuar igual",
   notChecked: "Sense comprovar",

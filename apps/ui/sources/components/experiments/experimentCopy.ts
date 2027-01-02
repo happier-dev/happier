@@ -16,6 +16,10 @@ export function describeExperimentMeasurementChanged(): ExperimentViewLabels['me
     return { reason: t('experiments.measurementChanged'), verdict: { word: t('experiments.measurementChangedOutcome'), said: t('experiments.measurementChangedBody') } };
 }
 
+export function describeExperimentMeasurementUnverified(): ExperimentViewLabels['measurementUnverified'] {
+    return { reason: t('experiments.measurementUnverified'), verdict: { word: t('experiments.measurementChangedOutcome'), said: t('experiments.measurementUnverifiedBody') } };
+}
+
 export function describeExperimentReason(item: ExperimentTry, view: Kind): string {
     return item.reason ?? describeExperimentNotHeld(item, view) ?? describeExperimentOutcome(item, view);
 }

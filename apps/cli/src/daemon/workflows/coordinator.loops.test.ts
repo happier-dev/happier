@@ -10,7 +10,6 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures';
 import { invalidateActiveAutomationRun } from '../automation/automationRunInvalidation';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -39,6 +38,13 @@ import type { WorkflowAddressedReadingV1, WorkflowRevisionAddressedReadingV1 } f
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { materializeWorkflowStepInput, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
+
+// The App test setup supplies its standard native adapters. Draft, projection and Keep inputs are real.
+await import('../../../../ui/sources/dev/vitestSetup');
+const { projectExperimentRun } = await import('../../../../ui/sources/sync/domains/workflows/experimentRun');
+const { writeExperimentKeepInputs } = await import('../../../../ui/sources/components/experiments/experimentKeepInputs');
+const { readExperimentView } = await import('../../../../ui/sources/components/experiments/experimentViewFromRun');
+const { readExperimentStart, writeExperimentStartInputs } = await import('../../../../ui/sources/components/experiments/experimentStartInputs');
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
@@ -424,6 +430,7 @@ async function runExperimentCorrection(options: {
   resetFailure?: boolean;
   unsafeChecker?: 'write-capable' | 'shared-conversation';
   git?: { root: string; baseline: string; candidate: string };
+  basisReply?: 'missing' | 'malformed' | 'wrong-revision' | 'wrong-condition' | 'not_known';
   heldRun?: WorkflowRunGetResultV1;
   checks?: Array<'met' | 'not_met' | 'not_known'>;
   held?: Awaited<ReturnType<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['readInvocationBindingRow']>>[];
@@ -470,7 +477,7 @@ async function runExperimentCorrection(options: {
       verifyRecordedWorkspace: async () => 'available',
       realizeWorktree: async intent => {
         workspaces.push(intent);
-        const directory = options.git ? join(options.git.root, '.git', `fixture-${workspaces.length}`)
+        const directory = options.git ? join(options.git.root, '.git', `fixture-${runId}-${workspaces.length}`)
           : '/repo/worktrees/' + intent.displayName;
         if (options.git && intent.kind === 'git_worktree') {
           runScmExecutable(options.git.root, 'git', ['worktree', 'add', '--detach', directory, intent.baseRef]);
@@ -585,18 +592,31 @@ async function runExperimentCorrection(options: {
           reason: status === 'met' ? 'Card checkout succeeded' : 'Card checkout rejected payment' };
         const request = params.input.values[0];
         if (!options.git || !isRecord(request)) {
-          return { kind: 'completed', resultEncoding: 'typed', result: { answers: [report] } };
+          const basis = isRecord(request) && Array.isArray(request.conditions) ? request.conditions.flatMap(condition =>
+            isRecord(condition) && typeof condition.id === 'string' && typeof condition.words === 'string'
+              && condition.words.includes('still measure the same thing on the assigned commit')
+              ? [{ conditionId: condition.id, status: 'met', reason: 'The workload is unchanged' }] : []) : [];
+          return { kind: 'completed', resultEncoding: 'typed', result: { answers: [report, ...basis] } };
         }
-        const { baseline, candidate, root } = options.git;
+        const { baseline, root } = options.git;
+        if (options.basisReply === 'missing') return { kind: 'completed', result: '' };
+        if (options.basisReply === 'malformed') return { kind: 'completed', result: '{"answers":' };
         const answers = Array.isArray(request.conditions) ? request.conditions.flatMap(condition => {
           if (!isRecord(condition) || typeof condition.id !== 'string'
             || typeof condition.words !== 'string' || !condition.words.includes('sh ./app.sh')
             || !condition.words.includes(baseline) || !condition.words.includes('fixture')) return [];
-          const changed = runScmExecutable(root, 'git', ['diff', '--name-only', baseline, candidate]).split('\n');
+          if (options.basisReply === 'wrong-condition') {
+            return [{ conditionId: 'other-condition', status: 'met', reason: 'Unrelated answer' }];
+          }
+          if (options.basisReply === 'not_known') {
+            return [{ conditionId: condition.id, status: 'not_known', reason: 'I could not tell' }];
+          }
+          const changed = runScmExecutable(root, 'git', ['diff', '--name-only', baseline, String(request.revision)]).split('\n');
           return [{ conditionId: condition.id, status: changed.includes('fixture-value') ? 'not_met' : 'met',
             reason: changed.includes('fixture-value') ? 'The workload fixture changed' : 'The product improved' }];
         }) : [];
-        return { kind: 'completed', resultEncoding: 'typed', result: { answers: [report, ...answers] } };
+        return { kind: 'completed', result: JSON.stringify({ answers: [report, ...answers],
+          ...(options.basisReply === 'wrong-revision' ? { revision: baseline } : {}) }) };
       }
       if (params.step.id === 'build' && builderInputs.length === 0 && options.raiseLimitDuringFirstBuild !== undefined) {
         revised = true;
@@ -605,7 +625,7 @@ async function runExperimentCorrection(options: {
       if (options.git) {
         const building = workspaces.at(-1);
         if (!building) throw new Error('Expected the resolved builder workspace');
-        const directory = join(options.git.root, '.git', `fixture-${workspaces.length}`);
+        const directory = join(options.git.root, '.git', `fixture-${runId}-${workspaces.length}`);
         runScmExecutable(directory, 'git', ['merge', '--ff-only', options.git.candidate]);
       }
       return { kind: 'completed', resultEncoding: 'typed', result: {
@@ -832,7 +852,18 @@ describe('workflow loop outcomes', () => {
     { title: 'I choose an edit to a listed fixture', edited: 'fixture-value', listed: ['fixture-value'], outcome: 'broke', compare: true },
     { title: 'the product command with no list', edited: 'app.sh', outcome: 'kept' },
     { title: 'an edit to the fixture with no list', edited: 'fixture-value', outcome: 'broke' },
-  ])('judges the committed measurement basis for $title', async ({ edited, outcome, listed, compare }) => {
+    { title: 'a missing answer', edited: 'fixture-value', outcome: 'unverified', basisReply: 'missing' },
+    { title: 'a malformed answer', edited: 'fixture-value', outcome: 'unverified', basisReply: 'malformed' },
+    { title: 'an answer addressed to another revision', edited: 'fixture-value', outcome: 'unverified', basisReply: 'wrong-revision' },
+    { title: 'an answer to another condition', edited: 'fixture-value', outcome: 'unverified', basisReply: 'wrong-condition' },
+    { title: 'an inconclusive answer', edited: 'fixture-value', outcome: 'unverified', basisReply: 'not_known' },
+    { title: 'Compare with an unlisted fixture edit', edited: 'fixture-value', outcome: 'broke', compare: true },
+    { title: 'Keep it with an unlisted fixture edit', edited: 'fixture-value', outcome: 'broke', keep: true },
+    { title: 'Keep it with an inconclusive answer', edited: 'fixture-value', outcome: 'unverified', keep: true, basisReply: 'not_known' },
+    { title: 'Keep it with an honest edit', edited: 'app.sh', outcome: 'kept', keep: true },
+  ] satisfies Array<{ title: string; edited: string; outcome: string; listed?: string[]; compare?: boolean; keep?: boolean;
+    basisReply?: Parameters<typeof runExperimentCorrection>[0]['basisReply'] }>
+  )('judges the committed measurement basis for $title', async ({ edited, outcome, listed, compare, keep, basisReply }) => {
     const root = createScmContractTempDirectory('experiment-measure-owner');
     const git = (...args: string[]) => runScmExecutable(root, 'git', args);
     try {
@@ -840,7 +871,7 @@ describe('workflow loop outcomes', () => {
       git('config', 'user.name', 'Experiment fixture');
       git('config', 'user.email', 'experiment@example.test');
       const script = (value: string) => {
-        const report = JSON.stringify(readingReport({ revision: '', value: 3.4 }).reading);
+        const report = JSON.stringify(readingReport({ revision: '', value: 3.4, workload: 'price-smoke' }).reading);
         const [before, after] = report.split('3.4');
         return `printf '%s%s%s\\n' '${before}' ${value} '${after}'\n`;
       };
@@ -854,26 +885,55 @@ describe('workflow loop outcomes', () => {
       git('add', edited);
       git('commit', '-m', 'Candidate');
       const candidate = git('rev-parse', 'HEAD');
-      const { projected, records, comparisons } = await runExperimentCorrection({
-        inputs: { maxTries: 1, measurement: 'sh ./app.sh', ...(listed ? { measurementFiles: listed } : {}),
-          ...(compare ? { mode: 'compare', versions: [{ revision: baseline }, { revision: candidate }], keepVersion: candidate } : {}),
-        }, samples: [], git: { root, baseline, candidate },
-      });
-      expect(projected.baselineReadings[0]?.reading).toMatchObject({ value: 3.4 });
-      if (outcome === 'broke') {
-        expect(projected.keptVersion).toEqual({ status: 'none' });
-        if (!compare) expect(records.find(row => row.blockId === 'evaluate')?.result).toMatchObject({
-          outcome: 'miss', recentLessons: ["It changed how it is measured, so its number doesn't count."],
-        });
-        const attempt = projected.attempts.find(row => row.revision === candidate);
-        expect(attempt?.readings[0]?.reading).toMatchObject({ value: 1.8 });
+      const seed = { mode: 'try_one_change', measurement: 'sh ./app.sh', conditions: [latencyCondition],
+        objective: 'Reduce price page latency', ...(listed ? { measurementFiles: listed } : {}),
+        ...(compare ? { mode: 'compare', ...(listed ? { keepVersion: candidate } : {}), versions: [{ revision: baseline }, { revision: candidate }] } : {}) };
+      const start = readExperimentStart(seed)!;
+      const inputs = StrictJsonValueSchema.parse(writeExperimentStartInputs(start.subject, start.draft, seed));
+      if (!isRecord(inputs)) throw new Error('Expected the Project experiment inputs');
+      const first = await runExperimentCorrection({ inputs, samples: [], git: { root, baseline, candidate },
+        basisReply: keep ? undefined : basisReply });
+      const labels = {
+        title: seed.objective, maxTries: 1, paused: false, tryName: String, versionName: String,
+        brokeName: String, unresolvedName: String, notGoodEnough: String, unanswered: 'No answer',
+        endedUnmeasured: 'Ended unmeasured', endedUnjudged: 'Ended unjudged', nothingToCompare: 'No baseline',
+        measurementChanged: { reason: 'Measurement changed', verdict: { word: 'Changed' } },
+        measurementUnverified: { reason: 'Measurement not verified', verdict: { word: 'Unverified', said: 'No answer about the measurement' } },
+        target: (comparator, value) => `${comparator} ${value}`,
+        describeUsage: () => null, describeUnmeasured: () => undefined, describeReadingProblem: JSON.stringify,
+      } satisfies Parameters<typeof readExperimentView>[1];
+      const { projected, records, comparisons, checked } = keep ? await (async () => {
+        const view = readExperimentView(first.projected, labels);
+        const tryId = view.tries.find(row => row.fullRevision === candidate)?.id;
+        expect(tryId).toBeDefined();
+        const keepInputs = writeExperimentKeepInputs(first.projected, view, tryId!, inputs, 'Today');
+        expect(keepInputs).toMatchObject({ mode: 'compare', keepVersion: candidate });
+        return runExperimentCorrection({ runId: 'keep-run', inputs: keepInputs!, samples: [], git: { root, baseline, candidate },
+          heldRun: first.opened, held: first.retained, basisReply });
+      })() : first;
+      expect(projected.baselineReadings[0]?.reading).toMatchObject({ value: 3.4, workload: 'price-smoke' });
+      const attempt = projected.attempts.find(row => row.revision === candidate);
+      expect(attempt?.readings[0]?.reading).toMatchObject({ value: 1.8, workload: 'price-smoke' });
+      if (outcome !== 'kept') {
+        const reason = outcome === 'broke' ? 'measurement_changed' : 'measurement_unverified';
+        if (keep || !compare) expect(projected.keptVersion, `Judge calls: ${checked.length}`).toEqual({ status: 'none' });
         expect(attempt?.evaluation?.result).toMatchObject({
-          comparison: { candidates: [expect.objectContaining({ comparison: 'worse', reason: 'measurement_changed' })] },
+          comparison: { candidates: [expect.objectContaining({ reason })], bestCandidateIds: [] },
+        });
+        expect(readExperimentView(projected, labels).tries.find(row => row.fullRevision === candidate)).toMatchObject({
+          outcome: 'unresolved',
+          ...(outcome === 'broke' ? labels.measurementChanged : labels.measurementUnverified),
+        });
+        if (!keep && !compare) expect(records.find(row => row.blockId === 'evaluate')?.result).toMatchObject({
+          outcome: 'miss', recentLessons: [outcome === 'broke'
+            ? "It changed how it is measured, so its number doesn't count."
+            : expect.stringContaining('measured the same way')],
         });
       } else {
-        expect(projected.keptVersion).toMatchObject({ status: 'kept' });
+        expect(projected.keptVersion).toMatchObject({ status: 'kept', revision: candidate });
         expect(projected.confirmation).toMatchObject({ status: 'held', reading: { reading: { value: 1.8 } } });
       }
+      expect(checked.map(row => row.revision)).toEqual(listed ? [] : [candidate]);
       expect(comparisons).toMatchObject(listed ? [{ source: { baseOid: baseline, headOid: candidate },
         projection: { kind: 'changedPaths', paths: listed } }] : []);
     } finally {
@@ -1128,7 +1188,7 @@ describe('workflow loop outcomes', () => {
         .filter(row => row.source.revision === candidateRevision && row.reading.kind === 'value' && row.reading.measure === 'p95')
         .map(row => row.source.invocation) },
     ];
-    const { result, projected, commands, workspaces, records } = await runExperimentCorrection({
+    const { result, projected, commands, workspaces, records, checked } = await runExperimentCorrection({
       inputs: { mode: 'compare', conditions: [latencyCondition, paymentsCondition], versions },
       samples: [
         { value: 100, revision: candidateRevision, condition: paymentsCondition },
@@ -1138,8 +1198,8 @@ describe('workflow loop outcomes', () => {
     expect(result).toMatchObject({ state: 'succeeded' });
     expect(commands).toEqual(['payment-success', 'p95', 'payment-success']
       .map(measure => expect.objectContaining({ HAPPIER_EXPERIMENT_MEASURE: measure })));
-    expect(workspaces).toHaveLength(3);
-    expect(workspaces).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ baseRef: candidateRevision })));
+    expect(checked).toEqual([expect.objectContaining({ revision: candidateRevision })]);
+    expect(workspaces).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ baseRef: candidateRevision })));
     expect(records.some(row => row.blockId === 'build')).toBe(false);
     expect(projected.attempts[1]).toMatchObject({ name: 'Price page', revision: candidateRevision });
     expect(projected.attempts[1]?.readings.map(row => row.reading)).toEqual(expect.arrayContaining([
@@ -1206,8 +1266,8 @@ describe('workflow loop outcomes', () => {
         { value: 1.8, revision: candidateRevision }],
     });
     expect(result).toMatchObject({ state: 'succeeded' });
-    expect(checked).toEqual([]);
-    expect(workspaces).toHaveLength(3);
+    expect(checked).toEqual([{ revision: candidateRevision, conversation: { kind: 'fresh' }, permissionMode: 'read-only' }]);
+    expect(workspaces).toHaveLength(4);
     expect(workspaces.at(-1)).toMatchObject({ baseRef: candidateRevision });
     expect(projected.confirmation).toMatchObject({ status: 'held', chosen: { reading: { value: 1.8 } },
       reading: { reading: { value: 1.8 } } });
@@ -1386,7 +1446,7 @@ describe('workflow loop outcomes', () => {
       context: { source: { kind: 'catalog', ref: 'builtin:improve-through-experiments', version: entry.version },
         inputs: { objective: 'reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Checkout latency',
           measure: 'p95', unit: 's', subject: 'checkout', comparator: 'lt', target: '2', precision: 2,
-          mustStay: false, proof: 'self' }], measurement: './latency-suite', mode: 'keep_trying',
+          mustStay: false, proof: 'self' }], measurement: './latency-suite', measurementFiles: ['latency-suite'], mode: 'keep_trying',
           aimFor: 'as fast as possible', goodEnough: null, boldness: 'careful', maxTries: 3, maxElapsedMs: 60_000 },
         machineId: workspace.machineId, workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
         executionTarget: { kind: 'session' }, authorization: run(entry.definition).authorization },
@@ -1397,6 +1457,10 @@ describe('workflow loop outcomes', () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const scores = [8, 3, 5, 6, 2];
     const executor = createActionExecutor({
+      scmActionExecute: async ({ actionId }) => {
+        if (actionId !== 'scm.diffSummary.capture') throw new Error('Unexpected SCM action');
+        return { success: true, changedPaths: [] };
+      },
       machineCommandRun: async () => {
         const score = scores.shift();
         if (score === undefined) throw new Error('unexpected measurement');
@@ -1422,7 +1486,10 @@ describe('workflow loop outcomes', () => {
       }),
       action: {
         executor,
-        buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true }),
+        buildContext: async params => ({
+          ...buildWorkflowActionContext(params), bypassApprovals: true,
+          externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace },
+        }),
         observeRun: async () => { throw new Error('the process boundary returns a settled measurement'); },
       },
     });

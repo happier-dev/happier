@@ -64,7 +64,7 @@ const comparisonVersion = (index: number, value: number, suffix = '') => {
 
 function experiment(input: unknown) {
   return executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
-    async () => undefined, async () => undefined);
+    async () => undefined, async () => undefined, async () => []);
 }
 
 describe('Careful builder conversation', () => {
@@ -208,7 +208,8 @@ describe('Experiment choice', () => {
     const start = await experiment({ phase: 'read_baseline', conditions: [speed],
       baseline: row('baseline-evidence', base), retained: row('retained-evidence', began) });
     const rule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
-      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      goodEnough: null, aimFor: '', measurement: './measure', measurementFiles: ['measure'],
+      confirmation: '', confirmationReset: '', repeats: 1,
       misses: 0, strikes: 3, boldness: 'careful', round: 0, starting: start.starting });
     const evaluated = await experiment({ phase: 'evaluate', rule, round: 0, baseline: row('baseline-evidence', base),
       measurements: row('measure-evidence', next), build: { idea: 'next', change: 'next', lesson: 'lesson' } });
@@ -251,7 +252,8 @@ describe('Experiment choice', () => {
     const base = comparisonVersion(0, 3.4);
     const candidate = comparisonVersion(1, 1.8);
     const recipe = { phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
-      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      goodEnough: null, aimFor: '', measurement: './measure', measurementFiles: ['measure'],
+      confirmation: '', confirmationReset: '', repeats: 1,
       misses: 0, strikes: 3, boldness: 'careful', round: 0 };
     const initial = await experiment(recipe);
     const evaluate = (rule: unknown, round: number) => experiment({

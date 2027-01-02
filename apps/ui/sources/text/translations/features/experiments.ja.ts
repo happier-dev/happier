@@ -92,6 +92,8 @@ export const experiments: ExperimentsCopy = {
   measurementChanged: "測定方法が変わったため、この測定値は採用されません。",
   measurementChangedOutcome: "対象外",
   measurementChangedBody: "測定方法が変わりました。",
+  measurementUnverified: "同じ方法で測定されたか確認できなかったため、この測定値は採用されません。",
+  measurementUnverifiedBody: "同じ方法で測定されたか確認できませんでした。",
   notHeldBody: ({ first, again }) => `試したときは${first}、その後は${again}。そのため数に入りません。`,
   mustStay: "守るべきこと",
   notChecked: "未確認",

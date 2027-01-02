@@ -103,6 +103,8 @@ export const experiments = {
   measurementChanged: "It changed how it is measured, so its number doesn’t count.",
   measurementChangedOutcome: "Doesn’t count",
   measurementChangedBody: "It changed how it is measured.",
+  measurementUnverified: "Couldn’t check whether it was measured the same way, so its number doesn’t count.",
+  measurementUnverifiedBody: "Couldn’t check whether it was measured the same way.",
   notHeldBody: ({ first, again }: Readonly<{ first: string; again: string }>) => `${first} while trying, ${again} afterwards. So it doesn’t count.`,
   mustStay: "What must stay",
   notChecked: "Not checked",

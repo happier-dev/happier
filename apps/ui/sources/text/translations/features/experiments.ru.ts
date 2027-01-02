@@ -97,6 +97,8 @@ export const experiments: ExperimentsCopy = {
   measurementChanged: "Способ измерения изменился, поэтому результат не засчитывается.",
   measurementChangedOutcome: "Не засчитывается",
   measurementChangedBody: "Способ измерения изменился.",
+  measurementUnverified: "Не удалось проверить, измеряли ли так же, поэтому результат не засчитывается.",
+  measurementUnverifiedBody: "Не удалось проверить, измеряли ли так же.",
   notHeldBody: ({ first, again }) => `${first} во время попытки, потом ${again}. Поэтому она не считается.`,
   mustStay: "Что должно остаться",
   notChecked: "Не проверено",

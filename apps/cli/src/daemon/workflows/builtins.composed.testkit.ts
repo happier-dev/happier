@@ -1660,7 +1660,10 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
         observeSessionStart: ({ step, execution }) => {
           if (step.id === 'build') builderQuiet.push(execution.helperQuietReport);
         },
-        agentResult: { answers: [{ conditionId: 'page-still-works', status: 'met', reason: 'Opened the pricing page.' }] },
+        agentResult: { answers: [
+          { conditionId: 'page-still-works', status: 'met', reason: 'Opened the pricing page.' },
+          { conditionId: 'measurement-basis', status: 'met', reason: 'Same workload' },
+        ] },
       } : {}),
       ...(early === 'interrupted' ? { beforeInvocationCommit: fact => {
         if (round === 1 && observed.length === 5 && fact.lifecycle === 'completed') throw new WorkflowRuntimeInterruption();

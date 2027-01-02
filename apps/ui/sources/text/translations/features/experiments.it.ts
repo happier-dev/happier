@@ -95,6 +95,8 @@ export const experiments: ExperimentsCopy = {
   measurementChanged: "Ha cambiato il metodo di misurazione, quindi il valore ottenuto non conta.",
   measurementChangedOutcome: "Non conta",
   measurementChangedBody: "Ha cambiato il metodo di misurazione.",
+  measurementUnverified: "Non è stato possibile verificare se la misurazione sia avvenuta allo stesso modo, quindi il valore ottenuto non conta.",
+  measurementUnverifiedBody: "Non è stato possibile verificare se la misurazione sia avvenuta allo stesso modo.",
   notHeldBody: ({ first, again }) => `${first} durante il tentativo, ${again} dopo. Quindi non conta.`,
   mustStay: "Cosa deve restare",
   notChecked: "Non controllato",

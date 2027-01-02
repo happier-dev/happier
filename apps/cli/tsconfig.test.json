@@ -3185,7 +3185,6 @@
     "src/daemon/workflows/coordinator.executionSeed.test.ts",
     "src/daemon/workflows/coordinator.githubPreview.test.ts",
     "src/daemon/workflows/coordinator.leaves.test.ts",
-    "src/daemon/workflows/coordinator.loops.test.ts",
     "src/daemon/workflows/coordinator.nightlyBackups.test.ts",
     "src/daemon/workflows/coordinator.pluginActions.test.ts",
     "src/daemon/workflows/coordinator.predispatch.test.ts",
