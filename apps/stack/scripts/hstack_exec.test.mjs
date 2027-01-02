@@ -736,17 +736,18 @@ test('a worker uses the pnpm set up for it, and one without pnpm says so before 
 });
 
 test('only focused isolated tests can use the controller as an automatic worker', { skip }, t => {
-  const { base, repo, run } = checkout(t);
+  const { base, repo, run, worker } = checkout(t, { separateWorkerHomes: true });
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'base'], { cwd: repo });
   const host = execFileSync('hostname', { encoding: 'utf8' }).trim();
   const pnpm = dirname(execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim());
   const targets = ['controller', 'remote'].map((name, i) => {
     const bin = join(base, name);
     mkdirSync(bin);
+    mkdirSync(join(worker, name));
     writeFileSync(join(bin, 'hostname'), `#!/bin/sh\necho ${i ? 'worker' : host}\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'awk'), `#!/bin/sh\ncase "$*" in *MemAvailable*|*memory.max*) echo ${i ? 30 : 64} ;; *) exec ${awk} "$@" ;; esac\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'vitest'), `#!/bin/sh\necho ${name}\n`, { mode: 0o755 });
-    return { name, ssh: name, smallPlaces: 4, remotePath: [bin, join(base, 'worker-bin'), pnpm, dirname(process.execPath)] };
+    return { name, ssh: name, smallPlaces: 4, remotePath: [bin, join(base, 'worker-bin'), join(base, 'bin'), pnpm, dirname(process.execPath)] };
   });
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
   const where = (...args) => {
@@ -1077,6 +1078,8 @@ for (const [size, usual, options, file] of [['small', 3, [], 'a.test.js'], ['lar
   const { base, start } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 500000000 0% /\n', { mode: 0o755 });
+  // On a busy worker runs that come together see each other for longer. They must not step back together for ever.
+  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nsleep 0.25\nexec /usr/bin/find "$@"\n', { mode: 0o755 });
   // Beyond the 10 GB that stay free: enough for two with what one usually takes.
   const taken = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${10 + 2 * usual} ;; *MemTotal*/proc/meminfo) echo 250 ;; *size=${size}*) echo ${gb} ;; *size=*) echo 0 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
@@ -1088,7 +1091,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${10 + 2 * usual} ;; *MemTotal*/p
     child.stdout.on('data', () => started.add(name));
     t.after(() => child.kill());
   }
-  for (let i = 0; i < 300 && started.size < 2; i++) await sleep(100);
+  for (let i = 0; i < 450 && started.size < 2; i++) await sleep(100);
   await sleep(6000);
   assert.equal(started.size, 2);
   // What they take now is in the free memory already.

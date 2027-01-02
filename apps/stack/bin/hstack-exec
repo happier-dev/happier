@@ -957,7 +957,8 @@ run_there() {
     }
     [ -n "$target" ] || continue
     [ -n "${said-}" ] || say "all places for $size runs on $name are taken, load is high, or too little memory or disk is free; waiting"
-    said=1; sleep 4
+    # Not all at the same moment: two that come together each see the other, and both would step back for ever.
+    said=1; sleep $((RANDOM % 5 + 2))
   done
 }
 
