@@ -92,7 +92,7 @@ it.each(['denied', 'lost-acknowledgement'] as const)('retains %s at the Cloudfla
   const record = { credentialRef, zoneId: 'zone', name: 'app.example.test.', type: 'CNAME', values: ['target.vercel-dns.com'], ttl: 300 };
   try {
     const result = kit.invokeAction('records-create', record);
-    if (failure === 'denied') await expect(result).rejects.toMatchObject({ code: 'deployment_access_denied',
+    if (failure === 'denied') await expect(result).rejects.toMatchObject({ code: 'deployment_platform_key_refused',
       data: { failureCause: { httpStatus: 403, nativeErrorCode: '9109' } } });
     else await expect(result).resolves.toEqual({ kind: 'unknown', code: 'outcome_unknown' });
     expect(requests.filter(request => request.method === 'POST')).toHaveLength(1);
