@@ -1610,9 +1610,11 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
 
 it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagents.delegate.start'] as const)(
   'binds the resolved role through %s without replacing the execution Profile', async (actionId) => {
+    // A Review takes only a role that reviews; every other start takes a task role here.
+    const intent = actionId === 'review.start' ? 'review' : 'task';
     const role = { roleId: 'bounded-worker', name: 'Bounded worker', instructions: 'Resolved role instructions', enabled: true,
       engine: { agentTargetKey: START_TARGET_KEY, modelId: 'role-model', effort: 'high' },
-      runsAs: { kind: 'background_run', intent: 'task' },
+      runsAs: { kind: 'background_run', intent },
       workspaceWrites: 'deny', secondOpinion: 'off' } as const;
     const profileSourceCustody = { kind: 'development', registeredRootId: 'execution-profile-root' } as const;
     const engine = { engineId: 'codex', value: START_TARGET_KEY, label: 'Codex', enabled: true,
@@ -1627,9 +1629,9 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
       profileId: 'example.execution-profile', profileSourceCustody }, {
       ...RUN_DISPATCHER_CALLER, agentStartContext: { ...START_CONTEXT, roles: { [role.roleId]: role } },
     });
-    expect(result).toMatchObject({ ok: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({
-      roleId: role.roleId, intent: 'task', modelId: 'role-model',
+      roleId: role.roleId, intent, modelId: 'role-model',
       profileId: 'example.execution-profile', profileSourceCustody,
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     });

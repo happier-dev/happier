@@ -491,6 +491,7 @@ describe('agents package exports', () => {
       }),
     );
     expect(getAgentResumeConfig('claude')).toEqual({
+      terminalRecovery: { agentName: 'Claude', arguments: '--continue' },
       vendorResume: 'supported',
       vendorResumeContinuityProofField: 'claudeTranscriptPath',
       vendorResumeIdField: 'claudeSessionId',
