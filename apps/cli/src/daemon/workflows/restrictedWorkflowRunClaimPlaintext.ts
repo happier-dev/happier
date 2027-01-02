@@ -172,9 +172,11 @@ export function bindRestrictedStartToCredentials(credentials: StoredCredentials,
 ): StoredCredentials {
   const owner = start.recipientKeyEnvelopes[0];
   if (!owner) throw rearmRequired();
+  const { codingPromptBehaviorV1, ...launchFacts } = start.launchFacts;
   return bindHeldRunKey(credentials, { runId, requesterAccountId, accountXWingPublicKey: decodeBase64(start.ownerWriteRecipient.publicKey),
     ...(start.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: start.stepApprovalAccountMlDsa65Pk } : {}), birth: {
-    runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts,
+    runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts,
+    ...(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}),
     ...(start.roles ? { roles: start.roles } : {}),
     ...(start.launchProfiles ? { launchProfiles: start.launchProfiles } : {}),
     ...(start.jobPresetWorkSettings ? { jobPresetWorkSettings: start.jobPresetWorkSettings } : {}),

@@ -28,6 +28,7 @@ import { resolveExecutionRunImplicitRoleIdV1 } from '../../prompts/roles/builtIn
 import { listRequesterRoleIdsV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
+import { CodingPromptBehaviorV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { RequestPluginDataV1Schema, type RequestPluginDataV1 } from '../../plugins/data/requestPluginDataV1.js';
 import { isDeploymentDatabaseStatementWriteAdmissionV1, isDeploymentReadCarrierAdmissionV1, readAdmittedDeploymentDatabaseAccessFailureV1, type DeploymentReadAdmissionV1 } from '../../deployments/deploymentReadAdmissionV1.js';
@@ -611,6 +612,7 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   originSelection: z.optional(WorkflowRunOriginSelectionV1Schema),
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
+  codingPromptBehaviorV1: z.optional(CodingPromptBehaviorV1Schema),
   brokerRefresh: z.optional(BrokerRunCredentialRefreshV1Schema),
   signIns: z.optional(WorkflowRunSignInsV1Schema.check(z.refine(signIns =>
     signIns.teamConnectedAccount === undefined && signIns.teamModel === undefined
@@ -661,6 +663,7 @@ const reviewDataKeyShape = () => ({
 });
 const RestrictedReviewBirthV1Schema = lazyZodSchema(() => z.strictObject({
   ...reviewDataKeyShape(), recipientFingerprint: ContentPublicKeyFingerprintSchema,
+  codingPromptBehaviorV1: z.optional(CodingPromptBehaviorV1Schema),
   documentEdition: z.optional(ReviewDocumentEditionV1Schema),
 }));
 /** One Discussion's key for the Review that runs on the other computer; it counts for this Discussion only. */

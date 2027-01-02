@@ -537,6 +537,39 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     }
   });
 
+  it.each([false, true])('delivers requester visual guidance %s when a Review starts from a Session', async enabled => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-session' });
+    const settings = (visualSuggestions: boolean) => ({ codingPromptBehaviorV1: { v: 1, visualSuggestions } });
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'committed review evidence\n');
+      runScmExecutable(repo.rootPath, 'git', ['commit', '-am', 'Review target']);
+      const commit = runScmExecutable(repo.rootPath, 'git', ['rev-parse', 'HEAD']);
+      await withAdmittedSessionRun({ computerOwnerAccountId: 'installed-account', sessionDirectory: repo.rootPath,
+        accountSettings: settings(enabled), computerOwnerAccountSettings: settings(!enabled),
+        tools: { executeAccountAction: async () => { throw new Error('Review requested an unexpected Account Action'); } },
+        runtimePluginIds: ['happier.scm.backend.git'], run: async fixture => {
+          const native = createNativeSessionBoundary();
+          fixture.nativeOpen.mockImplementation(native.open);
+          const started = await fixture.start({ intent: 'review', cwd: repo.rootPath,
+            intentInput: ReviewStartInputSchema.parse({ sessionId: fixture.session.sessionId, cwd: repo.rootPath,
+              scope: 'changes', changeType: 'committed', source: { kind: 'commit', commit },
+              reviewers: [{ kind: 'engine', engineId: 'fixture' }], instructions: 'Review the commit.' }) });
+          try {
+            await vi.waitFor(async () => expect([native.inputs.length, (await readRun(fixture, started.runId)).error])
+              .toEqual([1, undefined]));
+            const delivered = JSON.stringify(native.inputs[0]);
+            expect(delivered).toContain('## Showing visuals');
+            expect(delivered.includes('Show a chart for a trend')).toBe(enabled);
+          } finally {
+            await stop(fixture, started.runId);
+            await wait(fixture, started.runId);
+          }
+        } });
+    } finally {
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
+  });
+
   it.each(['runner', 'provider', 'connected-account', 'team'] as const)('refuses an explicit %s on a named native RoboRev panel before creating a Run', async binding => {
     const runner = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const engine = { kind: 'agent' as const, identity: { pluginId: ROBOREV_PLUGIN.manifest.id, localId: 'roborev' } };

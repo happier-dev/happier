@@ -2922,7 +2922,7 @@ export async function executeSpawnSessionRequest(
                 } } : {}),
                 launchCorrelation: { requestId: diagnosticRequestId, operationId: diagnosticOperationId },
                 ...(requesterSettings ? { sessionHostRequesterSettings: projectSessionHostRequesterSettings(
-                    requesterSettings, protectedRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2, protectedBootstrap?.settingsWithheld,
+                    requesterSettings, protectedRuntime?.readAccountSettingsSnapshot(), effectiveBackendTargetV2, protectedBootstrap?.settingsWithheld, suppliedStart,
                 ) } : {}),
                 ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness: {
                   ...sessionHostProtectedCurrentness,

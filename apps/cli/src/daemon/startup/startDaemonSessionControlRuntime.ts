@@ -16756,9 +16756,12 @@ export async function startDaemonSessionControlRuntime(
                 return { ok: true, result: { kind: 'admitted_facts', facts: { kind: operation.demand.kind, outcome } } };
               }
               const { readBroughtPromptSources } = await import('../agentRuntime/readAdmittedSessionPromptSources');
-              const sources = readBroughtPromptSources(scopedRequester.startValues?.prompts);
+              const startValues = scopedRequester.startValues;
+              const sources = readBroughtPromptSources(startValues?.prompts);
               return await isCurrent() ? { ok: true, result: { kind: 'admitted_facts', facts: {
-                kind: 'session_prompt_sources', project: null, sources } } } : unavailable;
+                kind: 'session_prompt_sources', project: null, sources,
+                ...(startValues?.codingPromptBehaviorV1 ? { codingPromptBehaviorV1: startValues.codingPromptBehaviorV1 } : {}),
+              } } } : unavailable;
             }
             if (operation.kind === 'workflow_origin.delivery' && operation.demand.scopedHomeReport && trackedSession
               && scopedRequester?.start?.binding.accountEncryptionMode === 'e2ee'
@@ -16888,7 +16891,8 @@ export async function startDaemonSessionControlRuntime(
               const { readAdmittedSessionPromptSources } = await import('../agentRuntime/readAdmittedSessionPromptSources');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionPromptSources({
                 demand, sessionId, machineId: params.machineId, bootstrap, signal: context.signal, isCurrent,
-                startPrompts: trackedSession?.scopedSessionRequester?.startValues?.prompts,
+                startPrompts: scopedRequester?.startValues?.prompts,
+                startPromptBehavior: scopedRequester?.startValues?.codingPromptBehaviorV1,
               }));
             }
             if (demand.kind === 'session_voice_prompt') {

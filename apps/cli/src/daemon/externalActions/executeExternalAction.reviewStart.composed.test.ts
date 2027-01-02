@@ -241,6 +241,7 @@ type ReviewRequest = Readonly<{
   attachedEngine?: boolean;
   isolatedReviewer?: 'role' | 'engine';
   signedCliRound?: true;
+  planStepsGuidance?: boolean;
   accountRoundSignIn?: true;
   /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
   sessionChanges?: boolean;
@@ -364,10 +365,13 @@ async function startReview(request: ReviewRequest = {}) {
     const currentness = { ...await createAccountSealCurrentnessFixture(credentials, homeId), accountScopedWriteV2At: null };
     const settings = { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
       approvalWaivedSurfaces: { [actionId]: ['ui', 'agent'] } }) };
-    const settingsContent = prepareAccountSettingsV2Content({ credentials, raw: settings,
+    const promptChoice = (planStepsGuidance: boolean | undefined) => planStepsGuidance === undefined ? {}
+      : { codingPromptBehaviorV1: { v: 1 as const, planStepsGuidance } };
+    const settingsContent = prepareAccountSettingsV2Content({ credentials, raw: { ...settings, ...promptChoice(request.planStepsGuidance) },
       envelopeKind: request.encrypted ? 'encrypted' : 'plain', writePolicy: admitAccountWritePolicy(currentness), randomBytes });
     const installedSettingsContent = prepareAccountSettingsV2Content({ credentials: installed,
-      raw: { ...settings, rolesV1: { overrides: { reviewer: ownerReviewer } } },
+      raw: { ...settings, rolesV1: { overrides: { reviewer: ownerReviewer } },
+        ...promptChoice(request.planStepsGuidance === undefined ? undefined : !request.planStepsGuidance) },
       envelopeKind: installed.encryption ? 'encrypted' : 'plain',
       writePolicy: installed.encryption ? admitAccountWritePolicy(currentness) : admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), randomBytes });
     const material = resolveCliAccountScopedCryptoMaterial(credentials);
@@ -478,7 +482,12 @@ async function startReview(request: ReviewRequest = {}) {
       authorization: { v: 1, token: 'review-root', binding: { ...accountAuthorization.binding,
         ...(request.restricted || request.restrictedInstallation ? { restrictedTarget: true } : {}),
         restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
-      material: invocationMaterial!, restrictedReviewBirth, invocation,
+      material: invocationMaterial!, invocation,
+      restrictedReviewBirth: restrictedReviewBirth && request.planStepsGuidance !== undefined
+        ? { ...restrictedReviewBirth, codingPromptBehaviorV1: accountSettingsParse({
+          codingPromptBehaviorV1: { v: 1, planStepsGuidance: request.planStepsGuidance },
+        }).codingPromptBehaviorV1 }
+        : restrictedReviewBirth,
       ...((request.checkRunProofRequired || request.checkClaimedWorkflow) && material?.contentRoot ? {
         guestWorkKey: deriveScopedWorkProofKeyV1(material.contentRoot, {
           homeId, accountId: requesterId, installationId: installation.installationId,
@@ -1776,6 +1785,12 @@ async function startReview(request: ReviewRequest = {}) {
         expect(nextRound, JSON.stringify(nextRound)).toMatchObject({ ok: true, result: { reviewRound: { reviewId, roundOrdinal: 2 } } });
         const nextRunId = (nextRound as { result: { runId: string } }).result.runId;
         await expectLentSignIn(nextRunId);
+        if (request.planStepsGuidance !== undefined) {
+          for (const id of [run.runId, nextRunId]) {
+            expect(reviewRuntimeOptions.find(options => options.runId === id)?.accountSettings)
+              .toMatchObject({ codingPromptBehaviorV1: { planStepsGuidance: request.planStepsGuidance } });
+          }
+        }
         // The round keeps to the sign-ins of its Review, as the first start decided.
         expect([run.runId, nextRunId].map(id => registeredRuns!.get(id)?.attachedReviewUsesRunSignIns)).toEqual([true, true]);
         await roundIsStored(reviewId, 2);
@@ -1905,6 +1920,10 @@ async function startReview(request: ReviewRequest = {}) {
         const next = ReviewNativeNewRoundResultV1Schema.parse(answer.result);
         nextTurn.resolve();
         await executionRuns.waitForTerminal(next.runId);
+        if (request.planStepsGuidance !== undefined) {
+          expect(reviewRuntimeOptions.find(options => options.runId === next.runId)?.accountSettings)
+            .toMatchObject({ codingPromptBehaviorV1: { planStepsGuidance: request.planStepsGuidance } });
+        }
         const first = executionRuns.get(run.runId);
         const second = executionRuns.get(next.runId);
         expect(second?.status, JSON.stringify(second?.error)).toBe('succeeded');
@@ -2382,11 +2401,20 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted });
   });
 
+  it.each([false, true])('keeps the encrypted guest’s Review choices with plan guidance %s', async planStepsGuidance => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true, signedCliRound: true, planStepsGuidance });
+  });
+
   it.each([{ encrypted: false, mode: 'plain' }, { encrypted: true, mode: 'encrypted' }])(
     'continues a Full $mode guest Review through the signed terminal Action', async ({ encrypted }) => {
       await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted, signedCliRound: true });
     },
   );
+
+  it.each([false, true])('starts and continues a Restricted guest Review with plan guidance %s', async planStepsGuidance => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true,
+      restrictedInstallation: true, restrictedDaemonBearer: true, isolatedReviewer: 'role', sessionChanges: true, planStepsGuidance });
+  });
 
   it.each([false, true])('continues a Full guest Review from a CLI Account sign-in (encrypted: %s)', async encrypted => {
     await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted,

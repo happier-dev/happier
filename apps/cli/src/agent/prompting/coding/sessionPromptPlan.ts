@@ -265,14 +265,14 @@ export function createSessionPromptPlanResolver(params: Readonly<{
         }, () => null)
       : undefined;
     // The daemon renders the Account, Profile and Session attachments with its requester's own key.
-    const admittedLibrarySources = readsAdmittedPromptSources
+    const checkedAdmittedPromptSources = readsAdmittedPromptSources
       ? (async () => {
           try {
             const facts = await admittedPromptSources;
             signal.throwIfAborted();
-            const sources = facts?.kind === 'session_prompt_sources' ? facts.sources : null;
-            if (sources?.status === 'refused') throw new PromptStackPreparationError(sources.reason);
-            return sources;
+            if (facts?.kind !== 'session_prompt_sources') return null;
+            if (facts.sources?.status === 'refused') throw new PromptStackPreparationError(facts.sources.reason);
+            return { sources: facts.sources, codingPromptBehaviorV1: facts.codingPromptBehaviorV1 };
           } catch (error) {
             signal.throwIfAborted();
             if (error instanceof PromptStackPreparationError) throw error;
@@ -354,7 +354,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       })(),
       admittedProjectPrompt,
       roleContextPreparation,
-      admittedLibrarySources,
+      checkedAdmittedPromptSources,
       readSessionChannelAnswerInstruction(sessionMetadata, params.session.sessionId, accountWithheld ? undefined : operationContext?.credentials ?? params.opts.credentials,
         signal, operationContext?.serverHttpBaseUrl),
     ]);
@@ -366,7 +366,9 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     if (librarySourcesPreparation.status === 'rejected') throw librarySourcesPreparation.reason;
     if (answerInstruction.status === 'rejected') throw answerInstruction.reason;
     const projectPrompt = projectPreparation.value;
-    const librarySources = librarySourcesPreparation.value;
+    const admittedSources = librarySourcesPreparation.value;
+    const librarySources = admittedSources ? admittedSources.sources : admittedSources;
+    const broughtBehavior = admittedSources?.codingPromptBehaviorV1;
     const promptContributions = promptPreparation.value;
     const { prepared: preparedStack, computeGuidance: projectComputeGuidance } = stackPreparation.value;
     const { accountSnapshot: currentAccount, assertCurrentAccount, workspaceRef: _workspaceRef, ...stackInputs } = preparedStack;
@@ -398,6 +400,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     const homeFeatures = params.session.getServerFeaturesSnapshot?.();
     const plan = await resolveEffectiveCodingPromptPlan({
       ...stackInputs,
+      ...(broughtBehavior ? { settings: { ...settings, codingPromptBehaviorV1: broughtBehavior } } : {}),
       ...(projectPrompt ? { admittedProjectBlocks: projectPrompt.blocks, projectDesignPrompt: projectPrompt.designPrompt } : {}),
       // Already rendered in order; Protocol returns admitted blocks unchanged when no layer has entries.
       ...(librarySources ? { accountEntries: [], profileEntries: [], sessionEntries: [], admittedProjectBlocks: [

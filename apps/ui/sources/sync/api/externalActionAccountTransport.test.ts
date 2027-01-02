@@ -2642,7 +2642,7 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requests.some(({ path }) => path.startsWith('/v4/connect/qualified/credential?'))).toBe(false);
     });
 
-    it.each([... [EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1].flatMap(actionId => ([
+    it.each([...[EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1].flatMap(actionId => ([
         { recipient: 'no installation', mode: 'api-key' },
         { recipient: 'an unsigned Full installation', mode: 'api-key' },
         { recipient: 'an unsigned Restricted installation', mode: 'api-key' },
@@ -2650,8 +2650,14 @@ describe('captured Account Action response decoding', () => {
         { recipient: 'an installation with another binding', mode: 'api-key' },
         { recipient: 'a signed installation', mode: 'setup-token' },
     ] as const).map(scenario => ({ actionId, ...scenario }))),
+        ...[EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1].map(actionId => ({
+            actionId, recipient: 'no installation', mode: 'native',
+        } as const)),
         { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, recipient: 'a signed installation', mode: 'shared Pool' } as const,
-    ])('handles a Plain guest $actionId using $mode when the Home names $recipient', async ({ actionId, recipient, mode }) => {
+        { actionId: EXECUTION_RUN_START_ACTION_ID_V1, recipient: 'no installation', mode: 'native', defaultPrompt: true } as const,
+    ].map(scenario => ({ defaultPrompt: false, ...scenario })))(
+        'handles a Plain guest $actionId using $mode when the Home names $recipient (default guidance: $defaultPrompt)',
+        async ({ actionId, recipient, mode, defaultPrompt }) => {
         if (!account) throw new Error('Expected the plain Account');
         const { replacePluginAccountAvailabilityProjection } = await loadPackagedPlugins();
         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
@@ -2661,7 +2667,7 @@ describe('captured Account Action response decoding', () => {
         const model = mode === 'shared Pool'
             ? answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', 'Main')
             : undefined;
-        if (mode !== 'shared Pool') homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
+        if (mode === 'api-key' || mode === 'setup-token') homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
             ref: { service: { pluginId: 'happier.agent.claude', localId }, accountId: 'guest-api-key' },
             authenticationModeId: mode, revisionSemantics: 'revisioned', credentialRevision: 'csr_guest-workflow-fixture-1234567', configurationRevision: null,
             metadata: { kind: 'token' }, content: await createUiConnectedAccountContent(account).seal('credential', 'plain', { v: 1, values: { token: 'synthetic-guest-api-key' } }),
@@ -2700,12 +2706,22 @@ describe('captured Account Action response decoding', () => {
             if (!installationBinding) throw new Error('Expected the signed installation fixture');
             installationRecipient = { ...installation, accessClass: 'restricted', installationBinding, custodianRecipient };
         }
-        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+        const codingPromptBehaviorV1 = { v: 1, visualSuggestions: false, decisionRequests: false };
         homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
         await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        const settings = await account.readRawSettingsSnapshot();
+        const raw = { ...settings.raw };
+        if (defaultPrompt) delete raw.codingPromptBehaviorV1;
+        else raw.codingPromptBehaviorV1 = codingPromptBehaviorV1;
+        homes.answer(serverId, 'GET /v2/account/settings', { body: { version: settings.version + 1, content: { t: 'plain', v: raw } } });
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        retainAccountSettingsRawSnapshot(account.accountLifetime.scope, settings.version + 1, raw);
+        expect((await account.readRawSettingsSnapshot()).raw.codingPromptBehaviorV1).toEqual(defaultPrompt ? undefined : codingPromptBehaviorV1);
         const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
         const actionPath = `/v1/actions/${actionId}`;
-        homes.answer(serverId, actionPath, { body: {} });
+        const runResult = { ok: true, result: { runId, callId: 'call', sidechainId: 'sidechain' } };
+        homes.answer(serverId, actionPath, { body: defaultPrompt
+            ? { v: 1, actionId, requestId: root.requestId, execution: runResult } : {} });
         homes.answer(serverId, mintPath, { select: body => {
             const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(JSON.stringify(envelope)).not.toContain('synthetic-guest-api-key');
@@ -2718,10 +2734,10 @@ describe('captured Account Action response decoding', () => {
                 restrictedTarget: true, ...(workflow ? { restrictedWorkflowStart: true, workflowRequesterConfirmation } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
-        const agentTarget = { kind: 'agent', identity: model
+        const agentTarget = { kind: 'agent', identity: model || mode === 'native'
             ? { pluginId: 'happier.agent.codex', localId: 'codex' }
             : { pluginId: 'happier.agent.claude', localId: 'claude' } };
-        const connectedServices = model ? ownCodexPool('pool') : { v: 2, bindingsByServiceId: {
+        const connectedServices = mode === 'native' ? undefined : model ? ownCodexPool('pool') : { v: 2, bindingsByServiceId: {
             [`happier.agent.claude/${localId}`]: { source: 'connected', selection: 'profile', profileId: 'guest-api-key' },
         } };
         const withPreset = workflow && recipient === 'a signed installation' && mode === 'api-key';
@@ -2780,10 +2796,10 @@ describe('captured Account Action response decoding', () => {
                 } }],
             } } } : actionId === REVIEW_START_ACTION_ID_V1
                 ? { target: { kind: 'detached' }, instructions: 'Review', reviewers: [{
-                    kind: 'engine', engineId: 'claude', connectedServices,
+                    kind: 'engine', engineId: mode === 'native' ? 'codex' : 'claude', connectedServices,
                 }] }
                 : { machineId, intent: 'agent', instructions: 'Check the working tree', connectedServices,
-                    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+                    backendTarget: { kind: 'builtInAgent', agentId: mode === 'native' ? 'codex' : 'claude' }, permissionMode: 'read_only',
                     retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
         const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
             authority: 'present_user', input,
@@ -2794,6 +2810,12 @@ describe('captured Account Action response decoding', () => {
             expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required', effectAttempted: false,
                 error: expect.stringMatching(/API key.*another Agent.*your own computer/) });
             expect(dispatched).toHaveLength(0);
+            return;
+        }
+        if (mode === 'native') {
+            // A saved prompt choice alone never keeps work from starting on a computer without a recipient key.
+            expect(dispatched).toHaveLength(1);
+            if (defaultPrompt) expect(result).toEqual(runResult);
             return;
         }
         if (recipient === 'no installation' || recipient === 'an installation with another binding') {
@@ -2809,6 +2831,7 @@ describe('captured Account Action response decoding', () => {
         if (!executionAuthorization) throw new Error('Expected the delivered start authorization');
         const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
             installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
+        expect(opened?.runSignIns?.codingPromptBehaviorV1).toMatchObject(codingPromptBehaviorV1);
         if (model) {
             expect(opened?.runSignIns?.pools).toMatchObject([{
                 groupId: 'pool', poolName: 'Main', models: [{ agentTargetKey: model.agentTargetKey, selection: model }],
@@ -3117,6 +3140,10 @@ describe('captured Account Action response decoding', () => {
             }
             if (project) expect(opened.startValues?.project).toBe(true);
             if (caller === 'composer' || caller === 'composer, Full access') {
+                expect.soft(JSON.stringify(body)).not.toContain('Choose a short title');
+                expect.soft(opened.startValues?.codingPromptBehaviorV1).toMatchObject({
+                    planStepsGuidance: false, responseOptions: 'disabled', sessionTitleInstructions: 'Choose a short title',
+                });
                 expect(opened.startValues?.automaticUsageLimitWait).toBe(true);
             } else if (caller === 'approval, Full access') {
                 expect(opened.startValues?.automaticUsageLimitWait).toBe(false);
@@ -3435,6 +3462,8 @@ describe('captured Account Action response decoding', () => {
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
                     payload: { memoryUseInNewBots: false, ...(ownAccount ? { scmGitIdentity: ownGitName } : {}),
+                        ...(automaticUsageLimitWait ? { codingPromptBehaviorV1: { v: 1, planStepsGuidance: false,
+                            responseOptions: 'disabled', sessionTitleInstructions: 'Choose a short title' } } : {}),
                         ...(helperForbidden ? { sessionAgentSpawnPolicyV1: { allowBackendTargetOverride: false } } : {}),
                         ...(automaticUsageLimitWait ? { usageLimitRecoveryPreference: 'switch_then_wait', usageLimitRecoverySettingsV1: { mode: 'ask',
                             resumePromptMode: 'custom', customResumePrompt: 'Private quota resume instruction' } }
@@ -5671,6 +5700,8 @@ describe('captured Account Action response decoding', () => {
         { name: 'a new round', request: 'round' },
         { name: 'a fresh follow-up attached to the guest’s Session', request: 'follow_up' },
         { name: 'a follow-up on an unsigned Restricted computer', request: 'follow_up', unsignedRestricted: true },
+        { name: 'a signed fresh follow-up with plan guidance off', request: 'follow_up', planGuidance: false },
+        { name: 'a signed fresh follow-up with plan guidance on', request: 'follow_up', planGuidance: true },
         { name: 'a comparison start with the Review owner’s copy', request: 'comparison', sealedByOther: true },
         { name: 'a comparison start for which the Home serves another Review', request: 'comparison', sealedByOther: true,
             header: { kind: 'review.v1', v: 1, reviewId: 'another-discussion', title: 'Review' }, refused: 'review_record_unavailable' },
@@ -5704,6 +5735,18 @@ describe('captured Account Action response decoding', () => {
         const openDiscussion = vi.spyOn(captured, 'openArtifactForCarriedAsk').mockResolvedValue(opened as never);
         const followUp = scenario.request === 'follow_up';
         const comparison = scenario.request === 'comparison';
+        const fresh = 'planGuidance' in scenario;
+        if (fresh) await answerChangedReviewer(secret, {});
+        if (comparison || fresh) {
+            const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+            homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+                c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                    material: { type: 'contentRoot', contentRoot },
+                    payload: { codingPromptBehaviorV1: { v: 1, planStepsGuidance: fresh ? scenario.planGuidance : false } },
+                }),
+            } } });
+        }
         const actionId = comparison ? 'review.tryIt.compare.start' : scenario.request === 'round' ? 'review.new_round'
             : followUp ? 'execution.run.action' : 'execution.run.start';
         const detached = scenario.request === 'detached';
@@ -5740,16 +5783,28 @@ describe('captured Account Action response decoding', () => {
         // This person has no Project on that computer.
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
         homes.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
-        const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
+        const runId = 'run-1';
+        const root: ExternalActionEncryptionBindingV2 = { ...binding, actionId, requestId: 'guest-encrypted-review',
+            ...(fresh ? { target: { kind: 'session' as const, sessionId: 'session-1' } } : {}) };
+        const attachedReviewChoicesReceipt = fresh
+            ? (await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1')).sealRunStartChoicesReceiptV1(
+                contentRoot, { ...root, installationId, runId },
+                [{ reviewer: { kind: 'engine', engineId: 'codex', connectedServices: { v: 2, bindingsByServiceId: {} } } }, { reviewId: discussionId }],
+                getRandomBytes)
+            : undefined;
         const sealed = 'sealed' in scenario ? scenario.sealed : true;
+        const registered = installationRecipientAnswerFixture(installation, installationId);
+        const ownerProof = fresh ? await signGuestComputerFixture({ installation: registered,
+            homeId: root.serverIdentityId, machineId, custodianAccountId: custodian.accountId }) : undefined;
         homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-review-proof',
-                installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root, machineId, installationId, admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+                installationRecipient: registered, binding: { ...root, machineId, installationId, admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
                     custodianAccountId: custodian.accountId, ...(sealed && !followUp ? { fullRequesterStart: true } : {}),
+                    ...(fresh ? { restrictedReviewStartCodec: true, restrictedTarget: true, discussionId } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
-                ...(sealed ? { installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'unsignedRestricted' in scenario ? 'restricted' : 'full',
+                ...(sealed ? { installationRecipient: { ...registered, ...ownerProof, accessClass: fresh || 'unsignedRestricted' in scenario ? 'restricted' : 'full',
                     ...('installation' in scenario ? { installationId: scenario.installation } : {}) } } : {}),
             } };
         } });
@@ -5761,7 +5816,9 @@ describe('captured Account Action response decoding', () => {
 
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user', ...(scenario.request === 'round' || followUp ? { reviewDiscussionId: discussionId } : {}),
-            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
+            ...(attachedReviewChoicesReceipt ? { attachedReviewChoicesReceipt } : {}),
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian,
+                ...(fresh ? { accessClass: 'restricted' as const, sessionReceiverMachineId: machineId } : {}) },
         });
 
         if ('refused' in scenario) {
@@ -5776,9 +5833,16 @@ describe('captured Account Action response decoding', () => {
         else expect(openDiscussion).toHaveBeenCalledWith(discussionId, undefined);
         const address = { authorization: received.mock.calls[0]![0], machineId, installationId, serverIdentityId: root.serverIdentityId,
             installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
-        const box = openExternalActionRequesterAccountContextV1(address);
         const reviewKey = { discussionId, reviewDataKey: encodeBase64(discussionKey), dataEncryptionKey };
+        if (fresh) {
+            const opened = openManagedControllerActionCodecV1(address);
+            expect(opened?.reviewRunKey).toEqual(reviewKey);
+            expect(opened?.runSignIns?.codingPromptBehaviorV1).toMatchObject({ planStepsGuidance: scenario.planGuidance });
+            return;
+        }
+        const box = openExternalActionRequesterAccountContextV1(address);
         if (comparison) {
+            expect(box?.workflowRunBirth?.codingPromptBehaviorV1).toMatchObject({ planStepsGuidance: false });
             const sent = box?.workflowRunBirth?.reviewKey;
             expect(sent?.discussionId).toBe(discussionId);
             expect(sent?.reviewDataKey === reviewKey.reviewDataKey).toBe(true);

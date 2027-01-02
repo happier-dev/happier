@@ -126,6 +126,7 @@ export function readBroughtPromptSources({ inheritedBlocks = [], sessionBlocks =
 /** Read the placed Session once with its own Account, then render the requested prompt layers. */
 export async function readAdmittedSessionPromptSources(input: Context & Readonly<{
   startPrompts?: RestrictedStartPromptsV1;
+  startPromptBehavior?: Combined['codingPromptBehaviorV1'];
   isCurrent(): Promise<boolean>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const { demand, sessionId, bootstrap, signal } = input;
@@ -146,7 +147,9 @@ export async function readAdmittedSessionPromptSources(input: Context & Readonly
       if (!sources) return unavailable;
       return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, sources } } };
     }
-    return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, project, sources } } };
+    return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, project, sources,
+      ...(bootstrap.settingsWithheld && input.startPromptBehavior ? { codingPromptBehaviorV1: input.startPromptBehavior } : {}),
+    } } };
   };
   const includesProject = demand.kind === 'session_prompt_sources' && demand.includeProject;
   const wantsSources = demand.kind !== 'session_project_prompt' && !bootstrap.settingsWithheld;

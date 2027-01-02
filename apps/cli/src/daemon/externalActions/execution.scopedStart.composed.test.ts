@@ -43,6 +43,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { updateSettings } from '@/persistence';
@@ -92,7 +93,9 @@ it.each([
   { origin: 'their own CLI, waiting for the committed Session', surface: 'cli', receiving: 'Restricted', observe: true },
   { origin: 'their own CLI, waiting for the committed Session', surface: 'cli', receiving: 'Full', observe: true },
   // A person without encryption: nothing is sealed, so only Home's signature says whose start it is.
-  { origin: 'the app, on an Account without encryption,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true },
+  { origin: 'the app, on a plain Account with guidance off,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true, guidance: false },
+  { origin: 'the app, on a plain Account with guidance on,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true, guidance: true },
+  { origin: 'the app, on an encrypted Account with readable choices,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true, guidance: false, encryptedBinding: true },
   { origin: 'the app, on an Account without encryption,', surface: 'ui', receiving: 'Full', observe: false, plain: true },
   // Its device reserved the place in the Discussion with this launch. The Home compares it when the Session is created.
   { origin: 'the app, for a Discussion on an Account without encryption,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true, inDiscussion: true },
@@ -110,6 +113,9 @@ it.each([
   async ({ surface, receiving, observe, ...row }) => {
   const plain = 'plain' in row;
   const starter = 'own' in row ? 'requester' : 'member';
+  const codingPromptBehaviorV1 = 'guidance' in row ? accountSettingsParse({
+    codingPromptBehaviorV1: { v: 1, planStepsGuidance: row.guidance },
+  }).codingPromptBehaviorV1 : undefined;
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
   const homeId = 'srv_scoped_start';
   const serverUrl = 'https://session-home.test';
@@ -144,7 +150,8 @@ it.each([
     requesterCredentials: ownerCredentials, accountActionCredentials: ownerCredentials,
     externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
     ...(receiving === 'Restricted' ? { installedSignIn: restrictedSignIn } : {}),
-    accountSettings: { actionsSettingsV1: { v: 1, actions: { 'session.spawn_new': { enabled: false } } } },
+    accountSettings: { actionsSettingsV1: { v: 1, actions: { 'session.spawn_new': { enabled: false } } },
+      ...('guidance' in row ? { codingPromptBehaviorV1: { v: 1, planStepsGuidance: !row.guidance } } : {}) },
     machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT],
     agentIsolationEnabled: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
     resolveSessionSpawnDirectTargetTransport: () => transport,
@@ -432,7 +439,8 @@ it.each([
     // Their own device's answer for helpers. The request also says that it is plain, which isn't kept.
     sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: ['agent:acme.project-launch/lead'] },
     ...('inDiscussion' in row ? { discussionParticipantLaunch: participantLaunch } : {}) };
-  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startValues: { ...startValues, accountMode: 'plain' },
+  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target,
+    startValues: { ...startValues, accountMode: 'plain', ...(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}) },
     // A key names the Machine only as the target Home signed.
     input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, initialInput: { text: 'Start here' }, secretReferenceOverlay: { v: 1, bindings: {
       API_KEY: { ref: 'happier:shared-secret:v1:member-secret', revision: 2 } } } } : input });
@@ -441,7 +449,7 @@ it.each([
     ...(byApiToken ? { startedByApiTokenId: 'member-api-token',
       verifiedPresentSessionSpawnCreationTag: projectPresentSessionSpawnFirstInputCreationTagV1(plainEnvelope.input, requestId),
       startSavedSecrets: [{ resourceId: 'member-secret', resourceRevision: 2 }] } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
-    accountEncryptionMode: 'plain', machineId: 'machine', installationId,
+    accountEncryptionMode: 'encryptedBinding' in row ? 'e2ee' : 'plain', machineId: 'machine', installationId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
   const approvedStartValues = approvedAsk ? { mcp: { servers: [pickedServer] } }
     : 'keyFor' in row && row.keyFor ? { discussion: { discussionId: row.keyFor, dataKey: encodeBase64(nacl.randomBytes(32)) } } : undefined;
@@ -493,6 +501,14 @@ it.each([
   }, { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission });
 
   const parsed = parseExternalActionDaemonDispatchResult(response);
+  if ('encryptedBinding' in row) {
+    expect(parsed).toMatchObject({ kind: 'response', prepared: { response: { execution: {
+      ok: false, errorCode: 'requester_account_context_unavailable', details: { phase: 'target_requester_context' },
+    } } } });
+    expect(launches).toEqual([]);
+    expect(broughtValues).toEqual([]);
+    return;
+  }
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
   if ('reservedAgent' in row) {
@@ -507,7 +523,7 @@ it.each([
   }
   expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: approvedStartValues,
     ...('keyFor' in row ? { discussion: { participant, launch: expect.objectContaining({ kind: 'sealed' }) } } : {}) }], ownerRuleReads: [] });
-  expect(broughtValues).toEqual([plain ? startValues : approvedStartValues]);
+  expect(broughtValues).toEqual([plain ? { ...startValues, ...(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}) } : approvedStartValues]);
   expect(broughtRoles).toEqual([plain ? startingRole : undefined]);
   if (!byApiToken) {
     expect(JSON.stringify(outcome)).toContain(launchBoundary);

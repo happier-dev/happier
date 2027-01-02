@@ -744,7 +744,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
     }, 'restricted');
   });
 
-  it.each(['no rules', 'matching rule', 'matching notify', 'different subject', 'different filter', 'unreadable start content'] as const)(
+  it.each(['no rules', 'matching rule', 'matching notify', 'different subject', 'different filter', 'unreadable start content', 'guidance off', 'guidance on'] as const)(
     'starts a plain enrolled step with only the installed Restricted credential: %s', async which => {
     await withRestrictedMachineStartupClient(async installed => {
       await installed.installUnsigned({ accountId: 'alice', machineId });
@@ -764,7 +764,9 @@ describe('prepareHeldWorkflowSessionStart', () => {
         filter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/actionId',
           value: which === 'different filter' ? 'other-action' : SESSION_SPAWN_NEW_ACTION_ID_V1 }] },
       } };
-      let sessionStartRules: Awaited<ReturnType<ReturnType<typeof createCliWorkflowTriggerActions>['openOwnActionTriggers']>> = f && which !== 'unreadable start content' ? [rule] : [];
+      const planStepsGuidance = which === 'guidance off' ? false : which === 'guidance on' ? true : undefined;
+      let sessionStartRules: Awaited<ReturnType<ReturnType<typeof createCliWorkflowTriggerActions>['openOwnActionTriggers']>> =
+        f && which !== 'unreadable start content' && planStepsGuidance === undefined ? [rule] : [];
       if (which === 'matching notify' && f) {
         const { automationId, triggerId, triggerRevision } = rule;
         const { actionIds, phase } = rule.trigger;
@@ -794,9 +796,12 @@ describe('prepareHeldWorkflowSessionStart', () => {
           vi.mocked(axios.get).mockImplementation(get);
         }
       }
+      const codingPromptBehaviorV1 = planStepsGuidance === undefined ? undefined
+        : accountSettingsParse({ codingPromptBehaviorV1: { v: 1, planStepsGuidance } }).codingPromptBehaviorV1;
       const credentials = bindPressedRestrictedStartToCredentials({ token, encryption: null }, runId,
         'bob', null, { providers, providerKeys }, { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys,
           ...(sessionStartRules.length ? { sessionStartRules } : {}), startEnvironments,
+          ...(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}),
           ...(which === 'unreadable start content' ? { startContentOmissions: ['project_setup', 'git_identity'] } : {}) });
       const creationKey = `workflow:${runId}:step`;
       const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId,
@@ -868,6 +873,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       }
       const suppliedStart = readAdmittedSessionStartValues(authorization);
       expect(suppliedStart?.launchProfile).toEqual(launchProfile);
+      if (codingPromptBehaviorV1) expect(suppliedStart).toMatchObject({ codingPromptBehaviorV1 });
       expect(JSON.stringify(authorization)).not.toContain('fixture-guest-variable');
       expect(suppliedStart?.provider).toMatchObject({ machineId, catalog: { connections: [{ id: 'work' }] } });
       expect(JSON.stringify(suppliedStart)).not.toMatch(/fixture-work-key|other|elsewhere/u);
@@ -980,12 +986,12 @@ describe('prepareHeldWorkflowSessionStart', () => {
   });
 
   it.each([
-    { carry: false, installed: false, sharedHomeDefaults: false, afterMinutes: 6 },
-    { carry: true, installed: false, sharedHomeDefaults: false, afterMinutes: null },
-    { carry: true, installed: true, sharedHomeDefaults: true, afterMinutes: null },
-    { carry: true, installed: true, sharedHomeDefaults: false, afterMinutes: 7 },
+    { carry: false, installed: false, sharedHomeDefaults: false, afterMinutes: 6, planStepsGuidance: undefined },
+    { carry: true, installed: false, sharedHomeDefaults: false, afterMinutes: null, planStepsGuidance: undefined },
+    { carry: true, installed: true, sharedHomeDefaults: true, afterMinutes: null, planStepsGuidance: false },
+    { carry: true, installed: true, sharedHomeDefaults: false, afterMinutes: 7, planStepsGuidance: true },
   ])('starts a due Workflow with saved private content or its notices (carry: $carry, installed: $installed, shared Home defaults: $sharedHomeDefaults)',
-  async ({ carry, installed, sharedHomeDefaults, afterMinutes }) => {
+  async ({ carry, installed, sharedHomeDefaults, afterMinutes, planStepsGuidance }) => {
     await withGuestRun('guest', async f => {
       const { installationId } = f.installation;
       const seed = await readOrCreateInstallationXWingSeed(f.installation);
@@ -1014,6 +1020,8 @@ describe('prepareHeldWorkflowSessionStart', () => {
       });
       let currentLibrary = '';
       const sessionMessageCollect = { afterMinutes };
+      const codingPromptBehaviorV1 = planStepsGuidance === undefined ? undefined
+        : accountSettingsParse({ codingPromptBehaviorV1: { v: 1, planStepsGuidance } }).codingPromptBehaviorV1;
       const { armedWorkflow, accountCurrentness, automationCause, material, contentRoot } = await createRetainedArmedWorkflowFixture(holder, seed, undefined, undefined, {
         directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey,
         ...(installed ? {} : { settings: { sessionMessageCollect } }),
@@ -1071,7 +1079,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
           computer: { homeId, accountId: holder.accountId, machineId, installationId, installationXWingPublicKey: f.home.installationXWingPk },
           start: { automationId: holder.automationId, templateVersion, content: material.definition, workflowCopy: material.workflowCopy,
             signIns: material.signIns, savedWorkSettings },
-          settings: accountSettingsParse({}), runKeyCensus: material.runKeyCensus,
+          settings: accountSettingsParse(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}), runKeyCensus: material.runKeyCensus,
         });
         const machineAdmission = { ...f.admission, encryptionMode: accountCurrentness.mode };
         const keptStart = AutomationKeptStartClaimV1Schema.parse({
@@ -1108,6 +1116,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         sessionDataKey: sessionKey, ownerMetadata: birth.ownerMetadata });
       expect(owner).toMatchObject({ sessionId: birth.preparedFinalSessionId });
       expect(owner?.runtime?.sessionMessageCollect).toEqual(sessionMessageCollect);
+      expect(f.admittedStartValues[0]?.codingPromptBehaviorV1).toEqual(codingPromptBehaviorV1);
       if (carry) {
         expect(f.admittedStartValues[0]).toMatchObject({
           prompts: { inheritedBlocks: [savedPrompt] },
@@ -2285,10 +2294,16 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
-  it('carries the guest start through the Workflow startup of this computer to its Session launch', async () => {
+  it.each([false, true])('carries the encrypted guest choice %s through Workflow startup to its Session launch', async enabled => {
     await withGuestRun('guest', async f => {
-      const started = await f.prepare();
-      const result = await runStartup(f, started);
+      const codingPromptBehaviorV1 = accountSettingsParse({ codingPromptBehaviorV1: {
+        v: 1, planStepsGuidance: enabled, responseOptions: enabled ? 'agent' : 'disabled',
+      } }).codingPromptBehaviorV1;
+      const birthWithChoices = { ...f.held.heldWorkflowRun!.birth, codingPromptBehaviorV1 };
+      const held = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: birthWithChoices });
+      const started = await f.prepare(held);
+      const result = await runStartup(f, started, held);
+      expect(f.admittedStartValues[0]).toMatchObject({ codingPromptBehaviorV1 });
       expect(f.births).toHaveLength(1);
       const sessionId = f.births[0]?.preparedFinalSessionId;
       expect(result).toMatchObject({ sessionId });

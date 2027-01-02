@@ -35,7 +35,9 @@ const input = {
 };
 
 describe('installed Restricted Automation kept start', () => {
-  it('replaces the encrypted sign-ins while retaining the last saved content, with both parts isolated to the assigned installation', async () => {
+  it.each([false, true])('renews the encrypted choices with plan guidance %s while retaining the last saved content', async planStepsGuidance => {
+    const currentSettings = AccountSettingsSchema.parse({ codingPromptBehaviorV1: { v: 1, planStepsGuidance } });
+    const savedSettings = AccountSettingsSchema.parse({ codingPromptBehaviorV1: { v: 1, planStepsGuidance: !planStepsGuidance } });
     const installationXWingSeed = new Uint8Array(32).fill(41);
     const installationXWingPublicKey = encodeBase64((await createXWingDraft11Recipient(installationXWingSeed)).publicKey, 'base64url');
     const computer = { ...holder, installationXWingPublicKey };
@@ -48,21 +50,22 @@ describe('installed Restricted Automation kept start', () => {
     const encryptedInput = { ...input, mode: 'e2ee' as const, computer, contentRoot: new Uint8Array(32).fill(17), runKeyCensus, randomBytes };
     const privateSettings = { project: { [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: null } } };
     const grant = await Material.prepareAutomationKeptStartGrantV1({
-      ...encryptedInput, start: { ...encryptedInput.start, savedWorkSettings: { savedAt: 1, privateSettings } },
+      ...encryptedInput, settings: savedSettings, start: { ...encryptedInput.start, savedWorkSettings: { savedAt: 1, privateSettings } },
     });
     expect(grant).not.toHaveProperty('sharedProjectId');
     const saved = grant.keptMaterial;
-    const renewed = (await Material.prepareAutomationKeptStartGrantV1({ ...encryptedInput, keepStartContent: true,
+    const renewed = (await Material.prepareAutomationKeptStartGrantV1({ ...encryptedInput, settings: currentSettings, keepStartContent: true,
       start: { ...input.start, templateVersion: 4, signIns: { accounts: [], defaultsByAgentTargetKey: {}, startContent: { kind: 'workflow', steps: [] } } } })).keptMaterial;
     expect(renewed.partB).toBe('keep_saved');
     if (renewed.mode !== 'e2ee' || saved.mode !== 'e2ee') throw new Error('Expected encrypted kept material');
     if (saved.partB === 'keep_saved') throw new Error('Expected the saved encrypted content');
     await expect(Material.openAutomationKeptStartMaterialV1({ keptMaterial: { ...saved, partB: saved.partB }, holder,
-      installationXWingSeed })).resolves.toMatchObject({ savedWorkSettings: privateSettings });
+      installationXWingSeed })).resolves.toMatchObject({ savedWorkSettings: privateSettings, material: { launchFacts: { codingPromptBehaviorV1: savedSettings.codingPromptBehaviorV1 } } });
     const keptMaterial = { mode: renewed.mode, partA: renewed.partA, partB: saved.partB === 'keep_saved' ? null : saved.partB };
     expect(keptMaterial.partB).toEqual(expect.any(String));
     const opened = await Material.openAutomationKeptStartMaterialV1({ keptMaterial, holder, installationXWingSeed });
     expect(opened?.material.scope.templateVersion).toBe(4);
+    expect(opened?.material.launchFacts).toMatchObject({ codingPromptBehaviorV1: currentSettings.codingPromptBehaviorV1 });
     expect(opened?.material.signIns?.startContent).toEqual(signIns.startContent);
     expect(opened?.material.signIns?.providerKeys).toBeUndefined();
     await expect(Material.openAutomationKeptStartMaterialV1({ keptMaterial, holder: { ...holder, accountId: 'installer' }, installationXWingSeed })).resolves.toBeNull();

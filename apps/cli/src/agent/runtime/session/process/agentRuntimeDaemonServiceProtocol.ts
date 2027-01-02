@@ -3,6 +3,7 @@ import { SelectedSkillReadDemandSchema, SelectedSkillsFactsSchema } from './sele
 import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } from './workflowOriginDaemonProtocol';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
+import { CodingPromptBehaviorV1Schema } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { AccountRoleOverridesReadV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { z } from 'zod/mini';
 import { ConfiguredAcpLaunchMaterialV1Schema } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
@@ -296,7 +297,8 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
     requester: asHostProtocolZod(RequesterWorkAttributionV1Schema) }),
   z.strictObject({ kind: z.literal('session_project_prompt'), ...SessionProjectPromptShape }),
   z.strictObject({ kind: z.literal('session_prompt_sources'),
-    project: z.nullable(SessionProjectPromptOutcomeSchema), sources: z.nullable(SessionPromptLibrarySourcesSchema) }),
+    project: z.nullable(SessionProjectPromptOutcomeSchema), sources: z.nullable(SessionPromptLibrarySourcesSchema),
+    codingPromptBehaviorV1: z.optional(asHostProtocolZod(CodingPromptBehaviorV1Schema)) }),
   z.strictObject({ kind: z.literal('workspace_worker_preferences'), enabled: z.boolean(), allowAdHoc: z.boolean(),
     destinationLabel: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),

@@ -1,4 +1,5 @@
 import { WorkflowJobPresetWorkSettingsV1Schema } from '../sessions/workStartPreferencesV1.js';
+import { CodingPromptBehaviorV1Schema } from '../prompts/codingPromptBehaviorV1.js';
 import { SessionApprovalProfilePolicyV1Schema } from '../actions/approvalProfileActionRowV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { SessionAgentSpawnPolicyV1StrictSchema, WorkDepthLimitV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -35,6 +36,7 @@ export const WorkflowMaterializationLaunchFactsSchema = lazyZodSchema(() => z.st
   workDepthLimit: WorkDepthLimitV1Schema,
   allowLists: requireCompleteSettingsObject(SessionAgentStartAllowListsV1StrictSchema),
   memoryUseInNewBots: z.optional(z.boolean()),
+  codingPromptBehaviorV1: z.optional(CodingPromptBehaviorV1Schema),
   /** The person's Off and Ask choices. Without them the computer runs none of its Action steps. */
   actionChoices: z.optional(ActionsSettingsV1Schema),
   /** Proves to the Home that this sealed start holds a particular Action. */

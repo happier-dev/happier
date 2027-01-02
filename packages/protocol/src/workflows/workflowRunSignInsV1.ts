@@ -1,4 +1,5 @@
 import { WorkflowJobPresetWorkSettingsV1Schema } from '../sessions/workStartPreferencesV1.js';
+import { CodingPromptBehaviorV1Schema } from '../prompts/codingPromptBehaviorV1.js';
 import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountCredentialSnapshotV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { describePoolWithoutAccountV1, POOL_WITHOUT_ACCOUNT } from '../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js';
@@ -159,6 +160,7 @@ const SessionStartRulesSchema: z.ZodMiniType<OpenedActionTriggerV1[]> = lazyZodS
 
 export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   defaultsByAgentTargetKey: z.record(z.string(), ConnectedServiceBindingsV2Schema),
+  codingPromptBehaviorV1: z.optional(CodingPromptBehaviorV1Schema),
   /** The selected account of each named Pool. Team picks keep only their typed model selections. */
   pools: z.optional(z.array(z.union([
     z.strictObject({ ...QualifiedConnectedAccountGroupRefSchema.shape, accountId: z.string().check(z.minLength(1)) }),

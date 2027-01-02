@@ -451,8 +451,10 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const mcp = sessionInput.capabilitySelection?.mcp;
     // The guest picked a tool server, but this held Run cannot read their tool list.
     const toolListUnreadable = !omissions?.includes('mcp_server') && (guestRecipient || pressed) && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
+    const codingPromptBehaviorV1 = heldWorkflowRun.birth.codingPromptBehaviorV1;
     retainRestrictedSessionBirthCarrier(authorization, { birth,
       startValues: {
+        ...(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}),
         ...(project ? { project: true as const } : {}),
         ...(ownAgent ? { agent: ownAgent.definition } : {}),
         ...(launchProfile ? { launchProfile } : {}),
@@ -576,8 +578,9 @@ async function preparePlainPressedWorkflowSessionStart(
       installationXWingPublicKey: await readInstallationXWingPublicKey(installation) },
     selected, teamModelPick, poolName, enrolled: true, run: input,
   }) : undefined;
+  const codingPromptBehaviorV1 = signIns?.codingPromptBehaviorV1 ?? saved?.launchFacts?.codingPromptBehaviorV1;
   retainRestrictedSessionBirthCarrier(authorization, {
-    startValues: { ...(named ? { provider: named.provider } : {}), ...(ownAgent ? { agent: ownAgent.definition } : {}),
+    startValues: { ...(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}), ...(named ? { provider: named.provider } : {}), ...(ownAgent ? { agent: ownAgent.definition } : {}),
       ...(project ? { project: true as const } : {}), ...(launchProfile ? { launchProfile } : {}), ...(brought?.skills ? { skills: brought.skills } : {}),
       ...(brought?.skillsIncomplete || (!brought && signIns?.startContentOmissions?.includes('skill')) ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
       ...(brought?.mcp ? { mcp: brought.mcp } : {}), ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}) },

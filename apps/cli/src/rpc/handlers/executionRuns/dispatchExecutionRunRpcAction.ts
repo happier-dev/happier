@@ -1,4 +1,5 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { DEFAULT_CODING_PROMPT_BEHAVIOR_V1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { canInheritExecutionRunParentRouteAcrossAgents, EXECUTION_RUN_INCOMPATIBLE_PARENT_CHOICE_MESSAGE, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -52,8 +53,8 @@ import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInst
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { readClaimedWorkflowWorkProof, readDetachedWorkProof, readRetainedVerifiedExternalActionRequester, readScopedWorkIngress } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readClaimedWorkflowBootstrap, readClaimedWorkflowWorkProof, readDetachedWorkProof, readRetainedVerifiedExternalActionRequester, readScopedWorkIngress } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewCodingPromptBehavior, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -1006,6 +1007,24 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : invocation?.protectedSettings ?? (brokeredSessionRequester ? null : await params.context.resolveAccountSettings?.() ?? null);
       } catch (error) {
         return beforeStart(executionRunSetupFailure(error), error);
+      }
+      const reviewPromptBehavior = readRequesterReviewCodingPromptBehavior(reviewAuthorization);
+      if (sessionId === null && requesterAccountId !== undefined && requesterAccountId !== params.context.runtimeAccountId) {
+        const ingress = projectLaunchContext?.ingress;
+        const workflow = readClaimedWorkflowBootstrap(ingress, admittedWorkflowRun) ?? ingress?.requesterSessionBootstrap;
+        const held = workflow?.credentials.heldWorkflowRun;
+        const pressed = workflow?.credentials.pressedWorkflowRun;
+        const workflowPromptBehavior = held && held.runId === admittedWorkflowRun
+          ? held.birth.codingPromptBehaviorV1
+          : pressed && pressed.runId === admittedWorkflowRun ? pressed.signIns?.codingPromptBehaviorV1 : undefined;
+        const runSignIns = runAuthorization?.binding.accountId === requesterAccountId
+          ? runRequester?.runSignIns ?? readScopedRunSignIns(runAuthorization) : undefined;
+        const requesterPromptBehavior = admittedWorkflowRun ? workflowPromptBehavior : reviewPromptBehavior ?? runSignIns?.codingPromptBehaviorV1;
+        if (accountSettings || requesterPromptBehavior) {
+          accountSettings = { ...accountSettings, codingPromptBehaviorV1: requesterPromptBehavior ?? DEFAULT_CODING_PROMPT_BEHAVIOR_V1 };
+        }
+      } else if (reviewPromptBehavior) {
+        accountSettings = { ...accountSettings, codingPromptBehaviorV1: reviewPromptBehavior };
       }
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
@@ -2042,7 +2061,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       } : undefined;
       const callerContext = opts?.runtimeAccountContext;
       const turnAuthority = readRunTurnAuthority(opts);
-      const accountSettings = readRunInvocation(callerContext)?.protectedSettings;
+      const protectedSettings = readRunInvocation(callerContext)?.protectedSettings;
+      const detachedReviewPromptBehavior = startsReview && sessionId === null
+        ? readRequesterReviewCodingPromptBehavior(scopedAuthorization) : undefined;
+      const accountSettings = detachedReviewPromptBehavior
+        ? { ...protectedSettings, codingPromptBehaviorV1: detachedReviewPromptBehavior } : protectedSettings;
       const acted = await params.manager.applyAction(parsed.runId, {
         actionId: parsed.actionId,
         input: parsed.input,
@@ -2570,8 +2593,13 @@ export function createExecutionRunRpcActionExecutor(
       const keptReview = freshReview ? null : await readKeptGuestReview(host, params.manager, actionId, input, callerContext);
       if (keptReview && 'ok' in keptReview) return keptReview;
       const keptReviewAdmission = freshReview ?? keptReview?.authorization;
-      let protectedSettings: RunInvocation['protectedSettings'] = admittedScopedReview || keptReviewAdmission
-        ? projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true })
+      const admittedReview = keptReviewAdmission ?? (admittedScopedReview ? reviewAuthorization : undefined);
+      const reviewPromptBehavior = readRequesterReviewCodingPromptBehavior(admittedReview);
+      let protectedSettings: RunInvocation['protectedSettings'] = admittedReview
+        ? projectProtectedSessionRunSettings({
+          settings: accountSettingsParse({}), settingsWithheld: true,
+          ...(reviewPromptBehavior ? { startValues: { codingPromptBehaviorV1: reviewPromptBehavior } } : {}),
+        })
         : undefined;
       let heldReviewRunKey: RunInvocation['heldReviewRunKey'];
       let heldStartEnvironment: RunInvocation['heldStartEnvironment'];

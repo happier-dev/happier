@@ -170,6 +170,7 @@ type AdmittedSessionRunOptions = Readonly<{
   readDirectModelWithdrawal?(model: Readonly<{ resourceId: string; teamId: string | null }>): 'team' | 'personal' | null;
   /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
   computerOwnerAccountId?: string;
+  computerOwnerAccountSettings?: Readonly<Record<string, unknown>>;
   installedAccountId?: string;
   /** The requester's own Session on somebody else's computer, with the sign-in they lend it. Only the Session's key opens its content.
    * 'e2ee account' is an encrypted Account's plain Session. */
@@ -488,6 +489,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, session: 'run-attribution-terminal' })).toString('base64url')}.signature`;
   const installationId = options?.parentRuntime || options?.installedAccountId
     ? (await readOrCreateInstallationIdentity()).installationId : 'admitted-installation';
+  const computerOwnerToken = options?.computerOwnerAccountSettings && options.computerOwnerAccountId
+    ? `header.${Buffer.from(JSON.stringify({ sub: options.computerOwnerAccountId, session: 'computer-owner-terminal' })).toString('base64url')}.signature`
+    : undefined;
   const attribution = { serverId: configuration.activeServerId, accountId, machineId: options?.machineId ?? 'admitted-machine', installationId };
   // Custody that names no computer owner doesn't make the computer the child's own: its Run needs a separate Agent home.
   const agentNativeHome = options ? options.agentNativeHome : source === 'protected child' && !skillsScenario;
@@ -695,6 +699,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     // Home checks an installed Machine's signature here, not a sign-in.
     if (options?.replayTranscript && request.url.endsWith('/execution-authorization/verify')) return;
     if (options?.replayTranscript && request.headers.authorization === `Bearer ${options.replayTranscript.guestToken}`) return;
+    if (computerOwnerToken && request.headers.authorization === `Bearer ${computerOwnerToken}`
+      && (request.url === '/v2/account/settings' || request.url.startsWith('/v1/account/encryption'))) return;
     if (request.headers.authorization !== `Bearer ${token}`) {
       return reply.code(401).send({ error: 'Unauthorized' });
     }
@@ -859,7 +865,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     ? options?.replayTranscript?.guestEncrypted : undefined;
   home.get('/v2/account/settings', async request => {
     const guest = encryptedGuest(request.headers.authorization);
-    return { content: guest ? { t: 'encrypted', c: guest.settings } : { t: 'plain', v: options?.accountSettings ?? {} }, version: 1 };
+    const settings = computerOwnerToken && request.headers.authorization === `Bearer ${computerOwnerToken}`
+      ? options?.computerOwnerAccountSettings : options?.accountSettings;
+    return { content: guest ? { t: 'encrypted', c: guest.settings } : { t: 'plain', v: settings ?? {} }, version: 1 };
   });
   home.get('/v2/account/session-follow-preferences', async (request, reply) => {
     await options?.beforeRunReportPreferencesRead?.();
@@ -1267,6 +1275,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // Ordinary Session startup establishes its current Account before registering
   // Run handlers. Complete that real HTTP bootstrap rather than leaving a fast
   // refresh in flight across this fixture's Account/Home teardown.
+  if (computerOwnerToken && options?.computerOwnerAccountSettings) {
+    const ownerSettings = await bootstrapAccountSettingsContext({ credentials: { token: computerOwnerToken, encryption: null },
+      mode: 'blocking', refresh: 'force', publication: 'invocation', allowCacheFallback: false,
+      expectedAccountEncryptionMode: 'plain' });
+    expect(ownerSettings.rawSettings).toMatchObject(options.computerOwnerAccountSettings);
+  }
   const accountBootstrap = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' });
   if (!accountBootstrap.scopeKey) throw new Error('Missing authenticated fixture Account settings scope');
   const accountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();

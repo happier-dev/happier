@@ -75,7 +75,8 @@ export { ArmedWorkflowProjectFilesCopySourceRecipientV1Schema, WorkflowMateriali
 type LaunchSettings = Pick<AccountSettings,
   'sessionAgentSpawnPolicyV1' | 'workDepthLimit' | 'sessionAgentStartAllowListsV1'
 > & Partial<Pick<AccountSettings, 'memoryUseInNewBots'>>;
-type ArmedStartSettings = LaunchSettings & Pick<AccountSettings, 'actionsSettingsV1'>;
+type ArmedStartSettings = LaunchSettings & Pick<AccountSettings, 'actionsSettingsV1'>
+  & Partial<Pick<AccountSettings, 'codingPromptBehaviorV1'>>;
 
 export function projectWorkflowMaterializationLaunchFacts(settings: LaunchSettings): WorkflowMaterializationLaunchFacts {
   return { policy: settings.sessionAgentSpawnPolicyV1, workDepthLimit: settings.workDepthLimit,
@@ -92,6 +93,11 @@ export function listArmedWorkflowActionIdsV1({ definition, workflowCopy }: Pick<
 /** The person's own limits for this start, and their Off and Ask choices. */
 export function projectArmedWorkflowLaunchFactsV1(settings: ArmedStartSettings): WorkflowMaterializationLaunchFacts {
   return { ...projectWorkflowMaterializationLaunchFacts(settings), actionChoices: settings.actionsSettingsV1 };
+}
+
+function projectSavedWorkflowLaunchFacts(settings: ArmedStartSettings): WorkflowMaterializationLaunchFacts {
+  return { ...projectArmedWorkflowLaunchFactsV1(settings),
+    ...(settings.codingPromptBehaviorV1 ? { codingPromptBehaviorV1: settings.codingPromptBehaviorV1 } : {}) };
 }
 
 export const HostedWakeCredentialV1Schema = lazyZodSchema(() => z.strictObject({
@@ -253,7 +259,7 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
     ...(jobPresetWorkSettings ? { jobPresetWorkSettings } : {}),
     ...(approvalProfiles ? { approvalProfiles: [...approvalProfiles] } : {}), runKeySeed,
     ...(savedWorkSettings ? { savedWorkSettings } : {}),
-    launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
+    launchFacts: projectSavedWorkflowLaunchFacts(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,
       ownerWriteRecipient: runKeyCensus.ownerWriteRecipient } } });
 }
@@ -321,7 +327,7 @@ async function prepareAutomationKeptStartMaterialV1(input: PrepareAutomationKept
     v: 1,
     scope: { homeId, accountId, automationId, templateVersion, armingGrantId },
     definition, workflowCopy,
-    launchFacts: projectArmedWorkflowLaunchFactsV1(settings),
+    launchFacts: projectSavedWorkflowLaunchFacts(settings),
     ...(start.signIns ? { signIns } : {}),
     ...(roles ? { roles } : {}),
     ...(launchProfiles ? { launchProfiles: [...launchProfiles] } : {}),
@@ -527,7 +533,7 @@ export function projectArmedWorkflowRunMaterialV1(input: ProjectArmedWorkflowRun
     definition: definition.content,
     ...(input.workflowCopy ? { workflowCopy: input.workflowCopy } : {}),
     ...(input.roles ? { roles: input.roles } : {}),
-    launchFacts: { ...projectArmedWorkflowLaunchFactsV1(input.settings),
+    launchFacts: { ...projectSavedWorkflowLaunchFacts(input.settings),
       ...(input.projectFilesCopySourceRecipient ? { projectFilesCopySourceRecipient: input.projectFilesCopySourceRecipient } : {}) },
     runKeySeed,
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId,

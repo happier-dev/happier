@@ -65,6 +65,7 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -1462,10 +1463,25 @@ it.each([
   });
 });
 
-it.each(modes)("runs a guest's Workflow on a computer shared with them, across a restart, and opens its Session in their App (%s)", async mode => {
+const workflowGuidanceCases = [
+  ...modes.map(mode => ({ mode, label: mode, guidance: undefined })),
+  ...[false, true].map(guidance => ({ mode: 'encrypted' as const, label: `encrypted guidance ${guidance}`, guidance })),
+];
+it.each(workflowGuidanceCases)("runs a guest's Workflow on a shared computer ($label)", async ({ mode, guidance }) => {
   const { owner, guest, stranger } = people[mode];
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${mode}`),
-    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
+  if (guidance !== undefined) {
+    const { baseUrl } = fixture.server;
+    for (const [person, selected] of [[guest, guidance], [owner, !guidance]] as const) {
+      const { token, accountSigningSeed: secret } = person.auth;
+      await upsertEncryptedAccountSettingsV2({ baseUrl, token, secret,
+        writePolicy: await readEncryptedAccountWritePolicy({ baseUrl, token }),
+        settings: { codingPromptBehaviorV1: { v: 1, visualSuggestions: selected, responseOptions: selected ? 'agent' : 'disabled' } },
+      });
+    }
+  }
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${mode}-${guidance ?? 'default'}`),
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true,
+    captureStartupInstructions: guidance !== undefined });
   // The sign-ins of whoever runs this test must not reach the fake Agent.
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
@@ -1549,6 +1565,18 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
     expect(await run.finish(second)).toEqual([sessionId]);
     return { runId: run.runId, sessionId };
   });
+  if (guidance !== undefined) {
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const input = events.find(event => event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(first));
+    expect(input?.invocationId).toBeTypeOf('string');
+    const invocation = events.find(event => event.type === 'invocation' && event.invocationId === input?.invocationId);
+    expect(invocation?.pid).toBeTypeOf('number');
+    const prompt = events.find(event => event.type === 'startup_instructions' && event.pid === invocation?.pid)?.text;
+    if (typeof prompt !== 'string') throw new Error('Missing instructions at Workflow step native Agent open');
+    expect(prompt.includes('Show a chart for a trend')).toBe(guidance);
+    expect(prompt.includes('<options>')).toBe(guidance);
+    return;
+  }
 
   // Each later part runs even when an earlier one failed, and the end names every part that did.
   const failed: Error[] = [];

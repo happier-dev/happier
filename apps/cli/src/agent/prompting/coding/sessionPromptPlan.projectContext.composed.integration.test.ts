@@ -1002,3 +1002,101 @@ it('keeps unavailable current Source context pending rather than publishing the 
   });
   expect(prepare.readStartupInstructions?.()).toBeNull();
 });
+
+it.each([false, true])('delivers the hosted requester prompt at native open (requester guidance: %s)', async enabled => {
+  const { createNativeAgentRuntimeSessionPlanFixture, createSessionHostServiceOwners } =
+    await import('@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit');
+  const { createAuthoredAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+  const { createPluginManifestV2Fixture } = await import('@/plugins/testkit/manifestV2Fixture');
+  const { projectEngineRuntimeContributionFromAgent } = await import('@/agent/runtime/registry/engineRegistry/contributions');
+  const { createProviderEnforcedPermissionHandler } = await import('@/agent/permissions/providerEnforced/createHandler');
+  const { createCurrentSessionTranscriptPort } = await import('@/api/session/createCurrentSessionTranscriptPort');
+  const { buildPluginSessionBindingInput } = await import('@/plugins/runtime/runtimeCore/plugin/sessionLaunch');
+  const { projectSessionHostRequesterSettings, readSessionHostRequesterSettingsContext } =
+    await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+  const { readFile } = await import('node:fs/promises');
+
+  const settingsFor = (on: boolean) => ({
+    codingPromptBehaviorV1: { v: 1, planStepsGuidance: on, responseOptions: on ? 'agent' : 'disabled' },
+  });
+  await resolver(true, false, false, undefined, true, settingsFor(!enabled));
+  const pluginId = 'acme.prompt-delivery';
+  const agentId = `${pluginId}/fixture`;
+  const sessionId = 'context-session';
+  const directory = taskHome;
+  const openedPath = join(taskHome, 'opened.jsonl');
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+    happyHomeDir: taskHome, runtimeOptions: { pluginIds: [pluginId] },
+    plugins: [{ manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { agents: [{
+      id: 'fixture', title: 'Prompt delivery fixture', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false,
+        startupInstructions: { versions: [1], revisionChanges: 'resume' } } },
+    }] } }), files: {
+      'daemon.mjs': `import { createRuntime } from './runtime.mjs';
+        export function activate(api) { api.agents.register('fixture', createRuntime, {
+          sessionRunnerFactory: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 }
+        }); }`,
+      'runtime.mjs': `import { appendFile } from 'node:fs/promises';
+        export async function createRuntime() { return { sessions: { async open(request) {
+          await appendFile(${JSON.stringify(openedPath)}, JSON.stringify({ kind: request.kind, instructions: request.startupInstructions?.instructions ?? null }) + '\\n');
+          return { getSessionId() { return 'native-session'; }, async send() { return { status: 'admitted' }; },
+            watch() { return { dispose() {} }; }, async dispose() {} };
+        } } }; }`,
+    } }],
+  });
+  const generation = new AbortController();
+  try {
+    const lease = fixture.registry.agentRuntimesByAgentId.get(agentId);
+    const agent = fixture.registry.contributes.agentDefinitionsById.get(agentId);
+    if (!lease?.hasPrimaryRuntime || !agent) throw new Error('Expected the authored Agent');
+    const session = createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata({ path: directory }) });
+    const requesterCredentials = { ...credentials,
+      token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature` };
+    const projection = projectSessionHostRequesterSettings({ accountId: 'requester', serverId, sessionId, versionFloor: 1 },
+      { settings: accountSettingsParse(settingsFor(enabled)), source: 'network', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] },
+      { kind: 'builtInAgent', agentId: 'codex' });
+    const accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    if (!accountSettingsContext) throw new Error('Expected hosted requester settings');
+    for (const kind of ['create', 'resume']) {
+      const plan = await createNativeAgentRuntimeSessionPlanFixture({
+        runtime: await lease.createRuntime({ signal: generation.signal }), lease, agent,
+        backend: projectEngineRuntimeContributionFromAgent(agent, agentId), generationSignal: generation.signal,
+        createSessionHostServiceOwners,
+        sessionInput: buildPluginSessionBindingInput({ credentials: requesterCredentials, directory,
+          ...(kind === 'resume' ? { resume: 'native-session', existingSessionId: sessionId } : {}) }),
+      });
+      const prepare = createSessionPromptPlanResolver({
+        opts: { credentials: requesterCredentials, accountSettingsContext },
+        session: { ...session, sessionId, getProjectKey: () => null, getMetadataSnapshot: () => session.getMetadataSnapshot(),
+          enqueueSessionEventCommitted: (...args) => session.enqueueSessionEventCommitted(...args) },
+        agentId: 'codex', machineId: 'context-machine', directory, serverId, memoryRecallGuidanceEnabled: false,
+        pluginRuntimeRegistry: fixture.registry,
+        readNativeSessionId: () => kind === 'resume' ? 'native-session' : null,
+      });
+      const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[Fixture]' });
+      try {
+        const created = await plan.config.createSessionRuntime({
+          directory, metadata: session.getMetadataSnapshot()!, machineId: 'context-machine',
+          agentTargetKey: `agent:${agentId}`, session, transcriptSession: createCurrentSessionTranscriptPort(() => session),
+          messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler, getPermissionMode: () => 'default',
+          runnerProcessIdentity: null, startupModelSelection: null,
+          runWithTerminalModelSelection: async () => { throw new Error('Nonterminal fixture requested terminal admission'); },
+          memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt: prepare,
+        });
+        await created.operations.resetOrDisposeRuntime('session_closed');
+      } finally {
+        await permissionHandler.reset();
+      }
+    }
+    const delivered: Array<{ kind: string; instructions: unknown }> = (await readFile(openedPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(delivered.map(call => call.kind)).toEqual(expect.arrayContaining(['create', 'resume']));
+    for (const { instructions } of delivered) {
+      if (typeof instructions !== 'string') throw new Error('Missing instructions at native Agent open');
+      expect(instructions.includes('## Plan steps')).toBe(enabled);
+      expect(instructions.includes('# Options')).toBe(enabled);
+    }
+  } finally {
+    generation.abort();
+    await fixture.dispose();
+  }
+});

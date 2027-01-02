@@ -438,9 +438,17 @@ it.each([
   });
 });
 
-it('keeps Account Project compute guidance out of a Restricted App start', async () => {
+it.each([false, true])('uses guest guidance %s on a Restricted App start and reopen', async enabled => {
   const { accept, fixture, grantMachine, machine, member, owner, socketMessages, start, vendor, workspace } =
     await shareMachineWithMember(undefined, { captureStartupInstructions: true });
+  const { baseUrl } = fixture.server;
+  for (const [person, selected] of [[member, enabled], [owner, !enabled]] as const) {
+    const { token, accountSigningSeed: secret } = person.auth;
+    await upsertEncryptedAccountSettingsV2({ baseUrl, token, secret,
+      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl, token }),
+      settings: { codingPromptBehaviorV1: { v: 1, visualSuggestions: selected, responseOptions: selected ? 'agent' : 'disabled' } },
+    });
+  }
   const script = 'portable-root-check';
   const subfolder = join(workspace.path, 'subfolder');
   await mkdir(subfolder);
@@ -466,10 +474,30 @@ it('keeps Account Project compute guidance out of a Restricted App start', async
   const { sessionId } = started;
   await accept(member.executeAsPerson('session.message.send', { sessionId, message: 'Inspect the selected folder' }), 'Guest turn');
   await fixture.assertSessionAgentOutput(member, sessionId);
-  const prompts = (await readFakeClaudeLogEvents(vendor.logPath))
-    .filter(event => event.type === 'startup_instructions').map(event => String(event.text));
-  expect(prompts.some(prompt => prompt.length > 0)).toBe(true);
-  expect(prompts.some(prompt => prompt.includes(script)), 'guest received Account Project compute guidance').toBe(false);
+  const readPrompts = async (pid: unknown) => (await readFakeClaudeLogEvents(vendor.logPath))
+    .filter(event => event.type === 'startup_instructions' && event.pid === pid).map(event => String(event.text));
+  const assertGuestInstructions = (prompts: readonly string[]) => {
+    expect(prompts.length).toBeGreaterThan(0);
+    for (const prompt of prompts) {
+      expect(prompt).not.toContain(script);
+      expect(prompt.includes('Show a chart for a trend')).toBe(enabled);
+      expect(prompt.includes('<options>')).toBe(enabled);
+    }
+  };
+  const original = await waitForFakeClaudeInvocation(vendor.logPath, invocation => invocation.mode === 'sdk');
+  await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Inspect the selected folder'), { invocationId: original.invocationId });
+  assertGuestInstructions(await readPrompts(original.pid));
+  await accept(member.executeAsPerson('session.stop', { sessionId }), 'Guest Stop');
+  await waitFor(async () => !(await fetchSessionV2(baseUrl, member.auth.token, sessionId)).active,
+    { context: 'Guest Session stopped at Home' });
+  await member.withPersonActionClient(async (execute, compose) => {
+    await accept(execute('settings.set', { anchor: 'session.composer.inactiveResume', value: 'when_available' }), 'Resume after sending');
+    expect(await compose(sessionId, 'Continue inspecting the selected folder')).toMatchObject({ type: 'success' });
+    const reopened = await waitForFakeClaudeInvocation(vendor.logPath,
+      invocation => invocation.mode === 'sdk' && invocation.pid !== original.pid && invocation.argv.includes('--resume'));
+    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Continue inspecting'), { invocationId: reopened.invocationId });
+    assertGuestInstructions(await readPrompts(reopened.pid));
+  });
 });
 
 

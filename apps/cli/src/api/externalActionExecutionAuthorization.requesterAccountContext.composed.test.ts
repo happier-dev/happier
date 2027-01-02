@@ -1122,7 +1122,7 @@ it.each(['alice', 'bob'] as const)('starts a plain Review on $0’s exact Restri
 });
 
 const plainGuestStartActions = [EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1] as const;
-it.each(plainGuestStartActions.flatMap(actionId =>
+it.each([...plainGuestStartActions.flatMap(actionId =>
   ([
     { proof: 'verified', account: 'none' },
     { proof: 'missing', account: 'none' },
@@ -1131,9 +1131,12 @@ it.each(plainGuestStartActions.flatMap(actionId =>
     { proof: 'verified', account: 'api-key' },
     { proof: 'invalid', account: 'api-key' },
     { proof: 'absent', account: 'api-key' },
+    { proof: 'absent', account: 'none' },
     { proof: 'verified', account: 'subscription' },
-  ] as const).map(scenario => ({ actionId, ...scenario }))))(
-  'prepares a plain Restricted start for $actionId with $proof installation proof and $account', async ({ actionId, proof, account }) => {
+  ] as const).map(scenario => ({ actionId, ...scenario, prompt: 'saved' as const }))), {
+    actionId: EXECUTION_RUN_START_ACTION_ID_V1, proof: 'absent', account: 'none', prompt: 'default',
+  } as const])(
+  'prepares a plain Restricted start for $actionId with $proof installation proof, $account and $prompt guidance', async ({ actionId, proof, account, prompt }) => {
   const events: string[] = [];
   const receiver = await createSignedFixtureInstallation('alice');
   const { custodianRecipient, installationBinding, ...installationKeys } = receiver.installation;
@@ -1177,8 +1180,10 @@ it.each(plainGuestStartActions.flatMap(actionId =>
       environmentBindings: { v: 1, bindings: { PROJECT_TOKEN: { ref: guestSecret.entry.ref, revision: 1 } } },
     } }) },
   ];
+  const codingPromptBehaviorV1 = { v: 1, visualSuggestions: false, decisionRequests: false } as const;
   const target = await home('plain', events, { originalOwnAction: actionId, custodianAccountId: 'alice',
     machineAccessClass: 'restricted', sessionsWithoutSignIn: true, publishedMachineContent: true,
+    ...(prompt === 'saved' ? { requesterPlainSettings: { codingPromptBehaviorV1 } } : {}),
     scopedInstallation: { ...(proof === 'absent' ? {} : { installation }), opener: receiver.opener },
     ...(workflow ? { workflowInstallation: installation } : {}),
     requesterSavedSecrets: { resources: [guestSecret, ownerSecret] },
@@ -1220,6 +1225,12 @@ it.each(plainGuestStartActions.flatMap(actionId =>
       ...(confirmation ? { presentUserConfirmation: { actionId, requestId, accountId: 'bob', serverId: homeIdentityId,
         target: machine, inputDigest: confirmation.inputDigest } } : {}) },
   });
+  if (proof === 'absent' && account === 'none') {
+    // A saved prompt choice alone never keeps work from starting on a computer without a recipient key.
+    expect(target.readReceived()).toBeDefined();
+    if (actionId === EXECUTION_RUN_START_ACTION_ID_V1) expect(result).toMatchObject({ ok: true, result: { runId: 'live-run' } });
+    return;
+  }
   if (wrongSignature || proof === 'absent' || account === 'subscription') {
     expect(result).toMatchObject(proof === 'wrong-full'
       ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false, failureCause: { errorCode: 'machine_key_changed' } }
@@ -1239,6 +1250,7 @@ it.each(plainGuestStartActions.flatMap(actionId =>
   const opened = await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization!, includeInvocation: true,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
   expect(opened?.backgroundStartMode).toBe('plain');
+  expect(opened?.runSignIns?.codingPromptBehaviorV1).toMatchObject(codingPromptBehaviorV1);
   expect(JSON.stringify(received)).not.toContain(credentialValue);
   const accounts = opened?.runSignIns?.accounts;
   expect(accounts?.map(({ account }) => account)).toEqual(account === 'none' ? [] : [{ service, accountId: 'bob-account' }]);
@@ -3197,7 +3209,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
     requesterFingerprint: string;
-    observeBirth: (birth: RestrictedSessionBirthV1, invocation: ExternalActionRequesterInvocationV1 | undefined, helperAdmission: unknown) => void;
+    observeBirth: (birth: RestrictedSessionBirthV1, invocation: ExternalActionRequesterInvocationV1 | undefined, helperAdmission: unknown, codingPromptBehavior: unknown) => void;
     /** The Session starts with this Role. */
     roleId?: string;
     /** The Roles the start should bring, when this Home stores some for the person. */
@@ -3281,6 +3293,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   restrictedProviderTarget?: boolean;
   onProviderRequest?(method: string | undefined, authenticatedRequester: boolean): void;
   requesterSettingsCiphertext?: string;
+  requesterPlainSettings?: { codingPromptBehaviorV1: { v: 1; visualSuggestions: boolean; decisionRequests: boolean } };
   requesterPlainMemorySettings?: { memoryUseInNewBots: boolean; memoryUseInNewSessions: boolean };
   /** Home relays the client's own sealed carrier to an installed receiver. */
   deliverInstallationAction?: (request: z.infer<typeof ExternalActionExecutionAuthorizationRequestV1Schema>) => ReturnType<typeof executeExternalAction>;
@@ -3462,8 +3475,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     if (request.url === '/v2/account/settings') {
       const content = request.headers.authorization === `Bearer ${token(options.authenticationKind)}`
         ? options.requesterSettingsCiphertext ? { t: 'encrypted', c: options.requesterSettingsCiphertext }
-          : options.requesterPlainMemorySettings === undefined ? null
-            : { t: 'plain', v: { ...options.requesterPlainMemorySettings,
+          : options.requesterPlainMemorySettings === undefined && options.requesterPlainSettings === undefined ? null
+            : { t: 'plain', v: { ...options.requesterPlainMemorySettings, ...options.requesterPlainSettings,
               scmGitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' } } }
         : null;
       return respond({ content, version: 0 });
@@ -3852,7 +3865,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         // A built-in Role is none of their own.
         own: options.encryptedBirth.roleId ? { status: 'ready', entries: [] } : { status: 'unavailable' } } : undefined));
       expect(JSON.stringify(opened)).not.toContain(token());
-      options.encryptedBirth.observeBirth(opened.restrictedSessionBirth, opened.invocation, opened.startValues?.sessionHelperAdmissionV1);
+      options.encryptedBirth.observeBirth(opened.restrictedSessionBirth, opened.invocation, opened.startValues?.sessionHelperAdmissionV1, opened.startValues?.codingPromptBehaviorV1);
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
         actionId, requestId: 'request-1', target: { kind: 'machine' as const, machineId: machine.id } };
       expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -5109,11 +5122,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     let sealedStart: Readonly<{ sessionId: string; ownerMetadata: SessionOwnerMetadataV1 }> | undefined;
     let sentChoices: unknown;
     let sentHelperAdmission: unknown;
+    let sentCodingPromptBehavior: unknown;
+    const codingPromptBehaviorV1 = { v: 1, planStepsGuidance: false, responseOptions: 'disabled', sessionTitleInstructions: 'Name this terminal outcome' };
     const helperChoice = 'helperChoice' in row ? row.helperChoice : undefined;
     const requesterSettingsCiphertext = sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       material: { type: 'contentRoot', contentRoot },
-      payload: { memoryUseInNewBots: false, memoryUseInNewSessions: 'ordinaryMemory' in row,
+      payload: { codingPromptBehaviorV1, memoryUseInNewBots: false, memoryUseInNewSessions: 'ordinaryMemory' in row,
         ...('collect' in row ? { sessionMessageCollect: { afterMinutes: 5 } } : {}),
         actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
         'session.message.send': { approvalRequiredSurfaces: ['agent'] },
@@ -5170,8 +5185,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...(requesterMachineNotices ? { requesterMachineNotices } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
       encryptedBirth: { ...startRole, ...(ownRoles ? { broughtRoles: ownRoles.brought } : {}), installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
-        observeBirth: (birth, invocation, helperAdmission) => {
+        observeBirth: (birth, invocation, helperAdmission, codingPromptBehavior) => {
           sentHelperAdmission = helperAdmission;
+          sentCodingPromptBehavior = codingPromptBehavior;
           sentChoices = invocation?.requesterPolicy?.actionChoices;
           if (!unfinishedUpgrade) expect(birth.ownerMetadata).toMatchObject({
             t: 'encrypted', c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)),
@@ -5254,6 +5270,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
+    expect(sentCodingPromptBehavior).toMatchObject(codingPromptBehaviorV1);
+    expect(JSON.stringify(target.readReceived())).not.toContain(codingPromptBehaviorV1.sessionTitleInstructions);
     if (helperChoice === 'allowed') {
       expect(sentHelperAdmission).toEqual({ workDepth: 1, agentTargetKeys: ['agent:happier.agent.codex/codex'] });
     } else {

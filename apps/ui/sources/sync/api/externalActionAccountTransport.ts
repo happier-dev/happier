@@ -176,6 +176,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
+import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, projectSealedSessionStartSettingsV1, projectRestrictedStartProviderV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
@@ -2355,6 +2356,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const jobPreset = plainGuestBackgroundStart && jobPresetId && !cache.has(jobPresetId)
                     ? await readForeignWorkflowJobPresetSettings(account, jobPresetId, params.signal) : undefined;
                 plainWorkflowSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                    ...(plainGuestBackgroundStart ? { codingPromptBehaviorV1: settings.codingPromptBehaviorV1 } : {}),
                     ...(plainGuestBackgroundStart && roles ? { workflowRoles: roles } : {}),
                     ...(jobPreset?.jobPresetWorkSettings ? { jobPresetWorkSettings: jobPreset.jobPresetWorkSettings } : {}),
                     ...(startEnvironments.length ? { startEnvironments } : {}),
@@ -2474,6 +2476,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
     let scopedSessionMessageCollect: SessionMessageCollectBirthV1 | undefined;
     let requesterRawSettings: Awaited<ReturnType<typeof readExternalActionRequesterSettingsSnapshot>>['raw'] | undefined;
+    const readRequesterCodingPromptBehavior = async () => resolveCodingPromptBehaviorV1(
+        requesterRawSettings ??= (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw,
+    );
     let crewBirthMemory: ReturnType<typeof mergeSessionBirthMemoryV1> | undefined;
     let startSecrets: Readonly<Record<string, string>> | undefined;
     let crewStarts: RetainedCrewRunStartsV1 | undefined;
@@ -2925,11 +2930,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
     }
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
-    if (foreignSessionSpawn && foreignGuest && restrictedStartValues) {
+    if (startBringsChoices || (foreignSessionSpawn && foreignGuest && restrictedStartValues)) {
         requesterRawSettings ??= await (helperSettingsSnapshot ?? readExternalActionRequesterSettingsSnapshot(account, params.signal))
             .then(({ raw }) => raw).catch(() => undefined);
-        restrictedStartValues = { ...restrictedStartValues,
+        if (restrictedStartValues) restrictedStartValues = { ...restrictedStartValues,
             automaticUsageLimitWait: projectStoredAccountAutomaticUsageLimitWaitV1(requesterRawSettings),
+        };
+        if ((startBringsChoices || custody?.accountMode === 'plain') && requesterRawSettings) restrictedStartValues = { ...restrictedStartValues,
+            codingPromptBehaviorV1: resolveCodingPromptBehaviorV1(requesterRawSettings),
         };
     }
     // A plain start carries the helper answer in its request, so it is settled before that request is signed.
@@ -3415,6 +3423,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const signIns = await readBackgroundRunSignInsInContext(account, choice.input, root, params.signal, startPools.readPoolMember, {});
                     roundRoles = await readReviewerRoles();
                     runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                        codingPromptBehaviorV1: await readRequesterCodingPromptBehavior(),
                         ...(attachedReviewTurn.kind === 'new_round' && contentRoot
                             ? { reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, choice.reviewer, getRandomBytes, choice.start, reviewDiscussionId) }
                             : {}) };
@@ -3450,6 +3459,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const { content, omissions } = await prepareRestrictedRunStartContentV1(startInput, root.machineId,
                             createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
                         runSignIns = { ...runSignIns,
+                            codingPromptBehaviorV1: await readRequesterCodingPromptBehavior(),
                             ...(content ? { startContent: { kind: 'direct', content } } : {}),
                             ...(omissions ? { startContentOmissions: omissions } : {}),
                             reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewer, getRandomBytes, start) };
@@ -3467,7 +3477,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
                         const { content, omissions } = await prepareRestrictedRunStartContentV1(runInput, root.machineId,
                             createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
-                        if (content || omissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+                        if (signedForeign || content || omissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+                            ...(signedForeign ? { codingPromptBehaviorV1: await readRequesterCodingPromptBehavior() } : {}),
                             ...(content ? { startContent: { kind: 'direct', content } } : {}),
                             ...(omissions ? { startContentOmissions: omissions } : {}) };
                     }
@@ -3539,13 +3550,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...createWorkflowRunBirthKeysV1({ contentRoot, dataKey, homeId: root.serverIdentityId, runId, randomBytes: getRandomBytes }),
                         runId,
                         launchFacts: projectWorkflowMaterializationLaunchFacts(requesterSettings),
+                        codingPromptBehaviorV1: requesterSettings.codingPromptBehaviorV1,
                         reviewKey,
                     };
                 } else if (encryptedReviewStart) {
-                    const birth = await createGuestReviewBirth({
-                        contentRoot, dataKey, randomBytes: getRandomBytes, request: account.request,
-                        homeId: root.serverIdentityId, accountId: root.accountId, signal: params.signal, assertCurrent: account.assertCurrent,
-                    });
+                    const birth = {
+                        ...await createGuestReviewBirth({
+                            contentRoot, dataKey, randomBytes: getRandomBytes, request: account.request,
+                            homeId: root.serverIdentityId, accountId: root.accountId, signal: params.signal, assertCurrent: account.assertCurrent,
+                        }),
+                        codingPromptBehaviorV1: await readRequesterCodingPromptBehavior(),
+                    };
                     const subject = root.reviewDocumentSubject;
                     if (subject) {
                         let artifact;
@@ -3615,6 +3630,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             runId: confirmedInput.runId, randomBytes: getRandomBytes }),
                         launchFacts: encryptedRestrictedWorkflow ? projectArmedWorkflowLaunchFactsV1(requesterSettings)
                             : projectWorkflowMaterializationLaunchFacts(requesterSettings),
+                        codingPromptBehaviorV1: requesterSettings.codingPromptBehaviorV1,
                     };
                     workflowRunBirth = birth;
                     // A direct Workflow also brings the person's saved sources and selected launch facts.
@@ -3970,6 +3986,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 || isAttachedExecutionRunStartV1(root.actionId, requestedInput));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
+        const sendsDetachedPromptChoice = scopedDetachedRun && signedForeign && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+            && !root.workflowActionOrigin;
         const needsRecipient = custody?.accountMode === 'plain' && Boolean(params.scopedRunContinuationSelection)
             || plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length || plainWorkflowSignIns?.ownAgents?.length
             || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool)
@@ -4014,6 +4032,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const prepared = continuation || !start ? undefined : await prepareRestrictedRunStartContentV1(start, root.machineId,
                         createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
                     runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                        ...(sendsDetachedPromptChoice || plainScopedReview
+                            || root.plainRestrictedReviewFollowUp || isPlainRestrictedReviewNewRoundBindingV1(root)
+                            ? { codingPromptBehaviorV1: await readRequesterCodingPromptBehavior() } : {}),
                         ...(mintRequest.envelope.v === 1 && mintRequest.envelope.runManagedDefaults
                             ? { managedDefaults: mintRequest.envelope.runManagedDefaults } : {}),
                         ...(prepared?.content ? { startContent: { kind: 'direct', content: prepared.content } } : {}),

@@ -1787,6 +1787,7 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     : lent.signIns;
   return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), lentTeamModels: lent.lentTeamModels,
     startEnvironments, launchChoices, launchProfiles: [...launchProfiles.values()], jobPresetWorkSettings,
+    codingPromptBehaviorV1: snapshot.settings.codingPromptBehaviorV1,
     launchFacts: input.accessClass === 'restricted' ? projectArmedWorkflowLaunchFactsV1(snapshot.settings)
       : projectWorkflowMaterializationLaunchFacts(snapshot.settings),
     approvalProfiles: approvalProfiles.flatMap(row => row ? [projectSessionApprovalProfilePolicyV1(row.profile)] : []) };
@@ -2711,6 +2712,8 @@ async function prepareOriginalAccountAction(
         if (foreign) {
           restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues,
             automaticUsageLimitWait: projectStoredAccountAutomaticUsageLimitWaitV1(snapshot?.rawSettings),
+            ...((encryptedRestrictedSpawn || mode.mode === 'plain') && settings
+              ? { codingPromptBehaviorV1: settings.codingPromptBehaviorV1 } : {}),
           } };
         }
       }
@@ -2855,16 +2858,20 @@ async function prepareOriginalAccountAction(
       return parseActionExecuteFailure(error) ?? fail('approval_context_unavailable', 'dispatch.carried_ask');
     }
   }
+  let requesterSettingsSnapshot: Awaited<ReturnType<typeof import('@/settings/accountSettings/bootstrapAccountSettingsContext').bootstrapAccountSettingsContext>> | undefined;
+  const readRequesterSettingsSnapshot = async () => {
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    return requesterSettingsSnapshot ??= await phase('requester_policy', () => runWithServerHttpBaseUrl(homeUrl, () =>
+      bootstrapAccountSettingsContext({ credentials: input.credentials, refresh: 'force', publication: 'invocation',
+        mode: 'blocking', allowCacheFallback: false, expectedAccountEncryptionMode: mode.mode,
+        honorAccountSettingsModeEnv: false, ...(input.signal ? { signal: input.signal } : {}) })));
+  };
   // Captures this person's own Action settings for the receiving Machine to decide by.
   const projectRequesterPolicy = async (
     invocation: ExternalActionRequesterInvocationV1 | undefined, sendsChoices = transportMaterial !== undefined,
   ): Promise<ActionExecuteFailure | ExternalActionRequesterInvocationV1> => {
     try {
-      const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
-      const snapshot = await phase('requester_policy', () => runWithServerHttpBaseUrl(homeUrl, () =>
-        bootstrapAccountSettingsContext({ credentials: input.credentials, refresh: 'force', publication: 'invocation',
-          mode: 'blocking', allowCacheFallback: false, expectedAccountEncryptionMode: mode.mode,
-          honorAccountSettingsModeEnv: false, ...(input.signal ? { signal: input.signal } : {}) })));
+      const snapshot = await readRequesterSettingsSnapshot();
       if (snapshot.source !== 'network') return fail('requester_account_material_unavailable');
       const runs = approvedAction ?? { actionId, input: input.input };
       const target = input.target;
@@ -3482,7 +3489,7 @@ async function prepareOriginalAccountAction(
         ? refuseGuestAdmission('dispatch.workflow_birth') : fail('admission_unavailable', 'dispatch.workflow_birth');
       if (!contentRoot) return ACCOUNT_KEY_NOT_HERE;
       const { startEnvironments, launchChoices, launchProfiles, jobPresetWorkSettings, launchFacts, roles, approvalProfiles,
-        sessionStartRules, signIns: lentSignIns } = workflowChoices;
+        codingPromptBehaviorV1, sessionStartRules, signIns: lentSignIns } = workflowChoices;
       const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: confirmation.runId,
         installationId: root.installationId };
       const signIns = startEnvironments.length ? {
@@ -3493,7 +3500,7 @@ async function prepareOriginalAccountAction(
       const materializedBirth = {
         ...createWorkflowRunBirthKeysV1({ contentRoot, dataKey: randomBytes(32),
           homeId: root.serverIdentityId, runId: confirmation.runId, randomBytes }),
-        launchFacts, approvalProfiles, ...(roles ? { roles } : {}), ...(sessionStartRules ? { sessionStartRules } : {}),
+        launchFacts, approvalProfiles, ...(codingPromptBehaviorV1 ? { codingPromptBehaviorV1 } : {}), ...(roles ? { roles } : {}), ...(sessionStartRules ? { sessionStartRules } : {}),
         ...(signIns ? { signIns } : {}), ...(launchProfiles.length ? { launchProfiles } : {}),
         ...(jobPresetWorkSettings ? { jobPresetWorkSettings } : {}),
         ...(launchChoices.length ? { startChoicesReceipt: sealRunStartChoicesReceiptV1(contentRoot,
@@ -3551,7 +3558,9 @@ async function prepareOriginalAccountAction(
           dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
           token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
         const documentEdition = await readRestrictedReviewDocumentEdition(root, input.credentials, homeUrl, input.signal);
-        restrictedReviewBirth = documentEdition ? { ...birth, documentEdition } : birth;
+        restrictedReviewBirth = { ...birth,
+          codingPromptBehaviorV1: (await readRequesterSettingsSnapshot()).settings.codingPromptBehaviorV1,
+          ...(documentEdition ? { documentEdition } : {}) };
         const admittedRestrictedAttachedReview = requestedRestrictedAttachedReview && admittedScopedReview;
         if (fullGuestReview || scopedReview || admittedRestrictedAttachedReview) {
           const { readInitialReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
@@ -3630,6 +3639,7 @@ async function prepareOriginalAccountAction(
           const { content, omissions } = await prepareCliRestrictedRunStartContent({ ...lender,
             serverIdentityId: root.serverIdentityId, machineId: root.machineId }, requesterReads, selected.input);
           runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+            codingPromptBehaviorV1: (await readRequesterSettingsSnapshot()).settings.codingPromptBehaviorV1,
             ...(content ? { startContent: { kind: 'direct', content } } : {}),
             ...(omissions ? { startContentOmissions: omissions } : {}),
             reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, selected.reviewer, randomBytes, selected.start) };
@@ -3699,7 +3709,8 @@ async function prepareOriginalAccountAction(
             const { content, omissions } = await prepareCliRestrictedRunStartContent({ credentials: input.credentials,
               serverHttpBaseUrl: homeUrl, serverIdentityId: root.serverIdentityId, machineId: root.machineId, signal: input.signal, isCurrent },
               requesterReads, launchInput);
-            if (content || omissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+            if (foreign || content || omissions) runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+              ...(foreign ? { codingPromptBehaviorV1: (await readRequesterSettingsSnapshot()).settings.codingPromptBehaviorV1 } : {}),
               ...(content ? { startContent: { kind: 'direct', content } } : {}),
               ...(omissions ? { startContentOmissions: omissions } : {}) };
           }
@@ -3931,6 +3942,7 @@ async function prepareOriginalAccountAction(
                   agentTargets: readWorkflowRunSignInNeedsV1(sources).startAgentTargets.values(),
                   cwd: placement?.machineId === root.machineId ? placement.directory : undefined }), false);
               runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...workflowChoices?.signIns, ...startContent,
+                codingPromptBehaviorV1: workflowChoices?.codingPromptBehaviorV1,
                 ...(workflowChoices?.startEnvironments.length ? { startEnvironments: workflowChoices.startEnvironments } : {}),
                 ...(workflowChoices?.jobPresetWorkSettings ? { jobPresetWorkSettings: workflowChoices.jobPresetWorkSettings } : {}),
                 ...(workflowChoices?.sessionStartRules ? { sessionStartRules: workflowChoices.sessionStartRules } : {}) };
@@ -3944,6 +3956,7 @@ async function prepareOriginalAccountAction(
                 ? await readBackgroundRunSignIns({ ...startReads, accountMode: mode.mode }, choice.selection, root.machineId)
                 : plainDetachedProviderSignIns;
               runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                codingPromptBehaviorV1: (await readRequesterSettingsSnapshot()).settings.codingPromptBehaviorV1,
                 ...(prepared && prepared.content ? { startContent: { kind: 'direct', content: prepared.content } } : {}),
                 ...(prepared && prepared.omissions ? { startContentOmissions: prepared.omissions } : {}) };
             } else {

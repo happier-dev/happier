@@ -111,13 +111,15 @@ export type RequesterReviewKey = Readonly<{
   dataEncryptionKey: string;
   recipientFingerprint?: string;
   documentEdition?: RestrictedReviewBirthV1['documentEdition'];
+  codingPromptBehaviorV1?: RestrictedReviewBirthV1['codingPromptBehaviorV1'];
   /** The loan sealed on the admitted Review request. */
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
 }>;
 export function projectRequesterReviewKey(birth: RestrictedReviewBirthV1): RequesterReviewKey {
   return { dataKey: decodeBase64(birth.reviewDataKey), dataEncryptionKey: birth.dataEncryptionKey,
-    recipientFingerprint: birth.recipientFingerprint, documentEdition: birth.documentEdition };
+    recipientFingerprint: birth.recipientFingerprint, documentEdition: birth.documentEdition,
+    codingPromptBehaviorV1: birth.codingPromptBehaviorV1 };
 }
 export function projectContinuedRequesterReviewKey(
   key: Pick<Parameters<typeof projectRequesterReviewKey>[0], 'reviewDataKey' | 'dataEncryptionKey'>,
@@ -142,6 +144,14 @@ export function retainScopedRunSignIns(authorization: ExternalActionExecutionAut
 
 export function readScopedRunSignIns(authorization?: ExternalActionExecutionAuthorizationV1): WorkflowRunSignInsV1 | undefined {
   return authorization && requesterRunStartValues.get(authorization)?.runSignIns;
+}
+
+export function readRequesterReviewCodingPromptBehavior(
+  authorization?: ExternalActionExecutionAuthorizationV1,
+): RestrictedReviewBirthV1['codingPromptBehaviorV1'] {
+  return readScopedRunSignIns(authorization)?.codingPromptBehaviorV1
+    ?? readRequesterReviewKey(authorization)?.codingPromptBehaviorV1
+    ?? readRequesterAccountActionContext(authorization)?.runSignIns?.codingPromptBehaviorV1;
 }
 
 export function readRequesterReviewRoles(authorization?: ExternalActionExecutionAuthorizationV1): RequesterRolesV1 | undefined {

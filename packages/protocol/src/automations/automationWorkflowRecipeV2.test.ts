@@ -105,10 +105,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     if (!recipient) throw new Error('Expected the signed Account binding to verify');
     const ownerWriteRecipient = { kind: 'other' as const, publicKey: encodeBase64(recipient.publicKey),
       bindingFingerprint: recipient.bindingFingerprint };
+    const settings = AccountSettingsSchema.parse({});
     const material = {
       v: 1 as const, scope, definition: recipe.workflow.v,
       runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, scope)),
-      launchFacts: projectArmedWorkflowLaunchFactsV1(AccountSettingsSchema.parse({})),
+      launchFacts: { ...projectArmedWorkflowLaunchFactsV1(settings), codingPromptBehaviorV1: settings.codingPromptBehaviorV1 },
       runKeyCensus: { ownerAccountId: scope.accountId,
         ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
         ownerWriteRecipient },
@@ -125,7 +126,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
         presetTarget: { homeId: scope.homeId, presetId: scope.presetId }, content: recipe.workflow.v,
       },
       preset: { homeId: scope.homeId, id: scope.presetId, revision: 3, setupRevision: 1 },
-      settings: AccountSettingsSchema.parse({}),
+      settings,
       runKeyCensus: { ...material.runKeyCensus, runId: 'prospective-run', visibleTeamId: null },
       scopedPreset: material.scopedPreset,
     };

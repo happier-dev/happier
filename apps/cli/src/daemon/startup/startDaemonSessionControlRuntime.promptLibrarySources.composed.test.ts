@@ -197,6 +197,42 @@ it('renders a placed Session runner’s Account and Session attachments with its
   expect(libraryReaders).toHaveLength(reads);
 });
 
+it.each([false, true])('returns the Full guest’s terminal prompt choices when plan guidance is %s', async planStepsGuidance => {
+  const homeServerIdentityId = 'srv_guest_terminal_prompts';
+  const requesterCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`,
+    encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(91) } };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    homeServerIdentityId, freshRequesterCustody: true, requesterCredentials,
+    externalActionAccountId: 'custodian',
+    machineAccess: { custodianAccountId: 'custodian', role: 'use', admitted: true },
+    accountSettings: { codingPromptBehaviorV1: { v: 1, planStepsGuidance: !planStepsGuidance } },
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeServerIdentityId }),
+    async readAdditionalHttpResponse(url, config) {
+      if (config?.headers?.Authorization !== `Bearer ${requesterCredentials.token}`) return undefined;
+      if (url.endsWith('/v1/account/encryption/currentness')) {
+        const { createAccountEncryptionCurrentnessRequestFixture } = await import('@/testkit/backends/sessionFixtures');
+        return createAccountEncryptionCurrentnessRequestFixture(requesterCredentials)();
+      }
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+      return undefined;
+    },
+  });
+  const { attribution } = h.requester.bootstrap;
+  expect(h.requester.bootstrap).toMatchObject({ accountEncryptionMode: 'e2ee', settingsWithheld: true });
+  const codingPromptBehaviorV1 = accountSettingsParse({ codingPromptBehaviorV1: {
+    v: 1, planStepsGuidance, responseOptions: planStepsGuidance ? 'agent' : 'disabled',
+  } }).codingPromptBehaviorV1;
+  h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId, startValues: {
+    codingPromptBehaviorV1, prompts: { inheritedBlocks: ['Guest prompt'], sessionBlocks: [] },
+  } };
+
+  await expect(connectAdmittedFacts(h)({ kind: 'session_prompt_sources', includeProject: true })).resolves.toMatchObject({
+    kind: 'session_prompt_sources', codingPromptBehaviorV1,
+    sources: { status: 'ready', inheritedBlocks: ['Guest prompt'] },
+  });
+});
+
 it('renders a protected Session Role using the overrides produced for its requester', async () => {
   const homeServerIdentityId = 'srv_role_overrides';
   const readers: unknown[] = [];

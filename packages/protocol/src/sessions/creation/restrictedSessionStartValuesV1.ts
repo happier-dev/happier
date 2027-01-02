@@ -1,6 +1,7 @@
 import { parseApprovalProfileIdV1 } from '../../actions/approvalProfileIdV1.js';
 import { readSessionWorkCapacityV1, SessionWorkCapacityLimitV1Schema } from '../work/workCapacityV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { CodingPromptBehaviorV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
 import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
 import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
@@ -291,6 +292,7 @@ const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictO
   agent: z.optional(RestrictedStartAgentV1Schema),
   /** The admitted child depth for a scoped Agent start whose parent stays on the requester's device. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
+  codingPromptBehaviorV1: z.optional(CodingPromptBehaviorV1Schema),
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   approvalProfile: z.optional(SessionApprovalProfilePolicyV1Schema),
   automaticUsageLimitWait: z.optional(z.boolean()),
@@ -451,7 +453,7 @@ export function projectCopiedSessionStart(source: RecapSource & Readonly<{
 
 /** A readable start carries one Role and tool-server names, with no sealed handoff data. */
 export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
-  ...RestrictedSessionStartValuesV1Schema.shape,
+  ...RestrictedSessionStartValuesObjectV1Schema.shape,
   accountMode: z.optional(z.literal('plain')),
 }).check(
   z.refine(values => values.recap === undefined && values.tellLeadWhenQuietAfterMs === undefined, 'A readable start carries no sealed handoff data'),
