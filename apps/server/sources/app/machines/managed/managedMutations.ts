@@ -23,11 +23,11 @@ import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { isMachineRetentionPolicySupportedV1, isManagedMachineActiveBoundV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
-import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1, type WorkflowRunMachineEndCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
-import type { Prisma } from "@prisma/client";
+import type { HostedSandboxLease, Prisma } from "@prisma/client";
 import * as privacyKit from "privacy-kit";
 import { eventRouter } from "@/app/events/eventRouter";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
@@ -723,11 +723,27 @@ export async function withdrawHomeManagedStopInTx(tx: Tx, managedId: string): Pr
     await invalidateManagedMachineInTx(tx, row);
 }
 
+type HostedLeaseEnd = Readonly<{ lease: HostedSandboxLease | null; endedAt: Date }>;
+type HostedFundingRefusal = NonNullable<StoredManagedAdmission['hostedComputeRenewalRefusal']>;
+
+function readHostedFundingStop(end: HostedLeaseEnd | undefined, admitted: StoredManagedAdmission | null): HostedFundingRefusal['code'] | undefined {
+    if (end?.lease?.status !== 'running') return;
+    const heldUntil = end.lease.expiresAt.getTime();
+    if (end.endedAt.getTime() < heldUntil) return;
+    const rental = readBrokerRentalLeaseResource(end.lease.resource);
+    const refusal = rental ? rental.renewalRefusal : admitted?.hostedComputeRenewalRefusal;
+    return refusal?.heldUntil === heldUntil ? refusal.code : undefined;
+}
+
+function workflowFundingEndCode(refusal: HostedFundingRefusal['code'] | undefined): WorkflowRunMachineEndCodeV1 | undefined {
+    return refusal === 'insufficient_credits' ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : refusal;
+}
+
 /** Publish the provider's stopped fact from an installed controller's Project read. */
 export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
     report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
     options: Readonly<{ hostedRetentionStop?: true; suspendDeadline?: number; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1;
-        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections; fundingStop?: 'insufficient_credits' | 'spend_limit_reached' }> = {}) {
+        lifecyclePoolSelections?: WorkflowLifecyclePoolSelections; hostedLeaseEnd?: HostedLeaseEnd }> = {}) {
     if (!hasBoundManagedLifecycle(row) || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
         throw new ManagedMachineError('resource_mismatch');
     }
@@ -737,12 +753,13 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
         || (previous && previous.observedAt >= report.observedAt))) return;
     const admitted = previous?.power === 'running' || options.hostedLifecycle !== undefined
         ? readManagedAdmissionState(row.admittedInput) : null;
+    const fundingStop = readHostedFundingStop(options.hostedLeaseEnd, admitted);
     const { submittedEffect, ...retained } = admitted ?? {};
     const clearWakeSubmission = submittedEffect?.intent === 'start' || submittedEffect?.intent === 'resume'
         || submittedEffect?.intent === 'stop' && options.hostedRetentionStop === true;
     const nextAdmittedInput = options.hostedLifecycle !== undefined
         ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle,
-            ...(options.fundingStop ? { refusedStart: { errorCode: options.fundingStop, intentRevision: row.intentRevision } } : {}) }
+            ...(fundingStop ? { refusedStart: { errorCode: fundingStop, intentRevision: row.intentRevision } } : {}) }
         : clearWakeSubmission ? retained : undefined;
     const policy = options.suspendDeadline === undefined ? undefined : readStoredManagedRetention(row.retention);
     const ordinaryRetention = policy?.kind === 'deadline' && policy.effect === 'stop' && policy.at === options.suspendDeadline
@@ -767,7 +784,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     if (options.hostedRetentionStop && row.enrolledMachineId) {
         await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date(),
             lifecyclePoolSelections: options.lifecyclePoolSelections,
-            machineEndCode: options.fundingStop === 'insufficient_credits' ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : options.fundingStop });
+            machineEndCode: workflowFundingEndCode(fundingStop) });
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
         if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
     }
@@ -832,6 +849,17 @@ export async function recordPrivateProvisionRenewalRefusalInTx(tx: Tx, managedId
     if (renewalRefusal?.code === refusal?.code && renewalRefusal?.heldUntil === refusal?.heldUntil) return;
     await tx.managedMachine.update({ where: { id: managedId }, data: {
         admittedInput: { ...admitted, privateProvisionBroker: refusal ? { ...stored, renewalRefusal: refusal } : stored },
+    } });
+}
+
+export async function recordHostedComputeRenewalRefusalInTx(tx: Tx, managedId: string, refusal: HostedFundingRefusal): Promise<void> {
+    const row = await tx.managedMachine.findUnique({ where: { id: managedId }, select: { admittedInput: true, archivedAt: true } });
+    if (!row || row.archivedAt !== null) return;
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const previous = admitted.hostedComputeRenewalRefusal;
+    if (previous?.code === refusal.code && previous.heldUntil === refusal.heldUntil) return;
+    await tx.managedMachine.update({ where: { id: managedId }, data: {
+        admittedInput: { ...admitted, hostedComputeRenewalRefusal: refusal },
     } });
 }
 
@@ -1021,7 +1049,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const ordinaryRetention = await readRetentionAfterManagedWakeInTx(tx, row, currentObservation);
             if (ordinaryRetention) data.retention = ordinaryRetention;
         };
-        const publishManagedTerminalPresence = async (): Promise<void> => {
+        const publishManagedTerminalPresence = async (machineEndCode?: WorkflowRunMachineEndCodeV1): Promise<void> => {
             if (!scope) return;
             const publishers = fencedPublishers?.tx === tx && samePublisherScope(fencedPublishers.scope, scope)
                 ? fencedPublishers.publishers : undefined;
@@ -1031,17 +1059,20 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 await removeMachinePluginDeclarationsInTx(tx, { accountId: readManagedEnrollmentAccountId(row), machineId: scope.machineId });
                 await revokeManagedGuestSignInInTx(tx, row);
             }
-            await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date(), lifecyclePoolSelections });
+            await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date(), lifecyclePoolSelections, machineEndCode });
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };
         const recordEnd = async (): Promise<void> => {
-            await publishManagedTerminalPresence();
+            const endedAt = confirmedAbsent ? hostedLeaseEndedAt : undefined;
+            const lease = endedAt ? await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id } }) : null;
+            const fundingStop = endedAt ? readHostedFundingStop({ lease, endedAt }, admitted) : undefined;
+            await publishManagedTerminalPresence(workflowFundingEndCode(fundingStop));
             // Only now: one that never reported counts as such once it is offline, and then costs nothing.
-            if (hostedLeaseEndedAt && confirmedAbsent) {
+            if (endedAt) {
                 await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                    managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled', confirmedAbsent: true,
-                });
+                    managedMachineId: row.id, endedAt, activeStatus: 'settled', confirmedAbsent: true,
+                }, lease);
                 if (row.allocation !== 'confirmed-absent') await scheduleHostedHomeComputeChangeInTx(tx, row);
             }
         };

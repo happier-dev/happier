@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import type { HostedSandboxLease } from '@prisma/client';
 import { buildSubmittedManagedIntentCorrelation, executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
@@ -207,8 +208,11 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         confirmedAbsent?: true;
         confirmedProviderResource?: JsonValue;
     }>,
+    loadedLease?: HostedSandboxLease | null,
 ): Promise<void> {
-    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
+    const lease = loadedLease === undefined
+        ? await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } })
+        : loadedLease;
     if (!lease) return;
     if (lease.status === 'hibernated' && input.activeStatus === 'settled') {
         // A stopped computer that is deleted leaves its provider; its use was booked when it stopped.

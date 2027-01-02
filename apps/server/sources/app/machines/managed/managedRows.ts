@@ -203,6 +203,7 @@ const StoredBrokerRentalEnrollmentSchema = z.union([
 ]);
 
 const StoredManagedAdmissionSchema = z.strictObject({
+    hostedComputeRenewalRefusal: z.optional(HostedComputeRenewalRefusalSchema),
     scheduledBrokerRental: z.optional(BrokerRentalScheduledDeliveryV1Schema),
     brokerRentalAnswer: z.optional(ManagedBrokerRentalAnswerV1Schema),
     brokerRentalEnrollment: z.optional(StoredBrokerRentalEnrollmentSchema),

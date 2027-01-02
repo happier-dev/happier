@@ -2,6 +2,7 @@ import { installationKeyPairFixture } from '../../../../../packages/protocol/src
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -1439,6 +1440,65 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         } finally {
             await worker.stop();
             clock.mockRestore();
+        }
+    });
+
+    it.each(['stopped', 'absent'] as const)('handles exhausted hours when a direct Workflow Run computer is confirmed %s', async availability => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `direct-held-hours:${account.id}`, accountId: account.id, kind: 'included', credits: 500,
+        }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const definition = { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'action', id: 'script', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+            input: { command: { kind: 'literal', value: 'exit 0' } },
+        }] } satisfies WorkflowDefinitionV1;
+        const { run } = await admitRunForPreset(account.id, presetId, 'schedule', definition);
+        let now = Date.now();
+        const wallClock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const web = createE2bWeb(homeId);
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, now: () => new Date(now) });
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            const machineId = managed.enrolledMachineId!;
+            await expect(db.machine.findUniqueOrThrow({ where: { id: machineId } })).resolves.toMatchObject({
+                accessClass: 'full',
+            });
+            const readHold = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            const hold = await readHold();
+            expect(hold.status).toBe('running');
+            expect(hold.providerResourceId).toBeTruthy();
+            now = hold.expiresAt.getTime() - 1;
+            await db.machine.update({ where: { id: machineId }, data: {
+                active: true, lastActiveAt: new Date(now), managedActivityKind: 'busy',
+            } });
+            const claimed = await claimAutomationRun({ accountId: account.id, machineId, scope: 'workflow', leaseDurationMs: 120_000 });
+            expect(claimed.run?.id).toBe(run.id);
+            if (availability === 'absent') expect(web.sandboxes.delete(hold.providerResourceId!)).toBe(true);
+            now += 1_001;
+            worker.wake();
+            await worker.settled();
+            const ended = await readHold();
+            expect(ended).toMatchObject({ status: availability === 'absent' ? 'settled' : 'hibernated', endedAt: new Date(now) });
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({
+                allocation: availability === 'absent' ? 'confirmed-absent' : 'bound',
+            });
+            const updatedRun = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+            if (availability === 'absent') {
+                expect(updatedRun.errorCode).toBe(WORKFLOW_RUN_MACHINE_HOURS_USED_V1);
+            } else {
+                expect(updatedRun).toMatchObject({ errorCode: null, finishedAt: null, claimedByMachineId: machineId });
+            }
+            const entries = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } });
+            worker.wake();
+            await worker.settled();
+            expect(await readHold()).toEqual(ended);
+            expect(await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } })).toEqual(entries);
+        } finally {
+            await worker.stop();
+            wallClock.mockRestore();
         }
     });
 

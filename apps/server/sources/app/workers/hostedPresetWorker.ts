@@ -128,7 +128,7 @@ import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { readMachinePoolSpareComputers, readMachinePoolWorkerRunId, takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
 import { decideHostedMachineLifecycle, observedRunningAt, readHostedMachineActivity } from './hostedMachineLifecycleDecision';
-import { recordPrivateProvisionRenewalRefusalInTx, recordRenewedPrivateProvisionReceiptInTx, reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
+import { recordHostedComputeRenewalRefusalInTx, recordPrivateProvisionRenewalRefusalInTx, recordRenewedPrivateProvisionReceiptInTx, reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { automationRunCustodyTerminalWhere } from '@/app/automations/automationCrudService';
@@ -1126,8 +1126,21 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     if (lease && decision.kind === 'retain') {
                         // An update uses only time that was held already.
                         const extended = lease.status === 'running' && !isHostedSandboxLeaseUsable(lease, leaseNow) && (!update || activity?.kind === 'busy')
-                            ? await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: row.id, now: new Date(leaseNow) }), sandboxReserveTx)
-                                .catch((error: unknown) => { if (error instanceof SandboxCreditError) return error; throw error; }) : undefined;
+                            ? await inTx(async tx => {
+                                try {
+                                    return await extendHostedSandboxLeaseInTx(tx, {
+                                        managedMachineId: row.id, now: new Date(leaseNow), ifExpiresAt: lease.expiresAt,
+                                    });
+                                } catch (error) {
+                                    if (!(error instanceof SandboxCreditError)) throw error;
+                                    if (error.code === 'insufficient_credits' || error.code === 'spend_limit_reached') {
+                                        await recordHostedComputeRenewalRefusalInTx(tx, row.id, {
+                                            code: error.code, heldUntil: lease.expiresAt.getTime(),
+                                        });
+                                    }
+                                    return error;
+                                }
+                            }, sandboxReserveTx) : undefined;
                         if (extended && !(extended instanceof SandboxCreditError)) {
                             leaseWakeAt = now + (extended.expiresAt.getTime() - leaseNow);
                         } else if (!isHostedSandboxLeaseUsable(lease, leaseNow)) {
@@ -1267,13 +1280,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     return;
                 }
                 const endedAt = stopOptions.endedAt ?? (input.now ?? (() => new Date()))();
+                const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: current.id } });
                 await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
                     managedMachineId: current.id,
                     endedAt,
                     activeStatus: 'hibernated',
-                });
+                }, lease);
                 await reportManagedStoppedObservationInTx(tx, current, { observedAt: endedAt.getTime() }, {
-                    hostedRetentionStop: true, lifecyclePoolSelections, ...(startNext ? { startNext } : {}),
+                    hostedRetentionStop: true, lifecyclePoolSelections, hostedLeaseEnd: { lease, endedAt }, ...(startNext ? { startNext } : {}),
                     ...(stopOptions.suspendDeadline === undefined ? {} : { suspendDeadline: stopOptions.suspendDeadline }),
                     ...(stopOptions.buildHostedLifecycle ? { hostedLifecycle: stopOptions.buildHostedLifecycle(endedAt.getTime()) } : {}),
                 });

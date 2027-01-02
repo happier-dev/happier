@@ -254,11 +254,8 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                     }, { admittedCreationRecovery: true, onlyIfUnsubmitted: true });
                 }
                 const newlyParked = await inTx(async tx => {
-                    if (stopped) {
-                        const current = await tx.hostedSandboxLease.findUnique({ where: { id: lease.id },
-                            select: { fenceToken: true, status: true } });
-                        if (current?.fenceToken !== lease.fenceToken || current.status !== lease.status) return;
-                    }
+                    const current = stopped ? await tx.hostedSandboxLease.findUnique({ where: { id: lease.id } }) : undefined;
+                    if (stopped && (current?.fenceToken !== lease.fenceToken || current.status !== lease.status)) return;
                     let recorded = false;
                     if (stopped && rentalAdmission) {
                         const row = await tx.managedMachine.findUnique({ where: { id: lease.managedMachineId } });
@@ -266,8 +263,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                             await reportManagedStoppedObservationInTx(tx, row, { observedAt: input.now.getTime() }, {
                                 hostedRetentionStop: true, hostedLifecycle: { state: 'stopped', deleteAt: rental.deleteAt ?? null },
                                 ...(decision?.kind === 'stop' && decision.reason === 'deadline' ? { suspendDeadline: decision.at } : {}),
-                                fundingStop: running && pausedAt >= heldUntil && resource?.renewalRefusal?.heldUntil === heldUntil
-                                    ? resource.renewalRefusal.code : undefined,
+                                hostedLeaseEnd: { lease: current ?? null, endedAt },
                             });
                             recorded = true;
                         }
@@ -276,7 +272,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                         managedMachineId: lease.managedMachineId, endedAt, activeStatus: absent ? 'settled' : 'hibernated',
                         confirmedAbsent: absent ? true : undefined,
                         confirmedProviderResource: pausedAt !== undefined && expiredFirstStart ? resource : undefined,
-                    });
+                    }, current);
                     return recorded;
                 }, sandboxReserveTx);
                 if (newlyParked === undefined) return;
