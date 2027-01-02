@@ -1390,6 +1390,206 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it.each([false, true])('settles a fetched page after two refused gap reports (replayable: %s)', async (replayable) => {
+    const name = 'alert.fired';
+    const subscriptionId = 'gap-page';
+    const events = Array.from({ length: replayable ? 20 : 2 }, (_, index) => ({
+      name, eventId: `e${index + 1}`, timestamp: '2026-12-09T12:00:00.000Z', data: {},
+    }));
+    const requested: Array<string | null | undefined> = [];
+    const settled: string[] = [];
+    let reports = 0;
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name, delivery: ['poll'] }],
+      pollEvents({ cursor }) {
+        requested.push(cursor);
+        if (replayable ? cursor === 'before' : requested.length === 1) {
+          return { events, cursor: replayable ? 'after' : null, truncated: true, hasMore: true, nextPollMs: 100 };
+        }
+        return { events: [...events.slice(-1), { ...events[0]!, eventId: 'next-page' }],
+          cursor: replayable ? 'next' : null, nextPollMs: 60_000 };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    if (replayable) checkpointStore.cursors.set(subscriptionId, 'before');
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      async admitOccurrence({ eventId }) {
+        settled.push(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+      async onStatus(status) {
+        if (status.code === 'historyGap' && ++reports <= 2) throw new Error('Home refused the gap status');
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      await manager.reconcileSubscriptions([{
+        subscriptionId, serverId: 'pager-mcp', eventName: name, mode: 'poll', initialBackoffMs: 1,
+      }]);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(requested).toEqual([replayable ? 'before' : null]);
+      expect(settled).toEqual([]);
+      expect(reports).toBe(2);
+      expect(checkpointStore.saveCalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(settled).toEqual([...events.map(event => event.eventId), 'next-page']);
+      expect(requested).toEqual(replayable ? ['before', 'before', 'after'] : [null, null]);
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(replayable ? ['after', 'next'] : []);
+      expect(reports).toBe(3);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { scenario: 'cursorless', cursors: [null, null, null], requestedAfterRefusal: [null], checkpointWrites: [] },
+    { scenario: 'only the suffix has a position', cursors: [null, null, 'third'], requestedAfterRefusal: [null], checkpointWrites: ['page'] },
+    { scenario: 'a safe prefix position exists', cursors: ['first', null, 'third'], requestedAfterRefusal: [null, 'first'], checkpointWrites: ['first', 'page'] },
+  ] as const)('settles a temporarily refused poll event and its suffix when $scenario', async ({
+    cursors, requestedAfterRefusal, checkpointWrites,
+  }) => {
+    const name = 'alert.fired';
+    const events = cursors.map((cursor, index) => ({
+      name, eventId: `e${index + 1}`, timestamp: '2026-12-09T12:00:00.000Z', data: {}, cursor,
+    }));
+    const requested: Array<string | null | undefined> = [];
+    const offered: string[] = [];
+    const settled: string[] = [];
+    const resumed = Promise.withResolvers<void>();
+    const home = Promise.withResolvers<void>();
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name, delivery: ['poll'] }],
+      pollEvents({ cursor }) {
+        requested.push(cursor);
+        const pageCursor = cursors[2] ? 'page' : null;
+        if (requested.length === 1) return { events, cursor: pageCursor, hasMore: true, nextPollMs: 100 };
+        if (cursor === 'first') return { events: events.slice(1), cursor: pageCursor, hasMore: true, nextPollMs: 100 };
+        return { events: [events[2]!, { ...events[0]!, eventId: 'next-page', cursor: null }], cursor, nextPollMs: 60_000 };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      async admitOccurrence({ eventId }) {
+        offered.push(eventId);
+        if (eventId === 'e2') {
+          if (offered.length === 2) return { kind: 'unsettled', reason: 'temporarily_unavailable' } as const;
+          resumed.resolve();
+          await home.promise;
+        }
+        settled.push(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId: 'poll', serverId: 'pager-mcp', eventName: name, mode: 'poll' }]);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(offered).toEqual(['e1', 'e2']);
+      expect(requested).toEqual([null]);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(offered).toEqual(['e1', 'e2', 'e2']);
+      await resumed.promise;
+      expect(requested).toEqual(requestedAfterRefusal);
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(cursors[0] ? ['first'] : []);
+      home.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toEqual(['e1', 'e2', 'e3', 'next-page']);
+      expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(checkpointWrites);
+    } finally {
+      home.resolve();
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['final refusal', 'oversized'] as const)('continues a cursorless page after a %s in the middle', async failure => {
+    const name = 'alert.fired';
+    const events = [1, 2, 3].map(index => ({
+      name, eventId: `e${index}`, timestamp: '2026-12-09T12:00:00.000Z', cursor: null,
+      data: index === 2 && failure === 'oversized' ? { body: 'x'.repeat(2048) } : {},
+    }));
+    let pages = 0;
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name, delivery: ['poll'] }],
+      pollEvents: () => ({ events: pages++ === 0 ? events : [], cursor: null, nextPollMs: 100 }),
+    });
+    const settled: string[] = [];
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const checkpointStore = createInMemoryCheckpointStore();
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      maxPayloadBytes: 512,
+      async admitOccurrence({ eventId }) {
+        if (eventId === 'e2') return { kind: 'unsettled', reason: 'unsettled_admission' } as const;
+        settled.push(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+      onStatus: status => { statuses.push(status); },
+    });
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId: 'poll', serverId: 'pager-mcp', eventName: name, mode: 'poll' }]);
+      await vi.waitFor(() => expect(settled).toEqual(['e1', 'e3']));
+      expect(checkpointStore.saveCalls).toEqual([]);
+      if (failure === 'oversized') expect(statuses.at(-1)?.code).toBe('mcp_event_payload_too_large');
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('disposes a poll waiting for its gap report without admitting the held page', async () => {
+    const name = 'alert.fired';
+    const checkpointStore = createInMemoryCheckpointStore();
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name, delivery: ['poll'] }],
+      pollEvents: () => ({
+        events: [{ name, eventId: 'e1', timestamp: '2026-12-09T12:00:00.000Z', data: {}, cursor: null }],
+        cursor: null, truncated: true,
+      }),
+    });
+    const gapStarted = Promise.withResolvers<void>();
+    const answerGap = Promise.withResolvers<void>();
+    const admitOccurrence = vi.fn(async () => {});
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport, checkpointStore, admitOccurrence,
+      async onStatus(status) {
+        if (status.code !== 'historyGap') return;
+        gapStarted.resolve();
+        await answerGap.promise;
+      },
+    });
+    let stopping: Promise<void> | undefined;
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId: 'poll', serverId: 'pager-mcp', eventName: name, mode: 'poll' }]);
+      await gapStarted.promise;
+      const stopped = vi.fn();
+      stopping = manager.dispose().then(stopped);
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledOnce());
+      answerGap.resolve();
+      await stopping;
+      expect(manager.getOpenConnectionCount()).toBe(0);
+      expect(admitOccurrence).not.toHaveBeenCalled();
+      expect(checkpointStore.saveCalls).toEqual([]);
+    } finally {
+      answerGap.resolve();
+      await stopping;
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
   it('asks a server that refuses the stream less and less often, and quickly again once it has answered', async () => {
     const attempts: number[] = [];
     let answers = false;
@@ -3786,6 +3986,90 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     } finally {
       release();
       await manager.dispose();
+    }
+  });
+
+  it('reconciles a stopped poll while admission is still open and replays from the settled position', async () => {
+    const name = 'issue.created';
+    const otherName = 'issue.updated';
+    const events = [1, 2].map(n => ({
+      name, eventId: `evt-${n}`, cursor: `cur-${n}`, timestamp: '2026-12-28T06:00:00.000Z', data: {},
+    }));
+    const requestedCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name, delivery: ['poll'] }, { name: otherName, delivery: ['poll'] }],
+      pollEvents({ name: requestedName, cursor }) {
+        if (requestedName === otherName) return { events: [], cursor: 'other-cur', nextPollMs: 60_000 };
+        requestedCursors.push(cursor);
+        return {
+          events: cursor === null ? events : cursor === 'cur-1' ? events.slice(1) : [],
+          cursor: 'cur-2', nextPollMs: 60_000,
+        };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const lateAdmission = Promise.withResolvers<void>();
+    const lateStarted = Promise.withResolvers<void>();
+    const replayAdmission = Promise.withResolvers<void>();
+    const admissions: Sep3415AdmittedOccurrenceInput[] = [];
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      async admitOccurrence(occurrence) {
+        admissions.push(occurrence);
+        if (occurrence.eventId === 'evt-2') {
+          if (admissions.length === 2) {
+            lateStarted.resolve();
+            await lateAdmission.promise;
+            return {
+              kind: 'checkpointSafe',
+              admissionStatus: {
+                kind: 'source', automationId: 'stopped-poll-automation', triggerId: AutomationTriggerIdSchema.parse(occurrence.subscriptionId),
+                triggerRevision: 1, eventRef: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp-event' },
+                sourceSelectorId: AutomationEventAdmitDefinitionSelectorV1Schema.shape.sourceSelectorId.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+                state: 'observing', code: 'none', nextRetryAt: null, observedDelta: 1, admittedDelta: 1, skippedDelta: 0,
+              } satisfies NonNullable<Sep3415ObserverStatusEvent['admissionStatus']>,
+            };
+          }
+          await replayAdmission.promise;
+        }
+        return { kind: 'checkpointSafe' };
+      },
+      onStatus: status => { statuses.push(status); },
+    });
+    const spec = { subscriptionId: 'stopped-poll', serverId: 'poll-server', eventName: name, mode: 'poll' } as const;
+    const other = { ...spec, subscriptionId: 'independent-poll', eventName: otherName };
+    let reconciliation: Promise<void> | undefined;
+    try {
+      await manager.reconcileSubscriptions([spec]);
+      await lateStarted.promise;
+      reconciliation = manager.reconcileSubscriptions([other]);
+      await vi.waitFor(() => {
+        expect(checkpointStore.cursors.get(other.subscriptionId)).toBe('other-cur');
+      });
+      await reconciliation;
+      expect(checkpointStore.cursors.get(spec.subscriptionId)).toBe('cur-1');
+
+      await manager.reconcileSubscriptions([other, spec]);
+      await vi.waitFor(() => expect(admissions).toHaveLength(3));
+      expect(requestedCursors).toEqual([null, 'cur-1']);
+      expect(admissions[2]).toMatchObject({ eventId: 'evt-2', occurrenceId: admissions[1]!.occurrenceId });
+
+      lateAdmission.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(checkpointStore.cursors.get(spec.subscriptionId)).toBe('cur-1');
+      expect(statuses.filter(status => status.subscriptionId === spec.subscriptionId)).toEqual([]);
+
+      replayAdmission.resolve();
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(spec.subscriptionId)).toBe('cur-2'));
+    } finally {
+      lateAdmission.resolve();
+      replayAdmission.resolve();
+      await reconciliation;
+      await manager.dispose();
+      await pair.close();
     }
   });
 

@@ -1019,6 +1019,7 @@ export function createSep3415EventObserverManager(
           observationReceivedAt: receivedAtMs,
           payload: wrapped,
         });
+        if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
         if (admissionDisposition?.admissionStatus) {
           const admissionStatus = admissionDisposition.admissionStatus;
           if (processOptions?.deferSettledStatus && admissionDisposition.kind === 'checkpointSafe') {
@@ -1356,13 +1357,24 @@ export function createSep3415EventObserverManager(
 
       loopPromise = (async () => {
         let backoffMs = initialBackoffMs;
+        type PollPage = {
+          result: McpEventsPollResult;
+          nextEventIndex: number;
+          finalRefusal?: UnsettledEventDisposition;
+        };
+        let unfinishedPage: PollPage | undefined;
+        function reportPollHistoryGap() {
+          signal.throwIfAborted();
+          const reported = reportHistoryGap();
+          return reported && raceWithAbort(reported, signal);
+        }
         try {
           while (!signal.aborted) {
             let result: McpEventsPollResult | undefined;
             try {
               await loadPosition();
-              const requestedCursor = lastCursor;
-              result = await transport.pollEvents(
+              const requestedCursor: string | null = lastCursor;
+              result = unfinishedPage?.result ?? await transport.pollEvents(
                 {
                   name: spec.eventName,
                   ...(spec.input ? { arguments: spec.input } : {}),
@@ -1373,29 +1385,40 @@ export function createSep3415EventObserverManager(
               );
               if (signal.aborted) break;
 
-              if (result.truncated || hasUndeliveredHistoryGap()) {
-                // A refused warning must reach Home before a recovered page can move the saved position.
-                await reportHistoryGap()?.catch(() => reportHistoryGap());
-              }
+              const resumed = unfinishedPage !== undefined;
+              const page: PollPage = unfinishedPage ?? { result, nextEventIndex: 0 };
+              if (requestedCursor === null && result.events.length > 0) unfinishedPage = page;
 
               let batchCursor: string | null = lastCursor;
-              let batchCheckpointSafe = true;
+              let batchCheckpointSafe = !page.finalRefusal;
               let batchHandledEvent = false;
               try {
-                for (const rawEvent of result.events) {
-                  if (signal.aborted) {
-                    batchCheckpointSafe = false;
-                    break;
-                  }
-                  const event = readSelectedEvent(rawEvent);
+                if ((!resumed && result.truncated) || hasUndeliveredHistoryGap()) {
+                  // A refused warning must reach Home before a recovered page can move the saved position.
+                  await reportPollHistoryGap()?.catch(reportPollHistoryGap);
+                }
+
+                for (; page.nextEventIndex < result.events.length; page.nextEventIndex += 1) {
+                  signal.throwIfAborted();
+                  const event = readSelectedEvent(result.events[page.nextEventIndex]!);
                   if (!event) continue;
-                  const disposition = await processInboundEvent(event, { deferCursorSave: true });
+                  const disposition: Awaited<ReturnType<typeof processInboundEvent>> = await raceWithAbort(
+                    processInboundEvent(event, {
+                      deferCursorSave: true,
+                      cursorHalt: page.finalRefusal,
+                    }),
+                    signal,
+                  );
                   if (disposition.kind !== 'checkpointSafe') {
                     batchCheckpointSafe = false;
-                    break;
+                    if (disposition.reason === 'temporarily_unavailable' || disposition.reason === 'aborted') break;
+                    if (batchCursor !== null) break;
+                    // With no safe position to request, a final refusal cannot be replayed. Keep its warning.
+                    page.finalRefusal ??= disposition;
+                    continue;
                   }
                   batchHandledEvent ||= disposition.newlyHandled;
-                  if (disposition.cursor !== undefined && disposition.cursor !== null) {
+                  if (batchCheckpointSafe && disposition.cursor !== undefined && disposition.cursor !== null) {
                     batchCursor = disposition.cursor;
                   }
                 }
@@ -1414,11 +1437,13 @@ export function createSep3415EventObserverManager(
                   await options.checkpointStore.saveCursor(spec.subscriptionId, batchCursor);
                   lastCursor = batchCursor;
                 }
+                // A saved prefix lets the next request replay the rest, even if some envelopes lack cursors.
+                if (lastCursor !== null || page.nextEventIndex === result.events.length) unfinishedPage = undefined;
               }
 
               if (batchCheckpointSafe && !signal.aborted && !result.truncated && historyGap === null) {
                 const statusReport = reportStatus({ state: 'observing', cursor: lastCursor });
-                if (statusReport) await statusReport;
+                if (statusReport) await raceWithAbort(statusReport, signal);
               }
 
               const cursorAdvanced = lastCursor !== requestedCursor;
@@ -1441,7 +1466,7 @@ export function createSep3415EventObserverManager(
                   result || !positionLoaded ? undefined : await readPeerRefusal(error),
                   result || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
                 );
-                if (gapReport) await gapReport.catch(() => undefined);
+                if (gapReport) await raceWithAbort(gapReport, signal).catch(() => undefined);
               }
               const retryDelayMs = Math.max(backoffMs, readPollIntervalMs(result) ?? 0);
               await abortableDelay(retryDelayMs, signal);
