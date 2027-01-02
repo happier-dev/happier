@@ -13,13 +13,10 @@ import {
 } from '../../src/testkit/process/uiWeb';
 import {
     sanitizeDaemonEnvForSpawn,
-    startTestDaemon,
     type StartedDaemon,
 } from '../../src/testkit/daemon/daemon';
-import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
 import { createGitRepoWithChanges } from '../../src/testkit/uiE2e/gitRepoFixtures';
-import { createAccountAndReachConnectMachineState, gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
+import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
 import { repoRootDir } from '../../src/testkit/paths';
 import {
@@ -33,79 +30,6 @@ import {
 } from '../../scripts/plugin-platform/run-packed-author-ui-compat.mjs';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
-
-async function ensureSignedInAndConnected(params: Readonly<{
-    page: Page;
-    server: StartedServer;
-    uiBaseUrl: string;
-    suiteDir: string;
-    cliHomeDir: string;
-    flowDirName: string;
-}>): Promise<StartedDaemon> {
-    const { page, server, uiBaseUrl, suiteDir, cliHomeDir, flowDirName } = params;
-
-    await gotoDomContentLoadedWithRetries(page, uiBaseUrl, 420_000);
-    await waitForInitialAppUi({ page, timeoutMs: 420_000 });
-
-    const createAccount = page.getByTestId('welcome-create-account');
-    if (await createAccount.count()) {
-        await createAccountAndReachConnectMachineState({ page });
-    }
-
-    const testDir = resolve(join(suiteDir, flowDirName));
-    await mkdir(testDir, { recursive: true });
-
-    const cliLogin: StartedCliTerminalConnect = await startCliAuthLoginForTerminalConnect({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-            ...process.env,
-            CI: '1',
-            HAPPIER_DAEMON_MARKERLESS_REATTACH_ENABLED: 'false',
-            HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-            HAPPIER_DISABLE_CAFFEINATE: '1',
-            HAPPIER_VARIANT: 'dev',
-        },
-    });
-
-    await page.goto(cliLogin.connectUrl, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('terminal-connect-approve')).toHaveCount(1, { timeout: 60_000 });
-    await page.getByTestId('terminal-connect-approve').click();
-    await cliLogin.waitForSuccess();
-
-    const daemon = await startTestDaemon({
-        testDir,
-        happyHomeDir: cliHomeDir,
-        env: {
-            ...process.env,
-            CI: '1',
-            HAPPIER_DAEMON_MARKERLESS_REATTACH_ENABLED: 'false',
-            HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-            HAPPIER_HOME_DIR: cliHomeDir,
-            HAPPIER_SERVER_URL: server.baseUrl,
-            HAPPIER_WEBAPP_URL: uiBaseUrl,
-            HAPPIER_DISABLE_CAFFEINATE: '1',
-            HAPPIER_VARIANT: 'dev',
-        },
-    });
-
-    await page.goto(`${uiBaseUrl}/`, { waitUntil: 'domcontentloaded' });
-
-    await expect
-        .poll(
-            async () => {
-                const createCount = await page.getByTestId('session-getting-started-kind-create_session').count();
-                const selectCount = await page.getByTestId('session-getting-started-kind-select_session').count();
-                return createCount > 0 || selectCount > 0;
-            },
-            { timeout: 180_000 },
-        )
-        .toBe(true);
-
-    return daemon;
-}
 
 async function selectWorkspacePathFromPathBrowserModal(page: Page, absolutePath: string): Promise<void> {
     const modal = page.getByTestId('path-browser-modal');
@@ -356,13 +280,17 @@ test.describe('ui e2e: projects (workspaces) details + files/scm/terminal', () =
         await mkdir(testDir, { recursive: true });
 
         await page.setViewportSize({ width: 1440, height: 900 });
-        daemon = await ensureSignedInAndConnected({
+        daemon = await authenticateAndStartDaemon({
             page,
-            server,
-            uiBaseUrl,
-            suiteDir,
+            testDir,
             cliHomeDir,
-            flowDirName: 't1-connect',
+            serverUrl: server.baseUrl,
+            uiBaseUrl,
+            initialUiGotoTimeoutMs: 420_000,
+            initialUiReadyTimeoutMs: 420_000,
+            extraEnv: {
+                HAPPIER_DAEMON_MARKERLESS_REATTACH_ENABLED: 'false',
+            },
         });
 
         // Prime server-scoped state before starting the Projects flow. Some screens can render before
