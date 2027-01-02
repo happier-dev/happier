@@ -153,7 +153,7 @@ export function createReleaseNodeExecutor({
     } else if (id.startsWith('desktop:')) {
       const build = () => executeDesktopNode(node, { admitted, out, dir, artifactDir, controlRoot,
         candidate,
-        trusted, buildEnv, readAppKeys, run, runProcess: runReleaseProcess });
+        trusted, buildEnv, githubReadToken: nodeEnv.GH_TOKEN, readAppKeys, run, runProcess: runReleaseProcess });
       // Tauri targets share generated frontend and sidecar paths in each desktop tree.
       desktopTail = desktopTail.then(build, build);
       result = await desktopTail;

@@ -66,6 +66,32 @@ esac
   } }), /missing checksums-happier-v1\.2\.3-dev\.1\.txt or its Minisign signature/u);
 });
 
+test('the desktop setup check reads published releases with the job token and gets no release secret', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'happier-desktop-validate-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const validation = join(operationDir, 'scripts/pipeline/release-validation');
+  const desktop = join(operationDir, 'desktop:finalize-linux-x86_64');
+  await mkdir(validation, { recursive: true });
+  await mkdir(desktop);
+  await writeFile(join(desktop, 'happier.deb'), 'fixture');
+  await writeFile(join(validation, 'validate-release.mjs'), `
+    import { writeFile } from 'node:fs/promises';
+    const { GH_TOKEN, GITHUB_TOKEN, MINISIGN_SECRET_KEY } = process.env;
+    await writeFile('seen.json', JSON.stringify({ GH_TOKEN, GITHUB_TOKEN, MINISIGN_SECRET_KEY }));
+  `);
+  const { execute } = createReleaseNodeExecutor({
+    controlRoot: operationDir, candidateRoot: () => assert.fail('the check uses the finalized package'),
+    artifactDir: (id) => join(operationDir, id),
+    env: { PATH: process.env.PATH, GH_TOKEN: 'read-only', MINISIGN_SECRET_KEY: 'fixture-secret' },
+    trustedRoot: () => assert.fail('the check is untrusted'), secrets: () => assert.fail('the check has no release secrets'),
+  });
+  await execute({ id: 'desktop:validate' }, { admitted: {
+    sourceSha: 'a'.repeat(40), repository: 'happier-dev/happier', environment: 'production',
+    versions: { desktop: '1.2.3' }, baseVersions: { desktop: '1.2.3' }, desktopCliVersion: '1.2.3',
+  } });
+  assert.deepEqual(JSON.parse(await readFile(join(operationDir, 'seen.json'), 'utf8')), { GH_TOKEN: 'read-only' });
+});
+
 test('one build process produces independently staged Linux-hosted targets without release secrets', async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'happier-build-batch-'));
   t.after(() => rm(operationDir, { recursive: true, force: true }));

@@ -12,7 +12,7 @@ import { resolveRollingPublishVersion } from './lib/rolling-version-allocation.m
 const targets = new Map(planBundleCandidates({}).buildMatrix.include.map(({ platform_key, tauri_target }) => [platform_key, tauri_target]));
 
 export async function executeDesktopNode(node, {
-  admitted, out, dir, artifactDir, controlRoot, candidate, trusted, buildEnv, readAppKeys, run, runProcess,
+  admitted, out, dir, artifactDir, controlRoot, candidate, trusted, buildEnv, githubReadToken, readAppKeys, run, runProcess,
 }) {
   const { id, platform } = node;
   const { environment, repository, sourceSha } = admitted;
@@ -109,8 +109,11 @@ export async function executeDesktopNode(node, {
     const cli = resolveDesktopSetupCliSource({
       candidateChannel: environment, candidateCliVersion: out('cli:validate')?.version ?? admitted.desktopCliVersion ?? '',
     });
+    // Anonymous GitHub reads share 60 requests an hour with every other job on the same runner address.
     await run(controlRoot, 'release-validation/validate-release', ['--suite', 'desktop-setup', '--platform', 'linux',
-      '--source', cli.kind, '--ref', cli.ref, '--desktop-artifact', join(input, deb)], { cwd: controlRoot, env });
+      '--source', cli.kind, '--ref', cli.ref, '--desktop-artifact', join(input, deb)], {
+      cwd: controlRoot, env: { ...env, ...(githubReadToken && { GH_TOKEN: githubReadToken }) },
+    });
     return result;
   }
 
