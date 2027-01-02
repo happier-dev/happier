@@ -1845,7 +1845,7 @@ export function createExtensionController(chromeApi) {
       chromeApi.debugger.onEvent.addListener(onceRestored((source, method, params) => {
         if (typeof source?.tabId !== 'number') return;
         const record = attachedTabs.get(source.tabId);
-        if (!record || record.suspended) return;
+        if (!record || (record.suspended && record.suspended !== 'move')) return;
 
         // A tab URL can change while this document's isolated world is still live.
         if (method === 'Runtime.executionContextsCleared') pointer.forget(source.tabId);
@@ -1885,6 +1885,8 @@ export function createExtensionController(chromeApi) {
           clearNavigationConsoleErrors(source.tabId);
         }
 
+        // Keep document-local facts current without publishing them to the group the tab is leaving.
+        if (record.suspended) return;
         postToNativeHost({
           kind: 'cdp_event',
           sessionId: record.sessionId,
