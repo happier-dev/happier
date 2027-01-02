@@ -18292,6 +18292,7 @@ const it: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "Impostazioni dell'account collegato",
     deleteInUseNote: "Non si può eliminare finché qualcosa lo usa. Prima passa ognuno a un altro segreto.",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `Le esecuzioni nel cloud di ${presets} si fermeranno.`,
+    deleteStopsAppUpdates: "Le app collegate con questa chiave non si potranno aggiornare finché non le colleghi con un’altra chiave.",
     homeUseTitle: "Avvii pianificati",
     homeUseGranted: ({ home }: { home: string }) => `${home} può leggere questa chiave per i tuoi workflow pianificati e le sessioni cloud.`,
     homeUseWithdraw: "Revoca il permesso",

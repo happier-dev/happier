@@ -18233,6 +18233,7 @@ const ja: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "接続済みアカウントの設定",
     deleteInUseNote: "使用中は削除できません。先にそれぞれを別のシークレットに切り替えてください。",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `${presets} のクラウド実行は停止します。`,
+    deleteStopsAppUpdates: "このキーでリンクしたアプリは、別のキーでリンクし直すまで更新できません。",
     homeUseTitle: "スケジュールされた開始",
     homeUseGranted: ({ home }: { home: string }) => `${home} は、スケジュールされたワークフローとクラウドセッションのためにこのキーを読み取れます。`,
     homeUseWithdraw: "許可を取り消す",

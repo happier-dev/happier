@@ -22,14 +22,16 @@ import { captureSavedSecretReferenceStateInContext, projectSavedSecretResourceOp
     readSavedSecretResourceApprovalFailure,
     type SavedSecretAdmittedMutationExecute, type SavedSecretResourceOperationResult } from './savedSecretResourceOperations';
 import { resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
-import { deploymentSavedSecretBrokerFailure, prepareDeploymentSavedSecretBrokerWithdrawal, readOwnedDeploymentSavedSecretBrokerEntry } from './deploymentSavedSecretBroker';
+import { deploymentSavedSecretBrokerFailure, isSavedSecretAllowedForDeployments, openOwnedDeploymentSavedSecretBrokerEntry,
+    prepareDeploymentSavedSecretBrokerWithdrawal, readSelectedDeploymentSavedSecret } from './deploymentSavedSecretBroker';
 import { captureManagedMachinePresetSavedSecretReferencesInContext } from '@/sync/ops/machines/machinePresetCollectionClientImpl';
 
-/** What the person should know before deleting: records that couldn't be checked, and the presets whose cloud runs stop. */
+/** What the person should know before deleting: records that couldn't be checked, the presets whose cloud runs stop, and a key that deploys apps. */
 export type SavedSecretDeletionFacts = Readonly<{
     warning?: SavedSecretUnreadableReferencesWarningV1;
     cloudRunsPresets: readonly ManagedMachinePresetSavedSecretUseV1[];
     brokerWithdrawalUnavailable?: true;
+    allowedForDeployments?: true;
 }>;
 
 /** Deletion names current references rather than leaving their bindings dangling. */
@@ -87,6 +89,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
         const remove = async (context: ProfileAccountContext, accountMode: 'plain' | 'e2ee'): Promise<SavedSecretResourceDeleteResult> => {
             const confirmDeletion = params.confirmDeletion;
             let confirmation: Readonly<{ brokerWithdrawalUnavailable: boolean; accepted: Promise<boolean> }> | undefined;
+            let allowedForDeployments = false;
             const attempt = async (expectedRevision: number, expectedSettingsVersion?: number, withdrawalRefused = false): Promise<SavedSecretResourceDeleteResult> => {
                 const captured = await captureSavedSecretReferenceStateInContext(context, accountMode, { expectedSettingsVersion });
                 if (!captured.ok) return captured;
@@ -113,9 +116,11 @@ export async function deleteSavedSecretResource(params: Readonly<{
                 let brokerWithdrawal: Awaited<ReturnType<typeof prepareDeploymentSavedSecretBrokerWithdrawal>> = null;
                 if (!withdrawalRefused && SavedSecretResourceMaterialSelectionV1Schema.safeParse({ resourceId: params.resourceId, expectedRevision }).success) {
                     try {
-                        const entry = await readOwnedDeploymentSavedSecretBrokerEntry(context, {
-                            resourceId: params.resourceId, resourceRevision: expectedRevision, consent: null,
-                        }, context.invocationSignal).catch((error: unknown) => {
+                        const pin = { resourceId: params.resourceId, resourceRevision: expectedRevision, consent: null };
+                        const entry = await readSelectedDeploymentSavedSecret(context, pin, context.invocationSignal).then(resource => {
+                            allowedForDeployments = isSavedSecretAllowedForDeployments(resource);
+                            return openOwnedDeploymentSavedSecretBrokerEntry(context, pin, resource, context.invocationSignal);
+                        }).catch((error: unknown) => {
                             context.invocationSignal?.throwIfAborted();
                             context.assertCurrent();
                             if (parseActionExecuteFailure(error)?.errorCode === 'broker_signer_unavailable') throw error;
@@ -141,6 +146,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
                     if (!confirmation || confirmation.brokerWithdrawalUnavailable !== brokerWithdrawalUnavailable) {
                         confirmation = { brokerWithdrawalUnavailable, accepted: confirmDeletion({
                             warning, cloudRunsPresets, ...(brokerWithdrawalUnavailable ? { brokerWithdrawalUnavailable: true } : {}),
+                            ...(allowedForDeployments ? { allowedForDeployments: true } : {}),
                         }) };
                     }
                     return confirmation.accepted;

@@ -992,6 +992,8 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:delete`);
         await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
         expect(confirm).toHaveBeenCalledTimes(1);
+        // Linked apps keep running, but nothing can deploy to them with a deleted key.
+        expect(String(confirm.mock.calls[0]?.[1]).includes('secretsSettings.deleteStopsAppUpdates')).toBe(allowed);
     });
     it('defers a former Connected Account reference to the Home deletion authority', async () => {
         const { screen, scope, entries } = await mount(false, true, scope => initializeRemovalSettings(scope, true));

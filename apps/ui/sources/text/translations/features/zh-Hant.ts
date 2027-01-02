@@ -18194,6 +18194,7 @@ const zhHant: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "已連線帳戶設定",
     deleteInUseNote: "仍在使用時無法刪除。請先將每一處切換到其他密鑰。",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `${presets} 的雲端執行將停止。`,
+    deleteStopsAppUpdates: "使用此金鑰連結的應用程式將無法更新，直到你用另一個金鑰重新連結它們。",
     homeUseTitle: "排程啟動",
     homeUseGranted: ({ home }: { home: string }) => `${home} 可以讀取此金鑰，用於你的排程工作流程和雲端工作階段。`,
     homeUseWithdraw: "撤回允許",

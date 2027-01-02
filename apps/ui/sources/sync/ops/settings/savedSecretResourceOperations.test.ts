@@ -3912,7 +3912,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             expect(await deleteSavedSecretResource(options)).toMatchObject({
                 ok: false, failure: { code: 'approval_canceled' },
             });
-            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
+            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true, allowedForDeployments: true }));
             expect(account.writes).toEqual([]);
             expect(account.resources.has(resourceId)).toBe(true);
             installedPin.mockReturnValue(pinnedConfig);
@@ -3923,13 +3923,13 @@ describe('Saved Secret operations through their real Account and Action owners',
                 expect(account.writes).toEqual([]);
             }
             expect(await deleteSavedSecretResource(options)).toMatchObject({ ok: false });
-            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
+            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true, allowedForDeployments: true }));
             expect(refusedWithdrawals).toBe(mode === 'plain' ? 0 : 1);
             expect(account.resources.has(resourceId)).toBe(true);
             account.writes.length = 0;
             installedPin.mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
             expect(await deleteSavedSecretResource(options)).toEqual({ ok: true });
-            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
+            expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true, allowedForDeployments: true }));
             expect(account.writes).toHaveLength(1);
             expect(account.resources.has(resourceId)).toBe(false);
         } finally { installedPin.mockRestore(); }

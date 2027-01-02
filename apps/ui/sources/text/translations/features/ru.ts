@@ -18325,6 +18325,7 @@ const ru: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "Настройки подключённого аккаунта",
     deleteInUseNote: "Его нельзя удалить, пока он используется. Сначала переключите каждое использование на другой секрет.",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `Облачные запуски для ${presets} остановятся.`,
+    deleteStopsAppUpdates: "Приложения, привязанные с этим ключом, нельзя будет обновлять, пока вы не привяжете их с другим ключом.",
     homeUseTitle: "Запуски по расписанию",
     homeUseGranted: ({ home }: { home: string }) => `${home} может читать этот ключ для ваших рабочих процессов по расписанию и облачных сессий.`,
     homeUseWithdraw: "Отозвать разрешение",

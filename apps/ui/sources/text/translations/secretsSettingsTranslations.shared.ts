@@ -150,6 +150,7 @@ export const en = {
     usedByKindConnectedConfiguration: "Connected account settings",
     deleteInUseNote: "It can't be deleted while something uses it. Switch each one to another secret first.",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `Cloud runs on ${presets} will stop.`,
+    deleteStopsAppUpdates: "Apps linked with this key can't be updated until you link them with another key.",
     homeUseTitle: "Scheduled starts",
     homeUseGranted: ({ home }: { home: string }) => `${home} can read this key for your scheduled workflows and cloud Sessions.`,
     homeUseWithdraw: "Withdraw",

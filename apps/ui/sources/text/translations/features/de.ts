@@ -18285,6 +18285,7 @@ const de: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "Einstellungen des verbundenen Kontos",
     deleteInUseNote: "Es kann nicht gelöscht werden, solange es verwendet wird. Stelle zuerst jede Verwendung auf ein anderes Secret um.",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `Cloud-Läufe mit ${presets} stoppen dann.`,
+    deleteStopsAppUpdates: "Apps, die mit diesem Schlüssel verknüpft sind, lassen sich erst wieder aktualisieren, wenn du sie mit einem anderen Schlüssel verknüpfst.",
     homeUseTitle: "Geplante Starts",
     homeUseGranted: ({ home }: { home: string }) => `${home} kann diesen Schlüssel für deine geplanten Workflows und Cloud-Sessions lesen.`,
     homeUseWithdraw: "Erlaubnis widerrufen",

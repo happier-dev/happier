@@ -18284,6 +18284,7 @@ const ca: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "Configuració del compte connectat",
     deleteInUseNote: "No es pot eliminar mentre alguna cosa l'utilitzi. Primer canvia cadascuna a un altre secret.",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `Les execucions al núvol de ${presets} s’aturaran.`,
+    deleteStopsAppUpdates: "Les aplicacions vinculades amb aquesta clau no es podran actualitzar fins que les vinculis amb una altra clau.",
     homeUseTitle: "Inicis programats",
     homeUseGranted: ({ home }: { home: string }) => `${home} pot llegir aquesta clau per als teus fluxos de treball programats i sessions al núvol.`,
     homeUseWithdraw: "Retira el permís",

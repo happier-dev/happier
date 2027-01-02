@@ -8,6 +8,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import {
     HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
     isBrokerHostedSavedSecretConsentV1,
+    isHostedDeploymentSavedSecretConsentV1,
     readBrokerSavedSecretConsentV1,
     type BrokerHostedSavedSecretConsentV1,
     type HostedWorkerSecretConsentV1,
@@ -55,7 +56,16 @@ type BrokerSavedSecretPin = Readonly<{
     consent?: BrokerHostedSavedSecretConsentV1 | null;
 }>;
 
-async function readSelectedDeploymentSavedSecret(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+/** Whether its owner allowed this key for deployments. The stored consent says it without opening the value. */
+export function isSavedSecretAllowedForDeployments(resource: SavedSecretResourceMaterialV1 | undefined): boolean {
+    const stored = resource && 'resourceId' in resource ? resource.storedContent : null;
+    if (!stored) return false;
+    if (stored.broker) return isHostedDeploymentSavedSecretConsentV1(readBrokerSavedSecretConsentV1(stored.broker));
+    return stored.t === 'plain' && (stored.v.v === 1 || stored.v.v === 3)
+        && stored.v.hostedWorkerConsents?.some(isHostedDeploymentSavedSecretConsentV1) === true;
+}
+
+export async function readSelectedDeploymentSavedSecret(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
     const { resourceId, resourceRevision: expectedRevision } = pin;
     const catalog = await readSavedSecretCatalogInContext(account, signal, { resourceId, expectedRevision });
     account.assertCurrent();

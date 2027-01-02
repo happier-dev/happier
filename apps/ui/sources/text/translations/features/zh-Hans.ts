@@ -18173,6 +18173,7 @@ const zhHans: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "已连接账户设置",
     deleteInUseNote: "仍在使用时无法删除。请先把每一处切换到其他密钥。",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `${presets} 的云端运行将停止。`,
+    deleteStopsAppUpdates: "使用此密钥链接的应用将无法更新，直到你用另一个密钥重新链接它们。",
     homeUseTitle: "定时启动",
     homeUseGranted: ({ home }: { home: string }) => `${home} 可以读取此密钥，用于你的定时工作流和云端会话。`,
     homeUseWithdraw: "撤回允许",

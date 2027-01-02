@@ -18320,6 +18320,7 @@ const fr: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "Réglages du compte connecté",
     deleteInUseNote: "Impossible de le supprimer tant qu'il est utilisé. Passez d'abord chaque usage à un autre secret.",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `Les exécutions dans le cloud de ${presets} s’arrêteront.`,
+    deleteStopsAppUpdates: "Les applications liées avec cette clé ne pourront plus être mises à jour tant que vous ne les aurez pas liées avec une autre clé.",
     homeUseTitle: "Lancements programmés",
     homeUseGranted: ({ home }: { home: string }) => `${home} peut lire cette clé pour vos workflows programmés et vos sessions cloud.`,
     homeUseWithdraw: "Retirer l’autorisation",

@@ -18315,6 +18315,7 @@ const pl: SecretsSettingsCopy = {
     usedByKindConnectedConfiguration: "Ustawienia połączonego konta",
     deleteInUseNote: "Nie można go usunąć, dopóki jest używany. Najpierw przełącz każde użycie na inny sekret.",
     deleteStopsCloudRuns: ({ presets }: { presets: string }) => `Uruchomienia w chmurze dla ${presets} zostaną zatrzymane.`,
+    deleteStopsAppUpdates: "Aplikacji połączonych tym kluczem nie będzie można aktualizować, dopóki nie połączysz ich innym kluczem.",
     homeUseTitle: "Zaplanowane uruchomienia",
     homeUseGranted: ({ home }: { home: string }) => `${home} może odczytać ten klucz na potrzeby Twoich zaplanowanych przepływów pracy i sesji w chmurze.`,
     homeUseWithdraw: "Cofnij zgodę",
