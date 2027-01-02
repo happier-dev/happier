@@ -978,6 +978,68 @@ describe('Design Fill', () => {
     expect(text(blank!)).not.toContain('Acme v0.3 is here');
   });
 
+  it.each([false, true])('offers a required field in a later format (explicit switch: %s)', async (answerSwitch) => {
+    let source: ReturnType<typeof createFillTemplate>;
+    let saved: ReturnType<typeof createFillTemplate> | undefined;
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: {
+        async execute(id: string, value: unknown) {
+          if (id === 'artifact.get') {
+            const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+            return { artifact: { artifactId, revision, access: 'owner', body: JSON.stringify(source),
+              header: { kind: source.kind, title: 'Launch kit' } } };
+          }
+          if (id === 'artifact.create') {
+            const { body } = ArtifactActionInputSchemasV1[id].parse(value);
+            if (typeof body !== 'string') throw new Error('Expected inline design');
+            saved = DesignWorkV1Schema.parse(JSON.parse(body));
+            return { artifactId: 'saved', revision };
+          }
+          throw new Error(id);
+        },
+      } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', work => {
+      source = work;
+      work.assets = [];
+      work.parameters = [
+        { key: 'showBadge', kind: 'boolean', label: 'Show badge' },
+        { key: 'badge', kind: 'text', label: 'Badge', showWhen: 'showBadge', required: true },
+      ];
+      work.frames.og!.layerTree = importDesignHtml('<div data-design-param="showBadge" style="display:none">OG badge</div>');
+      work.frames.portrait!.layerTree = importDesignHtml('<div data-design-param="showBadge"><span data-design-param="badge"></span></div>');
+      work.frames.story!.layerTree = importDesignHtml('<div data-design-param="showBadge" style="display:none">Story badge</div>');
+    }, {
+      templateApply: true,
+      dispatch(id, input) {
+        if (id !== DESIGN_ACTION_IDS.templateApply) throw new Error(id);
+        return designActions[id].run(input, context) as Promise<JsonValue>;
+      },
+    });
+    await kit.press('Fill');
+    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Create design');
+    expect(create?.disabled).toBe(true);
+    const field = kit.host.querySelector<HTMLInputElement>('input[aria-label="Badge"]');
+    expect(field).not.toBeNull();
+    await kit.type(field!, 'Portrait answer');
+    if (answerSwitch) await kit.press('Show badge');
+    await kit.press('Create design');
+    await vi.waitFor(() => expect(saved).toBeDefined());
+    const format = (viewportId: string) => Object.values(saved!.frames).find(frame => frame.viewportId === viewportId)!.layerTree;
+    const switchDisplay = (viewportId: string) => {
+      const tree = format(viewportId);
+      const node = tree.nodes[tree.roots[0]!];
+      if (node?.kind !== 'element') throw new Error('Expected a switch placement');
+      return node.styles.display;
+    };
+    expect(switchDisplay('og')).toBe(answerSwitch ? undefined : 'none');
+    expect(switchDisplay('portrait')).toBeUndefined();
+    expect(switchDisplay('story')).toBe(answerSwitch ? undefined : 'none');
+    expect(serializeDesignMarkup(format('portrait'))).toContain('<span data-design-param="badge">Portrait answer</span>');
+  });
+
   it('hides conditional and fully locked fields without blocking creation on their required values', async () => {
     const kit = await mountKit('studio', work => {
       const badge = work.parameters!.find(parameter => parameter.key === 'badge')!;

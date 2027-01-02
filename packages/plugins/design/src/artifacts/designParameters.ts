@@ -651,13 +651,21 @@ export function designFillParameters(work: DesignWorkV1, frameIds: readonly stri
 
 export function projectDesignFill(work: DesignWorkV1, frameIds: readonly string[] = Object.keys(work.frames)) {
     const { plans, selection } = selectFillFrames(work, frameIds);
+    const starts = Array.from(plans.values(), plan => {
+        const { fields, values } = planFrameFill(work, plan, selection);
+        return { fields, values };
+    });
     const values = new Map<string, FillValue>();
-    for (const plan of plans.values()) {
-        for (const [key, value] of planFrameFill(work, plan, selection).values) {
+    for (const start of starts) {
+        for (const [key, value] of start.values) {
             if (!values.has(key)) values.set(key, value);
         }
     }
-    return { parameters: selection.applicable, values };
+    const declarations = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
+    const visibleParameters = (answers: Readonly<Record<string, unknown>>) => selection.applicable.filter(parameter =>
+        !parameter.showWhen || starts.some(start =>
+            start.fields.has(parameter.key) && designParameterIsShown(parameter, declarations, answers, start.values)));
+    return { parameters: selection.applicable, values, visibleParameters };
 }
 
 /** Copy the selected frames' declarations, including bindings that can be unlocked after insertion. */

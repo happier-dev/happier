@@ -26,7 +26,6 @@ import {
   designFillParameters,
   projectDesignFill,
   fillDesignFrames,
-  designParameterIsShown,
   designParameterDefaultValue as defaultOf,
   type DesignParameterBatchInput,
   type DesignParameterMedia,
@@ -1697,11 +1696,9 @@ export function DesignFill(props: {
     (row ? row.status === 'failed' : !bulk.failedByIndex.has(index)) ? [index] : []) ?? [], [batch, bulk.failedByIndex]);
   const createdCount = useMemo(() => batch?.outcomes.filter(row => row?.status === 'created').length ?? 0, [batch]);
   const parameters = bulk.parameters;
-  const singleParameters = work.parameters;
-  const byKey = useMemo(() => new Map(singleParameters?.map(parameter => [parameter.key, parameter])), [singleParameters]);
   const singleFill = useMemo(() => projectDesignFill(work), [work]);
   const bulkFill = useMemo(() => projectDesignFill(bulkWork, [formatFrameId]), [formatFrameId, bulkWork]);
-  const visibleParameters = singleFill.parameters.filter(parameter => designParameterIsShown(parameter, byKey, values, singleFill.values));
+  const visibleParameters = singleFill.visibleParameters(values);
 
   // Single: the typed row through the owner, deferred so typing stays ahead of the preview.
   const deferred = useDeferredValue(values);
