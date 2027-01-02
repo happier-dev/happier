@@ -4533,7 +4533,7 @@ describe('hosted Studio parity', () => {
             ] } });
             for (const [, request] of retries) expect(DiscussionReplyInputV1Schema.parse(request)).toEqual(firstPrepared);
             const field = thread.querySelector<HTMLTextAreaElement>('textarea')!;
-            for (const text of ['Raise contrast. ', 'Raise contrast.']) await act(async () => {
+            for (const text of ['Lower the contrast.', 'Raise contrast.']) await act(async () => {
                 Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
                 field.dispatchEvent(new Event('input', { bubbles: true }));
             });
@@ -4695,12 +4695,18 @@ describe('hosted Studio parity', () => {
             await act(async () => firstPin.click());
             const returned = host.querySelector('[aria-label="Comment thread"]')!;
             await chooseAudience(returned, 'comment');
-            expect(returned.querySelector('textarea')?.value).toBe('Raise contrast.');
+            const returnedDraft = returned.querySelector<HTMLTextAreaElement>('textarea')!;
+            expect(returnedDraft.value).toBe('Raise contrast.');
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(returnedDraft, 'Raise contrast. ');
+                returnedDraft.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(returnedDraft.value).toBe('Raise contrast. ');
             storeReply = true;
             await postComment(returned);
             const retried = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
-            expect(retried).toEqual(previous);
             expect(storedReplies.size).toBe(1);
+            expect(retried).toEqual(previous);
             expect(returned.querySelector('textarea')?.value ?? '').toBe('');
         }
 

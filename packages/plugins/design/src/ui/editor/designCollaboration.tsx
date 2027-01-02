@@ -855,7 +855,7 @@ export function DesignCommentPopover(props: {
         if (!draftReadable) return;
         const previous = latestDraft.current;
         const audience = change.text || change.expressions?.length ? destination : undefined;
-        const sameComment = previous.text === change.text
+        const sameComment = previous.text.trim() === change.text.trim()
             && pluginJsonValuesEqual(previous.expressions ?? [], change.expressions ?? []);
         const next: FeedbackDraft = { ...change, audience,
             localId: sameComment ? previous.localId : undefined,
