@@ -163,8 +163,22 @@ it.each(['task', 'cli', 'hsetup', 'hsetup-ask'] as const)('uses admitted standal
           expect(command).not.toContain('desktop-transient-password');
         }
         if (!('plans' in frame)) throw new Error('Expected bootstrap plans');
+        let administratorCreated = false;
         const result = await machineSetup.applyMachineSetupEffectPlans({ ...frame, daemonUsername: 'daemonUsername' in frame ? frame.daemonUsername ?? undefined : undefined,
-          backend: { observe: async step => ({ stepId: step.id, status: 'satisfied', facts: {} }), apply: async () => {} } });
+          backend: {
+            observe: async step => step.id === 'bootstrap-administrator' && !administratorCreated
+              ? { stepId: step.id, status: 'drifted', facts: { present: false } }
+              : { stepId: step.id, status: 'satisfied', facts: { present: true } },
+            apply: async step => {
+              if (step.id !== 'bootstrap-administrator') return;
+              administratorCreated = true;
+              return { createdUser: true };
+            },
+            prepareAdministrator: async ({ password }) => async () => {
+              expect(new TextDecoder().decode(password)).toBe('desktop-transient-password');
+            },
+            verifyExistingAdministrator: async username => { expect(username).toBe('operator'); },
+          } });
         return ok(JSON.stringify({ type: 'result', result }) + '\n');
       }
       if (command.includes('/etc/os-release')) return ok('ubuntu\nnoble\namd64\n');

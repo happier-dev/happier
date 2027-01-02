@@ -10,6 +10,7 @@ import { ManagedMachineEnrollmentIdentityV1Schema } from '@happier-dev/protocol/
 import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { checkMachineSetupEffectPlan, applyMachineSetupEffectPlans, createMachineSetupEffectPlan, type MachineSetupBackend, type MachineSetupStepObservationV1 } from '../../machineSetup/index.js';
+import { verifyExistingNativeAdministrator } from '../../machineSetup/nativeAdministrator.js';
 import * as bootstrap from '../nativeRemoteSshBootstrap.js';
 import { DEDICATED_DAEMON_INSTALL_HOME } from './remoteBootstrapCommandBuilder.js';
 import { installRemoteCli } from './installRemoteCli.js';
@@ -162,6 +163,13 @@ describe('portable dedicated daemon bootstrap', () => {
       observe: async (step): Promise<MachineSetupStepObservationV1> => ({ stepId: step.id, status: 'satisfied',
         facts: step.kind === 'user' ? { present: true, uid: 1002 } : {} }),
       apply: async () => { throw new Error('Satisfied native state needs no mutation'); },
+      verifyExistingAdministrator: username => verifyExistingNativeAdministrator(async executable => {
+        switch (executable) {
+          case 'getent': return { code: 0, stdout: 'operator:x:1002:1002::/home/operator:/bin/bash\n', stderr: '' };
+          case 'sudo': return { code: 0, stdout: process.execPath, stderr: '' };
+          default: throw new Error('Unexpected administrator command');
+        }
+      }, username),
     };
     await installRemoteCli({ channel: 'stable', bootstrap: {
       ...('prepared' in scenario ? { preparedCliPath: '/opt/happier/cli/current/happier' } : {}),
@@ -303,7 +311,7 @@ printf '%s' \"$state\" > \"$RECORDED_HOME\"
       observe: async (step): Promise<MachineSetupStepObservationV1> => ({ stepId: step.id, status: appliedSteps.has(step.id) ? 'satisfied' : 'drifted',
         facts: step.kind === 'user' ? appliedSteps.has(step.id) ? { present: true, uid: 1002 } : { present: false } : {} }),
       apply: async step => { appliedSteps.add(step.id); return step.kind === 'user' ? { createdUser: true } : undefined; },
-      establishAdministrator: async credential => { expect(new TextDecoder().decode(credential.password)).toBe(password); },
+      prepareAdministrator: async credential => async () => { expect(new TextDecoder().decode(credential.password)).toBe(password); },
     };
     await bootstrap.prepareDedicatedDaemonBootstrap?.({ task, binaryPath: '/opt/happier/cli/current/happier', channel: 'stable',
       createPromptId: () => 'fresh-administrator-prompt', emit: event => { events.push(event); },

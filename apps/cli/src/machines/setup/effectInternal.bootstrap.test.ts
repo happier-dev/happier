@@ -10,6 +10,35 @@ import { MachineEffectInternalRecordSchema } from './effectInternalProtocol';
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('pre-daemon check and apply on retained bootstrap admission', () => {
+    it('requires a usable administrator on retry after creation stopped before assigning ordinary sudo', async () => {
+        vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(0);
+        const fixture = await administratorFixture(false);
+        fixture.setSudoReady(false);
+        expect((await fixture.invoke([fixture.request, fixture.credential])).result).toMatchObject({
+            status: 'failed', reason: 'native_effect_failed',
+        });
+        const { administrator: _administrator, ...apply } = fixture.request;
+        const retry = { ...apply, plans: [{ plan: await fixture.check() }] };
+        expect((await fixture.invoke([retry])).result).toMatchObject({
+            status: 'failed', requiredFact: 'administratorSudoGroup',
+        });
+        fixture.setSudoReady(true);
+        expect((await fixture.invoke([retry])).result).toMatchObject({ status: 'applied' });
+        expect(fixture.mutations).toEqual(['useradd', '/usr/sbin/chpasswd', 'usermod']);
+    });
+
+    it('checks a name created between Check and Apply without using the pending password', async () => {
+        vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(0);
+        const fixture = await administratorFixture(false);
+        fixture.setAccountPresent();
+        fixture.setSudoReady(false);
+        expect((await fixture.invoke([fixture.request, fixture.credential])).result).toMatchObject({
+            status: 'failed', requiredFact: 'administratorSudoGroup',
+        });
+        expect(fixture.mutations).toEqual([]);
+        expect(fixture.consumedBytes()).toBeUndefined();
+    });
+
     it.each([false, true])('consumes the transient administrator frame but sets a password only on an account it creates (existing %s)', async present => {
         vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(0);
         const fixture = await administratorFixture(present);
@@ -22,6 +51,18 @@ describe('pre-daemon check and apply on retained bootstrap admission', () => {
         expect(JSON.stringify(fixture.plan)).not.toContain(fixture.credential.password);
         expect(fixture.consumedBytes()?.every(byte => byte === 0)).toBe(present ? undefined : true);
         expect(response.ingress.every(chunk => chunk.every(byte => byte === 0))).toBe(true);
+    });
+
+    it('locked password with root sudo is accepted', async () => {
+        vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(0);
+        const fixture = await administratorFixture(true, 'L');
+        const { administrator: _administrator, ...apply } = fixture.request;
+
+        const response = await fixture.invoke([apply]);
+
+        expect(response.result).toMatchObject({ status: 'applied' });
+        expect(response.code).toBe(0);
+        expect(fixture.mutations).toEqual([]);
     });
 
     it('rejects missing, duplicate, mismatched and trailing credential frames before any native effect', async () => {
@@ -102,12 +143,13 @@ describe('pre-daemon check and apply on retained bootstrap admission', () => {
     });
 });
 
-async function administratorFixture(present = true) {
+async function administratorFixture(present = true, passwordState: 'L' | 'P' = 'P') {
     const root = await mkdtemp(join(tmpdir(), 'happier-bootstrap-administrator-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const policyPath = join(root, 'sudoers');
     await writeFile(policyPath, '%sudo ALL=(ALL:ALL) ALL\n');
     let established = false;
+    let sudoReady = true;
     let consumedBytes: Uint8Array | undefined;
     const mutations: string[] = [];
     const password = 'transient-🔐-test-password';
@@ -124,13 +166,13 @@ async function administratorFixture(present = true) {
         if (command.executable === 'usermod') {
             mutations.push(command.executable);
             expect(command.args).toEqual(['--append', '--groups', 'sudo', '--', 'operator']);
-            return { code: 0, stdout: '', stderr: '' };
+            return { code: sudoReady ? 0 : 1, stdout: '', stderr: '' };
         }
         if (command.executable === 'sudo') {
             expect(command.args).toEqual(['-n', '-l', '-U', 'operator', '-u', 'root', '--', process.execPath]);
-            return { code: 0, stdout: process.execPath, stderr: '' };
+            return { code: sudoReady ? 0 : 1, stdout: process.execPath, stderr: '' };
         }
-        if (command.executable === 'passwd') return { code: 0, stdout: 'operator P 01/01/2026 0 99999 7 -1\n', stderr: '' };
+        if (command.executable === 'passwd') return { code: 0, stdout: `operator ${passwordState} 01/01/2026 0 99999 7 -1\n`, stderr: '' };
         if (command.executable === '/usr/sbin/chpasswd') {
             mutations.push(command.executable);
             expect(command.args).toEqual([]);
@@ -146,14 +188,17 @@ async function administratorFixture(present = true) {
         throw new Error('Unexpected native effect');
     };
     const basis = { kind: 'bootstrap' as const, managedId: 'managed-a', operationId: 'retained-request-a', admittedInputDigest: 'a'.repeat(64) };
-    const plan = await machineSetup.checkMachineSetupEffectPlan({ basis,
-        steps: [{ id: 'administrator', kind: 'user', username: 'operator', locked: false }],
+    const check = () => machineSetup.checkMachineSetupEffectPlan({ basis,
+        steps: [{ id: 'bootstrap-administrator', kind: 'user', username: 'operator' }],
         backend: machineSetup.createMachineSetupNativeBackend({ run: runNative }),
     });
-    const administrator = { stepId: 'administrator', username: 'operator' };
+    const plan = await check();
+    const administrator = { stepId: 'bootstrap-administrator', username: 'operator' };
     const request = { v: 1, mode: 'apply', plans: [{ plan }], administrator };
     const credential = { type: 'administrator.establish', operationId: basis.operationId, planDigest: plan.planDigest, ...administrator, password };
-    return { plan, request, credential, mutations, established: () => established, consumedBytes: () => consumedBytes,
+    return { plan, request, credential, mutations, check, setSudoReady: (ready: boolean) => { sudoReady = ready; },
+        setAccountPresent: () => { present = true; },
+        established: () => established, consumedBytes: () => consumedBytes,
         invoke: async (frames: unknown[]) => {
             const stdin = new PassThrough(), stdout = new PassThrough();
             let pipeError: Error | undefined;

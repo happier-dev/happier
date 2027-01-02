@@ -137,18 +137,20 @@ describe('one-use bootstrap administrator establishment', () => {
         expect(password.every(byte => byte === 0)).toBe(true);
     });
 
-    it('explains a host without a recognized administrator group before installing the password or managed policy', async () => {
+    it('leaves the administrator name available on both attempts when the host has no recognized administrator group', async () => {
         const f = await fixture(false); await f.setPolicy('# %wheel ALL=(ALL) ALL\nroot ALL=(ALL) ALL\n');
-        const plan = await checkMachineSetupEffectPlan({ basis, steps: [f.user, f.grant], backend: f.backend });
-        const password = Buffer.from('private:password');
-        const result = await applyMachineSetupEffectPlan({ plan, backend: f.backend,
-            administratorEstablishment: { stepId: f.user.id, username: 'alice', password } });
-        expect(result).toMatchObject({ status: 'failed', failure: {
-            kind: 'native_check_unavailable', requiredFact: 'administratorSudoGroup', reason: 'required_fact_unavailable',
-        } });
-        expect(f.effects).toEqual(['useradd']);
-        expect(f.readGroups()).toEqual(['retained-native-group']);
-        expect(password.every(byte => byte === 0)).toBe(true);
+        for (const attempt of [1, 2]) {
+            const plan = await checkMachineSetupEffectPlan({ basis, steps: [f.user, f.grant], backend: f.backend });
+            expect(plan.nativeFacts.find(fact => fact.stepId === f.user.id)?.facts.present, `attempt ${attempt}`).toBe(false);
+            const password = Buffer.from('private:password');
+            const result = await applyMachineSetupEffectPlan({ plan, backend: f.backend,
+                administratorEstablishment: { stepId: f.user.id, username: 'alice', password } });
+            expect(result).toMatchObject({ status: 'failed', failure: {
+                kind: 'native_check_unavailable', requiredFact: 'administratorSudoGroup', reason: 'required_fact_unavailable',
+            } });
+            expect(f.effects).toEqual([]);
+            expect(password.every(byte => byte === 0)).toBe(true);
+        }
     });
 
     it('preserves the password when the native creation owner finds an account that appeared after CHECK', async () => {

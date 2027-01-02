@@ -14,7 +14,7 @@ import { buildBootstrapRootCommand, buildDedicatedDaemonInvocationCommand, build
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import type { InteractiveSystemTaskContext } from '../interactiveTaskKinds.js';
 import { createDockerEngineSetupSteps, dockerEnginePresenceCheck } from '../../machineSetup/dockerEngine.js';
-import { buildManagedSudoersSteps } from '../../machineSetup/managedSudoers.js';
+import { BOOTSTRAP_ADMINISTRATOR_STEP_ID, buildManagedSudoersSteps } from '../../machineSetup/managedSudoers.js';
 import { buildAgentIsolationBootstrapSteps } from '../../machineSetup/agentIsolationBootstrap.js';
 import { buildUserManagerGroupRefreshStep } from '../../machineSetup/userManagerGroups.js';
 import { buildUserLingerStep, SYSTEMD_LINGER_MARKER_DIR } from '../../machineSetup/userLinger.js';
@@ -71,7 +71,7 @@ export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBoot
   }
   const steps: MachineRecipeStepV1[] = [
     { id: 'bootstrap-isolation-packages', kind: 'package', manager: 'apt', packages: ['sudo', 'acl', 'git'].map(name => ({ name })) },
-    ...(administrator ? [{ id: 'bootstrap-administrator', kind: 'user' as const, username: administrator.username }] : []),
+    ...(administrator ? [{ id: BOOTSTRAP_ADMINISTRATOR_STEP_ID, kind: 'user' as const, username: administrator.username }] : []),
     ...buildManagedSudoersSteps({ daemonUsername: identity.username, previousPolicy: { version: 1, mode: 'none' }, policy }),
     ...buildAgentIsolationBootstrapSteps({ daemonUsername: 'happier', daemonPrimaryGroup: 'happier', binaryPath: input.binaryPath,
       toolsRoot: `${DEDICATED_DAEMON_INSTALL_HOME}/${FIRST_PARTY_MANAGED_TOOLS_DIR_NAME}` }),
@@ -165,13 +165,13 @@ export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBoot
     throw new SystemTaskExecutionError('bootstrap_plan_changed', 'The bootstrap plan no longer matches its retained inputs.');
   }
   let establishment: MachineAdministratorEstablishFrame | undefined;
-  if (administrator && checked.plan.nativeFacts.find(fact => fact.stepId === 'bootstrap-administrator')?.facts.present === false) {
+  if (administrator && checked.plan.nativeFacts.find(fact => fact.stepId === BOOTSTRAP_ADMINISTRATOR_STEP_ID)?.facts.present === false) {
     const answer = await input.prompt({ kind: 'administrator.establish',
       message: `Setup will create administrator ${administrator.username}. Set a password for this new account. Your password passes through this computer's setup step to the server. Happier does not save it.`,
       data: { promptId: input.createPromptId(), administratorUsername: administrator.username } });
     const credential = MachineAdministratorEstablishFrameSchema.safeParse({ type: 'administrator.establish',
       operationId, planDigest: checked.plan.planDigest,
-      stepId: 'bootstrap-administrator', username: administrator.username,
+      stepId: BOOTSTRAP_ADMINISTRATOR_STEP_ID, username: administrator.username,
       password: answer && typeof answer === 'object' && 'password' in answer ? answer.password : undefined });
     if (!credential.success || /[\r\n\0]/u.test(credential.data.password)) {
       throw new SystemTaskExecutionError('administrator_establishment_invalid', 'The administrator password response is invalid.');

@@ -1,5 +1,6 @@
 import type { MachineRepairNativeResultV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { readMachineSetupInitialPresenceV1 } from './initialPresence.js';
+import { BOOTSTRAP_ADMINISTRATOR_STEP_ID } from './managedSudoers.js';
 export { readMachineSetupInitialPresenceV1 } from './initialPresence.js';
 import { MachineSetupEffectError } from './effectError.js';
 export { MachineSetupEffectError } from './effectError.js';
@@ -84,11 +85,12 @@ export interface MachineSetupBackend {
     finishInvocation?(): Promise<void>;
     /** Native OS metadata only; daemon identity stays with the captured P10 owner. */
     readTargetFacts?(facts: readonly MachineRecipeTargetFactKeyV1[]): Promise<MachineRecipeTargetFactsV1>;
+    verifyExistingAdministrator?(username: string): Promise<void>;
     onChange?(service: Extract<MachineRecipeStepV1, { kind: 'serviceUnit' }>, action: 'reload' | 'restart'): Promise<void>;
     stage?(step: Extract<MachineRecipeStepV1, { kind: 'firewall' }>): Promise<MachineSetupNativeStageV1>;
     /** Whether Happier's own firewall is turned on; an address or a share never turns it on. */
     isFirewallOn?(): Promise<boolean>;
-    establishAdministrator?(input: Readonly<{ step: Extract<MachineRecipeStepV1, { kind: 'user' }>; password: Uint8Array }>): Promise<void>;
+    prepareAdministrator?(input: Readonly<{ step: Extract<MachineRecipeStepV1, { kind: 'user' }>; password: Uint8Array }>): Promise<() => Promise<void>>;
 }
 /** Package authority belongs to the native interpreter, not recipe or UI ids.
  * Unsupported identities/scopes still refuse through the native observer. */
@@ -394,7 +396,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                     || plan.steps.slice(0, plan.steps.indexOf(target)).some(step => step.kind === 'file' && step.validate === 'sudoers' && step.state !== 'absent')) {
                     return result('failed', establishment.stepId, 'validation_failed');
                 }
-                if (!input.backend.establishAdministrator) return result('unsupported', target.id, 'required_fact_unavailable');
+                if (!input.backend.prepareAdministrator) return result('unsupported', target.id, 'required_fact_unavailable');
                 administratorStep = target;
             }
             const planChecks = ('checks' in plan ? plan.checks : undefined) ?? [];
@@ -503,7 +505,9 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
             for (let index = 0; index < plan.steps.length; index++) {
                 const step = plan.steps[index]!;
                 if (input.signal?.aborted) return result('cancelled', step.id);
-                if (!potentialEffects.has(step)) continue;
+                const isBootstrapAdministrator = step.kind === 'user' && step.id === BOOTSTRAP_ADMINISTRATOR_STEP_ID
+                    && isMachineSetupBootstrapBasisV1(plan.basis);
+                if (!potentialEffects.has(step) && !isBootstrapAdministrator) continue;
                 const establishesAdministrator = step.id === administratorStep?.id;
                 let observed: MachineSetupStepObservationV1;
                 // Earlier effects can invalidate an initially satisfied step
@@ -535,15 +539,19 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                     presenceFacts[index] = observed;
                 }
                 captureHostKey(planIndex, observed);
-                if (observed.status === 'satisfied' && !establishesAdministrator) continue;
+                if (observed.status === 'satisfied' && !establishesAdministrator && !isBootstrapAdministrator) continue;
                 // chpasswd establishes the verifier before the full locked:false user
                 // declaration is verified. Never unlock an empty-verifier new account.
                 const accountStep = establishesAdministrator && step.kind === 'user'
                     ? { ...step, locked: undefined } : step;
                 input.onProgress?.({ planIndex, stepId: step.id, phase: 'apply', status: 'started' });
                 try {
+                    const establishAdministrator = administratorStep && establishesAdministrator
+                        && establishment && observed.facts.present === false
+                        ? await input.backend.prepareAdministrator!({ step: administratorStep, password: establishment.password })
+                        : undefined;
                     let createdUser = false;
-                    if (observed.status !== 'satisfied') {
+                    if (observed.status !== 'satisfied' && (!isBootstrapAdministrator || establishesAdministrator)) {
                         const handler = step.kind === 'file' ? step.onChange : undefined;
                         const service = handler ? plan.steps.find(candidate => candidate.kind === 'serviceUnit' && candidate.id === handler.serviceStepId) : undefined;
                         if (handler && (service?.kind !== 'serviceUnit' || !input.backend.onChange)) {
@@ -555,10 +563,14 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                         completedStepIds.push(step.id);
                         if (handler && service?.kind === 'serviceUnit') await input.backend.onChange!(service, handler.action);
                     }
-                    if (establishesAdministrator && createdUser && administratorStep && establishment) {
+                    if (createdUser && establishAdministrator) {
                         const account = await input.backend.observe(accountStep);
                         if (account.status !== 'satisfied') return result('failed', step.id, 'required_fact_unavailable');
-                        await input.backend.establishAdministrator!({ step: administratorStep, password: establishment.password });
+                        await establishAdministrator();
+                    } else if (isBootstrapAdministrator) {
+                        if (!input.backend.verifyExistingAdministrator) return result('unsupported', step.id, 'required_fact_unavailable');
+                        await input.backend.verifyExistingAdministrator(step.username);
+                        continue;
                     }
                 } catch (error) {
                     if (isUnconfirmedNativeProcessStop(error)) throw error;

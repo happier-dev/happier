@@ -5,6 +5,7 @@ import type { MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/m
 import { MachineRecipeStepV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 
 export const MANAGED_SUDOERS_PATH = '/etc/sudoers.d/90-happier-daemon';
+export const BOOTSTRAP_ADMINISTRATOR_STEP_ID = 'bootstrap-administrator';
 
 /** Preserve the standard daemon's installed grant; other native users own separate files. */
 export function resolveManagedSudoersPath(daemonUsername: string): string {

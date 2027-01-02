@@ -1,6 +1,6 @@
 import { chmod, chown, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { establishNativeAdministrator } from './nativeAdministrator.js';
+import { prepareNativeAdministrator, verifyExistingNativeAdministrator } from './nativeAdministrator.js';
 import { execFileWithDeadline, ExecFileTerminationError, type ExecFileWithDeadlineOptions } from '../process/execFileWithDeadline.js';
 import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupBackend, type MachineSetupStepObservationV1 } from './index.js';
 import { createNativeSystemBackend, defaultLocalAccountFilesReader, readLocalAccount, type LocalAccountFilesReader, type NativeRun } from './nativeSystemBackend.js';
@@ -302,6 +302,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
     const readSecurityTargetFacts = createNativeSecurityTargetFactsReader(run, options.platform);
     return {
         readTargetFacts: facts => readSecurityTargetFacts(facts),
+        verifyExistingAdministrator: username => verifyExistingNativeAdministrator(run, username),
         async onChange(service, action) {
             if ((options.platform ?? process.platform) !== 'linux') throw new MachineSetupEffectError('required_fact_unavailable');
             const result = await run('systemctl', [action, '--', service.unit], { LC_ALL: 'C' });
@@ -376,7 +377,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
                     : error instanceof MachineSetupEffectError ? error.reasonCode : 'required_fact_unavailable', facts: {} };
             }
         },
-        establishAdministrator: input => establishNativeAdministrator(run, input),
+        prepareAdministrator: input => prepareNativeAdministrator(run, input),
         async apply(step, observed) {
             options.signal?.throwIfAborted();
             if (step.kind === 'reboot') {

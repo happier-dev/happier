@@ -195,7 +195,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
                 applied.add(step.id);
                 return createdUser ? { createdUser: true } : undefined;
             },
-            establishAdministrator: async credential => {
+            prepareAdministrator: async credential => async () => {
                 expect(new TextDecoder().decode(credential.password)).toBe(password);
                 administratorEstablished = true;
             },

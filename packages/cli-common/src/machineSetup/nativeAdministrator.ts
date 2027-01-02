@@ -10,6 +10,17 @@ const unavailable = () => new MachineSetupEffectError('required_fact_unavailable
     remedy: 'Choose an existing administrator with a password and root sudo permission, or configure the local sudo or wheel policy and create a new administrator.',
 });
 
+async function isNonRootLocalAccount(run: NativeRun, username: string): Promise<boolean> {
+    const row = await readLocalAccount(run, 'passwd', username);
+    return !!row && Number.isSafeInteger(Number(row[2])) && Number(row[2]) > 0;
+}
+
+export async function verifyExistingNativeAdministrator(run: NativeRun, username: string): Promise<void> {
+    if (!MachineAdministratorUsernameV1Schema.safeParse(username).success
+        || !await isNonRootLocalAccount(run, username)) throw unavailable();
+    await requireRootSudo(run, username);
+}
+
 /** Recognize conventional full-root group grants, without choosing a distribution policy. */
 async function readAdministratorSudoGroup(run: NativeRun): Promise<string> {
     const checked = await run('visudo', ['-c'], { LC_ALL: 'C' });
@@ -45,16 +56,19 @@ async function readAdministratorSudoGroup(run: NativeRun): Promise<string> {
     throw unavailable();
 }
 
-/** Creation-only hook: preserve ordinary memberships and use the host's sudo authority. */
-export async function establishNativeAdministrator(run: NativeRun, { step, password }: Parameters<NonNullable<MachineSetupBackend['establishAdministrator']>>[0]): Promise<void> {
+/** Resolve the host prerequisite before creating the account. The caller only invokes the returned effect after creation. */
+export async function prepareNativeAdministrator(run: NativeRun, { step, password }: Parameters<NonNullable<MachineSetupBackend['prepareAdministrator']>>[0]): Promise<() => Promise<void>> {
     if (!MachineAdministratorUsernameV1Schema.safeParse(step.username).success || step.locked === true
         || !password.length || password.some(byte => byte === 0 || byte === 10 || byte === 13)) throw new MachineSetupEffectError('validation_failed');
+    const group = await readAdministratorSudoGroup(run);
+    return () => establishNativeAdministrator(run, step.username, password, group);
+}
+
+async function establishNativeAdministrator(run: NativeRun, username: string, password: Uint8Array, group: string): Promise<void> {
     // The reviewed name must still resolve to the exact local non-root
     // account immediately before passing any secret to the native tool.
-    const row = await readLocalAccount(run, 'passwd', step.username);
-    if (!row || !Number.isSafeInteger(Number(row[2])) || Number(row[2]) <= 0) throw new MachineSetupEffectError('validation_failed');
-    const group = await readAdministratorSudoGroup(run);
-    const prefix = Buffer.from(`${step.username}:`, 'utf8');
+    if (!await isNonRootLocalAccount(run, username)) throw new MachineSetupEffectError('validation_failed');
+    const prefix = Buffer.from(`${username}:`, 'utf8');
     const frame = Buffer.alloc(prefix.length + password.length + 1);
     frame.set(prefix); frame.set(password, prefix.length); frame[frame.length - 1] = 10;
     try {
@@ -68,11 +82,15 @@ export async function establishNativeAdministrator(run: NativeRun, { step, passw
     } finally { frame.fill(0); }
     // Called only for an administrator created by this APPLY. Retain
     // existing memberships while establishing ordinary password sudo.
-    if ((await run('usermod', ['--append', '--groups', group, '--', step.username])).code !== 0) {
+    if ((await run('usermod', ['--append', '--groups', group, '--', username])).code !== 0) {
         throw new MachineSetupEffectError('native_effect_failed');
     }
+    await requireRootSudo(run, username);
+}
+
+async function requireRootSudo(run: NativeRun, username: string): Promise<void> {
     // Native sudo remains the authority for effective rules, including later denials.
-    if ((await run('sudo', ['-n', '-l', '-U', step.username, '-u', 'root', '--', process.execPath], { LC_ALL: 'C' })).code !== 0) {
+    if ((await run('sudo', ['-n', '-l', '-U', username, '-u', 'root', '--', process.execPath], { LC_ALL: 'C' })).code !== 0) {
         throw unavailable();
     }
 }
