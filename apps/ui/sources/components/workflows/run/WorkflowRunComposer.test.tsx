@@ -1047,6 +1047,24 @@ describe('workflow composer admission', () => {
             executionTarget: { kind: 'detached_run' },
         })] } });
     });
+    it.each([
+        { state: 'starting', changed: false, label: 'workflows.start.rolesYour' },
+        { state: 'starting', changed: true, label: 'workflows.start.rolesChanged' },
+        { state: 'repeat', changed: false, label: 'workflows.start.rolesYour' },
+        // Before the start, an Agent in this list was picked here.
+        { state: 'new', changed: false, label: 'workflows.start.rolesChanged' },
+    ])('counts a Role the person changed, not an Agent the start only names (state=$state, changed=$changed)', async ({ state, changed, label }) => {
+        const roleOverrides = [{ roleId: 'builder', engine: { agentTargetKey: 'agent:happier.agent.claude/claude' },
+            ...(changed ? { workspaceWrites: 'deny' as const } : {}) }];
+        const screen = await renderScreen(<WorkflowRunComposer definition={createWorkflowDefinitionFixture({ defaults: { roleId: 'builder' } })}
+            inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} machineId="machine-1" directory="/repo"
+            roleOverrides={roleOverrides} {...(state === 'repeat' ? { materializedLeaves: [{ sourceKey: '$root', blockId: 'build', kind: 'step' as const,
+                selection: {}, authoredWorkspace: { kind: 'inherit' as const }, executionTarget: { kind: 'session' as const } }] } : {})}
+            {...(state === 'starting' ? { retainedRequest: { input: { runId: 'run-a', source: { kind: 'saved' as const, definitionId: 'saved-workflow',
+                revision: { headerVersion: 1, bodyVersion: 1 } }, inputs: {}, roleOverrides },
+                project: { machineId: 'machine-1', directory: '/repo' }, unresolved: false } } : {})} />);
+        expect(JSON.stringify(screen.tree.toJSON())).toContain(label);
+    });
     it('submits an accepted repeat with frozen root roles and nested step targets', async () => {
         const role = resolveRoleSelectionV1({ roleId: 'builder', runOverrides: [{ roleId: 'builder', workspaceWrites: 'deny' }] });
         if (!role.ok) throw new Error('invalid_role_fixture');

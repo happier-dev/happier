@@ -126,6 +126,7 @@ import {
 import {
   WorkflowAcceptedRunRoles,
   WorkflowRunRoles,
+  workflowRunChangedRoles,
   workflowUsedRoleIds,
   useWorkflowRunRoleSelections,
 } from './WorkflowRunRoles';
@@ -689,6 +690,10 @@ export function WorkflowRunComposer(
   const roleOverrides = retained
     ? (retained.input.roleOverrides ?? props.roleOverrides ?? [])
     : (props.roleOverrides ?? roleDraft.overrides);
+  // A start already handed over also names the Agent each open Role resolved to; nobody changed those.
+  const changedRoleCount = retained || acceptedRepeat
+    ? roleOverrides.filter(override => workflowRunChangedRoles([override], reviewedDefinition?.roles)).length
+    : roleOverrides.length;
   const roles = useWorkflowRunRoleSelections(props.definition, roleIds, roleOverrides, {
     enabled: !acceptedRepeat && roleIds.length > 0,
     start: retained === null ? {
@@ -1366,9 +1371,9 @@ export function WorkflowRunComposer(
               placementId: 'workflowRoles',
               pending: true,
               label:
-                roleOverrides.length > 0
+                changedRoleCount > 0
                   ? t('workflows.start.rolesChanged', {
-                      count: roleOverrides.length,
+                      count: changedRoleCount,
                     })
                   : t('workflows.start.rolesYour'),
               testID: `${prefix}-roles-chip`,
