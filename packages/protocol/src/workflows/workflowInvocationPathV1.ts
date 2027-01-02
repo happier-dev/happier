@@ -11,3 +11,17 @@ export const WorkflowInvocationPathV1Schema = lazyZodSchema(() => z.strictObject
   ])),
 }));
 export type WorkflowInvocationPathV1 = z.infer<typeof WorkflowInvocationPathV1Schema>;
+
+export function resolveWorkflowInvocationSourceV1(
+  scope: Readonly<WorkflowInvocationPathV1['scope']>,
+  readChildSource: (sourceKey: string, blockId: string) => string | undefined,
+): string | undefined {
+  let sourceKey = '$root';
+  for (const frame of scope) {
+    if (frame.kind !== 'workflow') continue;
+    const childSource = readChildSource(sourceKey, frame.blockId);
+    if (!childSource) return undefined;
+    sourceKey = childSource;
+  }
+  return sourceKey;
+}

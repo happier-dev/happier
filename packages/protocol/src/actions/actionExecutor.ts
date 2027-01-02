@@ -7843,7 +7843,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             readChildren: parents => Promise.all(parents.map(id => binding.readMembers(id, slot))).then(pages => pages.flat()),
             indexOf: row => row.index,
           });
-          const row = members.get(parent)?.find(row => row.progress.invocationPath.blockId === blockId);
+          const row = members.get(parent)?.find(row => row.progress.blockKind === kind
+            && row.progress.invocationPath.blockId === blockId
+            && sameStrictJsonValue(row.progress.invocationPath.scope, frame.scope));
           if (row) return { row, readRun: async () => binding.opened };
         }, async (baseOid, headOid, paths) => {
           const project = ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.project : undefined;

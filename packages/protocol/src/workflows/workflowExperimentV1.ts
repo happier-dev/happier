@@ -19,6 +19,8 @@ import { WORKFLOW_CONTINUATION_REVISION_RESULT_V1, WORKFLOW_FINAL_REPORT_RESULT_
 import type { WorkflowRunGetResultV1 } from './actionsV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1 } from './workflowStepSelectionV1.js';
 import type { WorkflowInvocationBindingRowV1 } from './workflowInvocationStructureV1.js';
+import { resolveWorkflowInvocationSourceV1, type WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from './workflowV1.js';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowRevisionAddressedReadingV1 } from './workflowReadingV1.js';
 
 import {
@@ -198,7 +200,6 @@ async function readWorkflowExperimentCheckV1(invocation: ExperimentInvocation | 
   const { invocationPath, execution, review } = row.progress;
   if (row.index.lifecycle !== 'completed' || row.progress.blockKind !== 'step'
     || !Object.values(checkBlocks).some(id => id === invocationPath.blockId)
-    || invocationPath.scope.some(scope => scope.kind === 'workflow')
     || execution?.kind !== 'detached_run' || execution.runtimeSelection.permissionMode !== 'read-only'
     || (review?.resultSource && review.resultSource.kind !== 'execution_input')) return;
   const admitted = row.progress.input;
@@ -213,8 +214,16 @@ async function readWorkflowExperimentCheckV1(invocation: ExperimentInvocation | 
   const opened = await invocation.readRun();
   if (opened.run.id !== row.index.runId || opened.testStep
     || opened.replay?.reused.some(path => sameStrictJsonValue(path, invocationPath))) return;
-  const leaf = opened.acceptedContext.materializedLeaves.find(candidate =>
-    candidate.sourceKey === '$root' && candidate.blockId === invocationPath.blockId && candidate.kind === 'step');
+  const { frozenChildren, materializedLeaves } = opened.acceptedContext;
+  const sourceKey = resolveWorkflowInvocationSourceV1(invocationPath.scope, (parentSource, blockId) => {
+    const definition = parentSource === '$root' ? opened.definition : frozenChildren[parentSource];
+    if (!definition) return undefined;
+    const call = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).find(block => block.id === blockId);
+    return call?.kind === 'workflow' && frozenChildren[call.workflowRef] ? call.workflowRef : undefined;
+  });
+  if (sourceKey === undefined) return;
+  const leaf = materializedLeaves.find(candidate =>
+    candidate.sourceKey === sourceKey && candidate.blockId === invocationPath.blockId && candidate.kind === 'step');
   if (!leaf) return;
   const selections = listWorkflowAcceptedLeafSelectionsV1(leaf);
   if (!selections.length || selections.some(({ executionTarget, selection }) =>
@@ -256,9 +265,17 @@ function readBuildPictures(value: unknown, deliverables: SessionUpdatePostInputV
   if (before && after) return { before, after };
 }
 
+function workflowOccurrenceScopeLength(scope: WorkflowInvocationPathV1['scope']): number {
+  for (let index = scope.length - 1; index >= 0; index -= 1) {
+    if (scope[index]?.kind === 'workflow') return index + 1;
+  }
+  return 0;
+}
+
 function readBuildReturn(row: ExperimentInvocation['row'] | undefined) {
   if (row?.progress.blockKind !== 'step' || row.index.lifecycle !== 'completed') return;
-  const { blockId, scope: [trial, ...rest] } = row.progress.invocationPath;
+  const { blockId, scope } = row.progress.invocationPath;
+  const [trial, ...rest] = scope.slice(workflowOccurrenceScopeLength(scope));
   if (trial?.kind !== 'iteration' || trial.blockId !== 'trials') return;
   const { build: first, refine, loop } = workflowExperimentCandidateBlocks;
   const [candidate] = rest;
@@ -784,9 +801,10 @@ export async function executeWorkflowExperimentV1(
       }
     }
     const requested = input.baseline ? [...requestedByRevision.values()] : input.versions;
+    const needsChecks = wordsToCheck(input.conditions).length > 0;
     const openedVersions = await Promise.all(requested.map(async ({ revision, name, invocations }, index) => {
       const readingById = new Map((fresh.get(revision) ?? []).map(reading => [JSON.stringify(reading.source.invocation), reading]));
-      const checks = new Map<string, CheckedVersion>();
+      const checkInvocations: ExperimentInvocation[] = [];
       const builds: Array<{ row: ExperimentInvocation['row']; pictures?: WorkflowExperimentPicturesV1 }> = [];
       const measured = new Map<InvocationAddress, ExperimentInvocation['row']>();
       for (const address of invocations ?? []) {
@@ -796,10 +814,7 @@ export async function executeWorkflowExperimentV1(
         const returned = readBuildReturn(row);
         if (returned) builds.push({ row, pictures: returned.pictures });
         const reading = WorkflowRevisionAddressedReadingV1Schema.safeParse(row.progress.reading).data;
-        if (wordsToCheck(input.conditions).length) {
-          const check = await readWorkflowExperimentCheckV1(opened);
-          if (check?.request.revision === revision) checks.set(check.invocation.invocationRecordId, check);
-        }
+        if (needsChecks && row.progress.blockKind === 'step') checkInvocations.push(opened);
         if (reading?.source.revision !== revision || reading.reading.kind === 'unavailable') continue;
         const execution = row.progress.execution;
         if (execution?.kind !== 'action' || execution.actionId !== MACHINES_COMMAND_RUN_ACTION_ID_V1
@@ -808,24 +823,39 @@ export async function executeWorkflowExperimentV1(
         readingById.set(id, reading);
         measured.set(reading.source.invocation, row);
       }
-      return { revision, index, name, readings: Array.from(readingById.values()), checks: [...checks.values()], builds, measured };
+      return { revision, index, name, readings: Array.from(readingById.values()), checkInvocations, builds, measured };
     }));
     const baseline = version(input.conditions, openedVersions[0]?.readings ?? []);
     const selectComparable = baseline && selectComparableWorkflowGoalReadingsV1(input.conditions, baseline);
-    const versions = openedVersions.map(({ revision, index, name, readings, checks, builds, measured }) => {
+    const versions = await Promise.all(openedVersions.map(async ({ revision, index, name, readings, checkInvocations, builds, measured }) => {
       const candidate = index > 0 && selectComparable ? version(input.conditions, readings) : undefined;
       const accepted = candidate && selectComparable?.(candidate);
       const comparable = accepted ? readings.filter(reading => accepted.has(reading.source.invocation)) : readings;
+      // A retained answer belongs to the Workflow occurrence that produced the comparable reading.
+      const checks = new Map<string, CheckedVersion>();
+      for (const invocation of checkInvocations) {
+        const { runId } = invocation.row.index;
+        const { scope } = invocation.row.progress.invocationPath;
+        const occurrence = scope.slice(0, workflowOccurrenceScopeLength(scope));
+        if (!comparable.some(reading => {
+          const row = measured.get(reading.source.invocation);
+          if (row?.index.runId !== runId) return false;
+          const measurementScope = row.progress.invocationPath.scope;
+          return sameStrictJsonValue(occurrence, measurementScope.slice(0, workflowOccurrenceScopeLength(measurementScope)));
+        })) continue;
+        const check = await readWorkflowExperimentCheckV1(invocation);
+        if (check?.request.revision === revision) checks.set(check.invocation.invocationRecordId, check);
+      }
       // A reported file can accompany the readings only when they were produced in its build's trial.
       const source = builds.find(({ row: build }) => comparable.some(reading => {
         const row = measured.get(reading.source.invocation);
         return row?.index.runId === build.index.runId && sameStrictJsonValue(build.progress.invocationPath.scope,
           row.progress.invocationPath.scope.slice(0, build.progress.invocationPath.scope.length));
       }));
-      return { revision, index, ...(name === undefined ? {} : { name }), readings: comparable, checks,
+      return { revision, index, ...(name === undefined ? {} : { name }), readings: comparable, checks: [...checks.values()],
         ...(source ? { reportInvocation: invocationAddress(source.row.index) } : {}),
         ...(source?.pictures ? { pictures: source.pictures } : {}) };
-    });
+    }));
     const measurementBase = primaryReading(input.conditions, retained)?.source.revision ?? versions[0]?.revision;
     return { versions, repeats: input.repeats, conditions: input.conditions, measurement: input.measurement,
       ...(measurementBase ? { measurementBase } : {}),

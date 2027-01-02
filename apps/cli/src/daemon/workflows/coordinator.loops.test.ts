@@ -1339,6 +1339,59 @@ describe('workflow loop outcomes', () => {
     }));
   });
 
+  it('only reuses a retained answer from the Workflow call that produced the measurement', async () => {
+    const historical = await runExperimentCorrection({
+      runId: 'earlier-nested-run', inputs: { maxTries: 1, conditions: [latencyCondition, cardCondition] },
+      checks: ['met', 'met'],
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 1.8, revision: candidateRevision },
+        { value: 1.7, revision: candidateRevision }],
+    });
+    const childRef = 'b6b846ff-ec80-414c-99b9-f9a14457a29d';
+    const calls = ['experiment', 'other-experiment'];
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, defaults: {}, inputs: [],
+      blocks: calls.map(id => ({ id, kind: 'workflow', workflowRef: childRef, input: {} })),
+    };
+    const heldRun: WorkflowRunGetResultV1 = {
+      ...historical.opened, definition, authoredDefinition: definition,
+      acceptedContext: { ...historical.opened.acceptedContext, frozenChildren: { [childRef]: historical.opened.definition },
+        materializedLeaves: historical.opened.acceptedContext.materializedLeaves.map(leaf => ({ ...leaf, sourceKey: childRef })),
+      },
+    };
+    const versions = [originalRevision, candidateRevision].map(revision => ({
+      revision,
+      invocations: historical.retained.flatMap(row => {
+        if (!row) return [];
+        const { progress, index } = row;
+        const source = readWorkspaceSource(progress.reading);
+        if (source?.revision === revision) return [source.invocation];
+        return revision === candidateRevision && progress.invocationPath.blockId === 'check-candidate'
+          ? [{ runId: index.runId, invocationRecordId: index.id, invocationAttempt: index.attempt }] : [];
+      }),
+    }));
+    for (const checkerCall of calls) {
+      // Both calls have the same child definition, commit, condition and valid retained checker result.
+      const held = historical.retained.map(row => {
+        if (!row) return row;
+        const { progress } = row;
+        const id = progress.invocationPath.blockId === 'check-candidate' ? checkerCall : 'experiment';
+        return { ...row, progress: { ...progress, invocationPath: { ...progress.invocationPath,
+          scope: [{ kind: 'workflow' as const, blockId: id }, ...progress.invocationPath.scope] } } };
+      });
+      const matching = checkerCall === 'experiment';
+      const current = await runExperimentCorrection({
+        inputs: { mode: 'compare', keepVersion: candidateRevision, conditions: [latencyCondition, cardCondition], versions },
+        checks: matching ? ['met'] : ['not_met', 'not_met'],
+        samples: [{ value: 1.7, revision: candidateRevision }], held, heldRun,
+      });
+      expect(current.checked).toHaveLength(matching ? 1 : 2);
+      expect(current.projected.attempts[1]?.conditions).toContainEqual(expect.objectContaining({
+        id: cardCondition.id, result: expect.objectContaining({ status: matching ? 'met' : 'not_met',
+          detail: matching ? 'Card checkout succeeded' : 'Card checkout rejected payment' }),
+      }));
+    }
+  });
+
   it.each(['write-capable', 'shared-conversation'] as const)('does not reuse answers from a %s copy of the checker step', async unsafeChecker => {
     const earlier = await runExperimentCorrection({
       runId: 'earlier-unsafe-check',

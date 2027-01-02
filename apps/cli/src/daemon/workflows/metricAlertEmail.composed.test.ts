@@ -41,7 +41,9 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowDefinitionV1, WorkflowStep } from '@happier-dev/protocol/workflows';
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectWorkflowRetainedRuntimeSelectionV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunAcceptedContextV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures';
 import { openWorkflowProgressStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -514,6 +516,13 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }], measurement: command,
       mode: 'keep_trying', boldness: 'careful', afterRound: 'ask_me', maxTries: 3, maxElapsedMs: 60_000,
     });
+    const pictures = {
+      before: { address: { artifactId: 'before-caching', bodyVersion: 1 }, width: 640, height: 480 },
+      after: { address: { artifactId: 'after-caching', bodyVersion: 1 }, width: 640, height: 480 },
+    };
+    const pictureReport = { summary: 'Added caching', deliverables: [
+      { kind: 'artifact', ...pictures.before.address }, { kind: 'artifact', ...pictures.after.address },
+    ] };
     let candidates = 0;
     const measurements: number[] = [];
     const experiments: string[] = [];
@@ -635,7 +644,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, state: 'accepted', scope: { accountId, machineId }, title: 'Run orders script',
       createdAt: 1, cancellation: 'supported', domainRef: { kind: 'projectCommand', purpose: 'script',
         serverId: serverIdentityId, machineId, workspaceRefId: 'orders-workspace', cwd: '/repo' } });
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...notificationDeps,
+    const executorDeps = { ...createUnavailableActionTransportDeps(), ...notificationDeps,
       ...(followUp === 'prompt' ? { promptDocGet: ({ artifactId, signal }) => readPromptDocInLibrary({ artifactId, signal,
         store: { read: async id => id === promptId ? { id, revision: { headerVersion: 1, bodyVersion: 2 },
           header: { v: 1, kind: 'prompt_doc.v2', title: 'Saved orders' },
@@ -669,7 +678,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
       invokeContributedAction: async request => ({ ok: true, result: seriesUnavailable
         ? { unavailable: 'series_unavailable', provenance: { queryRef: {} } }
-        : await invokeView(ANALYTICS_VIEW_ACTION_IDS.readSeries, request.input as JsonValue) }) });
+        : await invokeView(ANALYTICS_VIEW_ACTION_IDS.readSeries, request.input as JsonValue) }) } satisfies Parameters<typeof createActionExecutor>[0];
+    const executor = createActionExecutor(executorDeps);
     let alertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
     let checkReading: WorkflowProgressEnvelopeV1['checkReading'];
     let noticeSettlement: { lifecycle: string; reason?: string } | undefined;
@@ -729,6 +739,37 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root', path: { blockId: '$root', scope: [] },
         memberOrdinal: '0', attempt: 0, acceptedAtMs: scheduledFor, lifecycle: 'running', ...(alertConditionStates ? { alertConditionStates } : {}) });
+      const workflowExecutor = experiment ? createActionExecutor({ ...executorDeps, workflowAction: async request => {
+        if (!('runId' in request.input) || request.input.runId !== runId) throw new Error('Unexpected Workflow Run');
+        if (request.actionId === 'workflow.run.get') {
+          return {
+            run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, machineId,
+              origin: { kind: 'automation', automationId } }),
+            callerAccess: { canEdit: true }, definition: snapshot.definition, authoredDefinition: snapshot.authoredDefinition,
+            acceptedContext: WorkflowRunAcceptedContextV1Schema.parse({
+              startedBy: snapshot.startedBy, source: snapshot.source, inputs: snapshot.inputs, machineId: snapshot.machineId,
+              executionTarget: snapshot.executionTarget, workspaceTarget: snapshot.workspaceTarget,
+              materializedLeaves: snapshot.materializedLeaves, frozenChildren: snapshot.frozenChildren,
+            }),
+            checkpoint: null,
+          };
+        }
+        if (request.actionId === 'workflow.run.invocations.get') {
+          const row = await store.readInvocationBindingRow(request.input.invocationId);
+          if (!row) throw new Error('Unknown retained invocation');
+          return { invocation: { ...row, parentRevision: 0 } };
+        }
+        if (request.actionId !== 'workflow.run.invocations.list') throw new Error('Unexpected Workflow action');
+        const { invocationId, parentRecordId, parentRecordIds, memberOrdinal } = request.input;
+        const rows = await Promise.all((invocationId === undefined ? store.list().map(row => row.recordId) : [invocationId])
+          .map(id => store.readInvocationBindingRow(id)));
+        const details = rows.flatMap(row => row?.index.runId === runId
+          && (parentRecordId === undefined || row.index.parentRecordId === parentRecordId)
+          && (parentRecordIds === undefined || row.index.parentRecordId !== null && parentRecordIds.includes(row.index.parentRecordId))
+          && (memberOrdinal === undefined || row.index.memberOrdinal === memberOrdinal)
+          ? [{ ...row, parentRevision: 0 }] : []);
+        return { invocations: details.map(row => row.index), parentRevision: 0, invocationDetails: details };
+      } }) : executor;
       const coordinator = createTestWorkflowCoordinator({ store,
         readSavedPrompt: async (artifactId, signal) => {
           const result = await executor.execute('prompt_doc.get', { artifactId }, {
@@ -746,16 +787,33 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           scm: { verifyRecordedWorkspace: async () => 'available',
             realizeWorktree: async () => ({ directory: '/repo/candidate', checkoutRootPath: '/repo/candidate', branchName: 'candidate' }) },
         }) : async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
-        executeStep: async ({ authorization: admitted, input, step, beforeInputAdmission }) => {
+        executeStep: async ({ authorization: admitted, input, step, beforeInputAdmission,
+          execution, executionTarget: target, invocationRecordId, onInputAccepted }) => {
           if (experiment) {
             expect(admitted).toEqual(snapshot.authorization);
-            if (step.id === 'check-candidate') return { kind: 'completed', resultEncoding: 'typed', result: { outcome: 'reviewed' } };
+            if (step.id === 'check-candidate' || step.id === 'check-confirmation') {
+              expect(input.values[0]).toMatchObject({
+                conditions: [expect.objectContaining({ id: 'measurement-basis' })],
+              });
+              expect(target.kind).toBe('detached_run');
+              expect(execution.permissionMode).toBe('read-only');
+              await beforeInputAdmission();
+              await onInputAccepted({
+                kind: 'detached_run', runId: `checker-${invocationRecordId}`, localInputId: `input-${invocationRecordId}`,
+                runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(execution),
+              });
+              const result: JsonValue = {
+                answers: [{ conditionId: 'measurement-basis', status: 'met', reason: 'Measures the same price workload' }],
+              };
+              return { kind: 'completed', resultEncoding: 'typed', result };
+            }
             expect(step.id).toBe('build');
             await beforeInputAdmission();
             candidates++;
             experiments.push(runId);
             return { kind: 'completed', resultEncoding: 'typed', result: {
-              idea: 'Cache prices', change: 'Added caching', lesson: 'Cache per currency',
+                idea: 'Cache prices', change: 'Added caching', lesson: 'Cache per currency',
+              report: pictureReport, pictures,
             } };
           }
           if (ownWorkflow) {
@@ -777,7 +835,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           if (metricPrompt) metricPrompts.push({ text: input.text, displayText: input.displayText });
           return { kind: 'completed', result: 'Investigated' };
         },
-        action: { executor,
+        action: { executor: workflowExecutor,
           ...(followUp === 'script' ? {
             observeOperation: async operation => {
               expect(operation.operationId).toBe(scriptOperation.operationId);
@@ -845,8 +903,19 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       else {
         const result = await run();
         if (experiment && runId === 'experiment-crossing') {
+          const checker = store.list().find(row => row.blockId === 'check-candidate');
+          expect(checker).toMatchObject({
+            lifecycle: 'completed', execution: { kind: 'detached_run', runtimeSelection: { permissionMode: 'read-only' } },
+            result: { answers: [{ conditionId: 'measurement-basis', status: 'met' }] },
+          });
           expect(result, JSON.stringify(store.list().map(row => [row.blockId, row.lifecycle, row.reason]))).toMatchObject({ state: 'waiting_for_review' });
           expect(measurements).toEqual([9, 3]);
+          const builder = store.list().find(row => row.blockId === 'build');
+          expect(store.list().find(row => row.blockId === 'settle-candidate')?.result).toMatchObject({
+            check: { invocation: { runId, invocationRecordId: checker?.recordId } },
+            reportInvocation: { runId, invocationRecordId: builder?.recordId },
+            pictures,
+          });
           const crossing = store.list().find(row => row.blockId === '$root')?.alertConditionStates?.notice?.reaction?.evidence;
           const child = store.list().find(row => row.blockId === 'experiment' && row.container?.kind === 'body');
           expect(crossing).toBeDefined();

@@ -18,7 +18,7 @@ import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { WorkflowRunSummaryV1Reader, WorkflowRunInvocationIndexV1Reader,
+import { resolveWorkflowInvocationSourceV1, WorkflowRunSummaryV1Reader, WorkflowRunInvocationIndexV1Reader,
   type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
@@ -273,12 +273,10 @@ type RepositoryOccurrence = Pick<WorkflowProgressEnvelopeV1['invocationPath'], '
 function readRepositoryOccurrence(accepted: WorkflowAcceptedSnapshotV1, occurrence: RepositoryOccurrence,
   starterInputs: readonly string[]) {
   let definition = accepted.authoredDefinition;
-  let sourceKey = '$root';
   let names = new Set(starterInputs);
   let suiteBrowserProfileId: string | undefined;
-  for (const scope of occurrence.scope) {
-    if (scope.kind !== 'workflow') continue;
-    const call = walkWorkflowBlocks(definition.blocks).find(block => block.id === scope.blockId);
+  const sourceKey = resolveWorkflowInvocationSourceV1(occurrence.scope, (_source, blockId) => {
+    const call = walkWorkflowBlocks(definition.blocks).find(block => block.id === blockId);
     if (call?.kind !== 'workflow') return undefined;
     const child = accepted.frozenChildren[call.workflowRef];
     if (!child) return undefined;
@@ -289,8 +287,8 @@ function readRepositoryOccurrence(accepted: WorkflowAcceptedSnapshotV1, occurren
     }).map(({ name }) => name));
     if (definition.purpose === 'suite') suiteBrowserProfileId = definition.defaults.browserProfileId ?? suiteBrowserProfileId;
     definition = child;
-    sourceKey = call.workflowRef;
-  }
+    return call.workflowRef;
+  });
   return sourceKey === occurrence.sourceKey
     ? { approvedInputs: names, browserProfileId: definition.defaults.browserProfileId ?? suiteBrowserProfileId } : undefined;
 }

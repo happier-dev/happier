@@ -1,7 +1,7 @@
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunStepProgressV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { resolveWorkflowInvocationSourceV1, type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunStepProgressV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
 
 type Observation = NonNullable<NonNullable<WorkflowRunStepProgressV1['destinations']>[number]['observation']>;
@@ -203,15 +203,11 @@ export class WorkflowStepProgress {
     }
   }
 
+  private readonly readChildSource = (sourceKey: string, blockId: string): string | undefined =>
+    this.leavesBySource.get(sourceKey)?.get(blockId)?.workflowRef;
+
   private resolveSourceKey(scopePath: WorkflowProgressEnvelopeV1['invocationPath']['scope']): string | null {
-    let sourceKey = '$root';
-    for (const scope of scopePath) {
-      if (scope.kind !== 'workflow') continue;
-      const ref = this.leavesBySource.get(sourceKey)?.get(scope.blockId)?.workflowRef;
-      if (!ref) return null;
-      sourceKey = ref;
-    }
-    return sourceKey;
+    return resolveWorkflowInvocationSourceV1(scopePath, this.readChildSource) ?? null;
   }
 
   readStepOrdinal(path: WorkflowProgressEnvelopeV1['invocationPath']): string | undefined {

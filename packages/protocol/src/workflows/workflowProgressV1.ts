@@ -54,7 +54,7 @@ import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { WorkflowInvocationPathV1Schema } from './workflowInvocationPathV1.js';
-export { WorkflowInvocationPathV1Schema, type WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
+export { resolveWorkflowInvocationSourceV1, WorkflowInvocationPathV1Schema, type WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
 import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
 import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '../sessions/work/workCapacityV1.js';
 import type { FeatureDecision } from '../features/decision.js';
