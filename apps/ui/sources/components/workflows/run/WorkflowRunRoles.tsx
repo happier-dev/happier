@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { resolveRoleDefinitionV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { resolveRoleRunsAsKindV1, sessionSelectionToRoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
@@ -62,7 +62,7 @@ export function useWorkflowRunRoleSelections(
 ) {
     const { enabled, start } = options;
     const originSession = start?.originSession;
-    const catalog = useRoleCatalog(undefined, undefined, enabled);
+    const catalog = useRoleCatalog(start?.serverId ?? undefined, undefined, enabled);
     const resolved = React.useMemo(() => {
         if (!enabled || catalog.status !== 'ready') return [];
         return roleIds.map(roleId => {
@@ -92,15 +92,17 @@ export function useWorkflowRunRoleSelections(
     const needsDefault = hasStart && resolved.some(({ roleId, original, current }) =>
         original.ok && current.ok && (!original.selection.engine || !current.selection.engine) && !rolesWithProfiles.has(roleId));
     const originTargetKey = useSessionSelector(originSession?.sessionId ?? '', originSession?.serverId, readOriginAgentTargetKey);
+    const needsSessionDefault = needsDefault && !originSession;
     const engineCatalog = useRoleEngineCatalog(needsDefault ? start?.serverId : null);
-    const { entry, availableAgentTargetKeys, readOnlyAgentTargetKeys } = useRoleEngineDefaults({
+    const { targetKey: sessionTargetKey, pending: sessionDefaultPending, availableAgentTargetKeys, readOnlyAgentTargetKeys } = useRoleEngineDefaults({
         ...engineCatalog, enabled: needsDefault, machineId: start?.machineId,
     });
-    const targetKey = originSession ? originTargetKey : entry?.backendTargetKey;
+    const targetKey = originSession ? originTargetKey : sessionTargetKey;
+    const startPending = hasStart && enabled && (catalog.status === 'loading' || needsSessionDefault && sessionDefaultPending);
     return React.useMemo(() => {
         const selections = resolved.map(({ roleId, original, current, layers }) => {
-            const defaultSelection = targetKey && !rolesWithProfiles.has(roleId)
-                ? resolveRoleSelectionV1({ ...layers, defaultEngine: { agentTargetKey: targetKey },
+            const defaultSelection = original.ok && targetKey && !rolesWithProfiles.has(roleId)
+                ? resolveRoleDefinitionV1({ ...layers, defaultEngine: { agentTargetKey: targetKey },
                     availableAgentTargetKeys: originSession ? [...availableAgentTargetKeys, targetKey] : availableAgentTargetKeys,
                     readOnlyAgentTargetKeys })
                 : null;
@@ -108,14 +110,14 @@ export function useWorkflowRunRoleSelections(
             return { roleId, original, current, defaultEngine };
         });
         // The Session's host owns its inherited engine, model and connected account.
-        if (originSession) return { catalog, selections, startOverrides: overrides };
+        if (originSession) return { catalog, selections, startPending, startOverrides: overrides };
         const submitted = selections.flatMap(({ roleId, current, defaultEngine }) =>
             defaultEngine && current.ok && current.selection.engine === undefined ? [{ roleId, engine: defaultEngine }] : []);
-        if (submitted.length === 0) return { catalog, selections, startOverrides: overrides };
+        if (submitted.length === 0) return { catalog, selections, startPending, startOverrides: overrides };
         const merged = new Map(overrides.map(override => [override.roleId, override] as const));
         for (const choice of submitted) merged.set(choice.roleId, { ...merged.get(choice.roleId), ...choice });
-        return { catalog, selections, startOverrides: [...merged.values()] };
-    }, [availableAgentTargetKeys, readOnlyAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
+        return { catalog, selections, startPending, startOverrides: [...merged.values()] };
+    }, [availableAgentTargetKeys, readOnlyAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, startPending, targetKey]);
 }
 
 /**

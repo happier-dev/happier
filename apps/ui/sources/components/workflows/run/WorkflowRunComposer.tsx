@@ -686,6 +686,7 @@ export function WorkflowRunComposer(
     } : undefined,
   });
   const startRoleOverrides = roles.startOverrides;
+  const roleStartStatus = roles.startPending && roleDraft.status === 'ready' ? 'loading' : roleDraft.status;
   const targetReview = React.useMemo(() => projectWorkflowRunTargetReview({
     definition: reviewedDefinition, materializedLeaves: props.materializedLeaves, executionTarget: reviewedExecutionTarget,
     roleSelection: roles.catalog.status === 'ready' ? {
@@ -927,7 +928,7 @@ export function WorkflowRunComposer(
         blocked !== null ||
         resultReason !== null ||
         definitionIssue !== null ||
-        (!acceptedRepeat && roleDraft.status !== 'ready') ||
+        (!acceptedRepeat && roleStartStatus !== 'ready') ||
         visibility.status !== 'ready' ||
         !visibility.resolution?.ok));
   const hasMainInput = main !== null;
@@ -1116,7 +1117,7 @@ export function WorkflowRunComposer(
   const freshComputer = retained === null ? readWorkflowRunPresetPlacement(copyTarget) : null;
   // On a Pool, its steps may get new computers: the same place says what those can cost.
   const costPlacement = freshComputer ?? (retained === null ? readWorkflowRunPoolPlacement(copyTarget) : null);
-  const settling = visibility.status === 'loading' || startPlace.presetLoading || (!acceptedRepeat && roleDraft.status === 'loading')
+  const settling = visibility.status === 'loading' || startPlace.presetLoading || (!acceptedRepeat && roleStartStatus === 'loading')
     || (pools !== undefined && !pools.ready && pools.featureStatus !== 'error' && pools.status !== 'error');
   const nothingToChoose = !disabled && retained === null && props.startProblem == null
     && personFields.length === 0

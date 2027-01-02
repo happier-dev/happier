@@ -8,10 +8,9 @@ import { getResolvedBackendCatalogEntries, readConfiguredAgentCatalogEntryTitle,
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { useMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
-import { isKnownUnavailableDefaultTarget, readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
+import { isKnownUnavailableDefaultTarget, readPurposeDefaultTargets, resolveNewSessionDefaultTarget, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
-import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
@@ -145,37 +144,34 @@ export function useDefaultRoleEngineEntry(input: RoleEngineDefaultsInput): Resol
 }
 
 export function useRoleEngineDefaults({ entries, ready, scope, enabled = true, machineId, loadInventory = true }: RoleEngineDefaultsInput) {
-    const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
-    const purposeBindings = useConnectedAccountCatalog('purposes', scope).value;
-    const purposeTargets = React.useMemo(() => readPurposeDefaultTargets(entries, purposeBindings), [entries, purposeBindings]);
-    const builtInDefault = enabled && purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
+    const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection(enabled);
+    const purposeCatalog = useConnectedAccountCatalog('purposes', scope, { enabled });
+    const purposeBindings = purposeCatalog.value;
+    const choice = React.useMemo(() => resolveNewSessionDefaultTarget({
+        entries, purposeTargets: readPurposeDefaultTargets(entries, purposeBindings), lastUsedAgent, lastUsedBackendTarget,
+    }), [entries, purposeBindings, lastUsedAgent, lastUsedBackendTarget]);
+    const builtInDefault = enabled && choice.isBuiltInDefault;
     const preferredPlacement = usePreferredAuthoringPlacement({ scope, directory: null,
         ...(builtInDefault && machineId === undefined ? {} : { machineId: null }) });
     const preferredAgents = useMachineAgents({ serverId: scope?.serverId, machineId: preferredPlacement.machineId, load: loadInventory }).agents;
     // For a chosen placement, read the held inventory only. The chooser owns loading it.
     const chosenAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId: enabled ? machineId : null }).agents;
     const observedAgents = machineId === undefined ? preferredAgents : chosenAgents;
+    const pending = enabled && scope !== null && purposeCatalog.status === 'loading';
     return React.useMemo(() => {
-        if (!enabled) return { entry: null, availableAgentTargetKeys: [], readOnlyAgentTargetKeys: [] };
+        if (!enabled) return { entry: null, targetKey: null, pending, availableAgentTargetKeys: [], readOnlyAgentTargetKeys: [] };
         const availableAgentTargetKeys = entries.flatMap(({ backendTargetKey }) =>
             isKnownUnavailableDefaultTarget(observedAgents, backendTargetKey) ? [] : [backendTargetKey]);
         const readOnlyAgentTargetKeys = entries.flatMap(({ backendTargetKey, agentCatalogEntry }) =>
             canKeepBackgroundRunFromWritingV1(agentCatalogEntry.capabilities) ? [backendTargetKey] : []);
-        // Without an explicit preference, wait for the configured rows before choosing.
-        if (entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) {
-            return { entry: null, availableAgentTargetKeys, readOnlyAgentTargetKeys };
-        }
-        const preferred = resolvePreferredBackendTarget({
-            availableBackendTargets: purposeTargets.length > 0 ? purposeTargets : entries.map((entry) => entry.backendTarget),
-            lastUsedAgent,
-            lastUsedBackendTarget,
-        });
-        const observed = builtInDefault || machineId
-            ? resolveRunnableDefaultTarget({ entries, target: preferred, observedAgents }) : null;
-        const target = observed?.runnable ?? (machineId && observed?.cannotRun ? null : preferred);
-        const key = target && resolveBackendTargetKeyV2(target);
-        return { entry: entries.find((entry) => entry.backendTargetKey === key) ?? null, availableAgentTargetKeys, readOnlyAgentTargetKeys };
-    }, [builtInDefault, enabled, entries, lastUsedAgent, lastUsedBackendTarget, machineId, observedAgents, purposeTargets, ready]);
+        const runnable = builtInDefault
+            ? resolveRunnableDefaultTarget({ entries, target: choice.target, observedAgents }).runnable : null;
+        const targetKey = resolveBackendTargetKeyV2(runnable ?? choice.target);
+        // Without an explicit preference, nothing is named before the configured rows are there.
+        const named = ready || !choice.isBuiltInDefault;
+        return { entry: named ? entries.find(entry => entry.backendTargetKey === targetKey) ?? null : null,
+            targetKey, pending, availableAgentTargetKeys, readOnlyAgentTargetKeys };
+    }, [builtInDefault, choice, enabled, entries, observedAgents, pending, ready]);
 }
 
 /**

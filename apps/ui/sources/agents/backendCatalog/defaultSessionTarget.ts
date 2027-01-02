@@ -8,7 +8,7 @@ import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 
 import { resolveBackendTargetKeyV2 } from './backendTargetKeyV2';
 import type { ResolvedBackendCatalogEntry } from './getResolvedBackendCatalogEntries';
-import { resolvePreferredBackendTarget } from './resolvePreferredBackendTarget';
+import { resolvePreferredBackendTarget, type BackendTargetPreferenceInput } from './resolvePreferredBackendTarget';
 
 type PurposeBindings = Parameters<typeof resolveAgentConnectedAccountPurposeDefaults>[0]['purposeBindings'];
 
@@ -23,6 +23,22 @@ export function readPurposeDefaultTargets(
     return entries.filter(({ agentCatalogEntry: agent }) => agent.identity && resolveAgentConnectedAccountPurposeDefaults({
         purposeBindings, consumer: agent.identity, declarations: agent.connectedAccounts,
     }).some(purpose => purpose.target !== null || purpose.teamResource !== null)).map(entry => entry.backendTarget);
+}
+
+/** The ambient New Session choice for the current Account and device. */
+export function resolveNewSessionDefaultTarget(input: Pick<BackendTargetPreferenceInput,
+    'lastUsedAgent' | 'lastUsedBackendTarget' | 'candidateBackendTargets' | 'preferredBuiltInAgentIds'> & Readonly<{
+    entries: ReadonlyArray<ResolvedBackendCatalogEntry>;
+    purposeTargets: ReadonlyArray<PersistedBackendTargetRefV2>;
+    preservedTarget?: PersistedBackendTargetRefV2 | null;
+}>) {
+    const { entries, purposeTargets, preservedTarget, ...preferences } = input;
+    const target = preservedTarget && purposeTargets.length === 0 ? preservedTarget : resolvePreferredBackendTarget({
+        ...preferences,
+        availableBackendTargets: purposeTargets.length > 0 ? purposeTargets : entries.map(entry => entry.backendTarget),
+    });
+    const isBuiltInDefault = purposeTargets.length === 0 && !input.lastUsedAgent && !input.lastUsedBackendTarget;
+    return { target, isBuiltInDefault };
 }
 
 /** The default model is the Agent's own. */

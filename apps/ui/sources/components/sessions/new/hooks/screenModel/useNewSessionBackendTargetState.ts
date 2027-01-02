@@ -6,7 +6,6 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { resolveSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 
 import { isBundledAgentId, resolveBundledAgentIdFromContributionIdentity, type AgentId } from '@/agents/catalog/catalog';
-import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { resolveCatalogAgentIdForBackendTarget, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
@@ -18,7 +17,7 @@ import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/pr
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
 import { useMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
-import { readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
+import { readPurposeDefaultTargets, resolveNewSessionDefaultTarget, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
 
 function findEntryByTarget(
     entries: ReadonlyArray<ResolvedBackendCatalogEntry>,
@@ -133,36 +132,27 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     const purposeBindings = purposeCatalog.value;
     const purposeDefaultTargets = React.useMemo(() => followsAccountPurposeDefault
         ? readPurposeDefaultTargets(params.entries, purposeBindings) : [], [followsAccountPurposeDefault, params.entries, purposeBindings]);
+    const defaultChoice = React.useMemo(() => resolveNewSessionDefaultTarget({
+        entries: params.entries,
+        candidateBackendTargets: [params.routeBackendTarget, params.tempBackendTarget, params.persistedBackendTarget],
+        preferredBuiltInAgentIds: [params.tempAgentType],
+        purposeTargets: purposeDefaultTargets,
+        preservedTarget: preservedPluginTarget,
+        lastUsedAgent,
+        lastUsedBackendTarget,
+    }), [params.entries, params.routeBackendTarget, params.tempBackendTarget, params.persistedBackendTarget,
+        params.tempAgentType, purposeDefaultTargets, preservedPluginTarget, lastUsedAgent, lastUsedBackendTarget]);
     const initialBackendTarget = React.useMemo(() => {
         if (explicitRouteTarget) return explicitRouteTarget;
         if (explicitDraftTarget) return explicitDraftTarget;
         if (isBundledAgentId(params.tempAgentType)) return { kind: 'backend' as const, backendId: params.tempAgentType };
-        if (params.managedBackendTarget) return params.managedBackendTarget;
-        const availableBackendTargets = params.entries.map((entry) => entry.backendTarget);
-        if (preservedPluginTarget && purposeDefaultTargets.length === 0) {
-            return preservedPluginTarget;
-        }
-        return resolvePreferredBackendTarget({
-            candidateBackendTargets: [params.routeBackendTarget, params.tempBackendTarget, params.persistedBackendTarget],
-            preferredBuiltInAgentIds: [params.tempAgentType],
-            availableBackendTargets: purposeDefaultTargets.length > 0 ? purposeDefaultTargets : availableBackendTargets,
-            lastUsedAgent,
-            lastUsedBackendTarget,
-        });
+        return params.managedBackendTarget ?? defaultChoice.target;
     }, [
-        params.entries,
-        params.configuredCatalogReady,
+        defaultChoice,
         explicitRouteTarget,
         explicitDraftTarget,
-        lastUsedAgent,
-        lastUsedBackendTarget,
-        params.persistedBackendTarget,
-        params.routeBackendTarget,
-        params.tempBackendTarget,
         params.tempAgentType,
         params.managedBackendTarget,
-        preservedPluginTarget,
-        purposeDefaultTargets,
     ]);
     const [baseTarget, setBackendTargetState] = React.useState<PersistedBackendTargetRefV2>(() => initialBackendTarget);
     // A saved selection can arrive after mount. Hydrate it before committing
@@ -183,8 +173,7 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         }
     }
     // Nobody chose this Agent. When the Machine says it can't run there, start on one that can.
-    const isBuiltInDefault = followsAccountPurposeDefault && purposeDefaultTargets.length === 0
-        && !lastUsedAgent && !lastUsedBackendTarget;
+    const isBuiltInDefault = followsAccountPurposeDefault && defaultChoice.isBuiltInDefault;
     const observed = useObservedMachineAgents({ serverId: params.machineTarget?.serverId,
         machineId: isBuiltInDefault ? params.machineTarget?.machineId : null });
     const observedAgents = observed.agents;

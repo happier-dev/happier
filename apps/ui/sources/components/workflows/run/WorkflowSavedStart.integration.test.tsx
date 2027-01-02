@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
     WorkflowDefinitionGetResultV1Schema,
@@ -28,7 +29,9 @@ import {
 import { type AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -47,6 +50,9 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { t } from '@/text';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { readLastUsedBackendSelection, rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 
 // Only network, credentials and platform rendering/loading are replaced. The
 // saved Artifact writer/opener, front door, controller and admission stay real.
@@ -94,8 +100,14 @@ afterEach(async () => {
 });
 
 describe('saved editor Start through the real front door and Account admission', () => {
-    it.each(['plain', 'e2ee', 'agent', 'shared', 'pressed', 'saved-query', 'saved-query-no-parameters'] as const)('admits the reviewed inline draft bound to a readable %s Artifact', async (fixture) => {
+    it.each(['plain', 'e2ee', 'agent', 'shared', 'pressed', 'saved-query', 'saved-query-no-parameters', 'role-no-input', 'role-panel'] as const)('admits the reviewed inline draft bound to a readable %s Artifact', async (fixture) => {
         const mode = fixture === 'e2ee' ? 'e2ee' : 'plain';
+        const isRoleStart = fixture === 'role-no-input' || fixture === 'role-panel';
+        const isPressed = fixture === 'pressed' || isRoleStart;
+        const rememberedTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode } as const;
+        const installedAgents = ['claude', 'opencode'] as const;
+        const installedTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[installedAgents[0]] } as const;
+        const authoredTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } as const;
         const isSavedQuery = fixture === 'saved-query' || fixture === 'saved-query-no-parameters';
         const savedQueryAction = isSavedQuery ? PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
             new URL('../../../../../cli/assets/bundled-plugin-manifests/database-workbench.json', import.meta.url),
@@ -125,13 +137,23 @@ describe('saved editor Start through the real front door and Account admission',
             if (!imported.ok || !savedQueryAction?.inputSchema || !savedQueryAction.resultSchema) throw new Error('Expected the import and bundled Action contract');
             savedDefinition = imported.document.definition;
         }
+        if (isRoleStart) savedDefinition = createWorkflowDefinitionFixture({
+            defaults: { agentTarget: authoredTarget },
+            inputs: fixture === 'role-panel' ? [{ name: 'request', valueType: 'string', required: false, default: 'Review' }] : [],
+            blocks: [{ kind: 'step', id: 'reply', execution: { roleId: 'builder' }, input: [], result: { kind: 'text' },
+                document: { text: 'Reply with a short summary', references: [], attachments: [] } }],
+        });
         // A press beside its name has no draft: it starts what is saved.
-        const reviewedDefinition = fixture === 'pressed' || isSavedQuery ? savedDefinition : { ...savedDefinition, blocks: [{ ...savedDefinition.blocks[0],
+        const reviewedDefinition = isPressed || isSavedQuery ? savedDefinition : { ...savedDefinition, blocks: [{ ...savedDefinition.blocks[0],
             document: { text: 'Reviewed unsaved prompt', references: [], attachments: [] } }] };
         vi.stubGlobal('React', React);
         installShippedNativeFrameScheduler();
         const restorePlatform = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
         disposals.push(async () => restorePlatform());
+        if (isRoleStart) {
+            const deviceStorage = installLocalStorageMock();
+            disposals.push(async () => deviceStorage.restore());
+        }
         vi.stubGlobal('Image', class { src = ''; });
         await loadSyncSingletonForTests();
         const secret = new Uint8Array(32).fill(24);
@@ -155,6 +177,9 @@ describe('saved editor Start through the real front door and Account admission',
         let deliveredRequesterToken: string | undefined;
         const external = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId,
             machineId: 'machine-1', actionId: 'workflow.run.start', tokenEpoch: 0,
+            ...(isRoleStart ? { machine: { metadata: createMachineMetadataFixture({
+                agentInventory: { checkedAt: 1, installedAgentIds: [...installedAgents] },
+            }) } } : {}),
             ...(fixture === 'shared' ? { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
                 accessClass: 'full', installationId: 'saved-start-installation' } : {}),
             ...(mode === 'e2ee' ? { encryption: await createEncryptionFromAuthCredentials(credentials) } : {}),
@@ -163,6 +188,10 @@ describe('saved editor Start through the real front door and Account admission',
                 return dispatch(input);
             }, failure: parseActionExecuteFailure });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: mode });
+        const promptLibrary = createPromptLibraryCatalogBoundary();
+        const roleCatalogRead = createDeferred<void>();
+        const releaseRoleCatalog = createDeferred<void>();
+        disposals.push(async () => releaseRoleCatalog.resolve());
         const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
         const account = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
             request: async (url, init) => {
@@ -181,18 +210,35 @@ describe('saved editor Start through the real front door and Account admission',
                     accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                         currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
                 } });
+                if (isRoleStart && path === '/v1/account/profile') return json(AccountProfileSchema.parse({ id: accountId }));
                 if (path === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
-                if (path === '/v2/account/settings') return json({ content: null, version: 0 });
+                if (path === '/v2/account/settings') return isRoleStart
+                    ? await promptLibrary.handle(path, init)
+                    : json({ content: null, version: 0 });
                 if (path + search === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return json(sealingCurrentness);
                 if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return json(ordinaryCurrentness);
                 if (path === '/v3/automations') return json({ automations: [], nextCursor: null });
+                if (isRoleStart && path === '/v3/automations/runs/workflow-storage'
+                    && JSON.parse(String(init?.body)).operation === 'list') return json({ projection: 'membership', runs: [] });
                 const artifactResponse = await artifacts.handle(path + search, init);
                 if (artifactResponse) return artifactResponse;
+                if (isRoleStart && path.startsWith('/v1/account/entity-rows/prompt-library')) {
+                    roleCatalogRead.resolve();
+                    await releaseRoleCatalog.promise;
+                    return (await promptLibrary.handle(path, init)) ?? json({}, 404);
+                }
                 const purposeResponse = await purposes.handle(url, init);
                 if (purposeResponse) return purposeResponse;
                 return json({}, 404);
             } });
         disposals.push(account.dispose);
+        if (isRoleStart) {
+            await vi.waitFor(() => expect(storage.getState().settingsScope?.accountId).toBe(accountId));
+            const scope = storage.getState().settingsScope;
+            rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'opencode', lastUsedBackendTarget: rememberedTarget });
+            expect(readLastUsedBackendSelection(scope).lastUsedBackendTarget).toEqual(rememberedTarget);
+            disposals.push(async () => rememberLastUsedBackendSelection(scope, { lastUsedAgent: null, lastUsedBackendTarget: null }));
+        }
         // Use the current real writer, rather than reconstructing a saved header.
         await callWorkflowAction({ actionId: 'workflow.definition.create', input: { definitionId, definition: savedDefinition, metadata: { title: 'Saved Wait' } },
             parseResult: value => WorkflowDefinitionGetResultV1Schema.parse(value) });
@@ -220,6 +266,7 @@ describe('saved editor Start through the real front door and Account admission',
             prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } } }),
             resolveMaterializationContext: async () => ({ effects: {
                 resolveTargetAvailability: async () => true,
+                ...(isRoleStart ? { readDefaultSessionAgentTarget: async () => installedTarget } : {}),
                 readActionContract: async actionId => actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1 && savedQueryAction?.inputSchema && savedQueryAction.resultSchema
                     ? { inputSchema: savedQueryAction.inputSchema, outputSchema: savedQueryAction.resultSchema } : null,
             } }),
@@ -251,13 +298,13 @@ describe('saved editor Start through the real front door and Account admission',
         machineRpc.mockResolvedValue({ error: 'method_not_found' });
         const machine = { ...external.machineProjection, access: external.machine.access };
         storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {},
-            ...(fixture === 'pressed' ? { authoringMemory: { ...storage.getState().authoringMemory, recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] } } : {}) });
+            ...(isPressed ? { authoringMemory: { ...storage.getState().authoringMemory, recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] } } : {}) });
         let modals: ReturnType<typeof useModal>['state']['modals'] = [];
         let pressed!: ReturnType<typeof useWorkflowPressedStart>;
         function PressedRow() { pressed = useWorkflowPressedStart(); return <>{pressed.startSheet}</>; }
         function ObserveModals() { modals = useModal().state.modals; return null; }
         const screen = await renderScreen(<ModalProvider><ObserveModals /><AppPaneProvider>
-            {fixture === 'pressed' ? <PressedRow /> : <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />}
+            {isPressed ? <PressedRow /> : <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />}
         </AppPaneProvider></ModalProvider>, {
             createNodeMock: () => ({
                 getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
@@ -269,7 +316,7 @@ describe('saved editor Start through the real front door and Account admission',
             }),
         });
         disposals.push(screen.unmount);
-        if (fixture === 'pressed') {
+        if (isPressed) {
             await act(async () => { void pressed.start({ workflow: { kind: 'saved', definitionId } }); });
         } else {
             await vi.waitFor(() => expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).not.toBeNull());
@@ -281,6 +328,22 @@ describe('saved editor Start through the real front door and Account admission',
                 onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' });
             });
             await screen.pressByTestIdAsync('workflow-editor-run-now');
+        }
+        if (isRoleStart) {
+            await roleCatalogRead.promise;
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+            if (fixture === 'role-panel') {
+                await act(async () => releaseRoleCatalog.resolve());
+                await screen.pressByTestIdAsync('workflow-run-inputs-roles-chip');
+                await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-role-builder-engine')?.props.accessibilityLabel ?? screen.getTextContent()).toContain('OpenCode'));
+                await screen.pressByTestIdAsync('workflow-run-inputs-roles-chip');
+                await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+                expect(submitted).toBeUndefined();
+                await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            } else {
+                expect(submitted).toBeUndefined();
+                await act(async () => releaseRoleCatalog.resolve());
+            }
         }
         if (fixture === 'shared') {
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
@@ -328,6 +391,9 @@ describe('saved editor Start through the real front door and Account admission',
             envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted.acceptedEnvelope)) });
         expect(opened).toMatchObject({ kind: 'available', content: { authoredDefinition: reviewedDefinition,
             source: { kind: 'inline', sourceArtifactId: definitionId } } });
+        if (isRoleStart) expect(opened).toMatchObject({
+            kind: 'available', content: { materializedLeaves: [{ blockId: 'reply', selection: { agentTarget: rememberedTarget } }] },
+        });
         if (fixture === 'saved-query') expect(opened).toMatchObject({
             kind: 'available', content: { materializedLeaves: [{
                 actionInput: { operation: 'statement.run', mode: 'read', parameters: [], savedQuery },

@@ -1066,7 +1066,8 @@ describe('workflow composer admission', () => {
         expect(onRun).toHaveBeenCalledWith(undefined, []);
     });
     it.each([false, true])('prefills only the starter’s newest accepted run of the saved workflow (contextual=%s)', async contextual => {
-        const roleOverrides = [{ roleId: 'builder', workspaceWrites: 'deny' as const }];
+        const roleOverrides = [{ roleId: 'builder', workspaceWrites: 'deny' as const,
+            engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }];
         const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'builder' } });
         const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition, roleOverrides,
             roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
@@ -1123,7 +1124,7 @@ describe('workflow composer admission', () => {
         if (contextual) {
             const { WorkflowRunRoles } = await import('./WorkflowRunRoles');
             await screen.pressByTestIdAsync('workflow-run-inputs-roles-chip');
-            const edited = [{ roleId: 'builder', workspaceWrites: 'allow' as const }];
+            const edited = [{ ...roleOverrides[0], workspaceWrites: 'allow' as const }];
             const { act } = await import('react-test-renderer');
             await act(async () => screen.findByType(WorkflowRunRoles).props.onChange(edited));
             await screen.unmount();
@@ -1152,7 +1153,7 @@ describe('workflow composer admission', () => {
         { start: 'Session', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: 'Claude' },
         { start: 'unloaded Session', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: null },
         { start: 'direct', workflow: 'open-a-pull-request', roleId: 'second_opinion', blockId: 'second-opinion', expected: 'Claude' },
-        { start: 'chosen computer', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: 'Claude' },
+        { start: 'chosen computer', workflow: 'plan-with-a-panel', roleId: 'planner', blockId: 'synthesis', expected: 'OpenCode' },
     ] as const)('starts $workflow from $start on the $roleId Agent shown before any role edit', async ({ start, workflow, roleId, blockId, expected }) => {
         const { definition } = resolveBuiltinWorkflowDefinitionV1(workflow)!;
         const ref = `builtin:${workflow}` as const;
