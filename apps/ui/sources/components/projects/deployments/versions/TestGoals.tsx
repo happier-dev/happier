@@ -13,7 +13,7 @@ import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { measureFigure, measureOf, measureTitle, versionBeside, type DeploymentTestReading, type TestMeasure } from './testReading';
 import { FIRST_LINE_DAY, TestLine } from './TestLine';
 import { VersionBadge } from './VersionBadge';
-import { unversionedNote } from './unversionedNote';
+import { uncountedNote, unversionedNote } from './unversionedNote';
 import { VersionNotes } from './VersionNotes';
 import { versionLetter } from './versionWords';
 
@@ -80,7 +80,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
         return [t(group === 'phones' ? 'visitorVersions.phonesWere' : 'visitorVersions.computersWere', words),
             range && (range.lower > 0 || range.upper < 0) ? '' : t('visitorVersions.groupChance'), t('visitorVersions.groupNoAnswer')].filter(Boolean).join(' ');
     })();
-    const uncounted = unversionedNote(reading.comparison, chosen, over, onAskAboutEvent);
+    const uncounted = unversionedNote(reading.comparison, chosen, over, onAskAboutEvent) ?? (source && shown ? uncountedNote(source, shown, choices.map((choice) => choice.id)) : null);
     const tabs = goals.map((goal) => {
         const selected = goal === chosen;
         const label = measureOf(reading, goal.id).title;

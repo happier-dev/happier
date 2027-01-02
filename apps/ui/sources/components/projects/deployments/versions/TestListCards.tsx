@@ -12,7 +12,7 @@ import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersi
 import { fallsBehindToday, testFallbackId } from './testFallback';
 import { testJustBegun, testPaused } from './testNow';
 import type { DeploymentTestReading, TestAnswer } from './testReading';
-import { sharesAreEven, visitorsPerWeek } from './testReading';
+import { sharesAreEven, uncountedWords, visitorsPerWeek } from './testReading';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionPicture } from './VersionPicture';
@@ -96,7 +96,8 @@ export const WaitingTestCard = React.memo(function WaitingTestCard({ change, ver
     const front = version.choices.find((choice) => choice.id === answer?.versionId) ?? otherThan(version, original);
     const goal = reading?.comparison.goals.find((candidate) => candidate.purpose === 'main');
     const people = goal ? Math.min(...goal.versions.map((entry) => entry.n)) : 0;
-    const even = sharesAreEven(version.test?.shares ?? []);
+    // Where some couldn't be counted, the smallest number isn't what each version had.
+    const even = sharesAreEven(version.test?.shares ?? []) && !(reading && goal && uncountedWords(reading, goal, version.choices.map((choice) => choice.id)));
     const near = people >= 100 ? Math[even ? 'round' : 'floor'](people / 100) * 100 : people;
     return (
         <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${t('visitorVersions.waitsForYou')}. ${changeTitle(change)}. ${answer?.title ?? words}`} onPress={() => onOpen(change.key)} style={styles.waiting}>

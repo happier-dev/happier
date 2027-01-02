@@ -196,11 +196,12 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         : choices.map((choice) => choice.original || choice.id === aboutId ? 1.65 : 1), [aboutId, choices, over, reading]);
     // Its numbers were never compared, so no version is called close.
     const endedEarly = reading?.comparison.case === 'stopped';
+    const contrasts = read?.comparison.goals.find((goal) => goal.purpose === 'main')?.contrasts;
     const below = React.useMemo(() => read ? (choice: DeploymentVersionChoiceView, _: number, laneWidthPx: number) => (
         <VersionFigure reading={read} versionId={choice.id} widthPx={laneWidthPx} winner={choice.id === winnerId}
             over={over} size={!over ? 'normal' : aboutId === null ? 'even' : choices.length < 3 || choice.original || choice.id === aboutId ? 'large' : 'normal'}
-            close={over && !endedEarly && !choice.original && choice.id !== aboutId && !read.comparison.qualifyingVersions.includes(choice.id)} />
-    ) : undefined, [aboutId, choices.length, endedEarly, over, read, winnerId]);
+            close={over && !endedEarly && contrasts?.find((contrast) => contrast.version === choice.id)?.difference !== null && !choice.original && choice.id !== aboutId && !read.comparison.qualifyingVersions.includes(choice.id)} />
+    ) : undefined, [aboutId, choices.length, contrasts, endedEarly, over, read, winnerId]);
 
     const designLink = React.useMemo(() => links.some((link) => link.kind === 'design')
         ? (choice: DeploymentVersionChoiceView, narrow: boolean) => <VersionDesignLink links={links} versionId={choice.id} short={narrow} /> : undefined, [links]);

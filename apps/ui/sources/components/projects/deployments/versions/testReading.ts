@@ -32,11 +32,6 @@ export type TestComparison = Readonly<{
     cohorts: readonly Readonly<{ at: number; evidence: 'known' | 'unavailable'; versions: readonly Readonly<{ version: string; assigned: number; waiting: number }>[] }>[];
 }>;
 
-/** People came, but an amount of some of them is missing, so the Home adds none up. Events that named no version have words of their own. */
-export function amountsAreMissing(kind: TestMeasure['kind'], { unversionedEvents }: Measured, { n, value }: Measured['versions'][number]): boolean {
-    return kind === 'amount' && value === null && n > 0 && !unversionedEvents;
-}
-
 export type TestMeasure = Readonly<{ title: string; kind: 'rate' | 'frequency' | 'amount' | 'latency' }>;
 
 /** One reading of a test, with what each of its measures is called. */
@@ -72,6 +67,19 @@ export function measureOf(reading: DeploymentTestReading, id: string): TestMeasu
     if (named) return named.title === title ? named : { ...named, title };
     const unit = [...reading.comparison.goals, ...reading.comparison.limits].find(measure => measure.id === id)?.unit;
     return { title, kind: unit === 'ms' ? 'latency' : unit === 'count' ? 'frequency' : unit === 'rate' || !unit ? 'rate' : 'amount' };
+}
+
+/** How many people given these versions couldn't be counted for a measure, in one sentence; null when its numbers are complete. Only those who did it have a time, and events that named no version have words of their own. */
+export function uncountedWords(reading: DeploymentTestReading, measure: Measured, versionIds: readonly string[]): string | null {
+    if (measure.unversionedEvents || measureOf(reading, measure.id).kind === 'latency') return null;
+    let given = 0, missing = 0;
+    for (const { version, n } of measure.versions) {
+        const assigned = versionIds.includes(version) ? reading.comparison.versions.find((entry) => entry.version === version)?.assigned ?? 0 : 0;
+        given += assigned;
+        missing += Math.max(0, assigned - n);
+    }
+    return missing === 0 ? null : missing === given ? t('visitorVersions.nobodyCounted')
+        : t('visitorVersions.someUncounted', { count: missing, people: formatWithCachedNumberFormatter(given) });
 }
 
 /** "5.0", "€1.24" or "340 ms". */

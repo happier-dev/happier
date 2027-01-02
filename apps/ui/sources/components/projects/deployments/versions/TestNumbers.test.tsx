@@ -4,7 +4,7 @@ import type { ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createUnversionedReading, createVisitorChanges, createVisitorReading, createVisitorTestPart, createVisitorTestWay } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createUncountedReading, createUnversionedReading, createVisitorChanges, createVisitorReading, createVisitorTestPart, createVisitorTestWay } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import type { DeploymentTestReading, TestComparison } from './testReading';
 
@@ -17,6 +17,7 @@ const { TestLine } = await import('./TestLine');
 const { testAnswer } = await import('./testReading');
 const { TestVersionPane } = await import('./TestVersionPane');
 const { VersionFigure } = await import('./VersionFigure');
+const { VersionStrip } = await import('./VersionStrip');
 const { testDayWords, testWeekdayWords } = await import('./testNow');
 
 afterEach(() => standardCleanup());
@@ -83,25 +84,99 @@ describe('the numbers of a test', () => {
         expect([whole.said.includes(t('visitorVersions.nothingCame')), broken.said.includes(t('visitorVersions.nothingCame'))]).toEqual([false, true]);
     });
 
-    it('says that amounts are missing where some came without one, and that nothing came only where nothing did', async () => {
-        const counted = createVisitorReading('stopped'), goal = counted.comparison.goals[0]!, versionId = goal.versions[1]!.version;
-        const reading = (kind: 'amount' | 'rate', n: number, unversionedEvents?: number): DeploymentTestReading => ({
-            measures: { ...counted.measures, [goal.id]: { title: 'Order value', kind } },
-            comparison: { ...counted.comparison, goals: [{ ...goal, unit: 'EUR', ...(unversionedEvents ? { unversionedEvents } : {}), versions: goal.versions.map((entry) => ({ ...entry, n, value: null, range: null })) }] } });
-        const figure = async (...[read, over]: [DeploymentTestReading, boolean]) => {
-            const said = (await renderScreen(<VersionFigure reading={read} versionId={versionId} widthPx={300} size="normal" winner={false} close={false} over={over} />)).getTextContent();
+    describe('people who couldn’t be counted', () => {
+        const nobody = () => t('visitorVersions.nobodyCounted'), some = (count: number, people: string) => t('visitorVersions.someUncounted', { count, people });
+        const figure = async (reading: DeploymentTestReading, over: boolean, versionId = 'b', props: Partial<React.ComponentProps<typeof VersionFigure>> = {}) => {
+            const screen = await renderScreen(<VersionFigure reading={reading} versionId={versionId} widthPx={300} size="normal" winner={false} close={false} over={over} {...props} />);
+            const said = screen.getTextContent(), spoken = screen.findByTestId(`visitor-test.figure.${versionId}`)?.props.accessibilityLabel ?? '';
             standardCleanup();
-            return said;
+            return { said, spoken };
         };
-        const missing = t('visitorVersions.amountsMissing'), none = t('visitorVersions.nothingCame'), notYet = t('visitorVersions.noNumbersYet');
-        expect(await figure(reading('amount', 4), true)).toBe(missing);
-        expect(await figure(reading('amount', 4), false)).toBe(missing);
-        expect(await figure(reading('amount', 0), true)).toBe(none);
-        expect(await figure(reading('amount', 0), false)).toBe(notYet);
-        // Events that named no version have words of their own.
-        expect(await figure(reading('amount', 4, 3), true)).toBe(none);
-        const pane = await renderScreen(<TestVersionPane choices={choices} versionId={versionId} reading={reading('amount', 4)} over replaced={false} onSelect={() => {}} onClose={() => {}} />);
-        expect(pane.getTextContent()).toContain(missing);
+        /** The main goal as another kind, with the same number for everybody. */
+        const mainAs = (reading: DeploymentTestReading, kind: 'amount' | 'latency' | 'rate', unit: string, entry: Readonly<{ n?: number; value: number | null }>): DeploymentTestReading => ({
+            measures: { ...reading.measures, signup: { title: 'Order value', kind } },
+            comparison: { ...reading.comparison, goals: reading.comparison.goals.map((goal) => goal.id !== 'signup' ? goal : { ...goal, unit, versions: goal.versions.map((version) => ({ ...version, ...entry, range: null })) }) } });
+        const assignNobody = (reading: DeploymentTestReading): DeploymentTestReading => ({ ...reading, comparison: { ...reading.comparison, versions: reading.comparison.versions.map((version) => ({ ...version, assigned: 0 })) } });
+
+        it('keeps the number and says of how many it is missing, without a range', async () => {
+            const over = createUncountedReading(['signup'], [0, 1, 1204, 0], 'stopped');
+            for (const props of [{}, { widthPx: 100 }, { close: true }]) {
+                const { said, spoken } = await figure(over, true, 'b', props);
+                expect(said).toContain('5.0');
+                expect(said).toContain(some(1204, '7,397'));
+                expect(said).not.toContain(t('visitorVersions.resClose'));
+                expect(said).not.toMatch(/4\.6|5\.5/);
+                expect(spoken).toContain(some(1204, '7,397'));
+            }
+            const running = await figure(createUncountedReading(['signup'], [0, 0, 412, 0], 'collecting'), false);
+            expect(running.said).toContain('4.5');
+            expect(running.said).toContain(some(412, '2,367'));
+            expect((await figure(over, true, 'a')).said).toContain(some(1, '7,397'));
+            // The versions next to it are complete.
+            expect((await figure(over, true, 'c')).said).not.toContain(some(0, '7,403'));
+        });
+
+        it('says it of an amount that has no number', async () => {
+            const counted = createVisitorReading('stopped');
+            for (const over of [true, false]) expect((await figure(mainAs(counted, 'amount', 'EUR', { n: 7395, value: null }), over)).said).toBe(some(2, '7,397'));
+        });
+
+        it('says that nobody could be counted only of a version somebody was given', async () => {
+            const none = createUncountedReading(['signup'], [7403, 7397, 7397, 7403], 'stopped');
+            for (const over of [true, false]) expect((await figure(none, over)).said).toBe(nobody());
+            expect((await figure(assignNobody(none), true)).said).toBe(t('visitorVersions.nothingCame'));
+            expect((await figure(assignNobody(none), false)).said).toBe(t('visitorVersions.noNumbersYet'));
+        });
+
+        it('leaves a complete number, a true zero and a speed as they are', async () => {
+            const counted = createVisitorReading('stopped');
+            expect((await figure(counted, true)).said).toContain(t('visitorVersions.countRange', { count: '370', people: '7,397', low: '4.6', high: '5.5' }));
+            const zero = (await figure(mainAs(counted, 'rate', 'share', { value: 0 }), true)).said;
+            expect(zero).toContain('0.0');
+            expect(zero).toContain(t('visitorVersions.people', { people: '7,397' }));
+            // Only those who did it have a time.
+            expect((await figure(mainAs(counted, 'latency', 'ms', { n: 31, value: 340 }), true)).said).toContain(t('visitorVersions.people', { people: '31' }));
+            expect((await figure(mainAs(counted, 'latency', 'ms', { n: 0, value: null }), true)).said).toBe(t('visitorVersions.nothingCame'));
+        });
+
+        it('leaves events that named no version their own words', async () => {
+            const unversioned = createUnversionedReading('signup', 3);
+            const reading = { ...unversioned, comparison: { ...unversioned.comparison, goals: unversioned.comparison.goals.map((goal) => ({ ...goal, versions: goal.versions.map((version) => ({ ...version, n: goal.id === 'signup' ? 0 : version.n })) })) } };
+            expect((await figure(reading, true)).said).toBe(t('visitorVersions.nothingCame'));
+            const screen = await show(reading, true);
+            expect(screen.getTextContent()).toContain(t('visitorVersions.unversionedGoal', { count: 3 }));
+            expect(screen.getTextContent()).not.toContain(nobody());
+        });
+
+        it('says it in the version’s own pane, of every goal and limit', async () => {
+            const pane = async (reading: DeploymentTestReading, versionId: string) => {
+                const said = words((await renderScreen(<TestVersionPane choices={choices} versionId={versionId} reading={reading} over replaced={false} onSelect={() => {}} onClose={() => {}} />)).findByTestId('visitor-test.version-pane'));
+                standardCleanup();
+                return said;
+            };
+            const reading = createUncountedReading(['signup', 'orders'], [0, 7397, 1204, 0]);
+            expect(await pane(reading, 'a')).toContain(nobody());
+            const incomplete = await pane(reading, 'b');
+            expect(incomplete).toContain(`5.0${t('visitorVersions.ofHundredPlain')}${some(1204, '7,397')}`);
+            // A row shows today's number too, so it speaks of both.
+            expect(incomplete).toContain(some(1204, '14,800'));
+            expect(await pane(reading, 'c')).not.toContain(some(1204, '7,397'));
+        });
+
+        it('says it once below all numbers and in the list, for the goal that is shown', async () => {
+            const reading = createUncountedReading(['signup', 'orders'], [0, 1, 1204, 0]);
+            const goal = 'visitor-versions.note.uncounted.signup', limit = 'visitor-versions.note.uncounted.orders';
+            const screen = await show(reading, true);
+            expect(words(screen.findByTestId(goal))).toContain(some(1205, '29,600'));
+            expect(words(screen.findByTestId(limit)), 'a limit shows today and one version').toContain(some(1204, '14,800'));
+            await screen.pressByTestIdAsync('visitor-test.goal.loads');
+            expect(screen.findByTestId(goal)).toBeNull();
+            standardCleanup();
+            const strip = async (read: DeploymentTestReading) => { const said = (await renderScreen(<VersionStrip choices={choices} reading={read} winnerId={null} />)).getTextContent(); standardCleanup(); return said; };
+            expect(await strip(reading)).toContain(some(1205, '29,600'));
+            expect(await strip(createUncountedReading(['signup'], [7403, 7397, 7397, 7403]))).toBe(nobody());
+            expect(await strip(createVisitorReading('one-winner'))).not.toContain(some(1205, '29,600'));
+        });
     });
 
     it('opens one version with its numbers beside today’s, and goes on to the next', async () => {

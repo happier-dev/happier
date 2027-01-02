@@ -8,7 +8,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import { amountsAreMissing, measureFigure, measureOf, measureSuffix, type DeploymentTestReading } from './testReading';
+import { measureFigure, measureOf, measureSuffix, uncountedWords, type DeploymentTestReading } from './testReading';
 
 const COLUMNS = 20;
 const ROWS = 5;
@@ -56,15 +56,16 @@ export const VersionFigure = React.memo(function VersionFigure({ reading, versio
     const { value, range, n } = measured;
     const runs = !over;
     const tight = widthPx < 132;
-    if (value === null) return <Text variant="body" style={styles.words}>{t(amountsAreMissing(kind, goal, measured) ? 'visitorVersions.amountsMissing' : over ? 'visitorVersions.nothingCame' : 'visitorVersions.noNumbersYet')}</Text>;
+    const uncounted = uncountedWords(reading, goal, [versionId]);
+    if (value === null) return <Text variant="body" style={styles.words}>{uncounted ?? t(over ? 'visitorVersions.nothingCame' : 'visitorVersions.noNumbersYet')}</Text>;
     const figure = measureFigure(kind, goal.unit, value);
     const low = range ? measureFigure(kind, goal.unit, range.lower) : null;
     const high = range ? measureFigure(kind, goal.unit, range.upper) : null;
     const people = formatWithCachedNumberFormatter(n);
-    const basis = runs
+    const basis = uncounted ?? (runs
         ? low === null ? t('visitorVersions.people', { people }) : t('visitorVersions.rangePeople', { low, high: high!, people })
         : kind === 'rate' && low !== null ? t('visitorVersions.countRange', { count: formatWithCachedNumberFormatter(Math.round(value * n)), people, low, high: high! })
-            : low !== null ? t('visitorVersions.fromRange', { people, low, high: high! }) : t('visitorVersions.people', { people });
+            : low !== null ? t('visitorVersions.fromRange', { people, low, high: high! }) : t('visitorVersions.people', { people }));
     const suffix = measureSuffix(kind, runs);
     const large = size === 'large' && !tight;
     return (
@@ -74,7 +75,8 @@ export const VersionFigure = React.memo(function VersionFigure({ reading, versio
                 {suffix ? <Text variant={tight ? 'meta' : 'body'} style={styles.words}>{suffix}</Text> : null}
             </View>
             {!runs && kind === 'rate' ? <Hundred value={value} widthPx={widthPx} winner={winner} /> : null}
-            {close && !large ? <Text variant="body" style={[styles.words, tight ? styles.centered : null]}>{t('visitorVersions.resClose')}</Text>
+            {uncounted ? <Text variant={tight ? 'meta' : 'body'} style={[styles.words, tight ? styles.centered : null]}>{uncounted}</Text>
+                : close && !large ? <Text variant="body" style={[styles.words, tight ? styles.centered : null]}>{t('visitorVersions.resClose')}</Text>
                 : tight ? null : <Text variant="body" style={styles.words}>{basis}</Text>}
         </View>
     );

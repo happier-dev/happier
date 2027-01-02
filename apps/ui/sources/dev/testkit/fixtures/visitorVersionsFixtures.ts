@@ -349,6 +349,19 @@ export function createUnversionedReading(measureId: string, events: number, foun
         limits: comparison.limits.map((limit) => limit.id !== measureId ? limit : { ...limit, unversionedEvents: events, versions: uncounted(limit.versions), contrasts: limit.contrasts.map(({ version }) => ({ version, judgment: 'uncertain' as const })) }) } };
 }
 
+/** So many people of each version couldn't be counted for these measures, in the order of the versions. The Home then gives no range and compares nothing. */
+export function createUncountedReading(measureIds: readonly string[], missing: readonly number[], found: 'collecting' | 'stopped' | 'missing-evidence' = 'missing-evidence'): DeploymentTestReading {
+    const reading = createVisitorReading(found), { comparison } = reading;
+    const some = (versions: TestComparison['goals'][number]['versions']) => versions.map((entry, index) => {
+        const gone = missing[index] ?? 0, n = entry.n - gone;
+        return gone === 0 ? entry : { ...entry, n, value: n === 0 ? null : entry.value, range: null };
+    });
+    const compared = (index: number) => !missing[0] && !missing[index + 1];
+    return { ...reading, comparison: { ...comparison, gaps: [],
+        goals: comparison.goals.map((goal) => !measureIds.includes(goal.id) ? goal : { ...goal, versions: some(goal.versions), contrasts: goal.contrasts.map((entry, index) => compared(index) ? entry : { version: entry.version, difference: null, range: null }) }),
+        limits: comparison.limits.map((limit) => !measureIds.includes(limit.id) ? limit : { ...limit, versions: some(limit.versions), contrasts: limit.contrasts.map((entry, index) => compared(index) ? entry : { version: entry.version, judgment: 'uncertain' as const }) }) } };
+}
+
 /** The test is over and not one visitor came. */
 export function createUnvisitedReading(ids: readonly string[]): DeploymentTestReading {
     const reading = createVisitorReading('too-few', ids), { comparison } = reading;

@@ -9,7 +9,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { TestCard, VERSION_COLUMN_PHONE_PX, VERSION_COLUMN_PX, VersionColumns } from './TestCard';
 import { measureFigure, measureOf, type DeploymentTestReading, type TestComparison, type TestMeasure } from './testReading';
-import { unversionedNote } from './unversionedNote';
+import { uncountedNote, unversionedNote } from './unversionedNote';
 import { useNarrowPage } from './useNarrowPage';
 import { VersionNotes } from './VersionNotes';
 import { versionLetter } from './versionWords';
@@ -59,7 +59,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
     if (limits.length === 0) return null;
     const columnPx = phone ? VERSION_COLUMN_PHONE_PX : VERSION_COLUMN_PX;
     const originalId = choices.find((choice) => choice.original)?.id;
-    const uncounted = (limit: Limit) => { const note = unversionedNote(reading.comparison, limit, over, onAskAboutEvent); return note ? <View style={styles.uncounted}><VersionNotes notes={[note]} /></View> : null; };
+    const uncounted = (limit: Limit, shown: readonly DeploymentVersionChoiceView[]) => { const note = unversionedNote(reading.comparison, limit, over, onAskAboutEvent) ?? uncountedNote(reading, limit, shown.map((choice) => choice.id)); return note ? <View style={styles.uncounted}><VersionNotes notes={[note]} /></View> : null; };
     const at = (limit: Limit, id: string | null | undefined) => limit.versions.find((version) => version.version === id)?.value ?? null;
     const place = choices.findIndex((choice) => choice.id === besideId);
     if (over && place > 0) {
@@ -84,7 +84,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
                             </View>
                             {before === null || value === null ? null : <Track limit={limit} value={value} before={before} kind={kind} bad={judgment !== 'within'} />}
                             <Text variant="meta" style={[styles.quiet, styles.verdict]}>{head}<Text variant="meta" emphasis="semiBold" style={judgment === 'within' ? styles.strong : styles.bad}>{verdict}</Text>{tail}</Text>
-                            {uncounted(limit)}
+                            {uncounted(limit, choices.filter((choice) => choice.original || choice.id === besideId))}
                         </View>
                     );
                 })}
@@ -107,7 +107,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
                             const value = at(limit, choice.id), worse = limit.contrasts.some((contrast) => contrast.version === choice.id && contrast.judgment === 'worse');
                             return <Text key={choice.id} variant="body" emphasis={worse ? 'semiBold' : undefined} style={[styles.cell, { width: columnPx }, worse ? styles.bad : null]} numberOfLines={1}>{value === null ? '–' : measureFigure(kind, limit.unit, value)}</Text>;
                         })}
-                    </View>{uncounted(limit)}</View>
+                    </View>{uncounted(limit, choices)}</View>
                 );
             })}
             {missed ? (

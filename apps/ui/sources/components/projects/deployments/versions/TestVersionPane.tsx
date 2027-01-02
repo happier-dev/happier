@@ -16,14 +16,14 @@ import { RouteRemovalStepConsumer } from '@/utils/navigation/RouteRemovalStepCon
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { FIRST_LINE_DAY } from './TestLine';
 import { partRowWords, partVersionFigure, TEST_PART_CARDS, type TestPart, type TestPartKind } from './TestParts';
-import { amountsAreMissing, measureFigure, measureOf, measureSuffix, type DeploymentTestReading } from './testReading';
+import { measureFigure, measureOf, measureSuffix, uncountedWords, type DeploymentTestReading } from './testReading';
 import { unversionedNote } from './unversionedNote';
 import { VersionPicture } from './VersionPicture';
 import { versionLetter, versionName, versionValueWords } from './versionWords';
 
 const COLUMN_PX = 62;
 
-type Row = Readonly<{ id: string; title: string; more?: string; before: string; now: string }>;
+type Row = Readonly<{ id: string; title: string; more?: string; note?: string | null; before: string; now: string }>;
 
 /** One question about this version, beside today's. */
 function Rows({ title, rows, columns }: Readonly<{ title: string; rows: readonly Row[]; columns?: Readonly<{ before: string; now: string }> }>) {
@@ -37,6 +37,7 @@ function Rows({ title, rows, columns }: Readonly<{ title: string; rows: readonly
                     <View style={styles.words}>
                         <Text variant="body" emphasis="medium" style={styles.strong}>{row.title}</Text>
                         {row.more ? <Text variant="meta" style={styles.quiet}>{row.more}</Text> : null}
+                        {row.note ? <Text variant="meta" style={styles.quiet}>{row.note}</Text> : null}
                     </View>
                     <Text variant="body" style={[styles.before, styles.quiet]}>{row.before}</Text>
                     <Text variant="body" emphasis="semiBold" style={[styles.now, styles.strong]}>{row.now}</Text>
@@ -78,17 +79,18 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
     const today = t(replaced ? 'visitorVersions.before' : 'visitorVersions.today'), letter = choice.original ? today : versionLetter(place);
     const main = reading && (over || reading.comparison.cohorts.length >= FIRST_LINE_DAY) ? reading.comparison.goals.find((goal) => goal.purpose === 'main') : undefined;
     const counted = main?.versions.find((version) => version.version === versionId);
-    const uncounted = reading && main ? unversionedNote(reading.comparison, main, over) : null;
+    const unversioned = reading && main ? unversionedNote(reading.comparison, main, over) : null;
+    const uncounted = reading && main ? uncountedWords(reading, main, [versionId]) : null;
     const kind = reading && main ? measureOf(reading, main.id).kind : 'rate';
     const figure = (value: number) => measureFigure(kind, main!.unit, value);
     const people = formatWithCachedNumberFormatter(counted?.n ?? 0), range = counted?.range;
-    const basis = !counted || counted.value === null ? '' : !range ? t('visitorVersions.people', { people })
+    const basis = !counted || counted.value === null ? '' : uncounted ?? (!range ? t('visitorVersions.people', { people })
         : kind === 'rate' ? t('visitorVersions.countRange', { count: formatWithCachedNumberFormatter(Math.round(counted.value * counted.n)), people, low: figure(range.lower), high: figure(range.upper) })
-            : t('visitorVersions.fromRange', { people, low: figure(range.lower), high: figure(range.upper) });
+            : t('visitorVersions.fromRange', { people, low: figure(range.lower), high: figure(range.upper) }));
     const measured = (measure: DeploymentTestReading['comparison']['goals'][number] | DeploymentTestReading['comparison']['limits'][number], more?: string): Row => {
         const { title, kind: how } = measureOf(reading!, measure.id);
         const at = (id: string | undefined) => { const value = measure.versions.find((version) => version.version === id)?.value ?? null; return value === null ? '–' : measureFigure(how, measure.unit, value); };
-        return { id: measure.id, title, ...(more ? { more } : {}), before: choice.original ? '' : at(original?.id), now: at(versionId) };
+        return { id: measure.id, title, ...(more ? { more } : {}), note: uncountedWords(reading!, measure, choice.original || !original ? [versionId] : [original.id, versionId]), before: choice.original ? '' : at(original?.id), now: at(versionId) };
     };
     const columns = { before: choice.original ? '' : today, now: letter };
     const step = (by: number) => { const next = choices[place + by]; if (next) onSelect(next.id); };
@@ -118,7 +120,7 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
                             </View>
                             <Text variant="meta" style={styles.strong}>{basis}</Text>
                         </View>
-                    ) : <Text variant="body" style={styles.quiet}>{uncounted?.text ?? t(main && counted && amountsAreMissing(kind, main, counted) ? 'visitorVersions.amountsMissing' : reading ? 'visitorVersions.firstNumbers' : 'visitorVersions.notStartedNumbers')}</Text>}
+                    ) : <Text variant="body" style={styles.quiet}>{unversioned?.text ?? uncounted ?? t(reading ? 'visitorVersions.firstNumbers' : 'visitorVersions.notStartedNumbers')}</Text>}
                     {reading && main ? <>
                         <Rows title={t('visitorVersions.furtherGoals')} columns={columns} rows={reading.comparison.goals.filter((goal) => goal !== main).map((goal) => measured(goal))} />
                         <Rows title={t('visitorVersions.lineLimits')} columns={columns} rows={reading.comparison.limits.map((limit) => measured(limit, measureOf(reading, limit.id).kind === 'rate' ? t('visitorVersions.ofHundredVisitors') : undefined))} />

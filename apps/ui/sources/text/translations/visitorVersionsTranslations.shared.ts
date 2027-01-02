@@ -297,7 +297,8 @@ export type VisitorVersionsCopy = Readonly<{
     stripedDays: string;
     timeNotOver: string;
     nothingCame: string;
-    amountsMissing: string;
+    someUncounted: CountedTranslation<{ people: string }>;
+    nobodyCounted: string;
     theSame: string;
     slowerBy: string;
     fasterBy: string;
