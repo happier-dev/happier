@@ -164,6 +164,18 @@ async function hasInstalledMachineTerminalCustodyInTx(tx: Tx, params: Readonly<{
         && admission.installationId === params.installedMachineCustody.installationId;
 }
 
+function isMachineProcessTerminalPlacement(
+    placement: SessionRuntimePlacement | null | undefined,
+    machineId: string,
+    installedCustody?: InstalledMachineTerminalCustody,
+): boolean {
+    // Older Sessions have no retained placement. Once Home records a placement,
+    // a final exit can only retire the publisher on that Machine.
+    return placement === undefined || (placement !== null && 'machineId' in placement
+        && placement.machineId === machineId
+        && (!installedCustody || placement.installationId === installedCustody.installationId));
+}
+
 export type RegisterSessionPublisherResult =
     | {
         status: "registered";
@@ -568,6 +580,7 @@ type MachinePublisherClose = Readonly<{
     binding: SessionPublisherBinding;
     authority: PublisherCloseAuthority;
     requireCurrentRunner?: true;
+    machineProcessExit?: true;
     settleLatestTurn?: boolean;
     /** A person's Stop also ends the answers kept for this Session; a runner that is only gone leaves them waiting. */
     personStopped?: true;
@@ -581,6 +594,7 @@ type HomePublisherClose = Readonly<{
     authority: Extract<PublisherCloseAuthority, { kind: "generation" }>;
     settleLatestTurn: boolean;
     requireCurrentRunner?: never;
+    machineProcessExit?: never;
     personStopped?: never;
     deletedPlacement?: never;
     installedMachineCustody?: never;
@@ -626,6 +640,10 @@ async function closeSessionPublisherBindingInTx(
         });
     if (!hasInstalledCustody && (params.installedMachineCustody?.required || session.accountId !== params.binding.accountId)) {
         return { status: "rejected", reason: "unauthorized" };
+    }
+    if (params.host !== "home" && params.machineProcessExit
+        && !isMachineProcessTerminalPlacement(placement, params.binding.machineId, params.installedMachineCustody)) {
+        return { status: "superseded" };
     }
     // Registration or stop capture already admitted this exact publisher.
     // Closing its lifetime must still work after Archive or Machine grant loss.
@@ -1365,13 +1383,19 @@ export function createSessionPublisherPresence(options: Readonly<{
         }
     };
 
-    const captureMachineStop = async (params: Readonly<{
+    type MachineProcessTerminalCapture = Readonly<{
         binding: SessionPublisherBinding;
         installedMachineCustody?: InstalledMachineTerminalCustody;
-        captureRunnerAccess?: true;
+    }>;
+    type ExplicitMachineStopCapture = Readonly<{
+        binding: SessionPublisherBinding;
         /** Home admitted the Session owner's Stop on this exact binding after their Machine access ended. */
         ownedStopBound?: boolean;
-    }>): Promise<CaptureExplicitMachineStopResult> => await inReadSnapshot(async (tx): Promise<CaptureExplicitMachineStopResult> => {
+    }>;
+    const captureMachineStop = async (params:
+        | (MachineProcessTerminalCapture & { kind: "process-exit" })
+        | (ExplicitMachineStopCapture & { kind: "explicit-stop" }),
+    ): Promise<CaptureExplicitMachineStopResult> => await inReadSnapshot(async (tx): Promise<CaptureExplicitMachineStopResult> => {
         const session = await tx.session.findUnique({
             where: { id: params.binding.sessionId },
             select: {
@@ -1383,14 +1407,15 @@ export function createSessionPublisherPresence(options: Readonly<{
                 runtimeMachineTarget: true,
             },
         });
-        if (!session) return { status: "rejected", reason: params.installedMachineCustody?.required ? "machine_control_unavailable" : "not_found" };
-        const hasInstalledCustody = params.installedMachineCustody !== undefined
+        const installedMachineCustody = params.kind === "process-exit" ? params.installedMachineCustody : undefined;
+        if (!session) return { status: "rejected", reason: installedMachineCustody?.required ? "machine_control_unavailable" : "not_found" };
+        const hasInstalledCustody = installedMachineCustody !== undefined
             && await hasInstalledMachineTerminalCustodyInTx(tx, {
-                binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
+                binding: params.binding, installedMachineCustody, session,
             });
         let mayBeTemporary = true;
-        if (!hasInstalledCustody && !params.ownedStopBound) {
-            if (params.installedMachineCustody?.required) {
+        if (!hasInstalledCustody && !(params.kind === "explicit-stop" && params.ownedStopBound)) {
+            if (installedMachineCustody?.required) {
                 return { status: "rejected", reason: "machine_control_unavailable" };
             }
             const currentFacts = await readCurrentSessionScopedMachineAccessFactsInTx({ tx, ...params.binding });
@@ -1399,7 +1424,11 @@ export function createSessionPublisherPresence(options: Readonly<{
             }
             mayBeTemporary = currentFacts.machine.kind === "ephemeral_session_runner";
         }
-        const runnerAccessCurrent = mayBeTemporary && (!session.active || params.captureRunnerAccess)
+        const placement = readRetainedCommittedSessionInputMachineTarget({ ...session, id: params.binding.sessionId });
+        if (params.kind === "process-exit" && !isMachineProcessTerminalPlacement(placement, params.binding.machineId, installedMachineCustody)) {
+            return { status: "already_inactive" };
+        }
+        const runnerAccessCurrent = mayBeTemporary && (!session.active || params.kind === "explicit-stop")
             && await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding) === "current";
         const authority = session.publisherGeneration > 0n
             && session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime()
@@ -1414,8 +1443,7 @@ export function createSessionPublisherPresence(options: Readonly<{
         if (!session.active && !runnerAccessCurrent) {
             // Presence expiry does not end a publisher. A terminal report or confirmed
             // Stop can still retire the exact retained publisher on its committed Machine.
-            const target = readRetainedSessionMachineBinding({ ...session, id: params.binding.sessionId });
-            if (authority.kind !== "generation" || target?.machineId !== params.binding.machineId) {
+            if (authority.kind !== "generation" || !placement || !("machineId" in placement) || placement.machineId !== params.binding.machineId) {
                 return { status: "already_inactive" };
             }
         }
@@ -1429,11 +1457,11 @@ export function createSessionPublisherPresence(options: Readonly<{
         };
     });
 
-    const captureExplicitMachineStop = (params: Readonly<{ binding: SessionPublisherBinding; ownedStopBound?: boolean }>) =>
-        captureMachineStop({ ...params, captureRunnerAccess: true });
+    const captureExplicitMachineStop = (params: ExplicitMachineStopCapture) =>
+        captureMachineStop({ ...params, kind: "explicit-stop" });
     /** The computer asks only after the runner's process ended. */
-    const captureMachineSessionTerminal: typeof captureMachineStop = async params => {
-        const captured = await captureMachineStop(params);
+    const captureMachineSessionTerminal = async (params: MachineProcessTerminalCapture): Promise<CaptureExplicitMachineStopResult> => {
+        const captured = await captureMachineStop({ ...params, kind: "process-exit" });
         if (captured.status === "already_inactive") await settleEndedRunnerPendingClaims(params.binding);
         return captured;
     };
@@ -1458,6 +1486,7 @@ export function createSessionPublisherPresence(options: Readonly<{
         const closed = await closeBinding({
             binding: params.target.binding,
             authority: params.target.authority,
+            machineProcessExit: true,
             mutationId: params.target.authority.kind === "generation"
                 ? `machine-session-terminal:generation:${params.target.authority.publisherGeneration}`
                 : `machine-session-terminal:legacy-heartbeat:${params.target.authority.committedFence.getTime()}`,
