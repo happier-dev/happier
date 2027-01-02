@@ -881,6 +881,72 @@ describe('Store → My listings', () => {
     }
   });
 
+  it('keeps a withdrawal when an older read of the shelf arrives after it', async () => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 2, fontScale: 1 });
+    const restricted = LISTINGS.find(row => row.status === 'restricted')!;
+    let stored = restricted;
+    let releaseOld: (() => void) | null = null;
+    let holdNextRead = false;
+    const { screen, writes, reads } = await open(null, false, undefined, [], async request => {
+      if (request.method === 'GET') {
+        const answer = { listings: [stored] };
+        if (holdNextRead) {
+          holdNextRead = false;
+          await new Promise<void>(resolve => { releaseOld = resolve; });
+        }
+        return Response.json(answer);
+      }
+      if (request.method === 'DELETE') { stored = { ...stored, status: 'withdrawn' }; return Response.json({ slug: stored.slug }); }
+      holdNextRead = true;
+      return Response.json({ id: 'a1' }, { status: 201 });
+    });
+    const menu = (): readonly { id: string; onPress: () => void }[] =>
+      screen.root.findAll(node => node.props?.overflowTriggerTestID === `store.mine.row.${restricted.slug}.more`)[0]!.props.actions;
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`store.mine.row.${restricted.slug}`)).not.toBeNull());
+      await screen.pressByTestIdAsync('store.mine.appeal');
+      await vi.waitFor(() => expect(screen.findByTestId('store.appeal.details')).not.toBeNull());
+      screen.changeTextByTestId('store.appeal.details', 'I created the original artwork.');
+      await flushHookEffects();
+      await screen.pressByTestIdAsync('store.appeal.send');
+      await vi.waitFor(() => expect(releaseOld).not.toBeNull());
+      await vi.waitFor(() => expect(screen.findByTestId('store.appeal.done')).not.toBeNull());
+      await screen.pressByTestIdAsync('store.appeal.done');
+      await act(async () => { menu().find(action => action.id === 'withdraw')!.onPress(); });
+      await vi.waitFor(() => expect(writes).toHaveLength(2));
+      await vi.waitFor(() => expect(menu().map(action => action.id)).toEqual(['details']));
+      const before = reads();
+      await act(async () => { releaseOld!(); });
+      await flushHookEffects();
+      await flushHookEffects();
+      expect(menu().map(action => action.id)).toEqual(['details']);
+      expect(before).toBe(3);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('says the listing is gone, not that publishing is off, when its changes are refused', async () => {
+    const gone = t('capabilities.store.community.publish.errors.listing_unavailable');
+    const { screen, writes } = await open('warm-paper', false, undefined, [], async request => request.method === 'GET'
+      ? Response.json({ listings: [listing({})] })
+      : Response.json({ error: 'not_found' }, { status: 404 }));
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.edit.title')).not.toBeNull());
+      await screen.pressByTestIdAsync('store.mine.details.edit.title');
+      await act(async () => screen.changeTextByTestId('store.mine.details.title', 'Warm Paper Revised'));
+      await screen.pressByTestIdAsync('store.mine.details.save');
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.failure')).not.toBeNull());
+      expect(screen.getTextContent(screen.findByTestId('store.mine.details.failure')!)).toContain(gone);
+      await screen.pressByTestIdAsync('store.mine.withdraw');
+      await vi.waitFor(() => expect(writes).toHaveLength(2));
+      await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId('store.mine.withdrawGroup')!)).toContain(gone));
+      expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.errors.not_found'));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it.each([false, true])('sends an appeal from the restricted listing page (Account Service: %s)', async (remote) => {
     const { screen, writes } = await open('pricing-page-kit', remote);
     try {

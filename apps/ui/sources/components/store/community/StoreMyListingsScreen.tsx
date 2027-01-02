@@ -187,9 +187,11 @@ function listingKey({ destination, listing }: OwnedListing): string {
 function useMyListings(destinations: readonly StorePublishDestination[], slug: string | null) {
   const [state, setState] = React.useState<ListingsState>();
   const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+  const reading = React.useRef(false);
   React.useEffect(() => {
     if (destinations.length === 0) return;
     const request = new AbortController();
+    reading.current = true;
     setState(current => ({
       destinations,
       slug,
@@ -201,6 +203,7 @@ function useMyListings(destinations: readonly StorePublishDestination[], slug: s
       destination, result: await readMyCommunityListings(destination, { slug, includeGallery: true, signal: request.signal }),
     }))).then(results => {
       if (request.signal.aborted) return;
+      reading.current = false;
       setState(current => {
         const listings = results.flatMap(({ destination, result }): OwnedListing[] => result.ok
           ? result.value.listings.map(listing => ({ destination, listing, refreshFailure: null }))
@@ -216,7 +219,10 @@ function useMyListings(destinations: readonly StorePublishDestination[], slug: s
         };
       });
     });
-    return () => request.abort();
+    return () => {
+      request.abort();
+      reading.current = false;
+    };
   }, [attempt, destinations, slug]);
   const patch = React.useCallback((entry: OwnedListing, change: (listing: MyListing) => MyListing) => {
     const key = listingKey(entry);
@@ -224,6 +230,8 @@ function useMyListings(destinations: readonly StorePublishDestination[], slug: s
       ...current,
       listings: current.listings?.map(row => listingKey(row) === key ? { ...row, listing: change(row.listing) } : row) ?? null,
     } : current);
+    // An answer asked for before this change would put the old listing back.
+    if (reading.current) retry();
   }, [destinations, slug]);
   const held = state?.destinations === destinations && state.slug === slug ? state : null;
   return { listings: held?.listings ?? null, failure: held?.failure ?? null, loading: held?.loading ?? destinations.length > 0, reload: retry, patch };
@@ -498,7 +506,7 @@ function ListingRow(
     const result = await withdrawListing(destination, listing);
     if (result === null) return;
     if (result.ok) props.onWithdrawn();
-    else Modal.alert(t('common.error'), storePublishFailureMessage(result));
+    else Modal.alert(t('common.error'), storePublishFailureMessage(result, 'listing'));
   };
   const actions: ItemAction[] = [
     ...(listing.status === 'restricted' ? [{ id: 'appeal', title: t('capabilities.store.community.mine.appeal'), icon: 'flag' as const,
@@ -1128,7 +1136,7 @@ function ListingDetail(
                   testID="store.mine.details.failure"
                   kind="error"
                   size="line"
-                  title={storePublishFailureMessage(save.failure)}
+                  title={storePublishFailureMessage(save.failure, 'listing')}
                 />
               </View>
             ) : save.kind === 'saved' ? (
@@ -1182,7 +1190,7 @@ function ListingDetail(
                 title={t('capabilities.store.community.mine.withdraw')}
                 subtitle={
                   withdrawFailure
-                    ? storePublishFailureMessage(withdrawFailure)
+                    ? storePublishFailureMessage(withdrawFailure, 'listing')
                     : t('capabilities.store.community.mine.withdrawBody')
                 }
                 destructive

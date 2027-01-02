@@ -1077,6 +1077,28 @@ describe('Publish to Store', () => {
     }
   });
 
+  it('says an item’s listing is gone while this Home still publishes', async () => {
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => request.path === '/v1/community-index/publisher-preview' ? Response.json({ error: 'not_found' }, { status: 404 }) : undefined,
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features: storeFeatures({ communityIndex: true }) } });
+    showStorePublishSheet({
+      scope, name: 'Line icons', publication: { registryKind: 'asset', payload: pack, removed: [] },
+      publishedAs: { indexUrl: scope.serverId, listingId: 'line-icons' },
+      destinations: [{ kind: 'home', id: `home:${scope.serverId}`, label: 'Self-hosted Home', scope }],
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.listing_unavailable'));
+      expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.errors.not_found'));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('says that publishing is off for an item listed in this Home’s Store', async () => {
     served = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],

@@ -298,7 +298,8 @@ export function StorePublishSheet(
   const needsPreviewRetry = previewFailure !== null || failure?.code === 'byline_changed'
     || expectedWorkflowVersion !== undefined && failure?.code === 'version_exists';
   // Beside the button that was pressed: the sheet's end can be out of view.
-  const publishFailureMessage = publishFailure ? storePublishFailureMessage(publishFailure) : null;
+  const failureTarget = listingSlug ? 'listing' : undefined;
+  const publishFailureMessage = publishFailure ? storePublishFailureMessage(publishFailure, failureTarget) : null;
   const published = phase.kind === 'published';
   const restricted = published && phase.status === 'restricted';
   const publishedSlug = published ? phase.slug : null;
@@ -665,7 +666,7 @@ export function StorePublishSheet(
               kind="error"
               size="line"
               testID="store.publish.failure"
-              title={storePublishFailureMessage(failure)}
+              title={storePublishFailureMessage(failure, failureTarget)}
               action={{ label: t('common.retry'), testID: 'store.publish.preview.retry', onPress: refreshPreview }}
             />
           ) : null}
