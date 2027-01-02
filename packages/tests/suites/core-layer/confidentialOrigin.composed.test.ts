@@ -311,8 +311,14 @@ it('keeps authenticated origin consent bound to its original Action and blocking
         { ...f.context, signal: lifetime.signal });
       const artifactId = await Promise.race([published, pending.then(result => { throw new Error(result.ok ? 'missing_wait' : result.errorCode); })]);
       const original = ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }));
-      const approved = ApprovalRequestV2Schema.parse({ ...original, status: 'approved', updatedAtMs: original.updatedAtMs + 1,
-        decision: { kind: 'approve', decidedAtMs: original.updatedAtMs + 1, authority: 'present_user' } });
+      const decidedAtMs = original.updatedAtMs + 1;
+      const decision = { kind: 'approve', decidedAtMs, authority: 'present_user' } as const;
+      const approved = ApprovalRequestV2Schema.parse({ ...original, status: 'approved', updatedAtMs: decidedAtMs, decision,
+        automaticChecks: original.automaticChecks
+          ? { ...original.automaticChecks, phase: 'passed',
+            ...(original.automaticChecks.humanApprovalRequired ? { humanDecision: decision } : {}) }
+          : undefined,
+      });
       const changed = ApprovalRequestV2Schema.parse({ ...approved, actionId: 'secrets.delete',
         actionArgs: { secretId: 'constructed-victim', expectedUpdatedAt: 1 },
         approval: { ...approved.approval, flow: 'deferred' },
