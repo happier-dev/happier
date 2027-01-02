@@ -116,6 +116,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useReviewCompare } from './useReviewCompare';
+import { useReviewSavedTestDelivery } from '../keepTest/ReviewSavedTests';
 import type { SavedReviewTest } from '../keepTest/useReviewSavedTests';
 import { useReviewNewRound } from './useReviewNewRound';
 import type { ReviewRoundChoice } from './ReviewRoundPicker';
@@ -1390,17 +1391,22 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [focusedStep, setTab]);
   const openTryItFinding = React.useCallback((commentId: string) => { (phone ? openDuplicateFinding : openComment)(commentId); }, [openComment, openDuplicateFinding, phone]);
   const closeTryIt = React.useCallback(() => setTab('findings'), [setTab]);
+  const [savedIn, savedRound, savedSince, savedOn, savedAt] = [record?.reviewId, round?.ordinal, round?.startedAt, capture?.target.machineId, capture?.input.cwd];
+  const savedTestsSource = React.useMemo(() => savedIn === undefined || savedRound === undefined || savedSince === undefined ? undefined : {
+    reviewId: savedIn, roundOrdinal: savedRound, roundStartedAt: savedSince,
+    checkout: savedOn === undefined || savedAt === undefined ? null : { machineId: savedOn, directory: savedAt },
+  }, [savedAt, savedIn, savedOn, savedRound, savedSince]);
+  const savedTests = useReviewSavedTestDelivery({ source: savedTestsSource, lifetime: binding,
+    isActive: presented && activeTab === 'qa' && hasTester });
+  const { onSaved: onTestSaved } = savedTests;
   const openKeepTests = React.useCallback((one?: Readonly<{ onlyKey: string; preferredReviewerId: string; attempt: number }>) => {
     if (!binding || !record || !round) return;
-    const request = { reviewId: record.reviewId, roundOrdinal: round.ordinal, testers: tryIt.testers, ...one, lifetime: binding,
+    const request = { reviewId: record.reviewId, roundOrdinal: round.ordinal, testers: tryIt.testers, ...one, lifetime: binding, onSaved: onTestSaved,
       checkout: capture ? { machineId: capture.target.machineId, directory: capture.input.cwd } : null };
     fireAndForget(import('../keepTest/ReviewTestSheet').then(sheet => sheet.showReviewTestSheet(request)), { tag: 'reviews.keepTest.open' });
-  }, [binding, capture, record, round, tryIt.testers]);
+  }, [binding, capture, onTestSaved, record, round, tryIt.testers]);
   const keepTest = React.useCallback((onlyKey: string, preferredReviewerId: string, attempt: number) => openKeepTests({ onlyKey, preferredReviewerId, attempt }), [openKeepTests]);
   const keepAllTests = React.useCallback(() => openKeepTests(), [openKeepTests]);
-  const [savedIn, savedRound, savedSince, savedOn, savedAt] = [record?.reviewId, round?.ordinal, round?.startedAt, capture?.target.machineId, capture?.input.cwd];
-  const savedTests = React.useMemo(() => savedIn === undefined || savedRound === undefined || savedSince === undefined ? undefined : { reviewId: savedIn, roundOrdinal: savedRound, roundStartedAt: savedSince,
-    checkout: savedOn === undefined || savedAt === undefined ? null : { machineId: savedOn, directory: savedAt } }, [savedAt, savedIn, savedOn, savedRound, savedSince]);
   const openSavedTest = React.useCallback((route: SavedReviewTest['openRoute']) => router.push(route), [router]);
   const triedReports = React.useMemo(() => tryIt.testers.map(tester => tester.report), [tryIt.testers]);
   const howToTry = useHowToTryOffer({ enabled: activeTab === 'qa' && triedReports.length > 0, reports: triedReports, canEdit, lifetime: binding,
@@ -2129,7 +2135,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} features={tryIt.features} featurePages={featurePages?.faces} featureRead={featurePages} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
-          onKeepTest={binding ? keepTest : undefined} savedTests={savedTests} onOpenTest={openSavedTest} onKeepAll={binding ? keepAllTests : undefined} howToTry={howToTry} />
+          onKeepTest={binding ? keepTest : undefined} savedTests={savedTests.tests} onDrawn={savedTests.onDrawn} onOpenTest={openSavedTest} onKeepAll={binding ? keepAllTests : undefined} howToTry={howToTry} />
       </React.Suspense> : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
@@ -2148,6 +2154,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
     </ReviewDetailView>
     </AppMapReview>
+    {savedTests.reader}
     {activeTab === 'findings' ? bulkBar : null}
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
     {implementationComposer}

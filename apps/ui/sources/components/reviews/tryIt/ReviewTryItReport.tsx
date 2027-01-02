@@ -39,8 +39,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { joinList } from '@/utils/text/joinList';
 
 import type { HowToTryOffer } from '../howToTry/useHowToTryOffer';
-import { ReviewSavedTests, type ReviewSavedTestsSource, type SavedTestsByExpectation } from '../keepTest/ReviewSavedTests';
-import type { SavedReviewTest } from '../keepTest/useReviewSavedTests';
+import type { SavedReviewTest, SavedTestsByExpectation } from '../keepTest/useReviewSavedTests';
 import { describeTryItTarget, nudgeTryIt, ReviewTryItPlayer, ReviewTryItTurnedPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
 import { useReviewTryItAgain, type TryItAgain } from './ReviewTryItAgain';
 import { FillTryItBigView, useTryItBigView } from './ReviewTryItBigView';
@@ -102,8 +101,9 @@ export type ReviewTryItReportProps = Readonly<{
   onOpenFinding: (findingId: string) => void;
   onClose: () => void;
   onKeepTest?: KeepTest;
-  /** Where this round's saved tests are looked up. An expectation that has one opens it instead of saving another. */
-  savedTests?: ReviewSavedTestsSource;
+  /** This round's saved tests. An expectation that has one opens it instead of saving another. */
+  savedTests?: SavedTestsByExpectation;
+  onDrawn?: (expectations: readonly TryItExpectation[]) => void;
   onOpenTest?: (route: SavedReviewTest['openRoute']) => void;
   /** The Review's rounds up to this one; absent, only this one is known. */
   rounds?: Readonly<{ current: number; earlier: readonly TryItEarlierRound[] }>;
@@ -311,7 +311,8 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const durationMs = recording ? readTryItDuration(recording) : 0;
   const { onClose } = props;
   const onOpenFinding = useEventCallback((findingId: string) => { big.leave(); props.onOpenFinding(findingId); });
-  const [savedTests, setSavedTests] = React.useState<SavedTestsByExpectation | null>(null);
+  const { onDrawn, savedTests } = props;
+  React.useEffect(() => onDrawn?.(expectations), [expectations, onDrawn]);
   const openTest = useEventCallback((test: SavedReviewTest) => { big.leave(); props.onOpenTest?.(test.openRoute); });
   useKeyboardShortcutHandlers(props.isActive ? {
     // The grid has no step to move from.
@@ -439,7 +440,6 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     {tryAgain.panel}
     {asksCompare && phone ? <TryItCompareForm comparison={comparison} anchor={tryAgain.anchor} onClose={() => setAsksCompare(false)} onStarted={openCompare} /> : null}
     {pictures.readers}
-    {props.savedTests && props.lifetime ? <ReviewSavedTests source={props.savedTests} lifetime={props.lifetime} expectations={expectations} isActive={props.isActive} onChange={setSavedTests} /> : null}
     {cards.length === 0 || inGrid ? null : <View style={[styles.lead, styles.featuresOver]}><ReviewTryItFeatures features={cards} size="small" currentId={expectation.scenarioId} onOpen={goToFeature} /></View>}
     {inGrid ? <View style={stacked ? styles.lead : styles.grid}>
       <ReviewTryItGrid expectations={expectations} targets={targets} untried={untriedAnywhere} stacked={stacked} lifetime={props.lifetime} onOpen={openFromGrid} />

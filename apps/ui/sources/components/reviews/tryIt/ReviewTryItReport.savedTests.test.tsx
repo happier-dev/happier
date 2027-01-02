@@ -40,8 +40,15 @@ const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains
 const { acknowledgeWorkspaceFileWrites } = await import('@/sync/domains/workspaces/files/workspaceFileAcknowledgements');
 const { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } = await import('@/components/ui/layout/PagePinnedBarSlot');
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
+const { useReviewSavedTestDelivery } = await import('../keepTest/ReviewSavedTests');
 const { projectTryItExpectations } = await import('./tryItReport');
-type Props = React.ComponentProps<typeof ReviewTryItReport>;
+type Props = Omit<React.ComponentProps<typeof ReviewTryItReport>, 'savedTests'> & {
+  savedTests: import('../keepTest/ReviewSavedTests').ReviewSavedTestsSource;
+};
+function Report({ savedTests, ...props }: Props) {
+  const saved = useReviewSavedTestDelivery({ source: savedTests, lifetime: props.lifetime, isActive: props.isActive });
+  return <><ReviewTryItReport {...props} savedTests={saved.tests} onDrawn={saved.onDrawn} />{saved.reader}</>;
+}
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 
 const CHECKOUT = { machineId: 'machine-1', directory: '/repo' };
@@ -102,7 +109,7 @@ const open = (screen: Screen, scenarioId: string) => screen.pressByTestIdAsync(`
 it('says an expectation is saved and opens its test, at each of its steps, and still offers the next one', async () => {
   files = [{ scenarioId: 'rename' }];
   const props = reportProps();
-  const screen = await renderScreen(<ReviewTryItReport {...props} />);
+  const screen = await renderScreen(<Report {...props} />);
   await open(screen, 'rename');
   await waitForHomeGovernance(() => expect(has(screen, SAVED)).toBe(true));
   expect(screen.getTextContent()).toContain('Saved as a test');
@@ -122,7 +129,7 @@ it('says an expectation is saved and opens its test, at each of its steps, and s
 
 it('says so for every tester of the expectation, whichever of them it was saved from', async () => {
   files = [{ scenarioId: 'save' }];
-  const screen = await renderScreen(<ReviewTryItReport {...reportProps({ testers: [...PASSED, tester('codex', 'Codex', { story: 'passed', recordingId: 'recording-2' })] })} />);
+  const screen = await renderScreen(<Report {...reportProps({ testers: [...PASSED, tester('codex', 'Codex', { story: 'passed', recordingId: 'recording-2' })] })} />);
   await open(screen, 'save');
   await waitForHomeGovernance(() => expect(has(screen, SAVED)).toBe(true));
   await screen.pressByTestIdAsync('review-try-it:tester:codex');
@@ -132,7 +139,7 @@ it('says so for every tester of the expectation, whichever of them it was saved 
 it('opens a test kept in Happier, also where the round has no folder', async () => {
   homeTests = [{ scenarioId: 'save' }];
   const props = reportProps({ savedTests: sourceOf(1, null) });
-  const screen = await renderScreen(<ReviewTryItReport {...props} />);
+  const screen = await renderScreen(<Report {...props} />);
   await open(screen, 'save');
   await waitForHomeGovernance(() => expect(has(screen, OPEN)).toBe(true));
   await screen.pressByTestIdAsync(OPEN);
@@ -142,7 +149,7 @@ it('opens a test kept in Happier, also where the round has no folder', async () 
 
 it.each([['another round', { scenarioId: 'save', round: 2 }], ['another Review', { scenarioId: 'save', reviewId: 'other' }]] as const)('keeps the offer where the test is from %s', async (_where, row) => {
   files = [row, { scenarioId: 'rename' }];
-  const screen = await renderScreen(<ReviewTryItReport {...reportProps()} />);
+  const screen = await renderScreen(<Report {...reportProps()} />);
   // The rename test proves that the same answer was used.
   await open(screen, 'rename');
   await waitForHomeGovernance(() => expect(has(screen, SAVED)).toBe(true));
@@ -153,7 +160,7 @@ it.each([['another round', { scenarioId: 'save', round: 2 }], ['another Review',
 it('keeps the offer when neither list can be read', async () => {
   refused = true;
   files = [{ scenarioId: 'save' }];
-  const screen = await renderScreen(<ReviewTryItReport {...reportProps()} />);
+  const screen = await renderScreen(<Report {...reportProps()} />);
   await open(screen, 'save');
   expect(has(screen, KEEP)).toBe(true);
   await listed();
@@ -163,7 +170,7 @@ it('keeps the offer when neither list can be read', async () => {
 
 it('changes on the open page once the test is saved, and asks each list once however many steps are opened', async () => {
   const props = reportProps();
-  const screen = await renderScreen(<ReviewTryItReport {...props} />);
+  const screen = await renderScreen(<Report {...props} />);
   await open(screen, 'save');
   await listed();
   await settle();
@@ -179,29 +186,29 @@ it('changes on the open page once the test is saved, and asks each list once how
 it('keeps its answer behind the opened test and offers saving again once that test was deleted', async () => {
   files = [{ scenarioId: 'save' }];
   const props = reportProps();
-  const screen = await renderScreen(<ReviewTryItReport {...props} />);
+  const screen = await renderScreen(<Report {...props} />);
   await open(screen, 'save');
   await waitForHomeGovernance(() => expect(has(screen, SAVED)).toBe(true));
-  await screen.update(<ReviewTryItReport {...props} isActive={false} />);
+  await screen.update(<Report {...props} isActive={false} />);
   expect(has(screen, SAVED)).toBe(true);
   files = [];
-  await screen.update(<ReviewTryItReport {...props} />);
+  await screen.update(<Report {...props} />);
   await waitForHomeGovernance(() => expect([has(screen, SAVED), has(screen, KEEP)]).toEqual([false, true]));
 });
 
 it('asks for nothing while the page is in the background', async () => {
   const props = reportProps({ isActive: false });
-  const screen = await renderScreen(<ReviewTryItReport {...props} />);
+  const screen = await renderScreen(<Report {...props} />);
   await settle();
   expect(lists(true).length + lists(false).length).toBe(0);
-  await screen.update(<ReviewTryItReport {...props} isActive />);
+  await screen.update(<Report {...props} isActive />);
   await listed();
 });
 
 it('opens the saved test beside a decision, in the quiet link’s place', async () => {
   files = [{ scenarioId: 'rename' }];
   const props = reportProps({ testers: [tester('qa', 'QA')], findings: FINDING, focus: FINDING[0]!.steps[0]! });
-  const screen = await renderScreen(<ReviewTryItReport {...props} />);
+  const screen = await renderScreen(<Report {...props} />);
   await waitForHomeGovernance(() => expect(has(screen, OPEN)).toBe(true));
   expect([has(screen, KEEP), has(screen, 'review-try-it:open-finding'), has(screen, 'review-try-it:decision:accept')]).toEqual([false, true, true]);
   await screen.pressByTestIdAsync(OPEN);
@@ -213,7 +220,7 @@ it('offers a phone the saved test where it offered saving: behind the decision�
   const slot = createPagePinnedBarSlot();
   const props = reportProps({ testers: [tester('qa', 'QA')], findings: FINDING, focus: FINDING[0]!.steps[0]! });
   const screen = await renderScreen(<PagePinnedBarSlotContext.Provider value={slot}>
-    <ReviewTryItReport {...props} />
+    <Report {...props} />
     <PagePinnedBarHost slot={slot} testID="bar" />
   </PagePinnedBarSlotContext.Provider>);
   await open(screen, 'save');
@@ -234,7 +241,7 @@ it('keeps a phone’s button in its place when the test is saved, with trying ag
   try {
     const props = reportProps({ testers: [tester('qa', 'QA')], again: { round: 2, code: null, starting: false, start: vi.fn() } });
     const screen = await renderScreen(<PagePinnedBarSlotContext.Provider value={slot}>
-      <ReviewTryItReport {...props} />
+      <Report {...props} />
       <PagePinnedBarHost slot={slot} testID="bar" />
     </PagePinnedBarSlotContext.Provider>);
     // Something that failed leads with trying it again, and is kept from the menu.

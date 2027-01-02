@@ -1786,7 +1786,8 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const { useReviewSavedTests } = await import('@/components/reviews/keepTest/useReviewSavedTests');
         const today = Date.UTC(2027, 0, 2);
         const monthAgo = Date.UTC(2026, 11, 2);
-        const expectation = { scenarioId: 'ledger', targetId: 'desktop', row: undefined, title: 'Ledger' };
+        const expectation = { key: 'ledger', scenarioId: 'ledger', targetId: 'desktop', row: undefined, title: 'Ledger' };
+        const expectations = [expectation];
         const expectationId = reviewTryItRoundExpectationIdV1(1, expectation);
         await saved();
         const boundary = home.artifacts(serverId);
@@ -1813,21 +1814,21 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Expected the Review Account lifetime');
         const lookup = (reviewId: string, roundStartedAt: number) => {
-            const input = { reviewId, roundOrdinal: 1, roundStartedAt, accountLifetime, project: null, enabled: true };
+            const input = { reviewId, roundOrdinal: 1, roundStartedAt, accountLifetime, project: null, expectations, written: undefined, enabled: true };
             return useReviewSavedTests(input);
         };
         const before = artifactInventoryReads().length;
         const hook = await renderHook(() => ({ lookup: lookup('today-review', today), library: useWorkflowDefinitionLibrary({ accountLifetime }) }));
         await waitForHomeGovernance(() => {
-            expect(hook.getCurrent().lookup(expectation)).toMatchObject({ where: 'happier', title: 'Today test' });
+            expect(hook.getCurrent().lookup.get(expectation.key)).toMatchObject({ where: 'happier', title: 'Today test' });
             expect(hook.getCurrent().library.loadingMore).toBe(false);
         });
         expect(artifactInventoryReads()).toHaveLength(before + 1);
         const older = await renderHook(() => lookup('month-review', monthAgo));
-        await waitForHomeGovernance(() => expect(older.getCurrent()(expectation)).toMatchObject({ where: 'happier', title: 'Month test' }));
+        await waitForHomeGovernance(() => expect(older.getCurrent().get(expectation.key)).toMatchObject({ where: 'happier', title: 'Month test' }));
         expect(artifactInventoryReads()).toHaveLength(before + monthReads);
         const reopening = await renderHook(() => lookup('today-review', today));
-        expect(reopening.getCurrent()(expectation)).toMatchObject({ where: 'happier', title: 'Today test' });
+        expect(reopening.getCurrent().get(expectation.key)).toMatchObject({ where: 'happier', title: 'Today test' });
         await flushHookEffects();
         expect(artifactInventoryReads()).toHaveLength(before + monthReads);
         await reopening.unmount();
@@ -1836,7 +1837,7 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
 
         resetWorkflowLibraryReadsForTests();
         const coldMonth = await renderHook(() => lookup('month-review', monthAgo));
-        await waitForHomeGovernance(() => expect(coldMonth.getCurrent()(expectation)).toMatchObject({ where: 'happier', title: 'Month test' }));
+        await waitForHomeGovernance(() => expect(coldMonth.getCurrent().get(expectation.key)).toMatchObject({ where: 'happier', title: 'Month test' }));
         expect(artifactInventoryReads()).toHaveLength(before + 2 * monthReads);
     });
 

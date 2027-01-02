@@ -1447,3 +1447,156 @@ it('asks what stands in for a protected field, and for a text that can’t be re
   expect(read('protected')).toMatchObject({ open: 'secret', why: 'protected', takesSecret: true, texts: [] });
   expect(read('unobserved')).toMatchObject({ open: 'agent', why: 'unreadable', takesSecret: true, texts: [] });
 });
+
+it.each([
+  { name: 'reopens a test saved in the only checkout', destination: 'A', single: true, reads: ['A'], opens: 'A' },
+  { name: 'reopens a test saved in checkout B', destination: 'B', reads: ['A', 'B'], opens: 'B' },
+  { name: 'uses the save answer from B in the open report', destination: 'B', immediate: true, reads: ['A', 'B'], opens: 'B' },
+  { name: 'finds checkout B after checkout A refuses the read', destination: 'B', unreadable: true, reads: ['A', 'B'], opens: 'B' },
+  { name: 'ignores the offline checkout', destination: 'B', offline: true, reads: ['A'] },
+  { name: 'prefers checkout A when both have a test', destination: 'B', duplicate: true, reads: ['A'], opens: 'A' },
+  { name: 'ignores the same test in a different Project', destination: 'B', unrelated: true, reads: ['A'] },
+  { name: 'ignores the test when another Account opens the report', destination: 'B', otherAccount: true, reads: [] },
+  { name: 'continues past an unreadable secondary checkout', destination: 'B', three: true, reads: ['A', 'C', 'B'], opens: 'B' },
+  { name: 'stops after the third of ten and reads only A on return', destination: 'B', ten: true, reads: ['A', 'C', 'B'], opens: 'B' },
+] as const)('K3b $name', async (scenario) => {
+  const { mkdtemp, mkdir, readFile, readdir, rm, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { serializeWorkflowDocumentYamlV1, parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+  const { ReviewTryItReport } = await import('../tryIt/ReviewTryItReport');
+  const root = await mkdtemp(join(tmpdir(), 'happier-k3b-'));
+  const checkoutA = { ...CHECKOUT, directory: join(root, 'a') };
+  const checkoutB = { machineId: 'desktop', directory: join(root, 'b') };
+  const projectA = { ...PROJECT, rootPath: checkoutA.directory };
+  const projectB = { ...projectA, id: 'ledger-secondary', projectKey: projectA.id, machineId: checkoutB.machineId, rootPath: checkoutB.directory };
+  const sameComputer = { ...projectA, id: 'ledger-third', projectKey: projectA.id, rootPath: join(root, 'c') };
+  const extras = 'ten' in scenario ? [sameComputer, ...Array.from({ length: 7 }, (_, index) => ({
+    ...projectB, id: `ledger-extra-${index}`, rootPath: join(root, `extra-${index}`),
+  }))] : 'three' in scenario ? [sameComputer] : [];
+  const workspaces = 'single' in scenario ? [projectA] : [projectA, projectB, ...extras];
+  const selected = scenario.destination === 'A' ? projectA : projectB;
+  const expected = 'opens' in scenario ? scenario.opens === 'A' ? projectA : projectB : null;
+  const report = { ...REPORT, scenarios: REPORT.scenarios.filter(row => row.scenarioId === 'save'), steps: REPORT.steps.filter(row => row.scenarioId === 'save') };
+  const testers = [{ ...TESTER, report }];
+  const relativeDirectory = '.happier/workflows';
+  const catalogReads: string[] = [];
+  const expectedReads = scenario.reads.map(label => ({ A: projectA, B: projectB, C: sameComputer }[label].id));
+  let writtenPath = '';
+  const onOpenTest = vi.fn();
+  const onKeepTest = vi.fn<(onSaved: NonNullable<React.ComponentProps<typeof ReviewTestSheet>['onSaved']>) => void>();
+  const savedTests = { reviewId: 'review', roundOrdinal: 1, roundStartedAt: 1, checkout: checkoutA };
+  let reportLifetime = lifetime;
+  const { useReviewSavedTestDelivery } = await import('./ReviewSavedTests');
+  function Page({ isActive, showsReport }: { isActive: boolean; showsReport: boolean }) {
+    const saved = useReviewSavedTestDelivery({ source: savedTests, lifetime: reportLifetime, isActive });
+    return <>{showsReport && <ReviewTryItReport title="Ledger" testers={testers} focus={null} findings={[]} code={null}
+      isActive={isActive} lifetime={reportLifetime} onDecide={vi.fn()} onOpenFinding={vi.fn()} onClose={vi.fn()}
+      savedTests={saved.tests} onDrawn={saved.onDrawn} onOpenTest={onOpenTest} onKeepTest={() => onKeepTest(saved.onSaved)} />}
+      {saved.reader}</>;
+  }
+  const page = (isActive: boolean, showsReport = true) => <Page isActive={isActive} showsReport={showsReport} />;
+  let opened: Screen | undefined;
+  try {
+    await Promise.all([projectA, projectB, ...extras].map(project => mkdir(join(project.rootPath, relativeDirectory), { recursive: true })));
+    getStorage().getState().clearProjectAccountRowsScope();
+    applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: workspaces });
+    getStorage().getState().applyMachines([checkoutA, checkoutB].map((checkout) => createAnsweredMachineFixture({
+      id: checkout.machineId, active: checkout === checkoutA || !('offline' in scenario), activeAt: Date.now(),
+    })), true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    actions.answer = async (actionId, input) => {
+      const project = actions.calls.at(-1)?.project as { directory: string; workspaceRefId: string } | undefined;
+      if (actionId === 'workflow.definition.update') {
+        expect(project).toMatchObject({ directory: selected.rootPath, workspaceRefId: selected.id });
+        const saved = savedAnswer(input);
+        writtenPath = saved.result.path;
+        const yaml = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, title: input.title, definition: input.definition });
+        await writeFile(join(project!.directory, writtenPath), yaml, { flag: 'wx' });
+        return { ...saved, result: { ...saved.result, digest: sha256(yaml) } };
+      }
+      if (actionId !== 'workflow.definition.list') return home(actionId, input, report);
+      if (!input.repositoryOnly) return { ok: true, result: { definitions: [] } };
+      expect(project).toBeDefined();
+      catalogReads.push(project!.workspaceRefId);
+      if ((project!.workspaceRefId === projectA.id && 'unreadable' in scenario)
+          || (project!.workspaceRefId === sameComputer.id && 'three' in scenario)) {
+        return { ok: false, error: 'Permission denied', errorCode: 'permission_denied' };
+      }
+      const rows = await Promise.all((await readdir(join(project!.directory, relativeDirectory))).map(async name => {
+        const path = `${relativeDirectory}/${name}`;
+        const yaml = await readFile(join(project!.directory, path), 'utf8');
+        const parsed = await parseWorkflowDocumentYamlIngressV1(yaml);
+        if (!parsed.ok) throw new Error(parsed.code);
+        return { workflow: `repo:${path}`, path, status: 'available', title: parsed.document.title, digest: sha256(yaml),
+          consent: 'trusted', savedFrom: parsed.document.definition.savedFrom };
+      }));
+      return { ok: true, result: { definitions: [], repoWorkflows: rows } };
+    };
+    const onClose = vi.fn();
+    if ('immediate' in scenario) {
+      opened = await renderScreen(page(true));
+      await vi.waitFor(() => expect(catalogReads[0]).toBe(projectA.id));
+      await opened.pressByTestIdAsync('review-try-it:keep-test');
+      await vi.waitFor(() => expect(catalogReads).toEqual(expectedReads));
+    }
+    const sheet = await renderScreen(<ReviewTestSheet reviewId="review" roundOrdinal={1} testers={testers} checkout={checkoutA}
+      lifetime={lifetime} onClose={onClose} onlyKey="save" onSaved={onKeepTest.mock.calls[0]?.[0]} />);
+    await vi.waitFor(() => expect(sheet.findHostByTestId('review-test:loading')).toBeNull());
+    try {
+      if (scenario.destination === 'B') {
+        await sheet.pressByTestIdAsync('review-test:change-checkout');
+        await act(async () => sheet.findByType(WorkflowProjectTargetControl).props.onChange(checkoutB));
+      }
+      await keep(sheet);
+      await sheet.pressByTestIdAsync('review-test:done');
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally { await sheet.unmount(); }
+    const yaml = await readFile(join(selected.rootPath, writtenPath), 'utf8');
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml)).toMatchObject({ ok: true, document: { definition: { savedFrom: { reviewId: 'review' } } } });
+    expect(await readdir(join((scenario.destination === 'A' ? projectB : projectA).rootPath, relativeDirectory))).toEqual([]);
+    if ('duplicate' in scenario) await writeFile(join(projectA.rootPath, writtenPath), yaml, { flag: 'wx' });
+    if ('unrelated' in scenario) applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [projectA, { ...projectB, projectKey: projectB.id }] });
+    if ('otherAccount' in scenario) getStorage().setState({ profileScope: { ...scope, accountId: 'bob' } });
+
+    if (opened) {
+      await vi.waitFor(() => expect(opened!.findHostByTestId('review-try-it:open-test')).not.toBeNull());
+      await opened.pressByTestIdAsync('review-try-it:open-test');
+      expect(onOpenTest).toHaveBeenCalledWith({ pathname: '/workflows/new',
+        params: { serverId: 'home', projectSourceId: projectB.id, workflow: `repo:${writtenPath}` } });
+      expect(catalogReads).toEqual(expectedReads);
+      return;
+    }
+
+    reportLifetime = captureActiveServerAccountScopeLifetime()!;
+    const reopened = await renderScreen(page(false));
+    try {
+      expect(catalogReads).toEqual([]);
+      await reopened.update(page(true));
+      if (expected) {
+        await vi.waitFor(() => expect(reopened.findHostByTestId('review-try-it:open-test'), 'The reopened report should open the stored test').not.toBeNull());
+        expect(reopened.getTextContent()).toContain(t('reviewTests.saved', { count: 1 }));
+        await reopened.pressByTestIdAsync('review-try-it:open-test');
+        expect(onOpenTest).toHaveBeenCalledWith({ pathname: '/workflows/new',
+          params: { serverId: 'home', projectSourceId: expected.id, workflow: `repo:${writtenPath}` } });
+      } else {
+        await vi.waitFor(() => expect(catalogReads).toEqual(expectedReads));
+        expect(reopened.findHostByTestId('review-try-it:open-test')).toBeNull();
+        expect(reopened.findHostByTestId('review-try-it:keep-test')).not.toBeNull();
+        expect(reopened.getTextContent()).not.toContain('Permission denied');
+      }
+      expect(catalogReads).toEqual(expectedReads);
+      await reopened.update(page(false, false));
+      expect(reopened.findHostByTestId('review-try-it')).toBeNull();
+      expect(catalogReads).toEqual(expectedReads);
+      await reopened.update(page(true));
+      const returnReads = expectedReads.length ? [...expectedReads, projectA.id] : expectedReads;
+      await vi.waitFor(() => expect(catalogReads).toEqual(returnReads));
+      if (expected) expect(reopened.findHostByTestId('review-try-it:open-test')).not.toBeNull();
+    } finally { await reopened.unmount(); }
+  } finally {
+    await opened?.unmount();
+    getStorage().getState().clearProjectAccountRowsScope();
+    await rm(root, { recursive: true, force: true });
+  }
+});

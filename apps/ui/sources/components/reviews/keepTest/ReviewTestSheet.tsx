@@ -47,6 +47,7 @@ import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/wo
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { findWorkspaceRefByScope, resolveWorkspaceRefById, resolveWorkspaceRefProjectKeyById, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
+import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
@@ -65,6 +66,7 @@ import {
 } from './reviewTestDraft';
 import { formatTryTime, ReviewTestPicture, ReviewTestSteps, ReviewTestTryGlyph, type ReviewTestStop } from './ReviewTestSteps';
 import { useReviewTestTrials, type ReviewTestTrial, type ReviewTestTryMark } from './useReviewTestTrials';
+import type { OnReviewTestSaved } from './useReviewSavedTests';
 
 type Capture = NonNullable<Awaited<ReturnType<ReturnType<typeof useReviewWorkflowCapture>>>>;
 type Place = 'repository' | 'account';
@@ -111,6 +113,7 @@ export type ReviewTestSheetProps = Readonly<{
   /** Where the Review's code is checked out. */
   checkout: Readonly<{ machineId: string; directory: string }> | null;
   lifetime: ServerAccountScopeLifetime;
+  onSaved?: OnReviewTestSaved;
 }>;
 
 type SheetProps = ReviewTestSheetProps & Partial<CustomModalInjectedProps> & Readonly<{
@@ -327,7 +330,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     && (place === 'account' || pending.every(draft => repositoryDestination(draft) !== null));
 
   const { serverId } = lifetime.scope;
-  const workspaceRefs = useProjectAccountWorkspaceRefs(drafts?.some(draft => draft.feature !== null) ?? false);
+  const workspaceRefs = useProjectAccountWorkspaceRefs(Boolean(props.onSaved && props.checkout) || (drafts?.some(draft => draft.feature !== null) ?? false));
   /** The Review's checkout, or another one of its Project: only there is the feature's page the one that was tried. */
   const isReviewedProject = ({ machineId, directory, workspaceRefId }: WorkflowProjectTargetV1): boolean => {
     const { checkout } = props;
@@ -375,6 +378,15 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
           }
           const saved = await client.save({ title, definition, to }, controller.signal);
           if (!current()) return;
+          if (props.onSaved && props.checkout && saved.kind === 'repository' && isReviewedProject(saved.project)) {
+            const own = tryBuildWorkspaceCacheKey({ serverId, machineId: props.checkout.machineId, rootPath: props.checkout.directory });
+            const destination = tryBuildWorkspaceCacheKey({ serverId, machineId: saved.project.machineId, rootPath: saved.project.directory });
+            if (destination !== null && destination !== own) {
+              props.onSaved(draft.expectation.key, {
+                where: 'repository', title, openRoute: createRepositoryWorkflowEditorRoute(saved, lifetime),
+              });
+            }
+          }
           const link = await linkSaved(draft, saved);
           if (!current()) return;
           update(draft.id, { saved, link });
