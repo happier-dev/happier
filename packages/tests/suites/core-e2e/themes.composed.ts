@@ -18,6 +18,7 @@ import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '.
 import { resolveDaemonStartupPhaseTimeoutMs, startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { createServerLightDatabaseClient } from '../../src/testkit/process/serverLightDatabase';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -337,8 +338,7 @@ async function rejectSecondArtifactInsert() {
     // write retries until the test releases the fault for an explicit retry.
     const databaseUrl = server!.databaseUrl;
     if (!databaseUrl) throw new Error('The Themes Home has no fixture database URL');
-    const database = await (await import('../../../../apps/server/sources/storage/prismaClientConstruction'))
-        .createDbMaintenanceClient('postgres', databaseUrl);
+    const database = await createServerLightDatabaseClient('postgres', databaseUrl);
     const name = `themes_${randomUUID().replaceAll('-', '')}`;
     const close = async () => {
         try {

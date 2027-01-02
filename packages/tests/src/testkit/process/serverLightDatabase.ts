@@ -31,6 +31,7 @@ type ServerLightDatabaseClient = Readonly<{
     findUnique(args: unknown): Promise<unknown>;
     count(args: unknown): Promise<number>;
   }>;
+  $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
   $queryRawUnsafe(query: string, ...values: unknown[]): Promise<unknown>;
   $transaction<T>(
     callback: (tx: ServerLightDatabaseTransaction) => Promise<T>,
