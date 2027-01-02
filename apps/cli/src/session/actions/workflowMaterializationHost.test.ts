@@ -424,7 +424,7 @@ describe('exact-machine workflow materialization effects', () => {
         ...projectWorkflowConversationRoleSelection({ sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget, runtimeSnapshot }, machineId),
       } }).selection.modelSelection;
     const modelSelection = { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('session-provider'), modelId: 'session-model' };
-    const personal = { permissionMode: null, teamModelSelection: null, modelSelection: { source: 'metadata' as const, updatedAt: 1, value: modelSelection } };
+    const personal = { permissionMode: null, teamCredentialBindings: null, teamModelSelection: null, modelSelection: { source: 'metadata' as const, updatedAt: 1, value: modelSelection } };
     // The Session's copy of a Role that names none holds the Session's Agent and model without the account.
     const copied = projectWorkflowConversationRoleSelection({ sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget, runtimeSnapshot: personal,
       sessionRoles: { overrides: {}, notes: '', sessionRoles: {
@@ -437,7 +437,7 @@ describe('exact-machine workflow materialization effects', () => {
     }
     const team = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, resourceId: 'resource', teamId: 'team',
       expectedResourceRevision: 2, agentTargetKey, modelId: 'team-model', deliveryMode: 'brokered' as const } };
-    const shared = { permissionMode: null, teamModelSelection: team,
+    const shared = { permissionMode: null, teamCredentialBindings: null, teamModelSelection: team,
       modelSelection: { source: 'metadata' as const, updatedAt: 1, value: { agentTargetKey, providerConnectionId: null, modelId: 'team-model' } } };
     expect(select(shared, 'origin-machine', 'plain')).toEqual(team);
     // A Team credential stays with the Session's computer, so its model doesn't go elsewhere without it.
@@ -470,7 +470,7 @@ describe('exact-machine workflow materialization effects', () => {
     const modelSelection = { agentTargetKey, providerConnectionId: connectionId, modelId: 'session-model' };
     const materialization = await resolve({ machineId: 'step-machine', directory: '/repo', roleSelection: projectWorkflowConversationRoleSelection({
       sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget,
-      runtimeSnapshot: { permissionMode: null, teamModelSelection: null, modelSelection: { updatedAt: 1, value: modelSelection } } }, 'step-machine') });
+      runtimeSnapshot: { permissionMode: null, teamCredentialBindings: null, teamModelSelection: null, modelSelection: { updatedAt: 1, value: modelSelection } } }, 'step-machine') });
     expect(materialization.roleSelection?.defaultEngine).toEqual({ agentTargetKey, modelId: 'session-model', ...(keeps ? { providerConnectionId: connectionId } : {}) });
   });
 

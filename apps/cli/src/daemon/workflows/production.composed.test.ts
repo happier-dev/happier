@@ -124,6 +124,7 @@ import {
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowRunAcceptedEnvelopesV1,
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
@@ -6184,10 +6185,10 @@ describe('production workflow coordinator', () => {
           blocks: [{ kind: 'loop', id: 'repeated', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
             body: [writer('follow-up', 'Follow up', 'session-2')] }] } }) } });
     if (!accepted.ok) throw new Error(accepted.error.code);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
-    }));
-    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId, runId, acceptedSnapshot: accepted.snapshot,
+    });
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, displayEnvelope });
     const rootProgress = () => {
       const row = boundary.rows().find(row => row.index.parentRecordId === null)!;
       const opened = openWorkflowProgressSnapshotV1({ mode: 'plain', destinationEnvelopes: row.destinationEnvelopes, envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
@@ -6407,10 +6408,10 @@ describe('production workflow coordinator', () => {
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
     if (!accepted.ok) throw new Error(accepted.error.code);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
-    }));
-    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId, runId, acceptedSnapshot: accepted.snapshot,
+    });
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, displayEnvelope });
     // Only the Account inventory transport is replaced; Action dispatch, admission,
     // coordinator execution, durable projection and both presenters stay real.
     const executor = createActionExecutor({ machinesList: async () => ({ items: [] }) });
@@ -6599,10 +6600,10 @@ describe('production workflow coordinator', () => {
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
     if (!accepted.ok) throw new Error(accepted.error.code);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
-    }));
-    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId, runId, acceptedSnapshot: accepted.snapshot,
+    });
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, displayEnvelope });
     const executor = createActionExecutor({ machinesList: async () => ({ items: [] }) });
     const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
       execution: { ...productionExecution(), action: { executor,
@@ -6851,10 +6852,10 @@ describe('production workflow coordinator', () => {
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
     if (!accepted.ok) throw new Error(accepted.error.code);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
-    }));
-    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId, runId, acceptedSnapshot: accepted.snapshot,
+    });
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, displayEnvelope });
     const open = (row: NonNullable<ReturnType<typeof boundary.rowById>>) => openWorkflowProgressStoredEnvelopeV1({
       mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id, sequence: row.index.sequence,
