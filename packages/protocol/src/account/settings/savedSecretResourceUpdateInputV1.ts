@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SignedBrokerWithdrawalV1Schema } from '../../broker/brokerJobV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
 import { SavedSecretResourceRecipientEnvelopeV1Schema } from './savedSecretCatalogV1.js';
-import { SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { SavedSecretResourceExistingEnvelopeV1Schema } from './savedSecretResourceContentSchemaV1.js';
 import { SavedSecretResourceIdV1Schema as ResourceIdSchema } from './savedSecretReferenceV1.js';
 
 export const SavedSecretResourceRecipientEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -20,7 +20,7 @@ const savedSecretUpdateShape = () => ({
   expectedRevision: z.number().check(z.int(), z.nonnegative()),
   displayName: z.optional(SavedSecretDisplayNameV1Schema),
   kind: z.enum(['apiKey', 'token', 'password', 'other']),
-  storedContent: SavedSecretResourceStoredContentV1Schema,
+  storedContent: SavedSecretResourceExistingEnvelopeV1Schema,
   /**
    * Explicit owner mode conversion (plan 10.08 §10.5/§11.0). Absent keeps the
    * resource's current mode, so rename and value rotation are unchanged; the

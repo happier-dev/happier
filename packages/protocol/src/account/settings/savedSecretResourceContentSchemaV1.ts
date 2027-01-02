@@ -275,6 +275,21 @@ export type SavedSecretResourceContentV1 = Readonly<
   z.infer<typeof SavedSecretResourceContentV1Schema>
 >;
 
+export const StoredSavedSecretResourceValueV1Schema: z.ZodMiniType<SavedSecretResourceContentV1> = lazyZodSchema(() => {
+  const canonical = SavedSecretResourceContentV1Schema;
+  const known = new Set(canonical._zod.def.options.flatMap(option => Object.keys(option.shape)));
+  return z.pipe(z.record(z.string(), z.unknown()), z.transform((value, context): SavedSecretResourceContentV1 => {
+    const stored = Object.entries(value);
+    const parsed = canonical.safeParse(Object.fromEntries(stored.filter(([key]) => known.has(key))));
+    const bounds = inspectAccountSettingValueBounds(value, SAVED_SECRET_RESOURCE_MAX_CONTENT_JSON_UTF8_BYTES_V1);
+    if (!parsed.success || bounds) {
+      context.issues.push({ code: 'custom', input: value, message: bounds?.message ?? 'Invalid Saved Secret content' });
+      return z.NEVER;
+    }
+    return { ...Object.fromEntries(stored.filter(([key]) => !known.has(key))), ...parsed.data };
+  }));
+});
+
 export function describeSavedSecretResourceContentV1(content: SavedSecretResourceContentV1): SavedSecretStorageDescriptorV1 {
   if (content.v === 1 || content.v === 4) return { kind: 'value' };
   if (content.v === 3) return { kind: 'connectedAccount' };
@@ -304,26 +319,33 @@ const SavedSecretHomeCopyV1Schema = lazyZodSchema(() => z.strictObject({
   value: SecretStringV1Schema.shape.value._zod.def.innerType,
 }));
 
-export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({
-    t: z.literal('plain'),
-    v: SavedSecretResourceContentV1Schema,
-    ownerProof: z.optional(z.unknown()),
-    storage: z.optional(SavedSecretStorageDescriptorV1Schema),
-    broker: z.optional(SavedSecretBrokerMarkerV1Schema),
-  }),
-  z.strictObject({
-    t: z.literal('encrypted'),
-    c: CanonicalPaddedBase64Schema,
-    storage: z.optional(SavedSecretStorageDescriptorV1Schema),
-    homeCopy: z.optional(SavedSecretHomeCopyV1Schema),
-    broker: z.optional(SavedSecretBrokerMarkerV1Schema),
-  }),
-]).check(z.refine(content => {
-  if (content.t === 'encrypted') return !(content.broker && content.homeCopy);
-  if (content.v.v === 1 && content.v.brokerEntry) return false;
-  return matchesSavedSecretBrokerMarkerV1(content.broker, content.v.v === 4 ? content.v.brokerEntry : undefined);
-})));
+const savedSecretResourceStoredContent = (value: z.ZodMiniType<SavedSecretResourceContentV1>, reading = false) => {
+  const envelope = reading ? z.object : z.strictObject;
+  return z.discriminatedUnion('t', [
+    envelope({
+      t: z.literal('plain'),
+      v: value,
+      ownerProof: z.optional(z.unknown()),
+      storage: z.optional(SavedSecretStorageDescriptorV1Schema),
+      broker: z.optional(SavedSecretBrokerMarkerV1Schema),
+    }),
+    envelope({
+      t: z.literal('encrypted'),
+      c: CanonicalPaddedBase64Schema,
+      storage: z.optional(SavedSecretStorageDescriptorV1Schema),
+      homeCopy: z.optional(SavedSecretHomeCopyV1Schema),
+      broker: z.optional(SavedSecretBrokerMarkerV1Schema),
+    }),
+  ]).check(z.refine(content => {
+    if (content.t === 'encrypted') return !(content.broker && content.homeCopy);
+    if (content.v.v === 1 && content.v.brokerEntry) return false;
+    return matchesSavedSecretBrokerMarkerV1(content.broker, content.v.v === 4 ? content.v.brokerEntry : undefined);
+  }));
+};
+
+export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => savedSecretResourceStoredContent(SavedSecretResourceContentV1Schema));
+export const SavedSecretResourceExistingEnvelopeV1Schema: z.ZodMiniType<SavedSecretResourceStoredContentV1> =
+  lazyZodSchema(() => savedSecretResourceStoredContent(StoredSavedSecretResourceValueV1Schema, true));
 
 export type SavedSecretResourceStoredContentV1 = Readonly<
   z.infer<typeof SavedSecretResourceStoredContentV1Schema>

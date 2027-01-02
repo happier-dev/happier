@@ -2,7 +2,7 @@ import {
     PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
     ProjectTrustInventoryResponseV1Schema, ProjectTrustStorageUnavailableV1Schema,
     projectTrustRowsForRevocationV1, ProjectTrustMutationRequestV1Schema, ProjectTrustMutationResponseV1Schema, ProjectWorkflowTrustMutationRequestV1Schema,
-    ProjectTrustRowReadResponseV1Schema, ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
+    ProjectTrustReadResponseV1Schema, ProjectWorkflowTrustReadResponseV1Schema, ProjectTrustValueV1Schema, ProjectWorkflowTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
     StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema, assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1,
     type ProjectTrustContentV1, type ProjectTrustRowContentV1, type ProjectTrustMutationResponseV1, type ProjectTrustRowMutationRequestV1, type ProjectTrustValueV1,
     replaceProjectWorkflowTrustDigestsV1, type ProjectTrustRevocationInputV1, type ProjectTrustRevocationListRowV1, type ProjectWorkflowTrustValueV1, type QualifiedProjectTrustProjectV1,
@@ -19,7 +19,9 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 
-const StoredReadSchema = createStoredReadSchema(ProjectTrustRowReadResponseV1Schema);
+const StoredReadSchema = createStoredReadSchema(ProjectTrustReadResponseV1Schema);
+const StoredWorkflowReadSchema = createStoredReadSchema(ProjectWorkflowTrustReadResponseV1Schema);
+const WorkflowMigrationValueSchema = createStoredReadSchema(ProjectWorkflowTrustValueV1Schema);
 const StoredInventorySchema = createStoredReadSchema(ProjectTrustInventoryResponseV1Schema);
 export type OpenedProjectTrustRead =
     | Readonly<{ status: 'present'; revision: number; value: ProjectTrustValueV1 }>
@@ -32,7 +34,10 @@ export type OpenedProjectTrustInventoryRow = OpenedProjectTrustRow | Readonly<{
     revision: number;
     value: ProjectWorkflowTrustValueV1;
 }>;
-export type SavedWorkflowFiles = Readonly<ProjectWorkflowTrustValueV1 & { expectedRevision: number | 'absent' }>;
+export type SavedWorkflowFiles = Readonly<ProjectWorkflowTrustValueV1 & {
+    expectedRevision: number | 'absent';
+    storedValue?: ProjectWorkflowTrustValueV1;
+}>;
 export type RememberReviewedProjectEffect = Readonly<ProjectTrustValueV1 & {
     currentEffectDigest: string; expectedRevision: number | 'absent';
 }>;
@@ -146,7 +151,7 @@ export async function fetchProjectTrustMigrationInventory(params: Readonly<{
             const { project, revision } = row;
             if ('purpose' in row) {
                 return [openContentPayload(row.content, params.mode, material, history.open).then(payload => ({ project, revision, purpose: row.purpose,
-                    value: bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(payload), project) }))];
+                    value: bindOpened(WorkflowMigrationValueSchema.safeParse(payload), project) }))];
             }
             return [openContent(project, row.content, params.mode, material, history.open).then(value => ({ project, revision, value }))];
         }));
@@ -183,7 +188,7 @@ export function createProjectTrustClientForAccount(account: Account) {
         const response = await readResponse((path, init) => account.request(path, init, { retry: 'none' }), `${PROJECT_TRUST_ROUTE_V1}/read`, { project, ...purpose }, signal, account.assertCurrent);
         account.assertCurrent();
         const raw = await responseJson(response); account.assertCurrent();
-        const parsed = StoredReadSchema.safeParse(raw);
+        const parsed = (purpose.purpose ? StoredWorkflowReadSchema : StoredReadSchema).safeParse(raw);
         if (!parsed.success) return failure('project_trust_storage_unavailable');
         const row = parsed.data;
         const result = row.status === 'present'
@@ -225,13 +230,16 @@ export function createProjectTrustClientForAccount(account: Account) {
         async readWorkflowFiles(project: QualifiedProjectTrustProjectV1, signal?: AbortSignal): Promise<SavedWorkflowFiles> {
             const row = await readRow(project, { purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1 },
                 value => StoredProjectWorkflowTrustValueV1Schema.safeParse(value), signal);
-            return row.status === 'present' ? { ...row.value, expectedRevision: row.revision }
-                : { project, expectedRevision: row.status === 'absent' ? 'absent' : row.revision, digestsByPath: {} };
+            if (row.status !== 'present') return { project, expectedRevision: row.status === 'absent' ? 'absent' : row.revision, digestsByPath: {} };
+            const { digestsByPath, earlierDigestsByPath } = row.value;
+            return { project, expectedRevision: row.revision, digestsByPath,
+                ...(earlierDigestsByPath ? { earlierDigestsByPath } : {}),
+                ...(Object.keys(row.value).some(key => !Object.hasOwn(ProjectWorkflowTrustValueV1Schema.shape, key)) ? { storedValue: row.value } : {}) };
         },
         async rememberWorkflowFiles(saved: SavedWorkflowFiles, nextDigestsByPath: Record<string, string>, signal?: AbortSignal): Promise<ProjectTrustMutationResponseV1> {
             const { project, expectedRevision } = saved;
             return mutate(ProjectWorkflowTrustMutationRequestV1Schema.parse({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, project, expectedRevision,
-                content: await sealValue(replaceProjectWorkflowTrustDigestsV1(saved, nextDigestsByPath), signal) }), signal);
+                content: await sealValue(replaceProjectWorkflowTrustDigestsV1(saved, nextDigestsByPath, saved.storedValue), signal) }), signal);
         },
         async list(project?: QualifiedProjectTrustProjectV1, signal?: AbortSignal): Promise<readonly ProjectTrustRevocationListRowV1[]> {
             const context = await modeContext('identity', signal);

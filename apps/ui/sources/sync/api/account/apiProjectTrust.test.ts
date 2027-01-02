@@ -158,21 +158,25 @@ describe('Project Trust captured UI Account API', () => {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const { createProjectTrustClientForAccount } = await import('./apiProjectTrust');
         const digestsByPath = { '.happier/workflows/release.yaml': 'a'.repeat(64) };
-        homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 2, content: { t: 'plain', v: { project, digestsByPath } } } });
+        const stored = { project, digestsByPath, later: { note: 'retained' } };
+        homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 2, content: { t: 'plain', v: stored } } });
         const captured = await captureLazyActionAccountContext(scope.serverId);
         try {
             const client = createProjectTrustClientForAccount(captured);
             const saved = await client.readWorkflowFiles(project);
-            expect(saved).toEqual({ project, expectedRevision: 2, digestsByPath });
+            expect(saved).toMatchObject({ project, expectedRevision: 2, digestsByPath });
             expect(homes.requestsFor(readPath).map(request => request.input)).toEqual([{ project, purpose: 'workflows' }]);
             // The answer for the files is never taken as a yes to the setup steps.
             await expect(client.read(project)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
+            homes.answer(scope.serverId, readPath, { body: { status: 'present', revision: 2,
+                content: { t: 'plain', v: { ...stored, project: { ...project, later: true } } } } });
+            await expect(client.readWorkflowFiles(project)).rejects.toMatchObject({ code: 'project_trust_storage_unavailable' });
             homes.answer(scope.serverId, readPath, { body: { status: 'absent' } });
             expect(await client.readWorkflowFiles(project)).toEqual({ project, expectedRevision: 'absent', digestsByPath: {} });
             homes.answer(scope.serverId, mutatePath, { body: { status: 'updated', revision: 3, cursor: 1 } });
-            await client.rememberWorkflowFiles(saved, { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) });
+            await client.rememberWorkflowFiles(saved, { '.happier/workflows/child.yaml': 'b'.repeat(64) });
             expect(homes.requestsFor(mutatePath).map(request => request.input)).toEqual([{ purpose: 'workflows', project, expectedRevision: 2,
-                content: { t: 'plain', v: { project, digestsByPath: { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) } } } }]);
+                content: { t: 'plain', v: { ...stored, digestsByPath: { '.happier/workflows/child.yaml': 'b'.repeat(64) } } } }]);
         } finally { captured.dispose(); }
     });
     it.each(['associated', 'self'] as const)('remembers only the captured Account’s currently accepted exact checkout through its %s Project, not another Account’s rows or a moved root', async association => {

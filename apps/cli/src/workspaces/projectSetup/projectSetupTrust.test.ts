@@ -154,7 +154,7 @@ describe('approving-Account Project setup trust', () => {
         const priorPath = '.happier/workflows/other.yaml';
         const previousDigest = 'a'.repeat(64);
         const reviewedDigest = 'b'.repeat(64);
-        const prior = { project, digestsByPath: { [priorPath]: previousDigest } };
+        const prior = { project, digestsByPath: { [priorPath]: previousDigest }, later: { note: 'retained' } };
         const priorContent = material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'project_setup_trust', material, payload: prior, randomBytes: size => new Uint8Array(size).fill(8),
@@ -167,7 +167,7 @@ describe('approving-Account Project setup trust', () => {
             }
             const mutation = ProjectWorkflowTrustMutationRequestV1Schema.parse(body);
             expect(mutation).toMatchObject({ project, purpose: 'workflows', expectedRevision: 3 });
-            const expected = { project, digestsByPath: { [priorPath]: previousDigest, [path]: reviewedDigest } };
+            const expected = { ...prior, digestsByPath: { [priorPath]: previousDigest, [path]: reviewedDigest } };
             if (material) {
                 expect(JSON.stringify(body)).not.toContain(path);
                 const content = mutation.content;
@@ -180,7 +180,7 @@ describe('approving-Account Project setup trust', () => {
         });
         const client = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: material }, serverHttpBaseUrl: baseUrl });
         const snapshot = await client.readWorkflowTrust(project);
-        expect(snapshot).toEqual({ project, expectedRevision: 3, digestsByPath: prior.digestsByPath });
+        expect(snapshot).toMatchObject({ project, expectedRevision: 3, digestsByPath: prior.digestsByPath });
         const decision = { purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot, reviewedDigestsByPath: { [path]: reviewedDigest } };
         await expect(client.approveReviewedEffect({ ...decision, authority: 'present_user',
             reviewedDigestsByPath: { '../private-build.yaml': reviewedDigest } })).rejects.toThrow();

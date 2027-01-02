@@ -128,9 +128,9 @@ async function prepareOwnedSavedSecretResourceUpdate(owner: OwnedSavedSecretOper
                 displayName: content.name, kind: content.kind, content, signal: input.signal,
             }) : null;
         const storedContent = conversion?.storedContent ?? (nextMode === 'plain'
-            ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content, ownerKeys })
+            ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content, ownerKeys, renameBasis: prepared.renameBasis })
             : sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee', content,
-                resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes, ownerKeys }));
+                resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes, ownerKeys, renameBasis: prepared.renameBasis }));
         await assertCurrent();
         return { convertingToE2ee, update: {
             resourceId: input.resourceId, expectedRevision: resource.revision, kind: content.kind, storedContent,

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 } from './personalSavedSecretActionsV1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
@@ -46,6 +50,55 @@ function sealRawPayload(payload: unknown, resourceDataKey: Uint8Array): string {
 }
 
 describe('savedSecretResourceContentV1', () => {
+  it.each(['plain', 'e2ee'] as const)('carries plain rename data under the owner proof rules and strips it from shared encrypted content (%s)', mode => {
+    const resourceId = 'legacy-secret';
+    const key = new Uint8Array(32).fill(19);
+    const resourceDataKey = new Uint8Array(32).fill(18);
+    const options = mode === 'plain' ? { mode } : { mode, resourceDataKey, randomBytes: deterministicRandomBytes };
+    const external = { v: 2 as const, name: content.name, kind: content.kind, source: { kind: 'external' as const,
+      contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'account', reference: 'locator' } };
+    const original = { ...(mode === 'plain' ? content : external), later: { flag: true } };
+    if (mode === 'plain') {
+      expect(openSavedSecretResourceStoredContentV1({ mode, resourceId,
+        storedContent: { t: 'plain', v: { ...external, source: { ...external.source, machineId: 'not-admitted' } } } })).toBeNull();
+    }
+    const readRaw = (stored: ReturnType<typeof sealSavedSecretResourceStoredContentV1>) => {
+      if (stored.t === 'plain') return { content: stored.v, ownerProof: stored.ownerProof };
+      const combined = decodeBase64(stored.c, 'base64');
+      const opened = tweetnacl.secretbox.open(combined.subarray(24), combined.subarray(0, 24), resourceDataKey);
+      if (!opened) throw new Error('Expected stored payload');
+      return JSON.parse(new TextDecoder().decode(opened));
+    };
+    for (const [proof, nextKey, survives, replacesValue] of [
+      ['absent', undefined, true, false], ['absent', key, false, false], ['invalid', key, false, false],
+      ['valid', key, true, false], ['valid', key, false, true],
+    ] as const) {
+      const ownerProof = proof === 'valid' ? encodeBase64(hmac(sha256, key, new TextEncoder().encode(
+        createCanonicalJsonSigningInput(['happier:saved-secret:content:v1', resourceId, original]))), 'base64url')
+        : proof === 'invalid' ? 'malformed' : undefined;
+      const storedContent = mode === 'plain' ? { t: 'plain', v: original, ownerProof }
+        : { t: 'encrypted', c: sealRawPayload({ v: 1, resourceId, mode, content: original, ownerProof }, resourceDataKey) };
+      const ownerKeys = nextKey ? [nextKey] : undefined;
+      const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId, resourceMode: mode,
+        accountMode: proof === 'valid' ? 'e2ee' : 'plain', resourceDataKey, storedContent, ownerKeys, nextName: 'Renamed',
+        ...(replacesValue ? { nextValue: 'new-value' } : {}) });
+      if (!prepared) throw new Error('Expected an update');
+      const stored = sealSavedSecretResourceStoredContentV1({ ...options, resourceId, ...prepared, mode, ownerKeys });
+      const payload = readRaw(stored);
+      expect(payload.content.name).toBe('Renamed');
+      expect(payload.content.later).toEqual(mode === 'plain' && survives ? original.later : undefined);
+      if (mode === 'plain') {
+        const recipient = createStoredReadSchema(SavedSecretResourceStoredContentV1Schema).parse(stored);
+        expect(readRaw(recipient).content.later).toBeUndefined();
+      }
+      const read = openSavedSecretResourceStoredContentV1({ ...options, resourceId, storedContent: stored, ownerKeys });
+      expect(read).toEqual(prepared.content);
+      if (!read) throw new Error('Expected a projected read');
+      const copy = sealSavedSecretResourceStoredContentV1({ ...options, resourceId: 'other-secret', content: read });
+      expect(readRaw(copy).content.later).toBeUndefined();
+    }
+  });
+
   it('authenticates plain content and lets the owner replace an unavailable value', () => {
     const resourceId = '01020304-0506-4708-8770-54eb82cf831a';
     const ownerKeys = [new Uint8Array(32).fill(19)];

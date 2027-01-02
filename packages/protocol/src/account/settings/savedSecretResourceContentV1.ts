@@ -6,7 +6,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { makeOwnedResourceIdV1, mayRecognizeOwnedResourceIdV1, recognizesOwnedResourceIdV1 } from '../../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, replaceStoredObject } from '../../json/storedReadSchema.js';
+import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
 export { SavedSecretPasskeySourceV1Schema, type SavedSecretPasskeySourceV1 } from './savedSecretPasskeySourceV1.js';
 export {
@@ -64,6 +65,7 @@ import {
   describeSavedSecretResourceContentV1,
   type SavedSecretResourceContentV1,
   type SavedSecretResourceStoredContentV1,
+  StoredSavedSecretResourceValueV1Schema, SavedSecretResourceExistingEnvelopeV1Schema,
 } from './savedSecretResourceContentSchemaV1.js';
 
 export {
@@ -74,7 +76,7 @@ export {
   SavedSecretResourceContentV1Schema,
   SavedSecretExternalSourceV1Schema,
   SavedSecretResourceSourceV1Schema,
-  SavedSecretResourceStoredContentV1Schema,
+  SavedSecretResourceStoredContentV1Schema, SavedSecretResourceExistingEnvelopeV1Schema,
 };
 export type {
   SavedSecretResourceContentV1,
@@ -154,9 +156,13 @@ function validSavedSecretOwnerProof(
   resourceId: string, content: unknown, ownerProof: unknown, ownerKeys: readonly Uint8Array[],
 ): boolean {
   if (typeof ownerProof !== 'string') return false;
-  const proof = decodeBase64(ownerProof, 'base64url');
-  const input = savedSecretOwnerProofInput(resourceId, content);
-  return ownerKeys.some(key => tweetnacl.verify(proof, hmac(sha256, key, input)));
+  try {
+    const proof = decodeBase64(ownerProof, 'base64url');
+    const input = savedSecretOwnerProofInput(resourceId, content);
+    return ownerKeys.some(key => tweetnacl.verify(proof, hmac(sha256, key, input)));
+  } catch {
+    return false;
+  }
 }
 
 type SavedSecretOwnerKeys = Readonly<{
@@ -172,6 +178,14 @@ const EncryptedSavedSecretResourcePayloadV1Schema = lazyZodSchema(() => z.strict
   ownerProof: z.optional(z.unknown()),
 }));
 
+type SavedSecretRenameBasis = Readonly<{
+  resourceId: string;
+  mode: 'plain' | 'e2ee';
+  content: SavedSecretResourceContentV1;
+  rawContent: SavedSecretResourceContentV1;
+  ownerProof: unknown;
+}>;
+
 type SealSavedSecretResourceStoredContentV1Params = (
   | Readonly<{
       resourceId: string;
@@ -186,7 +200,7 @@ type SealSavedSecretResourceStoredContentV1Params = (
       randomBytes: (length: number) => Uint8Array;
       /** The person allows this one key for scheduled and Cloud starts, so their Home gets a copy it can read. */
       allowHomeUse?: boolean;
-    }>) & SavedSecretOwnerKeys;
+    }>) & SavedSecretOwnerKeys & Readonly<{ renameBasis?: SavedSecretRenameBasis }>;
 
 export function sealSavedSecretResourceStoredContentV1(
   params: SealSavedSecretResourceStoredContentV1Params,
@@ -200,12 +214,19 @@ export function sealSavedSecretResourceStoredContentV1(
   }
   const broker = entry ? { broker: projectSavedSecretBrokerMarkerV1(entry) } : {};
   const ownerKey = params.ownerKeys?.[0];
+  const basis = params.renameBasis;
+  const schema = basis && SavedSecretResourceContentV1Schema._zod.def.options.find(option => option.safeParse(content).success);
+  const rawContent = params.mode === 'plain' && basis && schema && basis.resourceId === params.resourceId && basis.mode === params.mode
+    && sameStrictJsonValue({ ...basis.content, name: content.name }, content)
+    && (!ownerKey || validSavedSecretOwnerProof(params.resourceId, basis.rawContent, basis.ownerProof, params.ownerKeys ?? []))
+    ? StoredSavedSecretResourceValueV1Schema.parse(replaceStoredObject(schema.shape, basis.rawContent, content))
+    : content;
   const ownerProof = ownerKey
-    ? encodeBase64(hmac(sha256, ownerKey, savedSecretOwnerProofInput(params.resourceId, JSON.parse(JSON.stringify(content)))), 'base64url')
+    ? encodeBase64(hmac(sha256, ownerKey, savedSecretOwnerProofInput(params.resourceId, JSON.parse(JSON.stringify(rawContent)))), 'base64url')
     : undefined;
 
   if (params.mode === 'plain') {
-    return SavedSecretResourceStoredContentV1Schema.parse({ t: 'plain', v: content,
+    return SavedSecretResourceExistingEnvelopeV1Schema.parse({ t: 'plain', v: rawContent,
       ...(ownerProof ? { ownerProof } : {}), storage: describeSavedSecretResourceContentV1(content), ...broker });
   }
   if (content.v === 4 || (entry && params.allowHomeUse)) throw new Error('Invalid Broker Saved Secret storage');
@@ -253,19 +274,26 @@ type OpenSavedSecretResourceStoredContentV1Params = (
 export function openSavedSecretResourceStoredContentV1(
   params: OpenSavedSecretResourceStoredContentV1Params,
 ): SavedSecretResourceContentV1 | null {
+  return openSavedSecretValue(params)?.content ?? null;
+}
+
+function openSavedSecretValue(params: OpenSavedSecretResourceStoredContentV1Params): SavedSecretRenameBasis | null {
   try {
     formatSharedSavedSecretRefV1(params.resourceId);
     const ownerKeys = params.ownerKeys ?? [];
     const recognized = ownerKeys.some(key => recognizesOwnedSavedSecretIdV1(key, params.resourceId));
-    const storedContent = createStoredReadSchema(SavedSecretResourceStoredContentV1Schema).safeParse(params.storedContent);
+    const storedContent = SavedSecretResourceExistingEnvelopeV1Schema.safeParse(params.storedContent);
     if (!storedContent.success) return null;
 
     if (params.mode === 'plain') {
       if (storedContent.data.t !== 'plain') return null;
       const raw = params.storedContent;
+      const { ownerProof, v: rawContent } = storedContent.data;
       if (recognized && !(raw && typeof raw === 'object' && 'v' in raw
-        && validSavedSecretOwnerProof(params.resourceId, raw.v, storedContent.data.ownerProof, ownerKeys))) return null;
-      return storedContent.data.v;
+        && validSavedSecretOwnerProof(params.resourceId, raw.v, ownerProof, ownerKeys))) return null;
+      return { resourceId: params.resourceId, mode: params.mode, ownerProof,
+        rawContent: (raw as { v: SavedSecretResourceContentV1 }).v,
+        content: createStoredReadSchema(SavedSecretResourceContentV1Schema).parse(rawContent) };
     }
     if (
       storedContent.data.t !== 'encrypted'
@@ -297,7 +325,8 @@ export function openSavedSecretResourceStoredContentV1(
     if (content.v === 4 || !matchesSavedSecretBrokerMarkerV1(storedContent.data.broker, content.v === 1 ? content.brokerEntry : undefined)) {
       return null;
     }
-    return content;
+    return { resourceId: params.resourceId, mode: params.mode, ownerProof: payload.data.ownerProof,
+      rawContent: content, content };
   } catch {
     return null;
   }
@@ -337,14 +366,15 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   mode: 'plain' | 'e2ee';
   toMode?: 'plain' | 'e2ee';
   allowHomeUse?: true;
+  renameBasis?: SavedSecretRenameBasis;
 }> | null {
   const ownerKeys = params.accountMode === 'e2ee' ? params.ownerKeys : undefined;
   const common = { resourceId: params.resourceId, storedContent: params.storedContent, ownerKeys };
   const opened = params.resourceMode === 'plain'
-    ? openSavedSecretResourceStoredContentV1({ ...common, mode: 'plain' })
-    : params.resourceDataKey ? openSavedSecretResourceStoredContentV1({ ...common, mode: 'e2ee',
+    ? openSavedSecretValue({ ...common, mode: 'plain' })
+    : params.resourceDataKey ? openSavedSecretValue({ ...common, mode: 'e2ee',
         resourceDataKey: params.resourceDataKey }) : null;
-  const current = opened ?? (
+  const current = opened?.content ?? (
     params.replacement && params.resourceMode === 'plain' && params.nextValue !== undefined
     && ownerKeys?.some(key => recognizesOwnedSavedSecretIdV1(key, params.resourceId))
       ? { v: 1 as const, ...params.replacement, value: params.nextValue }
@@ -398,7 +428,10 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   if (params.toMode === undefined && params.nextValue !== undefined && mode !== params.resourceMode) params.refuseStorage?.('saved_secret_storage_choice_required');
   if (params.resourceMode === 'e2ee' && mode === 'plain') params.refuseStorage?.('saved_secret_encrypted');
   if (params.allowHomeUse && (mode !== 'e2ee' || content.data.v !== 1 || withdrawal)) return null;
-  return { content: content.data, mode,
+  const renameBasis = opened && renameOnly && mode === 'plain' && mode === opened.mode && !withdrawal && !params.cloudSessionCredential && !email
+    && (opened.content.v === 1 || opened.content.v === 2)
+    && !sameStrictJsonValue(opened.rawContent, opened.content) ? opened : undefined;
+  return { content: content.data, mode, ...(renameBasis ? { renameBasis } : {}),
     ...(params.toMode !== undefined || mode !== params.resourceMode || params.cloudSessionCredential
       || (email && params.accountMode === 'e2ee')
       || (params.accountMode === 'e2ee' && (withdrawal ? isHomeCloudSessionConsent(withdrawal) : renameOnly && mode === 'plain')) ? { toMode: mode } : {}),

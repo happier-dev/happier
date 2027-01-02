@@ -7,7 +7,7 @@ import {
   parseSavedSecretRefV1,
   SHARED_SAVED_SECRET_REF_V1_PREFIX,
 } from './savedSecretReferenceV1.js';
-import { HostedWorkerSecretConsentV1Schema, SavedSecretResourceStoredContentV1Schema, SavedSecretStorageDescriptorV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { HostedWorkerSecretConsentV1Schema, SavedSecretResourceExistingEnvelopeV1Schema, SavedSecretStorageDescriptorV1Schema } from './savedSecretResourceContentSchemaV1.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -187,7 +187,7 @@ export const SavedSecretCatalogResourceV1Schema = lazyZodSchema(() => z.strictOb
   kind: z.enum(['apiKey', 'token', 'password', 'other']),
   encryptionMode: SavedSecretResourceEncryptionModeV1Schema,
   revision: z.number().check(z.int(), z.positive()),
-  storedContent: SavedSecretResourceStoredContentV1Schema,
+  storedContent: SavedSecretResourceExistingEnvelopeV1Schema,
   materialStatus: SavedSecretCatalogMaterialStatusV1Schema,
 }));
 export type SavedSecretCatalogResourceV1 = Readonly<z.infer<typeof SavedSecretCatalogResourceV1Schema>>;
@@ -208,7 +208,7 @@ const SavedSecretResourceHealthyMaterialV1Schema = lazyZodSchema(() => z.strictO
   resourceId: z.string().check(z.minLength(1)),
   encryptionMode: SavedSecretResourceEncryptionModeV1Schema,
   entry: SavedSecretCatalogEntryV1Schema,
-  storedContent: z.nullable(exactAnswerPart(SavedSecretResourceStoredContentV1Schema)),
+  storedContent: z.nullable(exactAnswerPart(SavedSecretResourceExistingEnvelopeV1Schema)),
   recipientEnvelope: z.nullable(exactAnswerPart(SavedSecretResourceRecipientEnvelopeV1Schema)),
 }).check(z.superRefine((row, context) => {
   const ref = parseSavedSecretCatalogReferenceV1(row.entry.ref);

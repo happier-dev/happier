@@ -1527,8 +1527,9 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
             convertedResourceDataKey = getRandomBytes(32);
         }
         const sealingDataKey = convertedResourceDataKey ?? resourceDataKey;
+        const renameBasis = endsBroker || rotatesBroker || enrollsBroker ? undefined : prepared.renameBasis;
         const storedContent = nextMode === 'plain'
-            ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content, ownerKeys })
+            ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content, ownerKeys, renameBasis })
             : sealSavedSecretResourceStoredContentV1({
                 resourceId: resource.resourceId,
                 mode: 'e2ee',
@@ -1537,6 +1538,7 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
                 ownerKeys,
                 randomBytes: getRandomBytes,
                 allowHomeUse,
+                renameBasis,
             });
         const keyEnvelopes = convertedResourceDataKey && encryption
             ? [await sealOwnerSavedSecretResourceEnvelope(

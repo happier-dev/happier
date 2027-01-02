@@ -1,7 +1,7 @@
 import * as z from '../../zodRuntimePolicy.js';
 
 import { isAccountScopedBlobCiphertextForKind } from '../../crypto/accountScopedCipherEnvelope.js';
-import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, replaceStoredObject } from '../../json/storedReadSchema.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema } from '../../workflows/workflowDefinitionRefV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
@@ -39,18 +39,22 @@ export const ProjectTrustValueV1Schema = lazyDefinition(() => z.strictObject({
 export type ProjectTrustValueV1 = z.infer<typeof ProjectTrustValueV1Schema>;
 export const StoredProjectTrustValueV1Schema = createStoredReadSchema(ProjectTrustValueV1Schema);
 
+// This value has no version field. A later restriction needs its own row or purpose.
 export const ProjectWorkflowTrustValueV1Schema = lazyDefinition(() => z.strictObject({
   project: QualifiedProjectTrustProjectV1Schema,
   digestsByPath: z.record(WorkflowRepositoryPathV1Schema, WorkflowRepositoryDigestV1Schema),
   earlierDigestsByPath: z.optional(z.record(WorkflowRepositoryPathV1Schema, z.array(WorkflowRepositoryDigestV1Schema))),
 }));
 export type ProjectWorkflowTrustValueV1 = z.infer<typeof ProjectWorkflowTrustValueV1Schema>;
-export const StoredProjectWorkflowTrustValueV1Schema = createStoredReadSchema(ProjectWorkflowTrustValueV1Schema);
+export const StoredProjectWorkflowTrustValueV1Schema: z.ZodMiniObject<typeof ProjectWorkflowTrustValueV1Schema.shape, z.core.$loose> =
+  lazyDefinition(() => z.looseObject(ProjectWorkflowTrustValueV1Schema.shape));
+defineStoredReadProjection(StoredProjectWorkflowTrustValueV1Schema, () => StoredProjectWorkflowTrustValueV1Schema);
 
 /** A removed path loses all approvals. Only the current digest is used for a working file. */
 export function replaceProjectWorkflowTrustDigestsV1(
   prior: Readonly<ProjectWorkflowTrustValueV1>,
   digestsByPath: Record<string, string>,
+  storedValue?: ProjectWorkflowTrustValueV1,
 ): ProjectWorkflowTrustValueV1 {
   const earlierDigestsByPath = Object.fromEntries(Object.entries(digestsByPath).flatMap(([path, digest]) => {
     const previous = prior.digestsByPath[path];
@@ -60,8 +64,9 @@ export function replaceProjectWorkflowTrustDigestsV1(
     earlier.delete(digest);
     return earlier.size ? [[path, Array.from(earlier)] as const] : [];
   }));
-  return { project: prior.project, digestsByPath,
+  const next = { project: prior.project, digestsByPath,
     ...(Object.keys(earlierDigestsByPath).length ? { earlierDigestsByPath } : {}) };
+  return { ...replaceStoredObject(ProjectWorkflowTrustValueV1Schema.shape, storedValue, next), ...next };
 }
 
 /** Opened Account ciphertext must belong to the exact qualified row requested. */
@@ -82,11 +87,11 @@ export const ProjectTrustContentV1Schema = lazyDefinition(() => z.discriminatedU
 export type ProjectTrustContentV1 = z.infer<typeof ProjectTrustContentV1Schema>;
 export const StoredProjectTrustContentV1Schema = createStoredReadSchema(ProjectTrustContentV1Schema);
 export const ProjectWorkflowTrustContentV1Schema = lazyDefinition(() => z.discriminatedUnion('t', [
-  z.strictObject({ t: z.literal('plain'), v: ProjectWorkflowTrustValueV1Schema }),
+  z.strictObject({ t: z.literal('plain'), v: StoredProjectWorkflowTrustValueV1Schema }),
   EncryptedProjectTrustContentV1Schema,
 ]));
 export type ProjectWorkflowTrustContentV1 = z.infer<typeof ProjectWorkflowTrustContentV1Schema>;
-export const ProjectTrustRowContentV1Schema = lazyDefinition(() => z.union([ProjectTrustContentV1Schema, ProjectWorkflowTrustContentV1Schema]));
+export const ProjectTrustRowContentV1Schema = lazyDefinition(() => z.union([ProjectWorkflowTrustContentV1Schema, ProjectTrustContentV1Schema]));
 export type ProjectTrustRowContentV1 = z.infer<typeof ProjectTrustRowContentV1Schema>;
 export const StoredProjectTrustRowContentV1Schema = createStoredReadSchema(ProjectTrustRowContentV1Schema);
 

@@ -13,7 +13,7 @@ import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/t
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { describeSavedSecretResourceContentV1, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, readBrokerSavedSecretConsentV1, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type HomeCloudSessionEmailEndpointV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { describeSavedSecretResourceContentV1, HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, readBrokerSavedSecretConsentV1, SavedSecretResourceExistingEnvelopeV1Schema, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type HomeCloudSessionEmailEndpointV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
 import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID,
@@ -835,8 +835,8 @@ export class SavedSecretResourceTransactionAbort extends Error {
  * What the record holds, without the readable copy an encrypted key may have for this Home. Everything that goes to a
  * device reads this. Only `readHomeCopy` gives the copy to a start.
  */
-function readStoredContent(resourceId: string, value: string): SavedSecretResourceStoredContentV1 | null {
-    const content = readStoredContentWithHomeCopy(resourceId, value);
+function readStoredContent(resourceId: string, value: string, ownerMaterial?: boolean): SavedSecretResourceStoredContentV1 | null {
+    const content = readStoredContentWithHomeCopy(resourceId, value, ownerMaterial);
     if (content?.t !== 'encrypted' || !content.homeCopy) return content;
     const { homeCopy, ...encrypted } = content;
     return encrypted;
@@ -848,12 +848,12 @@ function readHomeCopy(row: Readonly<{ id: string; encryptionMode: string; stored
     return content?.t === 'encrypted' ? content.homeCopy : undefined;
 }
 
-function readStoredContentWithHomeCopy(resourceId: string, value: string): SavedSecretResourceStoredContentV1 | null {
+function readStoredContentWithHomeCopy(resourceId: string, value: string, ownerMaterial?: boolean): SavedSecretResourceStoredContentV1 | null {
     try {
         return decodeSensitiveContentFromAtRestStorage({
             keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
             value,
-            contentSchema: createStoredReadSchema(SavedSecretResourceStoredContentV1Schema),
+            contentSchema: ownerMaterial ? SavedSecretResourceExistingEnvelopeV1Schema : createStoredReadSchema(SavedSecretResourceStoredContentV1Schema),
         });
     } catch {
         return null;
@@ -866,7 +866,7 @@ function storeContent(resourceId: string, content: SavedSecretResourceStoredCont
         contentMode: content.t === "plain" || content.homeCopy ? "plain" : "e2ee",
         keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
         content,
-        contentSchema: SavedSecretResourceStoredContentV1Schema,
+        contentSchema: SavedSecretResourceExistingEnvelopeV1Schema,
     });
 }
 
@@ -2490,7 +2490,7 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
             resourceId: row.id,
             entry: deploymentReferences ? { ...entry, deploymentReferenceState: deploymentReferences.get(row.id) ?? 'unavailable' } : entry,
             encryptionMode: row.encryptionMode === "plain" ? "plain" : "e2ee",
-            storedContent: redactHomeCloudCredential(readStoredContent(row.id, row.storedContent)),
+            storedContent: redactHomeCloudCredential(readStoredContent(row.id, row.storedContent, row.ownerAccountId === accountId)),
             encryptedDataKey,
             recipientContentPublicKeyFingerprint: encryptedDataKey && envelope ? envelope.recipientContentPublicKeyFingerprint : null,
         });

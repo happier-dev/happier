@@ -7,8 +7,8 @@ import {
     PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1,
     ProjectTrustInventoryResponseV1Schema, ProjectTrustMutationResponseV1Schema, projectTrustRowsForRevocationV1,
     ProjectTrustReadResponseV1Schema, ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
-    ProjectWorkflowTrustReadResponseV1Schema, ProjectWorkflowTrustValueV1Schema,
-    StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema,
+    ProjectWorkflowTrustReadResponseV1Schema,
+    StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema, ProjectWorkflowTrustValueV1Schema,
     assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
     PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, createRepositoryWorkflowTrustApprovalHttpProofV1,
     replaceProjectWorkflowTrustDigestsV1,
@@ -51,6 +51,7 @@ export type ProjectWorkflowTrustSnapshot = Readonly<{
     expectedRevision: number | 'absent';
     digestsByPath: Readonly<Record<string, string>>;
     earlierDigestsByPath?: ProjectWorkflowTrustValueV1['earlierDigestsByPath'];
+    storedValue?: ProjectWorkflowTrustValueV1;
 }>;
 type ProjectTrustReviewedEffect = Readonly<ProjectTrustValueV1 & {
     purpose?: never; expectedRevision: number | 'absent'; authority: ActionRequiredAuthority; currentEffectDigest: string;
@@ -104,7 +105,7 @@ export function createProjectSetupTrustRowCipher(input: Readonly<{
         seal: (value: ProjectTrustValueV1): ProjectTrustContentV1 => sealPayload(ProjectTrustValueV1Schema.parse(value)),
         openWorkflows: async (project: QualifiedProjectTrustProjectV1, content: ProjectWorkflowTrustContentV1): Promise<ProjectWorkflowTrustValueV1> =>
             bindOpened(StoredProjectWorkflowTrustValueV1Schema.safeParse(await openPayload(content)), project),
-        sealWorkflows: (value: ProjectWorkflowTrustValueV1): ProjectWorkflowTrustContentV1 => sealPayload(ProjectWorkflowTrustValueV1Schema.parse(value)),
+        sealWorkflows: (value: ProjectWorkflowTrustValueV1): ProjectWorkflowTrustContentV1 => sealPayload(StoredProjectWorkflowTrustValueV1Schema.parse(value)),
     };
 }
 
@@ -283,7 +284,7 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                 const { cipher } = await modeContext();
                 if (!cipher.sealWorkflows) return fail('project_trust_encryption_material_unavailable');
                 const content = cipher.sealWorkflows(replaceProjectWorkflowTrustDigestsV1(snapshot,
-                    { ...snapshot.digestsByPath, ...reviewedDigestsByPath }));
+                    { ...snapshot.digestsByPath, ...reviewedDigestsByPath }, snapshot.storedValue));
                 const mutation = { project: snapshot.project, purpose: decision.purpose, expectedRevision: snapshot.expectedRevision, content };
                 const reviewedChild = decision.approvalArtifactId ? createRepositoryWorkflowTrustApprovalHttpProofV1({
                     accountId: input.authorization?.binding.accountId ?? fail('present_user_required'),
@@ -311,7 +312,10 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
             if (!cipher.openWorkflows) return fail('project_trust_encryption_material_unavailable');
             const value = await cipher.openWorkflows(project, row.content);
             await assertCurrent();
-            return { ...value, expectedRevision: row.revision };
+            const { digestsByPath, earlierDigestsByPath } = value;
+            return { project, expectedRevision: row.revision, digestsByPath,
+                ...(earlierDigestsByPath ? { earlierDigestsByPath } : {}),
+                ...(Object.keys(value).some(key => !Object.hasOwn(ProjectWorkflowTrustValueV1Schema.shape, key)) ? { storedValue: value } : {}) };
         },
         async revoke(revocation: ProjectTrustRevocationInputV1): Promise<ProjectTrustMutationResponseV1> {
             const row = await read(revocation.project);
