@@ -54,6 +54,8 @@ export const repeatResult = createRepeatResultTranslations({
         fresh: 'Executa per a un període nou',
         freshBody: 'Un inici nou que només veus tu.',
         exact: 'Repeteix exactament',
+        lastSteps: 'Repeteix amb els últims passos',
+        firstSteps: 'Repeteix amb els primers passos',
         exactBody: 'Els mateixos passos i entrades un cop més. Arriba on va arribar llavors.',
         changed: 'Repeteix amb altres entrades',
         changedBody: 'Els mateixos passos amb el que canviïs a sota. Pot arribar a altres llocs.',

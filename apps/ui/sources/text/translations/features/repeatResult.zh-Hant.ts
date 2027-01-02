@@ -54,6 +54,8 @@ export const repeatResult = createRepeatResultTranslations({
         fresh: '為新的時段執行',
         freshBody: '重新開始，只有你看得到。',
         exact: '原樣重複',
+        lastSteps: '用最後的步驟重複',
+        firstSteps: '用最初的步驟重複',
         exactBody: '用相同的步驟和輸入再來一次，結果送到和當時一樣的地方。',
         changed: '換用其他輸入重複',
         changedBody: '相同的步驟，使用你在下面變更的輸入。結果可能送到別的地方。',

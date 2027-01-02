@@ -54,6 +54,8 @@ export const repeatResult = createRepeatResultTranslations({
         fresh: 'Uruchom dla nowego okresu',
         freshBody: 'Nowy start, który widzisz tylko ty.',
         exact: 'Powtórz dokładnie',
+        lastSteps: 'Powtórz z ostatnimi krokami',
+        firstSteps: 'Powtórz z pierwszymi krokami',
         exactBody: 'Te same kroki i dane wejściowe jeszcze raz. Wynik trafi tam, gdzie wtedy.',
         changed: 'Powtórz z innymi danymi wejściowymi',
         changedBody: 'Te same kroki z tym, co zmienisz poniżej. Wynik może trafić gdzie indziej.',

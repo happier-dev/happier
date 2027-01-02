@@ -67,13 +67,16 @@ export type WorkflowRunReuseAvailability = Readonly<{
     canOpenReuse: boolean;
     /** The reuse review can offer the accepted Run as an exact repeat. */
     canRepeatExactly: boolean;
+    /** Its steps were changed while it ran, so it is repeated with its last or its first ones instead. */
+    canRepeatChosenSteps: boolean;
 }>;
 
 export function resolveWorkflowRunReuseAvailability(
     params: WorkflowRunReplayAvailability,
 ): WorkflowRunReuseAvailability {
     const canOpenReuse = isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
-    return { canOpenReuse, canRepeatExactly: canOpenReuse && params.repeatExactly !== false };
+    return { canOpenReuse, canRepeatExactly: canOpenReuse && params.repeatExactly !== false,
+        canRepeatChosenSteps: canOpenReuse && params.repeatExactly === false };
 }
 
 /** A Run in progress offers a replay only in its menu. */

@@ -66,7 +66,7 @@ export function WorkflowRunReuseChoiceView(props: ViewProps) {
     const card = React.useMemo(() => {
         if (!row) return null;
         const result = describeRepeatResultCard(row, Date.now());
-        return choice === 'repeat' ? { ...result, fact: t('repeatResult.reuse.onceMore') } : result;
+        return choice !== 'private' && choice !== 'changed' ? { ...result, fact: t('repeatResult.reuse.onceMore') } : result;
     }, [choice, row]);
     const openThen = () => {
         props.onLeave();
@@ -74,8 +74,11 @@ export function WorkflowRunReuseChoiceView(props: ViewProps) {
     };
     const options: HappierRadioChoiceOption<WorkflowRunReuseChoice>[] = [
         { id: 'private', testID: 'workflow-run-reuse-private', title: t('repeatResult.reuse.fresh') },
-        { id: 'repeat', testID: 'workflow-run-reuse-repeat', title: t('repeatResult.reuse.exact') },
-        ...(props.canChangeInputs ? [{ id: 'changed' as const, testID: 'workflow-run-reuse-changed', title: t('repeatResult.reuse.changed') }] : []),
+        ...(review.stepsChanged ? [
+            { id: 'last' as const, testID: 'workflow-run-reuse-last', title: t('repeatResult.reuse.lastSteps') },
+            { id: 'first' as const, testID: 'workflow-run-reuse-first', title: t('repeatResult.reuse.firstSteps') },
+        ] : [{ id: 'repeat' as const, testID: 'workflow-run-reuse-repeat', title: t('repeatResult.reuse.exact') }]),
+        ...(props.canChangeInputs && !review.stepsChanged ? [{ id: 'changed' as const, testID: 'workflow-run-reuse-changed', title: t('repeatResult.reuse.changed') }] : []),
     ];
     return <View style={styles.window}>
         {/* Another file counts only once it opens too. */}

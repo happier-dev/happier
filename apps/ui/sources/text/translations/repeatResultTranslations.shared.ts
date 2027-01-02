@@ -61,6 +61,8 @@ export type RepeatResultCopy = Readonly<{
         fresh: string;
         freshBody: string;
         exact: string;
+        lastSteps: string;
+        firstSteps: string;
         exactBody: string;
         changed: string;
         changedBody: string;

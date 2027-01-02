@@ -15,7 +15,7 @@ import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflow
 
 type Ready = Extract<WorkflowRunReuseReview['privateStart'], { kind: 'ready' }>;
 type Scene = Readonly<{ audience: WorkflowRunRepeatAudience; changedSessionIds?: readonly string[]; privateStart: WorkflowRunReuseReview['privateStart'];
-    repeatAvailable?: false; replacements?: WorkflowRunReuseReview['artifactReplacements'];
+    repeatAvailable?: false; stepsChanged?: true; replacements?: WorkflowRunReuseReview['artifactReplacements'];
     /** Set where leaving a file out is refused. */
     refusal?: WorkflowRunReuseReview['replacementsRefusal'];
     /** The Run gave a result back, so its picture stands in front. */
@@ -47,6 +47,7 @@ const GONE = reading(live(leavingOut()), ['ads-gone', 'ads-november.csv']);
 const SCENES = {
     own: { audience: NOBODY, result: true, privateStart: reading(live(leavingOut('Post it in #marketing')), ['ads', 'ads-november.csv'], ['shop', 'shop-november.csv']) },
     plain: { audience: NOBODY, privateStart: live(leavingOut()) },
+    stepsChanged: { audience: NOBODY, result: true, stepsChanged: true, privateStart: reading(live(leavingOut('Post it in #marketing')), ['shop', 'shop-november.csv']) },
     kept: { audience: NOBODY, result: true, privateStart: reading(leavingOut(), ['shop', 'shop-november.csv'], ['newsletter', 'newsletter-november.csv']) },
     fileGone: { audience: NOBODY, result: true, privateStart: GONE },
     fileReplaced: { audience: NOBODY, result: true, privateStart: GONE,
@@ -67,13 +68,15 @@ const SCENES = {
 export type WorkflowRunReuseScene = keyof typeof SCENES;
 export const isWorkflowRunReuseScene = (scene: string | undefined): scene is WorkflowRunReuseScene => scene !== undefined && scene in SCENES;
 
+const CHOICES: readonly WorkflowRunReuseReview['choice'][] = ['repeat', 'last', 'first', 'changed'];
+
 /** Dev-only: a finished Run used again, in its own window. No RPC is issued. */
 export function WorkflowRunReuseSpecimen(props: Readonly<{ scene: WorkflowRunReuseScene; choice?: string }>) {
     const scene: Scene = SCENES[props.scene];
     const homeId = useAccountSettingsScope()?.serverId ?? SERVER_ID;
     const filesReady = useSeededFiles(homeId, scene.result === true);
     if (!useSeededClientSessions(SERVER_ID, SESSIONS) || !filesReady) return null;
-    const first = props.choice === 'repeat' || props.choice === 'changed' ? props.choice : 'private';
+    const first = CHOICES.find(choice => choice === props.choice) ?? 'private';
     return <Start key={`${props.scene}:${first}`} scene={scene} first={first} homeId={homeId} />;
 }
 
@@ -134,7 +137,7 @@ function Start({ scene, first, homeId }: Readonly<{ scene: Scene; first: Workflo
     const refusal = scene.refusal && Object.values(artifactReplacements?.$root ?? {}).includes(null) ? scene.refusal : null;
     const close = React.useCallback(() => setOpen(false), []);
     const props = React.useMemo(() => ({
-        reuseReview: { choice, onChangeChoice, repeatAvailable: scene.repeatAvailable !== false, runId: RUN_ID, ranAt: RAN_AT, artifactReplacements, onReplaceArtifacts,
+        reuseReview: { choice, onChangeChoice, repeatAvailable: scene.repeatAvailable !== false, stepsChanged: scene.stepsChanged === true, runId: RUN_ID, ranAt: RAN_AT, artifactReplacements, onReplaceArtifacts,
             fileInputNames: () => [], replacementsRefusal: refusal,
             omittedBlocks: scene.privateStart.kind === 'ready' ? scene.privateStart.omittedBlocks : [],
             acceptedInputs: ACCEPTED_INPUTS, acceptedAudience: scene.audience, changedSessionIds: () => scene.changedSessionIds ?? scene.audience.sessionIds,

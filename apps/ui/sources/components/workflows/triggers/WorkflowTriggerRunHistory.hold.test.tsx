@@ -1500,7 +1500,10 @@ it.each([undefined, 2])('opens repeat review from History for a Run with definit
   expect(routerPush).toHaveBeenLastCalledWith(`/workflows/runs/${run.id}?serverId=${encodeURIComponent(serverId)}&runAgain=1`);
   expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' }),
     expect.objectContaining({ operation: 'get', runId: run.id }),
-    expect.objectContaining({ operation: 'invocations.list', runId: run.id })]);
+    expect.objectContaining({ operation: 'invocations.list', runId: run.id }),
+    // Only a Run whose steps were changed while it ran has those changes to read.
+    ...(definitionRevision === undefined ? [] : [expect.objectContaining({ operation: 'run-revisions.read', runId: run.id,
+      selector: { afterRevision: 0, throughRevision: definitionRevision } })])]);
 });
 
 it('keeps the dated offline-files explanation in trigger History after an ordinary refresh', async () => {

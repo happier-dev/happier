@@ -350,7 +350,7 @@ describe('workflow composer admission', () => {
         }) });
         getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
         const reuseReview: NonNullable<React.ComponentProps<typeof WorkflowRunComposer>['reuseReview']> = {
-            choice: 'repeat', onChangeChoice: () => {}, repeatAvailable: true, acceptedInputs: {},
+            choice: 'repeat', onChangeChoice: () => {}, repeatAvailable: true, stepsChanged: false, acceptedInputs: {},
             acceptedAudience: { visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [] }, changedSessionIds: () => [],
             effects: [], runId: 'ada793c2-d4ee-4ee9-8938-d4619c526ee0', ranAt: null, artifactReplacements: {}, onReplaceArtifacts: () => {},
             replacementsRefusal: null, fileInputNames: () => [], omittedBlocks: [], privateStart: { kind: 'unavailable', reason: 'invalid_definition' },

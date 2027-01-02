@@ -285,7 +285,9 @@ describe('resolveWorkflowRunReuseAvailability', () => {
         const base = { run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
             canEdit: true, hasAcceptedContext: true };
         expect(resolveWorkflowRunReuseAvailability(base).canRepeatExactly).toBe(true);
-        expect(resolveWorkflowRunReuseAvailability({ ...base, repeatExactly: false })).toEqual({ canOpenReuse: true, canRepeatExactly: false });
+        expect(resolveWorkflowRunReuseAvailability({ ...base, repeatExactly: false })).toEqual({ canOpenReuse: true, canRepeatExactly: false, canRepeatChosenSteps: true });
+        expect(resolveWorkflowRunReuseAvailability(base).canRepeatChosenSteps).toBe(false);
+        expect(resolveWorkflowRunReuseAvailability({ ...base, repeatExactly: false, canEdit: false }).canRepeatChosenSteps).toBe(false);
         expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: true }).canRepeatExactly).toBe(true);
         expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: false }).canRepeatExactly).toBe(false);
         // A Run whose own computer is gone gets a new one, so there is nothing to reconnect first.

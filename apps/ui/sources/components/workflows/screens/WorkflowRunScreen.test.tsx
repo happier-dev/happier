@@ -18,10 +18,10 @@ import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartResultV1} from '@
 import { WorkflowAcceptedSnapshotV1Schema,
     type WorkflowAcceptedSnapshotV1, type WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, WorkflowFinalResultV1Schema, type WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowActionApprovalIdV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowActionApprovalIdV1, workflowAdmissionReviewIdV1, workflowRunRevisionRecordIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
     openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1,
-    sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+    sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
     SOCKET_RPC_EVENTS} from '@happier-dev/protocol/socketRpc';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -114,6 +114,8 @@ import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowE
 import { WorkflowEditorBody } from './WorkflowEditorBody';
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { WorkflowInvocationReview } from '@/components/workflows/run/WorkflowInvocationReview';
+import { WorkflowRunComposer } from '@/components/workflows/run/WorkflowRunComposer';
+import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { ExperimentQuestion } from '@/components/experiments/ExperimentQuestion';
 import { ExperimentVisitorQuestion } from '@/components/experiments/ExperimentVisitorQuestion';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -127,7 +129,8 @@ import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workfl
 import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { findWorkflowBlock, rewriteWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { compareWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowRunPeekDetailsView } from '@/components/sessions/work/WorkflowRunPeekDetailsView';
 import { useSessionWorkOpeners } from '@/components/sessions/work/useSessionWorkOpeners';
@@ -280,6 +283,8 @@ let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> |
 const storedRunDetails = new Map<string, Record<string, unknown>>();
 const retainedPlainRunIds = new Set<string>();
 const storedRunAcceptedEnvelopes = new Map<string, string>();
+/** What a change of steps stored beside the Run while it ran. */
+const storedRunRevisions = new Map<string, readonly Readonly<{ id: string; revision: number; contentEnvelope: string }>[]>();
 // The persistent storage boundary seals the same seed admission already produced.
 const storedRunExecutionSeeds = new Map<string, WorkflowRunExecutionSeedV1>();
 const keyedInvocationProgress = new Map<string, WorkflowProgressEnvelopeV1>();
@@ -376,6 +381,16 @@ const ACCEPTED_CONTEXT = {
     },
     origin: { kind: 'direct' as const },
 };
+
+const plainStep = (id: string, text: string) => ({ kind: 'step' as const, id, name: text,
+    document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+const CHANGED_RUN_FIRST_STEPS = createWorkflowDefinitionFixture({
+    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+    blocks: [plainStep('collect', 'Collect the numbers'), plainStep('compare', 'Compare the channels'), plainStep('write', 'Write the report')],
+});
+/** One step left out, another put in. */
+const CHANGED_RUN_LAST_STEPS = { ...CHANGED_RUN_FIRST_STEPS,
+    blocks: [CHANGED_RUN_FIRST_STEPS.blocks[0]!, plainStep('check', 'Check the totals'), CHANGED_RUN_FIRST_STEPS.blocks[2]!] };
 
 type UnsavedSeedKind = 'new-session' | 'trigger' | 'definition-copy' | 'reviewed-run';
 
@@ -476,6 +491,20 @@ function serveNewestEditions(files: readonly (readonly [id: string, title: strin
         return row?.bodyVersion === Number(edition[2]) ? Response.json({ bodyVersion: row.bodyVersion, body: row.body, createdAt: 1_000, sizeBytes: 10 })
             : Response.json({ error: 'Artifact not found' }, { status: 404 });
     };
+}
+
+/** A finished Run whose steps were changed once while it ran, stored as the engine stores it. */
+async function renderChangedRun(edited: WorkflowDefinitionV1, overrides: Parameters<typeof renderRunScreen>[0] = {}) {
+    const change = compareWorkflowRunDefinitionRevisionV1(CHANGED_RUN_FIRST_STEPS, edited);
+    if (change.kind !== 'settings') throw new Error(`Unexpected change of steps: ${change.kind}`);
+    const id = workflowRunRevisionRecordIdV1(routeState.runId, 'account-a', '77777777-7777-4777-8777-777777777777');
+    storedRunRevisions.set(routeState.runId, [{ id, revision: 1, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'run_revision', accountId: 'account-a', runId: routeState.runId, revision: 1, recordId: id },
+        revision: { requestDigest: 'a'.repeat(43), settings: [...change.steps], materializedLeaves: [], structure: change.structure },
+    })) }]);
+    return renderRunScreen({ definition: CHANGED_RUN_FIRST_STEPS, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
+        rootRecordId: '33333333-3333-4333-8333-333333333333', nextSequence: '2', definitionRevision: 1, frontier: { nextBlockOrdinal: 1, paused: false } },
+        ...overrides });
 }
 
 async function reviewRunAgain(screen: Awaited<ReturnType<typeof renderScreen>>) {
@@ -1317,6 +1346,11 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
         }
         case 'run-key.census': return runKeyCensus(String(fields.runId), true,
             String(fixtureRecord(storedRunDetails.get(String(fields.runId))?.run ?? { ownerAccountId: 'account-a' }).ownerAccountId));
+        case 'run-revisions.read': {
+            const { afterRevision, throughRevision } = fixtureRecord(fields.selector);
+            return { revisionRecords: (storedRunRevisions.get(String(fields.runId)) ?? [])
+                .filter(({ revision }) => revision > Number(afterRevision) && revision <= Number(throughRevision)) };
+        }
         case 'invocations.complete_review': return detailActions.completeReview(fields, signal);
         case 'pause': return detailActions.pauseRun(fields, signal);
         case 'cancel': return detailActions.cancelRun(fields, signal);
@@ -1364,6 +1398,7 @@ beforeEach(async (context) => {
     storedRunDetails.clear();
     retainedPlainRunIds.clear();
     storedRunAcceptedEnvelopes.clear();
+    storedRunRevisions.clear();
     storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
     runStorageHomes.length = 0;
@@ -5509,9 +5544,9 @@ describe('WorkflowRunScreen', () => {
         }
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-reuse-private')).not.toBeNull());
         expect(screen.findByTestId('workflow-run-reuse-repeat')).toBeNull();
-        expect(screen.findByTestId('workflow-run-reuse-again')).toBeNull();
         expect(screen.findByTestId('workflow-run-reuse-changed')).toBeNull();
         expect(runStartCalls()).toHaveLength(0);
+        await screen.pressByTestIdAsync('workflow-run-reuse-private');
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
@@ -5520,6 +5555,48 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(routerSpy.push).toHaveBeenCalledWith(
             `/workflows/runs/${request.runId}?serverId=${encodeURIComponent(storeState.state.profileScope!.serverId)}`,
         ));
+    });
+
+    it.each([
+        { steps: 'last' as const, from: 'its page', sent: ['collect', 'check', 'write'] },
+        { steps: 'first' as const, from: 'its page', sent: ['collect', 'compare', 'write'] },
+        // History, a discussion and the overview open the same window through this route.
+        { steps: 'last' as const, from: 'the Run again route', sent: ['collect', 'check', 'write'] },
+    ])('repeats a Run whose steps changed while it ran with its $steps steps, from $from', async ({ steps, from, sent }) => {
+        if (from !== 'its page') routeState.runAgain = '1';
+        const screen = await renderChangedRun(CHANGED_RUN_LAST_STEPS);
+        if (from === 'its page') await screen.pressByTestIdAsync('workflow-run-run-again');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-reuse-last')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-reuse-first')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-reuse-repeat')).toBeNull();
+        await screen.pressByTestIdAsync(`workflow-run-reuse-${steps}`);
+        // The review stands on the steps it sends.
+        await vi.waitFor(() => expect(screen.findAllByType(WorkflowRunComposer)[0]?.props.definition?.blocks
+            .map((block: Readonly<{ id: string }>) => block.id)).toEqual(sent));
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).not.toBe(true));
+        expect(runStartCalls()).toHaveLength(0);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        if (request.source.kind !== 'inline') throw new Error('Expected the chosen steps');
+        expect(request.source.replay).toEqual({ runId: routeState.runId, steps });
+        expect(WorkflowDefinitionV1Schema.parse(request.source.definition).blocks.map(block => block.id)).toEqual(sent);
+        expect(request.source.frozenChildren).toBeUndefined();
+    });
+
+    it('offers no repeat of a changed Run to somebody who cannot start it', async () => {
+        const screen = await renderChangedRun(CHANGED_RUN_LAST_STEPS, { canEdit: false });
+        expect(screen.findByTestId('workflow-run-run-again')).toBeNull();
+    });
+
+    it('says why the steps of a changed Run cannot be read, and starts nothing', async () => {
+        const screen = await renderChangedRun(CHANGED_RUN_LAST_STEPS);
+        storedRunRevisions.clear();
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatWorkflowProblemMessage(
+            new WorkflowActionError({ message: 'content_unavailable', rawCode: 'content_unavailable' }))));
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        expect(runStartCalls()).toHaveLength(0);
     });
 
     it('opens the Run again route intent seeded, and sends the same reviewed request after a lost reply', async () => {

@@ -44,7 +44,7 @@ import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sess
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
-import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { deriveWorkflowDestinationsV1, parseWorkflowDefinitionRefV1, preparePrivateWorkflowRunStartV1, prepareWorkflowRunStartV1, projectWorkflowRepeatedEffectsV1, resolveBuiltinWorkflowDefinitionV1, type PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, resolveCurrentWorkflowAttempt, resolveWorkflowRunReuseAvailability } from '@/components/workflows/presentation/workflowLifecyclePresentation';
@@ -147,6 +147,7 @@ import {
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController, withWorkflowStartVisibility } from '../run/useWorkflowRunNowController';
+import { useWorkflowRunRepeatSteps } from '../run/useWorkflowRunRepeatSteps';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
 import { useRunUseAgain } from '../run/useRunUseAgain';
 import { useSaveRunAsSkill } from '../run/useSaveRunAsSkill';
@@ -302,6 +303,7 @@ type PendingPermissionDecision = Readonly<{
     requestId: string;
 }>;
 
+const NO_INPUTS: Readonly<Record<string, JsonValue>> = {};
 const NO_ARTIFACT_REPLACEMENTS: NonNullable<WorkflowRunReuseReview['artifactReplacements']> = {};
 const EMPTY_PERMISSION_DECISIONS: ReadonlyMap<string, PendingPermissionDecision> = new Map();
 const EMPTY_PERMISSION_REQUEST_IDS: ReadonlySet<string> = new Set();
@@ -1389,10 +1391,22 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return { acceptedDestinations, hasOtherDestination: acceptedDestinations.some(id => id !== originSessionId) };
     }, [acceptedChildren, acceptedInputs, acceptedLeaves, originSessionId, visibleDefinition]);
     const sharedRun = visibleTeamId !== null || discussionOrigin !== undefined || hasOtherDestination;
+    const chosenSteps = reuseChoice === 'last' || reuseChoice === 'first' ? reuseChoice : null;
+    const sentSource = runNow.retainedRequest?.input.source;
+    const sentDefinition = React.useMemo(() => sentSource?.kind === 'inline' && sentSource.replay?.steps
+        ? WorkflowDefinitionV1Schema.parse(sentSource.definition) : undefined, [sentSource]);
+    const sentInputs = runNow.retainedRequest?.input.inputs;
+    const chosenRead = useWorkflowRunRepeatSteps(activeAccountScope?.serverId, React.useMemo(() =>
+        runAgainInputOpen && chosenSteps && !sentDefinition && runId && visibleDefinition && visibleAcceptedContext?.machineId
+            ? { runId, steps: chosenSteps, definition: visibleDefinition, inputs: visibleAcceptedContext.inputs, machineId: visibleAcceptedContext.machineId } : null,
+    [chosenSteps, runAgainInputOpen, runId, sentDefinition, visibleAcceptedContext, visibleDefinition]));
+    const chosenDefinition = chosenSteps === null ? null : sentDefinition ?? (chosenRead?.kind === 'ready' ? chosenRead.definition : null);
+    const chosenInputs = (sentDefinition ? sentInputs : chosenRead?.kind === 'ready' ? chosenRead.inputs : undefined) ?? NO_INPUTS;
     // The review names the files from then; what starts reads the ones chosen instead.
-    const reviewFromThen = React.useMemo<PrivateWorkflowRunStartReviewV1>(() => runAgainInputOpen && visibleAuthoredDefinition && visibleAcceptedContext
-        ? preparePrivateWorkflowRunStartV1({ definition: visibleAuthoredDefinition, acceptedContext: visibleAcceptedContext })
-        : { kind: 'unavailable', reason: 'invalid_definition' }, [runAgainInputOpen, visibleAcceptedContext, visibleAuthoredDefinition]);
+    const reviewedThen = chosenSteps ? chosenDefinition : visibleAuthoredDefinition;
+    const reviewFromThen = React.useMemo<PrivateWorkflowRunStartReviewV1>(() => runAgainInputOpen && reviewedThen && visibleAcceptedContext
+        ? preparePrivateWorkflowRunStartV1({ definition: reviewedThen, acceptedContext: visibleAcceptedContext })
+        : { kind: 'unavailable', reason: 'invalid_definition' }, [reviewedThen, runAgainInputOpen, visibleAcceptedContext]);
     const privateReview = React.useMemo(() => reviewFromThen.kind === 'ready' && artifactReplacements && artifactReplacements !== NO_ARTIFACT_REPLACEMENTS
         && visibleAuthoredDefinition && visibleAcceptedContext
         ? preparePrivateWorkflowRunStartV1({ definition: visibleAuthoredDefinition, acceptedContext: visibleAcceptedContext, artifactReplacements })
@@ -2581,7 +2595,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         && visibleTestStep === undefined && visibleAuthoredDefinition != null && visibleAcceptedContext !== null
         && visibleDefinition !== null;
     const canOpenReuse = terminalReuse?.canOpenReuse === true || canReuseSharedRun || privateStart.retainedRequest !== null;
-    const repeatAvailable = canRunAgain || canRunAgainFromMenu;
+    const stepsChanged = terminalReuse?.canRepeatChosenSteps === true;
+    const repeatAvailable = canRunAgain || canRunAgainFromMenu || stepsChanged;
     // A person's own Run starts where it ran; what others saw may have run on a computer that isn't theirs.
     const ownPlace = React.useMemo(() => {
         const project = sharedRun || runMachineGone !== null ? undefined : visibleAcceptedContext?.workspaceTarget?.project;
@@ -2614,11 +2629,32 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }, [activeAccountScope?.serverId, contentIdentity, isContentIdentityCurrent, privateReview, privateStart, privateTarget, router]);
 
     const runAgainRetained = runNow.retainedRequest;
+    // While Run again is unsettled its review is the request it re-sends, including any Agent swap.
+    const retainedReplay = runAgainRetained?.input.source.kind === 'inline' ? runAgainRetained.input.source.replay : undefined;
+    const startChosenSteps = React.useCallback<WorkflowRunComposerModalProps['onRun']>(async (
+        _inputs, roleOverrides, _visibleTeamId, _directory, _testSelection, _resolvedTestStep, workflowStartFormDisclosure,
+    ) => {
+        if (chosenSteps === null || chosenDefinition === null || summary === null || !visibleAcceptedContext?.workspaceTarget) return;
+        const requestIdentity = contentIdentity;
+        const admitted = await runNow.runNow({
+            refusal: 'inline',
+            isInvocationCurrent: () => isContentIdentityCurrent(requestIdentity),
+            ...prepareWorkflowRunStartV1({ definition: chosenDefinition, inputs: chosenInputs, replay: { runId: summary.id, steps: chosenSteps } }),
+            roleOverrides: roleOverrides === undefined ? undefined : [...roleOverrides],
+            project: runAgainOnNew ?? projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
+            workflowStartFormDisclosure,
+        });
+        if (admitted === null || !isContentIdentityCurrent(requestIdentity)) return;
+        setRunAgainInputOpen(false);
+        router.push(createWorkflowRunRoute(admitted.run.id, activeAccountScope?.serverId) as never);
+    }, [activeAccountScope?.serverId, chosenDefinition, chosenInputs, chosenSteps, contentIdentity, isContentIdentityCurrent, router, runAgainOnNew, runNow, summary, visibleAcceptedContext]);
+
     const requestRunAgain = React.useCallback(async () => {
         if (visibleDefinition === null || visibleAcceptedContext === null) return;
         const privateUnsettled = privateStart.hasUnsettledAdmission(privateStart.pendingRunId ?? '');
         const retainedInputs = runAgainRetained?.input.inputs;
         setReuseChoice(privateUnsettled || !repeatAvailable ? 'private'
+            : stepsChanged ? retainedReplay?.steps ?? 'last'
             : retainedInputs !== undefined && !sameStrictJsonValue(retainedInputs, visibleAcceptedContext.inputs) ? 'changed' : 'repeat');
         setPrivatePlace(null);
         setPrivateValues(null);
@@ -2635,7 +2671,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setRunAgainRawTextValues({});
         setRunAgainAgentOverride(null);
         setRunAgainInputOpen(true);
-    }, [privateStart, repeatAvailable, runAgainRetained, runNow, visibleAcceptedContext, visibleDefinition]);
+    }, [privateStart, repeatAvailable, retainedReplay?.steps, runAgainRetained, runNow, stepsChanged, visibleAcceptedContext, visibleDefinition]);
 
     const runAgainIntent = readWorkflowRunAgainIntent(params);
     const openedRunAgainIntent = React.useRef<string | null>(null);
@@ -3045,8 +3081,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             : pageStart.refusal ? <WorkflowStartRefusal refusal={pageStart.refusal} testID="workflow-run-again-refused" /> : null}
         {pageStart.stop ? <WorkflowPendingRunStopButton {...pageStart.stop} kind="request" /> : null}
     </>;
-    // While Run again is unsettled its review is the request it re-sends, including any Agent swap.
-    const retainedReplay = runAgainRetained?.input.source.kind === 'inline' ? runAgainRetained.input.source.replay : undefined;
     const retainedAgentOverride = retainedReplay?.agentOverride;
     const runAgainOverrideShown = React.useMemo(() => {
         if (runAgainRetained === null) return runAgainAgentOverride;
@@ -3056,9 +3090,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedAgentOverride) };
     }, [retainedAgentOverride, runAgainAgentOverride, runAgainRetained, visibleAcceptedContext, visibleDefinition]);
     const runAgainTarget = runAgainRetained?.project ?? runAgainOnNew ?? visibleAcceptedContext?.workspaceTarget?.project ?? null;
-    const repeatEffects = React.useMemo(() => runAgainInputOpen && visibleDefinition && visibleAcceptedContext
-        ? projectWorkflowRepeatedEffectsV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext }) : [],
-    [runAgainInputOpen, visibleAcceptedContext, visibleDefinition]);
+    const repeatedDefinition = chosenSteps ? chosenDefinition : visibleDefinition;
+    const repeatEffects = React.useMemo(() => runAgainInputOpen && repeatedDefinition && visibleAcceptedContext
+        ? projectWorkflowRepeatedEffectsV1({ definition: repeatedDefinition, acceptedContext: visibleAcceptedContext }) : [],
+    [repeatedDefinition, runAgainInputOpen, visibleAcceptedContext]);
+    // Chosen steps start as a new Run of this person: the first one's chat and discussion aren't taken along.
+    const chosenDestinations = React.useMemo(() => chosenDefinition === null ? [] : deriveWorkflowDestinationsV1({
+        definition: chosenDefinition, children: acceptedChildren, inputs: chosenInputs }).targetSessionIds, [acceptedChildren, chosenDefinition, chosenInputs]);
     const replacementsRefusal = React.useMemo(() => reviewFromThen.kind !== 'ready' || privateReview.kind === 'ready' ? null : { ...privateReview, name: privateReview.name
         ?? describeLeftOutReader(visibleAuthoredDefinition, acceptedChildren, [...repeatEffects, ...Object.values(artifactReplacements ?? {}).flatMap(blocks =>
             Object.keys(blocks).flatMap(blockId => blocks[blockId] === null ? [{ blockId }] : []))], privateReview.blockId) },
@@ -3069,8 +3107,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         choice: reuseChoice,
         onChangeChoice: setReuseChoice,
         repeatAvailable,
+        stepsChanged,
         acceptedInputs: acceptedInputs ?? {},
-        acceptedAudience: { visibleTeamId, teamLabel, discussion: discussionOrigin, sessionIds: acceptedDestinations },
+        acceptedAudience: { visibleTeamId, teamLabel, discussion: chosenSteps ? undefined : discussionOrigin, sessionIds: chosenSteps ? chosenDestinations : acceptedDestinations },
         changedSessionIds: inputs => visibleDefinition === null ? [] : deriveWorkflowDestinationsV1({
             definition: visibleAuthoredDefinition ?? visibleDefinition, children: acceptedChildren,
             materializedLeaves: acceptedLeaves, changedRepeatInputs: inputs, originSessionId,
@@ -3086,12 +3125,19 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         fileInputNames: read => visibleAuthoredDefinition ? readWorkflowFileInputNames(visibleAuthoredDefinition, acceptedChildren, read) : [],
         privateStart: reviewFromThen.kind === 'unavailable' ? { ...reviewFromThen, name: reviewFromThen.name
             ?? describeLeftOutReader(visibleAuthoredDefinition, acceptedChildren, repeatEffects, reviewFromThen.blockId) } : reviewFromThen,
-    }), [acceptedChildren, acceptedDestinations, acceptedInputs, acceptedLeaves, reviewFromThen, artifactReplacements, discussionOrigin, originSessionId,
+    }), [acceptedChildren, acceptedDestinations, chosenDestinations, chosenSteps, stepsChanged, acceptedInputs, acceptedLeaves, reviewFromThen, artifactReplacements, discussionOrigin, originSessionId,
         repeatAvailable, replacementsRefusal, shownReview, runId, summary?.createdAt, summary?.finishedAt, repeatEffects, reuseChoice, teamLabel, visibleAuthoredDefinition, visibleDefinition, visibleTeamId]);
     const privateDefinition = privateStart.retainedRequest?.reviewedDefinition ?? (shownReview.kind === 'ready' ? shownReview.prepared.definition : undefined);
     // A new period: an input that takes the month before its start takes this start's month, not the one from then.
     const newPeriodInputs = React.useMemo(() => shownReview.kind !== 'ready' ? {} : Object.fromEntries(Object.entries(shownReview.prepared.inputs ?? {})
         .filter(([name]) => typeof shownReview.prepared.definition.inputs.find(input => input.name === name)?.defaultFrom !== 'object')), [shownReview]);
+    const repeatHomeDir = runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null;
+    const repeatPlace = React.useMemo(() => ({ machineName: runMachineName, machineHomeDir: repeatHomeDir,
+        // No setter: this is the accepted (or already sent) target.
+        startPlacement: { target: runAgainTarget, machineName: runMachineName ?? null, machineHomeDir: repeatHomeDir,
+            fallbackLabel: visibleAcceptedContext?.machineId ?? undefined,
+            testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-repeat-where' } }),
+    [repeatHomeDir, runAgainTarget, runMachineName, visibleAcceptedContext?.machineId]);
     const runAgainModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(
         () => visibleDefinition === null || visibleAcceptedContext === null
             ? null : privateChoice ? ({
@@ -3125,7 +3171,30 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             pendingComputer: privateStart.pendingComputer,
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
-        }) : visibleAcceptedContext.workspaceTarget == null ? null : ({
+        }) : visibleAcceptedContext.workspaceTarget == null ? null : chosenSteps ? ({
+            reuseReview,
+            serverId: activeAccountScope?.serverId,
+            definition: chosenDefinition ?? undefined,
+            inputs: chosenDefinition?.inputs ?? [],
+            replayRunId: summary?.id,
+            values: chosenInputs,
+            onChangeValues: () => {},
+            workflowName: visibleAcceptedContext.metadata?.title,
+            startDisabled: runAgainRetained === null && chosenDefinition === null,
+            retainedRequest: runAgainRetained,
+            machineId: runAgainTarget?.machineId ?? null,
+            directory: runAgainTarget?.directory ?? null,
+            ...repeatPlace,
+            onRun: startChosenSteps,
+            onCancel: () => setRunAgainInputOpen(false),
+            pending: runAgainPending,
+            pendingApproval: runNow.pendingApproval,
+            pendingStop: runNow.pendingStop,
+            pendingComputer: runNow.pendingComputer,
+            reconciling: runAgainState === 'reconciling',
+            startProblem: runAgainRefusal ?? (chosenRead?.kind === 'refused' ? chosenRead.problem
+                : chosenDefinition === null ? { message: t('common.loading'), accessibilitySemantics: 'status' as const } : null),
+        }) : ({
             reuseReview: runAgainOverrideShown === null ? reuseReview : undefined,
             serverId: activeAccountScope?.serverId,
             definition: visibleDefinition,
@@ -3150,14 +3219,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             preview: visibleAcceptedContext?.metadata?.description || workflowStepNamesPreview(visibleDefinition.blocks),
             machineId: runAgainTarget?.machineId ?? null,
             directory: runAgainTarget?.directory ?? null,
-            machineName: runMachineName,
-            machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
+            ...repeatPlace,
             executionTarget: runAgainRetained?.input.executionTarget ?? visibleAcceptedContext.executionTarget,
-            // No setter: this is the accepted (or already sent) target.
-            startPlacement: { target: runAgainTarget, machineName: runMachineName ?? null,
-                machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
-                fallbackLabel: visibleAcceptedContext.machineId,
-                testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-repeat-where' },
             ...(runAgainOverrideShown === null ? {} : { extraActionChips: [{ ...createExecutionRunStartContentChip({
                 ...getWorkflowContextChipDefinition('agentOverride'), title: t('workflows.start.agentForStep', { step: runAgainOverrideShown.step }), pending: true,
                 label: t('workflows.start.agentForStep', { step: runAgainOverrideShown.step }),
@@ -3181,7 +3244,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
         }),
-        [accountLifetime, activeAccountScope?.serverId, admitRunAgain, newPeriodInputs, privateChoice, privateDefinition, privateRawTextValues, privateReview, privateStart.pendingApproval, privateStart.pendingComputer, privateStart.pendingStop, privateStart.retainedRequest, privateTarget, privateValues, reuseReview, reviewImproveWithoutRoundLimit, startPrivateReuse, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sourceRef, summary?.id, visibleAcceptedContext, visibleDefinition],
+        [accountLifetime, activeAccountScope?.serverId, admitRunAgain, chosenDefinition, chosenInputs, chosenRead, chosenSteps, repeatPlace, startChosenSteps, newPeriodInputs, privateChoice, privateDefinition, privateRawTextValues, privateReview, privateStart.pendingApproval, privateStart.pendingComputer, privateStart.pendingStop, privateStart.retainedRequest, privateTarget, privateValues, reuseReview, reviewImproveWithoutRoundLimit, startPrivateReuse, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sourceRef, summary?.id, visibleAcceptedContext, visibleDefinition],
     );
 
     // Using a Run again is a question of its own window (lab agents-at-work, story 4); trying another Agent, which has
@@ -3542,7 +3605,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}
                 inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus} canAnswer={canStop}
-                onRunAgain={canRunAgain && runAgainModalProps !== null ? requestRunAgain : undefined}
+                onRunAgain={(canRunAgain || stepsChanged) && runAgainModalProps !== null ? requestRunAgain : undefined}
                 onAnotherRound={canStartWorkflowAnotherRound({ run: summary, ...replayAvailability, definition: visibleDefinition }) ? requestAnotherRound : undefined}
                 onMeasure={canEdit && visibleAcceptedContext !== null ? (inputs) => {
                     if (!runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) runNow.clearRefusal();

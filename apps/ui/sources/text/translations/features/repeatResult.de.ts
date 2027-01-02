@@ -54,6 +54,8 @@ export const repeatResult = createRepeatResultTranslations({
         fresh: 'Für einen neuen Zeitraum ausführen',
         freshBody: 'Ein neuer Start, den nur du siehst.',
         exact: 'Genau wiederholen',
+        lastSteps: 'Mit den letzten Schritten wiederholen',
+        firstSteps: 'Mit den ersten Schritten wiederholen',
         exactBody: 'Dieselben Schritte und Eingaben noch einmal. Es geht dorthin, wohin es damals ging.',
         changed: 'Mit anderen Eingaben wiederholen',
         changedBody: 'Dieselben Schritte mit dem, was du unten änderst. Es kann an andere Orte gehen.',

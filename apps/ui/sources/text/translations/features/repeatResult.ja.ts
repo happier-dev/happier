@@ -54,6 +54,8 @@ export const repeatResult = createRepeatResultTranslations({
         fresh: '新しい期間で実行',
         freshBody: '新しく始めます。見えるのはあなただけです。',
         exact: 'そのまま繰り返す',
+        lastSteps: '最後の手順で繰り返す',
+        firstSteps: '最初の手順で繰り返す',
         exactBody: '同じ手順と入力でもう一度行います。届く先も前回と同じです。',
         changed: '入力を変えて繰り返す',
         changedBody: '同じ手順を、下で変えた入力で行います。届く先が変わることがあります。',

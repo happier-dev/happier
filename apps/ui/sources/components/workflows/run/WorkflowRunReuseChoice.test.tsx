@@ -14,7 +14,7 @@ const leavesOut: WorkflowRunReuseReview['privateStart'] = { kind: 'ready', omitt
 
 const audience = { visibleTeamId: 'team', teamLabel: 'Shop team', discussion: undefined, sessionIds: [] };
 const render = (review: Partial<WorkflowRunReuseReview>, reached: WorkflowRunRepeatAudience | null = audience, canChangeInputs = false, files: Partial<React.ComponentProps<typeof WorkflowRunReuseChoiceView>> = {}) => renderScreen(<WorkflowRunReuseChoiceView disabled={false} onlyYou={review.choice === undefined || review.choice === 'private'} inputs={[]} files={[]} onFileRead={() => {}} onReplaceFiles={() => {}} onLeave={() => {}} {...files}
-    audience={reached} canChangeInputs={canChangeInputs} review={{ choice: 'private', onChangeChoice: () => {}, repeatAvailable: true,
+    audience={reached} canChangeInputs={canChangeInputs} review={{ choice: 'private', onChangeChoice: () => {}, repeatAvailable: true, stepsChanged: false,
         acceptedInputs: {}, acceptedAudience: audience, changedSessionIds: () => [],
         runId: 'run-1', ranAt: Date.UTC(2026, 2, 5), artifactReplacements: {}, onReplaceArtifacts: () => {}, replacementsRefusal: null, omittedBlocks: review.privateStart ? [] : [{ blockId: 'post', name: 'Post the report' }], fileInputNames: () => [],
         effects: [{ sourceKey: '$root', blockId: 'post', name: 'Post the report' }], privateStart: leavesOut, ...review }} />);
@@ -37,6 +37,17 @@ it('offers the same steps with other inputs, and says how to see where that goes
     const changed = (await render({ choice: 'changed' }, audience, true)).getTextContent();
     for (const part of [t('repeatResult.reuse.goesTo'), 'Shop team']) expect(changed).toContain(part);
     expect(changed).not.toContain(t('repeatResult.reuse.changeFirst'));
+});
+
+it('offers a Run whose steps changed while it ran with its last and its first steps, in place of the exact repeat', async () => {
+    const onChangeChoice = vi.fn();
+    const screen = await render({ onChangeChoice, stepsChanged: true }, null, true);
+    for (const gone of ['workflow-run-reuse-repeat', 'workflow-run-reuse-changed']) expect(screen.findByTestId(gone)).toBeNull();
+    const text = screen.getTextContent();
+    expect(text.indexOf(t('repeatResult.reuse.lastSteps'))).toBeGreaterThan(-1);
+    expect(text.indexOf(t('repeatResult.reuse.firstSteps'))).toBeGreaterThan(text.indexOf(t('repeatResult.reuse.lastSteps')));
+    await screen.pressByTestIdAsync('workflow-run-reuse-first');
+    expect(onChangeChoice).toHaveBeenCalledWith('first');
 });
 
 it('names what a private start leaves out, with the reason, and offers the exact repeat', async () => {
