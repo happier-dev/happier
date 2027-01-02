@@ -267,7 +267,7 @@ it('keeps an unattributed 0.2-shaped retained Run readable, resumable and stoppa
     expect(await ensureExecutionRun({ runId: run.runId, params: { resume: true }, runs, controllers,
       budgetRegistry: null, createRuntime: () => runtime, sendAcp: async () => {}, parentProvider: 'test.agent',
       streamedTranscriptSession: null, getNowMs: () => 3, writeActivityMarker: async () => {}, voiceAgentManager }))
-      .toEqual({ ok: true });
+      .toEqual({ ok: true, resumedByRequest: true });
     expect(resumedThread).toBe('original-thread');
     expect(store.get(run.runId)).toMatchObject({ status: 'running', launch: run.launch, resumeHandle: run.resumeHandle });
     expect(await invoke('session.delete', { machineId: 'machine', runId: run.runId }, foreign))
