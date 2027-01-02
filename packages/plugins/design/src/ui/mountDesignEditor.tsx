@@ -63,7 +63,7 @@ import {
 } from '../artifacts/designMediaImport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 import { collectEditableDesignSceneAssetIds } from '../artifacts/designBlocks.js';
-import { applyDesignParameters, designParameterBatchUpdatesWork, fillDesignFrames, planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
+import { applyDesignParameters, designParameterBatchUpdatesWork, fillDesignFrames, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, type DesignFillTargets } from '../artifacts/designParameters.js';
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
@@ -3157,8 +3157,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       };
       function fillEntry(snapshot: DesignWorkV1, checkoutRead?: DesignRepoEditorOpened) {
         const source = projectWork(snapshot, checkoutRead);
-        const [filled] = applyDesignParameters(source, checkoutRead ? checkoutRead.media : media, batch, undefined, undefined, { inPlace: true });
-        if (!filled) return;
+        let targets: DesignFillTargets = {};
+        const [filled] = applyDesignParameters(source, checkoutRead ? checkoutRead.media : media, batch, undefined, undefined, {
+          inPlace: true, onTargets: selected => { targets = selected; },
+        });
+        if (!filled) return { targets };
         const steps: DesignLayerHistoryStep[] = deriveObservedDesignLayerUndoSteps({ ...source, parameters: filled.work.parameters }, filled.work) ?? [];
         if (!pluginJsonValuesEqual(source.parameters, filled.work.parameters)) {
           const inverse: DesignLayerEditV1 = { op: 'set_parameters', parameters: source.parameters ?? [] };
@@ -3167,15 +3170,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           else steps.push({ frameId: filled.frames[0]!.frameId, inverse: [inverse] });
         }
         const first = steps[0];
-        return first && { ...first, group: steps, pendingOnly: true as const };
+        return { targets, entry: first && { ...first, group: steps, pendingOnly: true as const } };
       }
-      let entry: ReturnType<typeof fillEntry>;
+      let shown: ReturnType<typeof fillEntry>;
       try {
-        entry = fillEntry(sourceWork);
+        shown = fillEntry(sourceWork);
       } catch (error) {
         input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBeCreated', 'The design could not be created.')));
         return;
       }
+      const { entry, targets } = shown;
       if (entry) checkout.pendingEdits.set(entry, false);
       const checkFillBasis = (snapshot: DesignWorkV1, checkoutRead?: DesignRepoEditorOpened) => {
         if (entry && (checkout.pendingEdits.get(entry) || historyLost(entry, sourceWork, snapshot))) {
@@ -3183,8 +3187,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         if (snapshot !== sourceWork) {
           // An answer equal to the displayed value has no inverse until a peer changes its target.
-          const currentEntry = fillEntry(snapshot, checkoutRead);
-          if (currentEntry && historyLost(currentEntry, sourceWork, snapshot)) {
+          const current = fillEntry(snapshot, checkoutRead);
+          if (!pluginJsonValuesEqual(targets, current.targets)
+            || (current.entry && historyLost(current.entry, sourceWork, snapshot))) {
             throw new PluginError({ code: 'version_mismatch' });
           }
         }

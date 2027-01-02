@@ -58,6 +58,8 @@ type DesignParameterFrame = Pick<DesignFrameV1, 'frameId' | 'frameRevision' | 'v
     sourceFrameId: string;
 };
 
+export type DesignFillTargets = Readonly<Record<string, readonly string[]>>;
+
 type DesignParameterWork = {
     title?: string;
     work: DesignWorkV1;
@@ -876,7 +878,10 @@ export function copyCollidingDesignPlacementFields(frame: DesignFrameV1, declara
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
     input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets,
-    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false }: { inPlace?: boolean } = {}): DesignParameterWork[] {
+    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false, onTargets }: {
+        inPlace?: boolean;
+        onTargets?: (targets: DesignFillTargets) => void;
+    } = {}): DesignParameterWork[] {
     const { rows, frameIds, viewportId: selectedViewportId, output } = DesignParameterBatchInputSchema.parse(input);
     const selected = frameIds === undefined ? Object.keys(work.frames) : [...new Set(frameIds)];
     if (!selected.length || selected.some(id => !Object.hasOwn(work.frames, id))) {
@@ -896,6 +901,13 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const modes = new Set(work.themeModes.map(mode => mode.id));
     const workAssets = new Set(work.assets);
     const { plans: framePlans, selection } = selectFillFrames(work, selected);
+    if (onTargets) {
+        const keys = new Set(rows.flatMap(row => Object.keys(row.values)));
+        const targets = Object.fromEntries([...keys].map(key => [
+            key, (selection.targets.get(key) ?? []).map(({ frame, nodeId }) => JSON.stringify([frame.source.frameId, nodeId])).sort(),
+        ]));
+        onTargets(targets);
+    }
     const { retained } = selection;
     const starts = new Map([...framePlans].map(([id, plan]) => [id, planFrameFill(work, plan, selection)]));
     const perRow = output === 'per-row';

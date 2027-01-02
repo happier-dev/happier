@@ -5390,13 +5390,14 @@ it.each(['resize', 'phone to wide', 'scroll away', 'Escape', 'Enter', 'blur'] as
 });
 
 it.each(['target text', 'another field', 'another layer', 'another frame', 'unchanged answer', 'unchanged answer beside a changed one',
-  'unrelated peer edit beside an unchanged answer'] as const)(
+  'unrelated peer edit beside an unchanged answer', 'rebound field', 'rebound field with its original answer'] as const)(
   'settles a waiting Single Fill after a page receipt includes peer changes to %s',
   async change => {
-    const unchanged = change.includes('unchanged answer');
+    const unchanged = change.includes('unchanged answer') || change === 'rebound field with its original answer';
     const hasSecondAnswer = change.includes('beside');
+    const rebound = change.startsWith('rebound');
     const fixture = await mountCheckoutFill(false, work => {
-      if (!hasSecondAnswer) return;
+      if (!hasSecondAnswer && !rebound) return;
       const tree = work.frames[FRAME]!.layerTree;
       tree.nodes.subtitle = { kind: 'element', namespace: 'html', tag: 'p',
         attributes: { 'data-design-param': 'subtitle' }, styles: {}, children: ['subtitle-text'] };
@@ -5421,8 +5422,10 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
     const peerFrameId = change === 'another frame' ? 'checkout' : FRAME;
     const file = await fixture.currentFrameFile(peerFrameId);
     const original = await readFile(file, 'utf8');
-    const overlaps = change === 'target text' || (unchanged && !change.startsWith('unrelated'));
-    const peer = overlaps ? original.replace('Original', 'Peer')
+    const overlaps = rebound || change === 'target text' || (unchanged && !change.startsWith('unrelated'));
+    const peer = rebound ? original.replace(/data-design-param="(headline|subtitle)"/g, (_, key) =>
+      `data-design-param="${key === 'headline' ? 'subtitle' : 'headline'}"`)
+      : overlaps ? original.replace('Original', 'Peer')
       : change === 'another field' ? original.replace('data-node-id="headline"', 'data-node-id="headline" title="Peer"')
       : (change === 'another layer' || unchanged) ? original.replace('data-node-id="next"', 'data-node-id="next" title="Peer link"')
       : original.replace('Team plan', 'Peer plan');
@@ -5436,7 +5439,10 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
     await press('Fill');
     await press('Single');
     if (unchanged) await setFillHeadline(studio.root, 'Temporary answer');
-    await setFillHeadline(studio.root, unchanged ? 'Original' : 'Local');
+    const answer = unchanged ? 'Original' : 'Local';
+    await setFillHeadline(studio.root, answer);
+    if (rebound) await vi.waitFor(() => expect([...studio.root.querySelectorAll('.dcf-frb *')]
+      .some(element => element.shadowRoot?.querySelector('[data-sc-layer="headline"]')?.textContent === answer)).toBe(true));
     if (hasSecondAnswer) {
       const field = studio.root.querySelector<HTMLInputElement>('input[aria-label="Subtitle"]')!;
       await act(async () => {
@@ -5462,10 +5468,23 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
       await vi.waitFor(() => expect(studio.root.querySelector('#work [role="alert"]')?.textContent ?? '')
         .not.toContain('The checkout changed before this edit was saved.'));
       await press('Design');
-      await vi.waitFor(() => expect(mountedFillHeadline(studio.root)).toBe('Peer'));
+      await vi.waitFor(() => expect(mountedFillHeadline(studio.root)).toBe(rebound ? 'Original' : 'Peer'));
       await press('Fill');
       await press('Single');
-      expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe(unchanged ? 'Original' : 'Local');
+      expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe(answer);
+      if (rebound) {
+        const { work } = await fixture.open();
+        const nodes = work.frames[FRAME]!.layerTree.nodes;
+        expect(nodes.headline).toMatchObject({ attributes: { 'data-design-param': 'subtitle' } });
+        expect(nodes.subtitle).toMatchObject({ attributes: { 'data-design-param': 'headline' } });
+        expect(nodes['subtitle-text']).toMatchObject({ text: 'Subtitle' });
+        await setFillHeadline(studio.root, 'A deliberate second answer');
+        await press('Create design');
+        await vi.waitFor(async () => {
+          expect((await fixture.open()).work.frames[FRAME]!.layerTree.nodes['subtitle-text'])
+            .toMatchObject({ text: 'A deliberate second answer' });
+        });
+      }
     } else {
       await vi.waitFor(async () => {
         const latest = (await fixture.open()).work;
@@ -5477,6 +5496,7 @@ it.each(['target text', 'another field', 'another layer', 'another frame', 'unch
         'another field': 'title="Peer"', 'another layer': 'Peer link', 'another frame': 'Peer plan',
         'target text': 'Peer', 'unchanged answer': 'Peer', 'unchanged answer beside a changed one': 'Peer',
         'unrelated peer edit beside an unchanged answer': 'Peer link',
+        'rebound field': 'Subtitle', 'rebound field with its original answer': 'Subtitle',
       }[change]);
     }
   },
