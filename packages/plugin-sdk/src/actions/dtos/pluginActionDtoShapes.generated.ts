@@ -5622,27 +5622,6 @@ export type ActionDtoShape_12901e091b081b6a = [
         groups: ActionDtoShape_cd9ccd92418073b9[];
     }
 ][0];
-export type ActionDtoShape_12984aa3bd4094bb = [
-    {
-        [x: string]: unknown;
-        runId: string;
-        callId: string;
-        sidechainId: string;
-        workspace?: ActionDtoShape_10fab732fb908174;
-        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
-        resolvedSelection?: ActionDtoShape_347b8358bce15b6b;
-        wait?: ActionDtoShape_653fdc3666ce90d4;
-        startContentOmissions?: ('git_identity' | 'mcp_server' | 'project_setup' | 'prompt_library' | 'skill')[] | undefined;
-        signIn?: ActionDtoShape_1539c47e64e1d042;
-        quietReport?: ActionDtoShape_fd6b8553fe316c21;
-        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
-        voiceImageDestination?: string | undefined;
-        voiceReady?: ActionDtoShape_f2e82aa80474f552;
-        actionInvocation?: ActionDtoShape_ae223a603e00659a;
-        machineId?: string | undefined;
-        sessionId?: null | string | undefined;
-    }
-][0];
 export type ActionDtoShape_1298f3413ff12cef = [
     (ActionDtoShape_ed357456ccea24e7)[] | undefined
 ][0];
@@ -8652,12 +8631,6 @@ export type ActionDtoShape_1dca9ce00e2c5ebe = [
         inputs?: undefined;
         inputSchema?: PluginJsonSchemaV2 | undefined;
         headerInputPath?: undefined;
-    }
-][0];
-export type ActionDtoShape_1dd1afc21e3145de = [
-    {
-        run: ActionDtoShape_76c3d1432c4bb38c;
-        intent: 'cancel_requested' | 'cancelled' | 'pause_requested' | 'paused' | 'recovery_required' | 'resumed' | 'unavailable';
     }
 ][0];
 export type ActionDtoShape_1de3a0c498c6c197 = [
@@ -64142,6 +64115,28 @@ export type ActionDtoShape_eb907726f56875aa = [
 export type ActionDtoShape_eb9a1e0d9dbcf5b1 = [
     {
         grants: (ActionDtoShape_ba2e449738334cb4)[];
+    }
+][0];
+export type ActionDtoShape_ebb99cdf329e627a = [
+    {
+        [x: string]: unknown;
+        runId: string;
+        callId: string;
+        sidechainId: string;
+        createdByRequest?: true | undefined;
+        workspace?: ActionDtoShape_10fab732fb908174;
+        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
+        resolvedSelection?: ActionDtoShape_347b8358bce15b6b;
+        wait?: ActionDtoShape_653fdc3666ce90d4;
+        startContentOmissions?: ('git_identity' | 'mcp_server' | 'project_setup' | 'prompt_library' | 'skill')[] | undefined;
+        signIn?: ActionDtoShape_1539c47e64e1d042;
+        quietReport?: ActionDtoShape_fd6b8553fe316c21;
+        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
+        voiceImageDestination?: string | undefined;
+        voiceReady?: ActionDtoShape_f2e82aa80474f552;
+        actionInvocation?: ActionDtoShape_ae223a603e00659a;
+        machineId?: string | undefined;
+        sessionId?: null | string | undefined;
     }
 ][0];
 export type ActionDtoShape_ebbdd564e2d47709 = [
