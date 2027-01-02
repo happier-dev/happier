@@ -281,6 +281,9 @@ export function seedAndOpenNewSession(params: Readonly<{
             ...(seed.directoryIntent === undefined ? {} : { directoryIntent: seed.directoryIntent }),
             ...(seed.projectQuery === undefined ? {} : { projectQuery: seed.projectQuery }),
             ...(seed.origin === undefined ? {} : { origin: seed.origin }),
+            // The public seed retains author-shaped attachment requests in the
+            // draft's local supplement. The Composer owner admits them later;
+            // they must not be projected as canonical records here.
         },
         scope: params.scope,
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),

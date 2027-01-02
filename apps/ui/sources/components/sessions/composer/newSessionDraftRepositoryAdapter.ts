@@ -2,11 +2,11 @@ import { SessionRecordRefV1Schema } from '@happier-dev/protocol/sessions/listing
 import { ReviewTaskHandoverBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import { readAuthoredSessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sameStrictJsonValue, StrictJsonValueSchema, withStrictJsonInput } from '@happier-dev/protocol/json/strictJsonValue';
-import { ComposerAttachmentDraftV1Schema, ComposerAttachmentInstanceIdV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { BrowserBridgeTabReferenceV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { nullable, nonoptional, optional, refine, strictObject, string, minLength, union } from 'zod/mini';
+import { nullable, nonoptional, optional, strictObject, string, minLength, union } from 'zod/mini';
 import type { StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -29,19 +29,17 @@ import {
     getSessionDraftSnapshot,
     getSessionComposerDraftSnapshot,
     isNewSessionDraftListed,
-    NEW_SESSION_ATTACHMENT_SEEDS_DRAFT_PATH,
     NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH,
     writeNewSessionDraft,
     writeSessionDraftLocalSupplement,
     type SessionDraftConflict,
     type SessionDraftMaterializationIntent,
-    type SessionDraftSnapshot,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { PluginUiSessionPlacementProjectQueryV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { buildNewSessionDraftLocalState } from '@/sync/ops/sessionDrafts/newSessionDraftLocalState';
 import { readSyncedSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionCreationReviewV1Schema, PluginUiNewSessionSeedAttachmentV1Schema, PluginUiNewSessionSeedV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionCreationReviewV1Schema, PluginUiNewSessionSeedV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { ManagedMachineAcquisitionDraftReadSchema, ManagedMachineSelectionDraftReadSchema } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { WorkSuggestionDraftSourceSchema } from '@/sync/ops/sessionDrafts/workSuggestionDraftSource';
@@ -49,38 +47,6 @@ import { BotTemplateReleaseSourceV2Schema } from '@happier-dev/protocol/bots/tem
 import { BotTemplateSetupSelectionsV1Schema } from '@happier-dev/protocol/bots/templates/templateSetupSelectionsV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { getSessionDraftAuthoringFieldValues, getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
-
-import { PluginIdSchema } from '@happier-dev/protocol/plugins/manifest';
-import { isCurrentUiContextAttachment } from '@/components/sessions/new/attachments/currentUiContextAttachmentSeed';
-
-const storedAttachmentSeedSchema = createStoredReadSchema(strictObject({
-    ...PluginUiNewSessionSeedAttachmentV1Schema.shape,
-    instanceId: ComposerAttachmentInstanceIdV1Schema,
-    pluginId: string().check(refine(value => PluginIdSchema.safeParse(value).success)),
-}));
-
-function isOpenerPageSeed(seed: NewSessionComposerAttachmentSeedV1): boolean {
-    return isCurrentUiContextAttachment({ pluginId: seed.pluginId, localId: seed.attachmentLocalId });
-}
-
-function readSyncedAttachmentSeedValues(document: SessionDraftSnapshot['document'] | null): readonly StrictJsonValue[] {
-    const value = getSessionDraftDocumentField(document, NEW_SESSION_ATTACHMENT_SEEDS_DRAFT_PATH)?.value;
-    return Array.isArray(value) ? value : [];
-}
-
-export function readNewSessionDraftAttachmentSeeds(
-    snapshot: Pick<SessionDraftSnapshot, 'document' | 'localSupplement'>,
-): readonly NewSessionComposerAttachmentSeedV1[] {
-    const retained = snapshot.localSupplement.newSessionLocalState?.composerAttachmentSeeds;
-    const local = Array.isArray(retained) ? retained : [];
-    const synced = readSyncedAttachmentSeedValues(snapshot.document).flatMap(value => {
-        const parsed = storedAttachmentSeedSchema.safeParse(value);
-        return parsed.success && !isOpenerPageSeed(parsed.data) ? [parsed.data] : [];
-    });
-    if (synced.length === 0) return local;
-    const syncedIds = new Set(synced.map(seed => seed.instanceId));
-    return [...synced, ...local.filter(seed => !syncedIds.has(seed.instanceId))];
-}
 
 const storedBotTemplateSchema = createStoredReadSchema(strictObject({
     source: BotTemplateReleaseSourceV2Schema,
@@ -165,9 +131,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     if (input.listedOnly && (!retained?.materialized || !isNewSessionDraftListed({ ...retained, readView: snapshot }))) return null;
     const cached = draftProjectionSnapshots.get(snapshot);
     if (cached) return cached;
-    const draftSnapshot = retained ?? getSessionDraftSnapshot(input.scope, address);
-    const document = draftSnapshot?.document ?? null;
-    const attachmentSeeds = draftSnapshot ? readNewSessionDraftAttachmentSeeds(draftSnapshot) : [];
+    const document = (retained ?? getSessionDraftSnapshot(input.scope, address))?.document ?? null;
     const botTemplateField = getSessionDraftDocumentField(document, NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH);
     const fields = getSessionDraftAuthoringFieldValues(document);
     const authoring = readSyncedSessionAuthoringFields(fields);
@@ -253,7 +217,9 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(workSuggestion?.success ? { workSuggestion: workSuggestion.data } : {}),
         ...(spaceMembership.success ? { spaceMembership: spaceMembership.data } : {}),
         ...(attachments.length > 0 ? { composerAttachments: attachments } : {}),
-        ...(attachmentSeeds.length > 0 ? { composerAttachmentSeeds: attachmentSeeds } : {}),
+        ...(Array.isArray(localState?.composerAttachmentSeeds) && localState.composerAttachmentSeeds.length > 0
+            ? { composerAttachmentSeeds: localState.composerAttachmentSeeds }
+            : {}),
         ...(snapshot.localSupplement.launchUserAttemptId
             ? { launchUserAttemptId: snapshot.localSupplement.launchUserAttemptId }
             : {}),
@@ -415,9 +381,6 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
     materializationIntent?: SessionDraftMaterializationIntent;
 }>): void {
     const draft = input.draft;
-    const seeds = draft.composerAttachmentSeeds ?? [];
-    const syncedSeeds = seeds.filter(seed => !isOpenerPageSeed(seed));
-    const pageSeeds = seeds.filter(isOpenerPageSeed);
     clearExplicitlyUnsetPreferences(input);
     writeNewSessionDraft({
         scope: input.scope,
@@ -426,7 +389,6 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
             ...(draft.botTemplate === undefined ? {} : { botTemplate: strictJson(draft.botTemplate) }),
             text: draft.input,
             attachments: (draft.composerAttachments ?? []).map(strictJson),
-            attachmentSeeds: syncedSeeds.map(strictJson),
             authoring: projectNewSessionDraftAuthoring(draft, input.scope.serverId),
         },
         ...(draft.reviewHandover ? { deviceLocal: true } : {}),
@@ -435,10 +397,7 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
     writeSessionDraftLocalSupplement({
         scope: input.scope,
         address: { kind: 'newSession', draftId: input.draftId },
-        patch: { newSessionLocalState: buildNewSessionDraftLocalState({
-            ...draft,
-            composerAttachmentSeeds: pageSeeds.length > 0 ? pageSeeds : undefined,
-        }) },
+        patch: { newSessionLocalState: buildNewSessionDraftLocalState(draft) },
         materializationIntent: input.materializationIntent,
     });
     fireAndForget(
@@ -464,16 +423,16 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
     materializationIntent?: SessionDraftMaterializationIntent;
 }>): void {
     const live = readNewSessionDraftFromRepository(input);
-    const retained = getSessionDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId });
     // Unreadable retained custody is not a missing draft for resolved-default autosave.
-    if (!live && retained) return;
+    if (!live && getSessionDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId })) return;
     const draft = {
         ...input.draft,
         // Screen autosave owns editable authoring fields, while the opener's intro and setup stay with their draft.
         ...(input.draft.intro === undefined && live?.intro !== undefined ? { intro: live.intro } : {}),
         ...(live?.openedSetup === undefined ? {} : { openedSetup: live.openedSetup }),
-        // Keep only requests already held locally. Composer alone edits synchronized requests.
-        composerAttachmentSeeds: retained?.localSupplement.newSessionLocalState?.composerAttachmentSeeds,
+        // Pending attachment custody belongs to Composer. Authoring snapshots
+        // neither drop waiting requests nor resurrect requests already settled.
+        composerAttachmentSeeds: live?.composerAttachmentSeeds,
         // Action name and launch edits are committed by their leaf control.
         actionDefault: live?.actionDefault ?? input.draft.actionDefault,
         creationReview: live?.creationReview,
@@ -500,7 +459,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         patch: {
             authoring: projectNewSessionDraftAuthoring(draft, input.scope.serverId),
             ...(!getSessionDraftDocumentField(
-                retained?.document ?? null,
+                getSessionDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId })?.document ?? null,
                 NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH,
             ) && (live?.botTemplate ?? (!live ? draft.botTemplate : undefined))
                 ? { botTemplate: strictJson(live?.botTemplate ?? draft.botTemplate) } : {}),
@@ -656,29 +615,19 @@ export function clearNewSessionComposerAttachmentSeedsFromRepository(input: Read
     if (input.seeds.length === 0) return;
     const address = { kind: 'newSession' as const, draftId: input.draftId };
     const snapshot = getSessionDraftSnapshot(input.scope, address);
-    if (!snapshot) return;
-    const retiredIds = new Set(input.seeds.map(seed => seed.instanceId));
-    const localState = snapshot.localSupplement.newSessionLocalState;
-    if (localState?.composerAttachmentSeeds) {
-        const { composerAttachmentSeeds: local, ...rest } = localState;
-        const remaining = local.filter(seed => !retiredIds.has(seed.instanceId));
-        if (remaining.length !== local.length) {
-            writeSessionDraftLocalSupplement({
-                scope: input.scope,
-                address,
-                patch: { newSessionLocalState: remaining.length ? { ...rest, composerAttachmentSeeds: remaining } : rest },
-            });
-        }
-    }
-    const synced = readSyncedAttachmentSeedValues(snapshot.document);
-    const remaining = synced.filter(value => !value || typeof value !== 'object'
-        || !('instanceId' in value) || typeof value.instanceId !== 'string' || !retiredIds.has(value.instanceId));
-    if (remaining.length === synced.length) return;
-    writeNewSessionDraft({
+    const localState = snapshot?.localSupplement.newSessionLocalState;
+    const pending = localState?.composerAttachmentSeeds;
+    if (!snapshot || !pending || pending.length === 0) return;
+    const admittedIds = new Set(input.seeds.map((seed) => seed.instanceId));
+    const remaining = pending.filter((seed) => !admittedIds.has(seed.instanceId));
+    const { composerAttachmentSeeds: _removed, ...rest } = localState;
+    writeSessionDraftLocalSupplement({
         scope: input.scope,
-        draftId: input.draftId,
-        patch: { attachmentSeeds: remaining },
-        materializationIntent: 'passiveHydration',
+        address,
+        patch: {
+            newSessionLocalState: remaining.length > 0
+                ? { ...rest, composerAttachmentSeeds: remaining }
+                : rest,
+        },
     });
-    fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'newSessionDraftRepository.flush' });
 }
