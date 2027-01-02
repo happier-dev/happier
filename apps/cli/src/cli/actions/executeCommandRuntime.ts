@@ -27,7 +27,6 @@ import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineId
 import { printJsonEnvelope, writeJsonStdout, writeLineAndWaitForStdout } from '@/cli/output/jsonEnvelope';
 import type { executeSessionMcpAction } from '@/cli/commands/toolsSessionMcp';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
-import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { isApprovalRequestCreatedResult, tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -228,6 +227,7 @@ async function reportFailure(params: Readonly<{
   help: string | null;
 }>): Promise<void> {
   if (params.json) {
+    const { projectCliActionFailure } = await import('@/cli/commands/session/shared/projectCliActionFailure');
     await printJsonEnvelope(
       {
         ok: false,
