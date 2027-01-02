@@ -180,7 +180,9 @@ export function readSettledHostedVoiceProviderUsage(stored: unknown): HostedVoic
     if (stored === null) return undefined;
     const usage = readStoredProviderUsage(stored);
     const { billableThroughMs, earlierSocketUnreported } = readHostedVoiceUsageCoverage(stored);
-    return billableThroughMs !== undefined || earlierSocketUnreported ? { ...usage, llmUsageIncomplete: true } : usage;
+    if (billableThroughMs === undefined && !earlierSocketUnreported) return usage;
+    const { modelRequestCount: _partialModelRequestCount, ...partialUsage } = usage;
+    return { ...partialUsage, llmUsageIncomplete: true };
 }
 
 /** Cumulative reports can arrive out of order; a fenced socket can only add observed usage. */
