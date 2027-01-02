@@ -5,12 +5,12 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { StorageReasonV1 } from '@happier-dev/protocol/storage/storageV1';
 import { WORKTREE_RELATIVE_PARENT_DIR } from '@happier-dev/protocol/scm/worktreeName';
-import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { directoriesAtDepth, check, item, unavailableDirectory, contains, opaqueItemTitle } from './filesystem';
 import { StorageCategoryAdapterError, type StorageCategoryAdapter, type StorageCategoryDefinition, type StorageCategoryContext, type StorageCategoryCatalogDeps, type StorageWorktree, type StorageCategoryItem } from './types';
 import { worktreeVerdict } from '../worktrees/worktreeVerdicts';
 import { assertStoragePathIdentity, readStoragePathIdentity } from '../trash/removeStoragePath';
-import { physicalStoragePathWithoutFollowingLeaf } from '../storagePath';
+import { createStoragePathIndex, physicalStoragePathWithoutFollowingLeaf } from '../storagePath';
 
 type WorktreeContext = Pick<StorageCategoryContext, 'deps' | 'projects' | 'worktrees' | 'sessions' | 'inUse' | 'discoveryIssues' | 'discoveryPaths'>;
 
@@ -118,6 +118,21 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
         const paths = [...new Set([...registered.keys(), ...(await Promise.all(roots(context)
             .map(root => directoriesAtDepth(root, 1, unavailableDirectory(context, 'worktrees'), context.discoveryPaths)))).flat()])]
             .filter(path => !context.deps.trashRoots?.().some(root => contains(root, path)));
+        // A nested checkout owns its display roster. Drafts and path protection
+        // still consider every Session under an ancestor.
+        const listedWorktrees = createStoragePathIndex(paths.filter(path => registered.get(path)?.retentionKind !== 'common'), path => path);
+        type RunningSession = NonNullable<StorageCategoryItem['runningWorktreeSessions']>[number];
+        const runningByCheckout = new Map<string, RunningSession[]>();
+        for (const { archived, running, cwd, requesterAccountId, sessionId, agentId } of context.sessions) {
+            if (archived || !running || !requesterAccountId || !agentId || !resolveCanonicalAbsolutePath(cwd)) continue;
+            const checkout = listedWorktrees.ancestors(cwd).reduce<string | undefined>((deepest, candidate) =>
+                deepest === undefined || contains(deepest, candidate) ? candidate : deepest, undefined);
+            if (checkout === undefined) continue;
+            const session = { requesterAccountId, sessionId, agentId };
+            const roster = runningByCheckout.get(checkout);
+            if (roster) roster.push(session);
+            else runningByCheckout.set(checkout, [session]);
+        }
         const prepareReferences = context.deps.checkoutReferences?.beginPreparation();
         const result: StorageCategoryItem[] = await Promise.all(paths.map(async path => {
             const worktree = await resolveWorktree(path, context);
@@ -134,8 +149,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             const runningSessions = sessions.filter(session => session.running);
             const inUse = context.inUse.paths.some(live => contains(path, live))
                 || (context.inUse.cwdPaths ?? []).some(cwd => contains(path, cwd)) || runningSessions.length > 0;
-            const runningWorktreeSessions = runningSessions.flatMap(({ requesterAccountId, sessionId, agentId }) =>
-                requesterAccountId && agentId ? [{ requesterAccountId, sessionId, agentId }] : []);
+            const runningWorktreeSessions = runningByCheckout.get(path);
             const verdict = worktreeVerdict({ isMain: worktree.isMain, isOrphan: worktree.retentionKind === 'orphan',
                 inUse: context.inUse.reliable ? inUse : 'unknown',
                 scm: worktree.facts, draft, pullRequest: worktree.pullRequestState, pullRequestNumber: worktree.pullRequestNumber });
@@ -161,7 +175,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             return { ...item('worktrees', path, verdict, { kind: 'worktree', title: worktree.title || opaqueItemTitle(path, 'Worktree'),
                 ...(worktree.facts?.lastActivityAt !== undefined ? { lastUsedAt: worktree.facts.lastActivityAt } : {}),
                 evidence: [retirementKind === 'orphan' ? 'scm_orphan_back_reference' : 'scm_registered_worktree'] }),
-                ...(runningWorktreeSessions.length > 0 ? { runningWorktreeSessions } : {}),
+                ...(runningWorktreeSessions ? { runningWorktreeSessions } : {}),
                 ...(retirementKind !== 'common' && worktree.worktreeBranch !== undefined ? { worktreeBranch: worktree.worktreeBranch } : {}),
                 ...(loses ? { loses } : {}), projectIds, repositoryRoot: worktree.repositoryRoot, fingerprintRequired: true,
                 ...(!trashAvailable ? { trashAvailable } : {}),

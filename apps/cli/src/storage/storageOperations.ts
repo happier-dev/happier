@@ -70,17 +70,21 @@ export function isListedStorageItem(
 }
 
 function publicWorktreeItem(item: SizedStorageCategoryItem, actor: StorageOperationActor): StorageItemV1 {
-    if (!item.runningWorktreeSessions) return publicStorageItem(item);
-    const runningSessions = item.runningWorktreeSessions.filter(session => isStorageItemVisible(session, actor));
+    const runningSessions = (item.runningWorktreeSessions ?? []).filter(session => isStorageItemVisible(session, actor));
     const runningAgentIds = [...new Set(runningSessions.map(session => session.agentId))].sort();
-    if (runningAgentIds.length === 0) return publicStorageItem(item);
     const sessionIds = [...new Set(runningSessions.map(session => session.sessionId))];
-    const sessionId = item.reason.code === 'in_use' && sessionIds.length === 1 ? sessionIds[0] : undefined;
-    return publicStorageItem({
-        ...item,
-        reason: { ...item.reason, runningAgentIds,
-            ...(sessionId ? { detail: { ...item.reason.detail, sessionId } } : {}) },
-    });
+    const reason = item.reason;
+    if (reason.code !== 'in_use') {
+        return publicStorageItem(runningAgentIds.length ? { ...item, reason: { ...reason, runningAgentIds } } : item);
+    }
+    // Path protection can name a holder in its evidence. The row names a Session
+    // only when the viewer's running worktree roster identifies one Session.
+    const { sessionId: _holder, ...detail } = reason.detail ?? {};
+    const projectedDetail = sessionIds.length === 1 ? { ...detail, sessionId: sessionIds[0] } : detail;
+    const projectedReason = { code: reason.code,
+        ...(Object.keys(projectedDetail).length ? { detail: projectedDetail } : {}),
+        ...(runningAgentIds.length ? { runningAgentIds } : {}) };
+    return publicStorageItem({ ...item, reason: projectedReason });
 }
 
 function assertStorageItemVisible(item: StorageCleanupItem, actor: StorageOperationActor): void {

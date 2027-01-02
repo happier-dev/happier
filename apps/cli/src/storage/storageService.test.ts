@@ -2559,6 +2559,9 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 facts: { path, changeCount: 0, ahead: 0, upstream: 'origin/main', upstreamGone: false,
                     headOid: 'a'.repeat(40), mergedIntoDefault: true } };
         };
+        const mainFixture = makeTree('main');
+        const main = { ...mainFixture, path: repositoryRoot, isMain: true,
+            facts: { ...mainFixture.facts, path: repositoryRoot } };
         const merged = makeTree('merged');
         const gitOnly = makeTree('git-only');
         const active = makeTree('active');
@@ -2566,14 +2569,18 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         await Promise.all([merged, gitOnly, active, otherOnly].map(tree => mkdir(tree.path, { recursive: true })));
         const actor = { accountId: 'owner', kind: 'person' as const, custodianAccountId: 'owner',
             assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        let runningInMain = false;
+        let holdingSessions: Array<{ path: string; sessionId: string }> = [];
         const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(), catalog: {
             happyHomeDir: home, activeServerDir: home, tempRoot: join(scratch, 'worktree-row-facts-no-temp'),
             readProjects: () => ({ status: 'ready', projects: [{ repositoryRoot }] }),
-            readInUsePaths: () => ({ reliable: true, paths: [] }),
+            readInUsePaths: () => ({ reliable: true, paths: holdingSessions.map(session => session.path), sessions: holdingSessions }),
             readSessionDraftPresence: async () => ({ status: 'absent' }),
-            readWorktrees: () => [{ ...merged, pullRequestState: 'merged', pullRequestNumber: 309 },
+            readWorktrees: () => [main, { ...merged, pullRequestState: 'merged', pullRequestNumber: 309 },
                 { ...gitOnly, pullRequestState: 'closed', pullRequestNumber: 80 }, active, otherOnly],
             readTrackedSessions: () => [
+                ...(runningInMain ? [{ sessionId: 'main-session', cwd: join(repositoryRoot, 'src'), running: true,
+                    agentId: 'pi', requesterAccountId: 'owner' }] : []),
                 { sessionId: 'one', cwd: active.path, running: true, agentId: 'claude', requesterAccountId: 'owner' },
                 { sessionId: 'two', cwd: join(active.path, 'src'), running: true, agentId: 'codex', requesterAccountId: 'owner' },
                 { sessionId: 'three', cwd: active.path, running: true, agentId: 'claude', requesterAccountId: 'owner' },
@@ -2592,6 +2599,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(reason('git-only')).toEqual({ code: 'merged_clean' });
             expect(reason('active')).toEqual({ code: 'in_use', runningAgentIds: ['claude', 'codex'] });
             expect(reason('other-only')).toEqual({ code: 'in_use' });
+            expect(reason('main')?.runningAgentIds).toBeUndefined();
             expect(JSON.stringify(page)).not.toContain('requesterAccountId');
             const other = await service.worktreesList(request, { actor: { ...actor, accountId: 'other' } });
             expect(other.items.find(row => row.title === 'active')?.reason).toEqual({
@@ -2606,6 +2614,28 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(agent.items.find(row => row.title === 'active')?.reason).toEqual({
                 code: 'in_use', runningAgentIds: ['gemini'], detail: { sessionId: 'other' },
             });
+            // Real running paths also enter the protection classifier. Its first
+            // holder is not the Session named by a Worktrees row with two holders.
+            holdingSessions = [{ path: active.path, sessionId: 'one' }, { path: active.path, sessionId: 'three' }];
+            await service.refresh();
+            const classified = await service.worktreesList(request, { actor });
+            const classifiedRow = classified.items.find(row => row.title === 'active');
+            expect(classifiedRow?.reason).toEqual({
+                code: 'in_use', runningAgentIds: ['claude', 'codex'], detail: { path: active.path },
+            });
+            expect(classifiedRow?.loses).toEqual(expect.arrayContaining(holdingSessions.map(detail => ({ code: 'in_use', detail }))));
+
+            const mainRow = classified.items.find(row => row.title === 'main');
+            expect(mainRow).toMatchObject({ verdict: 'keep' });
+            expect(mainRow?.loses).toEqual(expect.arrayContaining(holdingSessions.map(detail => ({ code: 'in_use', detail }))));
+            expect(mainRow?.reason.runningAgentIds).toBeUndefined();
+
+            runningInMain = true;
+            await service.refresh();
+            const withMainSession = await service.worktreesList(request, { actor });
+            const mainWithSession = withMainSession.items.find(row => row.title === 'main');
+            expect(mainWithSession?.reason.runningAgentIds).toEqual(['pi']);
+            expect(withMainSession.items.find(row => row.title === 'active')?.reason.runningAgentIds).toEqual(['claude', 'codex']);
         } finally { service.dispose(); }
     });
 
