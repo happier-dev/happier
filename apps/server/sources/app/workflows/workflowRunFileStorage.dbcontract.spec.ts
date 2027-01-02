@@ -1,4 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sealWorkflowInvocationFilmStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
+import type { WorkflowInvocationFilmV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { clearAutomationRunHistory } from "@/app/automations/automationCrudService";
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
@@ -7,7 +12,9 @@ import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { inTx } from "@/storage/inTx";
 import { checkArtifactStorageBudgetInTx, readArtifactBytesByAccountInTx, readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { deleteWorkflowRun } from "./workflowRunService";
+import { writeWorkflowRunFilm } from "./workflowRunFileService";
 
 describe("private Workflow Run file storage", () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -64,6 +71,40 @@ describe("private Workflow Run file storage", () => {
         }));
         expect(await append(1)).toBeNull();
         expect(await append(2)).toMatchObject({ error: 'quota_exceeded', budget: 'account', limitBytes: 10, usedBytes: 11 });
+    });
+
+    it("announces each saved recording of an ended Run, also while others are saved and the Account changes", async () => {
+        harness.resetEnv();
+        const { accountId, run } = await seedRun(false);
+        const directory = await mkdtemp(join(tmpdir(), "workflow-run-film-"));
+        try {
+            const bytes = Uint8Array.of(2, 3, 5, 7);
+            const sha256 = createHash("sha256").update(bytes).digest("hex");
+            const films = await Promise.all([0, 1, 2].map(async index => {
+                const invocationId = randomUUID();
+                const seal = (film: WorkflowInvocationFilmV1) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, purpose: "invocation_film", accountId, runId: run.id, recordId: invocationId }, film }));
+                await db.workflowRunInvocation.create({ data: { id: invocationId, runId: run.id, sequence: BigInt(index), memberOrdinal: BigInt(index),
+                    lifecycle: "failed", contentEnvelope: "unopened private content" } });
+                const saving = seal({ status: "saving" });
+                const target = { accountId, runId: run.id, invocationId };
+                expect(await writeWorkflowRunFilm({ ...target, upload: { publisherMachineId: "machine-film", parentAttempt: run.attempt, filmEnvelope: saving } })).toBe("saved");
+                const fileId = randomUUID();
+                const tempPath = join(directory, fileId);
+                await writeFile(tempPath, bytes);
+                return () => writeWorkflowRunFilm({ ...target, upload: { publisherMachineId: "machine-film", parentAttempt: run.attempt, previousEnvelope: saving,
+                    filmEnvelope: seal({ status: "kept", chapters: [], download: { blobId: fileId, mime: "video/mp4", sizeBytes: bytes.length, sha256 } }),
+                    file: { id: fileId, t: "plain", storedSizeBytes: bytes.length } } }, { tempPath, sizeBytes: bytes.length, sha256 });
+            }));
+            const entityId = `workflow-run:${run.id}`;
+            expect(await db.accountChange.count({ where: { accountId, entityId } })).toBe(0);
+            const settled = await Promise.all([...films.map(save => save()),
+                ...[0, 1, 2].map(() => inTx(tx => markAccountChanged(tx, { accountId, kind: "account", entityId: randomUUID() })))]);
+            expect(settled.slice(0, films.length)).toEqual(["saved", "saved", "saved"]);
+            expect(await db.accountChange.count({ where: { accountId, entityId } })).toBe(1);
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it("deletes private bytes with a single Run", async () => {
