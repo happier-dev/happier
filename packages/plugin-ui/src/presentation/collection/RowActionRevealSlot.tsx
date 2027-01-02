@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
 
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
@@ -37,6 +37,8 @@ const RowActionIconsMountedContext = createContext(true);
  * - hidden actions stay in the accessibility tree and stay focusable, and the SLOT reveals itself on
  *   descendant focus, so no host can leave invisible-but-activatable actions behind. `onFocus`/`onBlur`
  *   only notify hosts that mirror the focus into their own hover state;
+ * - the focus in the action's open menu counts too, although the menu is drawn elsewhere. A menu that closes takes its
+ *   focused entry away without a blur, so the next focus that isn't the slot's own ends it;
  * - icons wrapped in `HappierRowActionDeferredIcon` mount on the slot's first reveal (or focus) and then
  *   stay: a list mounts a closed slot per row, and the pixels of actions nobody can see yet are most of
  *   what each one costs.
@@ -49,12 +51,26 @@ export function HappierRowActionRevealSlot(props: HappierRowActionRevealSlotProp
   if (revealed && !iconsMounted) setIconsMounted(true);
   const environmentReducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
   const isWeb = Platform.OS === 'web';
+  const ownFocusEvent = useRef<unknown>(null);
+  const onBlur = props.onBlur;
+  useEffect(() => {
+    if (!isWeb || !focusWithin || typeof document === 'undefined') return;
+    // React has already told this slot about a focus of its own when the event reaches the document.
+    const onFocusIn = (event: FocusEvent) => {
+      if (event === ownFocusEvent.current) return;
+      setFocusWithin(false);
+      onBlur?.();
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, [focusWithin, isWeb, onBlur]);
   const reducedMotion = isWeb && (props.readReducedMotion ? props.readReducedMotion() : environmentReducedMotion);
 
   return (
     <View
       testID={props.testID}
-      onFocus={() => {
+      onFocus={(event) => {
+        ownFocusEvent.current = event?.nativeEvent;
         setFocusWithin(true);
         props.onFocus?.();
       }}
