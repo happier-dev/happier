@@ -13,7 +13,7 @@ const savedQueryTitle = { key: 'plugins.database.savedQuery.railTitle', fallback
 const optionsResourceId = 'saved-query-options';
 const failureDetails = defineProtocolJsonValue();
 
-export const savedQueryInputField = { path: 'savedQuery', title: savedQueryTitle, widget: 'select', inputType: savedQueryInputType } as const;
+export const savedQueryInputField = { path: 'savedQuery', title: savedQueryTitle, widget: 'select', inputType: savedQueryInputType, allowCustomValue: true } as const;
 export const databaseInputTypes = {
     ...statementCheckInputTypes,
     [savedQueryInputType.localId]: {

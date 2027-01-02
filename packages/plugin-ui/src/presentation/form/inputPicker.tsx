@@ -77,6 +77,8 @@ export type HappierInputPickerAffordance = Readonly<{
  */
 export type HappierInputPickerPort = Readonly<{
   describe: (field: HappierInputPickerField) => HappierInputPickerAffordance | null;
+  /** Whether this contributed type's schema defines a string for an advisory select. */
+  allowsTextEntry?: (field: HappierInputPickerField) => boolean;
   /** Keep stable while the picking context is current; replacement cancels its open request. */
   pick: (request: HappierInputPickerRequest) => Promise<HappierInputPickerResult>;
 }>;
@@ -96,6 +98,7 @@ export function useHappierInputPickerPort(): HappierInputPickerPort | null {
 }
 
 export type HappierInputPickerState = Readonly<{
+  allowsTextEntry: boolean;
   /** Null when this field has no admitted picker; the field keeps its ordinary control. */
   affordance: HappierInputPickerAffordance | null;
   /** The last attempt's field error, cleared by the next attempt or another value. */
@@ -188,7 +191,8 @@ export function useHappierInputPicker(input: Readonly<{
     else if (result.status === 'error') setError(result.message);
     restoreFocus(controlNode.current);
   }, [port]);
-  return { affordance, error, open, controlRef };
+  return { affordance, error, open, controlRef,
+    allowsTextEntry: input.field.allowCustomValue === true && port?.allowsTextEntry?.(input.field) === true };
 }
 
 /** Back to the trigger, unless the reader already moved focus somewhere else on purpose. */

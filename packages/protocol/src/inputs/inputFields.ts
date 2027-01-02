@@ -100,7 +100,7 @@ const InputHintCoreFieldSchema = lazyZodSchema(() => z.strictObject({
   contextMode: z.optional(z.enum(['follow', 'own'])),
   required: z.optional(z.boolean()),
   requireExplicitSelection: z.optional(z.boolean()),
-  /** A string select may offer suggestions while accepting a new typed value. */
+  /** Select choices are advisory. A contributed type still validates its own value schema. */
   allowCustomValue: z.optional(z.boolean()),
   listSeparator: z.optional(z.enum(['comma', 'newline'])),
   maxSelections: z.optional(z.number().check(z.int(), z.positive())),
@@ -209,7 +209,7 @@ export type InputFieldHintDescriptor<TText, TValue = InputOptionValue> = Readonl
   contextMode?: 'follow' | 'own';
   required?: boolean;
   requireExplicitSelection?: boolean;
-  /** Select suggestions do not constrain string values; the input type's schema and choices still apply. */
+  /** Select choices are advisory. Without a contributed type, this admits only strings. */
   allowCustomValue?: boolean;
   listSeparator?: 'comma' | 'newline';
   maxSelections?: number;

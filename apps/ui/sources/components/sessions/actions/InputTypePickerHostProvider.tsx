@@ -264,6 +264,7 @@ export function InputTypePickerHostProvider(props: HostProps): React.ReactElemen
         // fields use their own admitted producer instead of inheriting its relay.
         return {
             resolveSemantic: port.resolveSemantic,
+            allowsTextEntry: port.allowsTextEntry,
             describe: field => field.inputType && 'hostType' in field.inputType ? inherited.describe(field) : port.describe(field),
             pick,
         };

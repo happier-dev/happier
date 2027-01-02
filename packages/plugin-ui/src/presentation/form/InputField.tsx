@@ -133,7 +133,8 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
   const disabled = props.disabled === true || field.disabled === true;
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const localization = useOptionalHappierUiLocalization();
-  const allowsCustomValue = field.allowCustomValue === true;
+  const allowsCustomValue = field.allowCustomValue === true
+    && (!field.inputType || 'hostType' in field.inputType || picker.allowsTextEntry);
   // A picker-only type has no list to show: its field box is the picker's trigger.
   const pickerOnly = presentation.kind === 'select' && !allowsCustomValue && (props.options ?? []).length === 0 && picker.affordance !== null;
   // Nothing to choose from: the field box stays and reads its value; there is no blank list to open. When the host

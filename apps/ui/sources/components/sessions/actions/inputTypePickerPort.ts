@@ -68,6 +68,8 @@ export function createInputTypePickerPort(host: InputTypePickerPortHost): HostIn
             }
             return null;
         },
+        allowsTextEntry: field => field.inputType !== undefined && 'pluginId' in field.inputType
+            && host.resolveType(field.inputType, field)?.definition.valueSchema.type === 'string',
         describe: (field) => (field.inputType && 'hostType' in field.inputType
             // A Usage field (the Period, the Session) offers its choices in place from its type's own
             // source; only a whole Usage query opens the host's dialog. The field is named by its type,

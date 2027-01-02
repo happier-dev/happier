@@ -4,7 +4,7 @@ import { WorkflowInputDefinitionSchema, workflowInputToFieldHint } from '../work
 import { resolveEffectiveInputFields } from './inputFieldRuntime.js';
 import { inputTypeOptionsSourceId, parseInputTypeOptionsSourceId } from './inputTypes.js';
 import { InputFieldHintSchema, normalizeInputHintsText } from './inputFields.js';
-import { readInputFieldOptionsSourceId, readInputTypeOptions, resolveInputTypeOptions, validateHostInputTypeValue, validateInputTypeValue, validateInputFieldValue, type ResolvedInputTypeV1 } from './inputTypeRuntime.js';
+import { narrowInputFieldOptions, readInputFieldOptionsConstraint, readInputFieldOptionsSourceId, readInputTypeOptions, resolveInputTypeOptions, validateHostInputTypeValue, validateInputTypeValue, validateInputFieldValue, type ResolvedInputTypeV1 } from './inputTypeRuntime.js';
 
 const identity = { pluginId: 'com.acme.inputs', localId: 'repository' };
 const type: ResolvedInputTypeV1 = { identity, occurrenceId: 'serving-1', definition:
@@ -13,6 +13,20 @@ const type: ResolvedInputTypeV1 = { identity, occurrenceId: 'serving-1', definit
       required: ['repositoryId'], additionalProperties: false }, options: { resource: 'repositories' }, picker: 'repository-picker' }) };
 
 describe('typed inputs across consumer domains', () => {
+  it('keeps structured suggestions visible without requiring catalogue membership', () => {
+    const field = InputFieldHintSchema.parse({ path: 'repository', title: 'Repository', widget: 'select',
+      inputType: identity, allowCustomValue: true });
+    const offered = { label: 'My repository', value: { repositoryId: 'mine' } };
+    const malformed = { label: 'Bad reference', value: 'mine' };
+    const shared = { repositoryId: 'shared' };
+
+    expect(readInputFieldOptionsConstraint(field, type)).toEqual({ kind: 'none' });
+    expect(narrowInputFieldOptions({ field, type, options: [offered, malformed] })).toEqual([offered]);
+    expect(validateInputFieldValue({ field, type, value: shared, options: [offered] })).toEqual({ status: 'valid', value: shared });
+    expect(validateInputFieldValue({ field, type, value: malformed.value })).toMatchObject({ status: 'invalid' });
+    expect(validateInputFieldValue({ field: { ...field, allowCustomValue: false }, type, value: shared, options: [offered] }))
+      .toEqual({ status: 'invalid', reasonCode: 'input_type_option_invalid' });
+  });
   it('does not invent inventories for schema-only host pickers, preserving declared constraints and host inventories', () => {
     for (const inputType of [{ hostType: 'agentParticipant' }, { hostType: 'savedSecretReference' }, { hostType: 'usageQuery' }] as const) {
       expect(readInputFieldOptionsSourceId({ inputType })).toBeUndefined();
@@ -47,9 +61,9 @@ describe('typed inputs across consumer domains', () => {
     }) };
     const typedField = { ...field, inputType: identity };
     expect(validateInputFieldValue({ field: typedField, type: resourceType, value: 'new-profile' }))
-      .toEqual({ status: 'unavailable', reasonCode: 'input_type_options_unavailable' });
+      .toEqual({ status: 'valid', value: 'new-profile' });
     expect(validateInputFieldValue({ field: typedField, type: resourceType, value: 'new-profile', options }))
-      .toEqual({ status: 'invalid', reasonCode: 'input_type_option_invalid' });
+      .toEqual({ status: 'valid', value: 'new-profile' });
     expect(validateInputFieldValue({ field: typedField, type: resourceType, value: 'work', options }))
       .toEqual({ status: 'valid', value: 'work' });
     const strict = InputFieldHintSchema.parse({ ...descriptor, allowCustomValue: false });

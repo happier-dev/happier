@@ -20,7 +20,7 @@ const failureDetails = defineProtocolJsonValue();
 const statementReading = { op: 'eq', path: 'operation', value: 'statement.mean_time' } as const;
 
 export const statementCheckInputFields = [
-    { path: 'target', title: targetTitle, widget: 'select', inputType: targetType, visibleWhen: statementReading },
+    { path: 'target', title: targetTitle, widget: 'select', inputType: targetType, allowCustomValue: true, visibleWhen: statementReading },
     { path: 'statementKey', title: statementTitle, widget: 'select', inputType: statementType, optionsDraftDependencies: ['target'], visibleWhen: statementReading },
 ] as const;
 

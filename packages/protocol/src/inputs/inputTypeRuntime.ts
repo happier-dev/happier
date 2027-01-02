@@ -134,8 +134,8 @@ export function readInputFieldOptionsConstraint(
   if (selection.contextBound
     || field.widget === 'multiselect' && Array.isArray(selection.value) && selection.value.length === 0)
     return { kind: 'none' };
-  if (type?.definition.options) return { kind: 'dynamic' };
   if (field.allowCustomValue === true) return { kind: 'none' };
+  if (type?.definition.options) return { kind: 'dynamic' };
   if (field.options !== undefined) return { kind: 'static', options: field.options };
   if (field.optionsSourceId || field.connectedAccountOptions && !viewerPurpose) return { kind: 'dynamic' };
   return { kind: 'none' };
@@ -146,10 +146,10 @@ export function validateInputFieldSchema(params: Readonly<{
   field: InputFieldHint; value: JsonValue; type?: ResolvedInputTypeV1 | null;
 }>): ReturnType<typeof validateInputTypeValue> | Readonly<{ status: 'unavailable'; reasonCode: string }> {
   const { field, value, type } = params;
-  if (field.allowCustomValue === true && typeof value !== 'string')
+  const reference = field.inputType;
+  if (field.allowCustomValue === true && (!reference || 'hostType' in reference) && typeof value !== 'string')
     return { status: 'invalid', reasonCode: 'input_type_value_invalid' };
   const values = field.widget === 'multiselect' && Array.isArray(value) ? value : [value];
-  const reference = field.inputType;
   if (reference && 'pluginId' in reference && (!type || type.identity.pluginId !== reference.pluginId
     || type.identity.localId !== reference.localId)) return { status: 'unavailable', reasonCode: 'input_type_unavailable' };
   let admitted: JsonValue = value;
@@ -226,9 +226,7 @@ export function narrowInputFieldOptions(params: Readonly<{ field: InputFieldHint
   for (let i = 0; i < candidates.length; i += 1) {
     const option = candidates[i]!;
     const rawValue = option.value;
-    if (field.allowCustomValue === true) {
-      if (field.widget === 'multiselect' || typeof rawValue !== 'string') continue;
-    }
+    if (field.allowCustomValue === true && (!reference || 'hostType' in reference) && typeof rawValue !== 'string') continue;
     if (reference) {
       if ('hostType' in reference) {
         if (validateHostInputTypeValue(reference, rawValue).status !== 'valid') continue;

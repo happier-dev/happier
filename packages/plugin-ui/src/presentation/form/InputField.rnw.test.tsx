@@ -270,6 +270,21 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
       }
     } finally { view.unmount(); }
   });
+  it('offers structured advisory choices without a free-text control', async () => {
+    const field = { ...metric, allowCustomValue: true, inputType: { pluginId: 'com.acme.inputs', localId: 'metric' } };
+    const onChange = vi.fn();
+    const option = { value: { id: 'cost' }, label: 'Cost' };
+    const view = mountThroughReactNativeWeb(<HappierInputField field={field} value={undefined}
+      options={[option]} onChange={onChange} frame="none" theme={theme} testID="metric" />);
+    try {
+      await act(async () => view.container.querySelector<HTMLElement>('[data-testid="metric.trigger"]')!.click());
+      expect(view.container.querySelector('input')).toBeNull();
+      const choice = Array.from(view.container.querySelectorAll<HTMLElement>('[role="radio"]'))
+        .find(node => node.textContent === option.label);
+      await act(async () => choice!.click());
+      expect(onChange).toHaveBeenCalledExactlyOnceWith(option.value);
+    } finally { view.unmount(); }
+  });
   it('keeps an admitted picker open while its field refreshes choices', async () => {
     let finish!: (result: HappierInputPickerResult) => void;
     const pending = new Promise<HappierInputPickerResult>(resolve => { finish = resolve; });

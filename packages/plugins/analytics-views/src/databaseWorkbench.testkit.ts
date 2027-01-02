@@ -97,10 +97,16 @@ export async function createRegisteredWorkbenchFixture(
     } finally { database.close(); }
 
     const withdrawnQueries = new Set<string>();
+    let queryListReads = 0;
     let failedConnectionRead: { connectionId: string; error: PluginError } | undefined;
     // The test Home attests an addressed row and its grant for this exact requester.
     function accountStorage(accountId: string): PluginAccountStorageScope {
-        const queries = { ...queryRows, sharing: { ...queryRows.sharing,
+        const queries = { ...queryRows,
+            async query(...args: Parameters<typeof queryRows.query>) {
+                queryListReads += 1;
+                return accountId === ownerAccountId ? queryRows.query(...args) : { rows: [] };
+            },
+            sharing: { ...queryRows.sharing,
             async get(address: { ownerAccountId: string; rowId: string }) {
                 const row = address.ownerAccountId === ownerAccountId && grants.queryViewers.includes(accountId) &&
                     !withdrawnQueries.has(address.rowId)
@@ -152,6 +158,8 @@ export async function createRegisteredWorkbenchFixture(
     const invoke = (localId: string, input: JsonValue, accountId: string, sessionId?: string) =>
         kit.invokeAction(localId, input, invocation(accountId, sessionId));
     return {
+        invocation,
+        readQueryListCount: () => queryListReads,
         readSecretsFor,
         async invokeAccount(action: PluginContributionRef, input: JsonValue, accountId: string, signal?: AbortSignal) {
             if (action.pluginId !== plugin.manifest.id) throw new Error('Expected a Workbench Account Action');

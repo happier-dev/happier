@@ -598,6 +598,11 @@ option values before disclosure. Widget editors discover dynamic choices while
 their input step is open. The stored widget passes its schema-validated value
 to the renderer, whose own read admits the reference and reports unavailability.
 
+For a contributed `select` with `allowCustomValue: true`, the options Resource
+supplies picker suggestions. The type schema validates the submitted value, and
+the Action admits it without reading the choices. Structured references keep the
+picker control. A contributed string type can also accept typed text.
+
 Query operands never select Resource authority. Headless reads use the admitted
 global or Session scope and the existing read-only `readAction` custody binding.
 Each query is a finite read with its own callback signal; it neither joins nor

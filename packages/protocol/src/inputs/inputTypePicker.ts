@@ -58,10 +58,12 @@ export async function invokeInputTypePicker(request: Readonly<{
       return { status: 'error', reasonCode: 'input_type_unavailable' };
     }
     if (!type.definition.picker) return { status: 'error', reasonCode: 'input_type_picker_unavailable' };
-    const constraint = readInputFieldOptionsConstraint(field, type);
-    const options = constraint.kind === 'static' ? constraint.options : constraint.kind === 'dynamic' ? await host.resolveOptions(field) : undefined;
+    // A contributed picker can use the catalogue for suggestions even when its selection is advisory.
+    const source = readInputFieldOptionsConstraint({ ...field, allowCustomValue: false }, type);
+    const resolved = source.kind === 'static' ? source.options : source.kind === 'dynamic' ? await host.resolveOptions(field) : undefined;
     if (signal.aborted) return { status: 'cancelled' };
-    if (options && 'errorCode' in options) return { status: 'error', reasonCode: options.errorCode };
+    if (resolved && 'errorCode' in resolved && field.allowCustomValue !== true) return { status: 'error', reasonCode: resolved.errorCode };
+    const options = resolved && 'errorCode' in resolved ? undefined : resolved;
     const currentBeforeMount = await host.resolveType(field.inputType);
     if (signal.aborted) return { status: 'cancelled' };
     if (currentBeforeMount?.occurrenceId !== type.occurrenceId) return { status: 'error', reasonCode: 'input_type_retired' };

@@ -107,7 +107,15 @@ import type { PluginInvocationLogRecord } from './services/logger';
 import { createStablePluginHttpHost } from '../fetch/service';
 import { createConnectedAccountPluginHttpPurposeHost } from '../fetch/connectedAccountPurpose';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createHash } from 'node:crypto';
+import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { createRegisteredWorkbenchFixture } from '../../../../../../packages/plugins/analytics-views/src/databaseWorkbench.testkit.js';
+import { ANALYTICS_VIEW_DETAIL_RESOURCE_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../../../../../../packages/plugins/analytics-views/src/viewArtifact.js';
+import { plugin as workbenchPlugin } from '../../../../../../packages/plugins/database-workbench/src/manifest.js';
 import * as supabaseEntry from '../../../../../../packages/plugins/deployment-supabase/src/index.js';
 import * as neonEntry from '../../../../../../packages/plugins/deployment-neon/src/index.js';
 import * as railwayDataEntry from '../../../../../../packages/plugins/deployment-railway/src/index.js';
@@ -622,6 +630,110 @@ function fact(overrides: Partial<PluginTargetActivationFact> = {}): PluginTarget
 }
 
 describe('buildTargetActionInvocationRegistry', () => {
+    it('opens a member’s saved chart through the daemon with the pinned query and its own grants', async () => {
+        const owner = 'chart-owner';
+        const member = 'team-member';
+        const denied = 'member-without-query';
+        const savedQuery = { ownerAccountId: owner, rowId: 'orders:1', revision: 1 };
+        const invented = { ...savedQuery, revision: 2 };
+        const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+        const workbench = await createRegisteredWorkbenchFixture([savedQuery], {
+            queryViewers: [member], connectionViewers: [member, denied],
+        }, [{ period: '2026-12-09', total: 4 }, { period: '2026-12-10', total: 2 }]);
+        const kit = await createPluginTestkit({ manifest: workbenchPlugin.manifest, module: workbenchPlugin });
+        const analytics = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
+        try {
+            const pluginManifest = normalizePluginManifestV2(workbenchPlugin.manifest);
+            const pluginId = pluginManifest.id;
+            const localId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+            const contribution = { family: 'actions', localId } as const;
+            const action = kit.registration('actions', localId);
+            const detail = analytics.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+            if (!action || !detail) throw new Error('Expected the statement and chart detail registrations');
+            const contributes = registry({ pluginManifest });
+            const base = createUnavailablePluginServices();
+            async function open(accountId: string, query = savedQuery) {
+                const { services, chosenMachine } = workbench.invocation(accountId);
+                const target = buildRegistry({
+                    contributes,
+                    targetRegistrations: [{ pluginId, occurrenceId: '7', registration: { ...contribution, value: action! } }],
+                    targetActivationFacts: [fact({
+                        pluginId, pluginVersion: pluginManifest.version, required: [contribution], bound: [contribution],
+                    })],
+                    resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: createPluginInvocationServiceBinding }),
+                    createServices: () => ({ ...base, ...services, secrets: { ...base.secrets, ...services.secrets } }),
+                    readRuntimeRegistry: () => ({
+                        contributes,
+                        readUiResource: async request => {
+                            const resource = kit.registration('resources', request.resourceId);
+                            if (!resource) throw new Error('Expected the Workbench options Resource');
+                            expect(request.requesterAccountId).toBe(accountId);
+                            const payload = await resource.read(createTestResourceInvocationContext({
+                                query: request.query, signal: request.signal,
+                                readAction: async (ref, input) => ({
+                                    ok: true, result: await kit.invokeAction(ref.localId, input, workbench.invocation(accountId)),
+                                }),
+                            }));
+                            const bytes = typeof payload === 'string' ? new TextEncoder().encode(payload) : payload;
+                            return { kind: 'config', contentType: 'application/json', bytes,
+                                digest: createHash('sha256').update(bytes).digest('hex') };
+                        },
+                    }),
+                });
+                try {
+                    const execute = async (ref: string | PluginContributionRef, input: JsonValue) => {
+                        if (ref === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
+                            artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: owner,
+                            access: accountId === owner ? 'owner' : 'view', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+                            header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Recent orders' },
+                            body: JSON.stringify({ v: 1, source: { kind: 'database-query', savedQuery: query },
+                                presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } } }),
+                        } });
+                        expect(ref).toEqual({ pluginId, localId });
+                        const result = await target.invoke({
+                            pluginId, localId, input, surface: 'cli',
+                            approvalContext: { surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: accountId,
+                                authenticatedLocalRootCustody: { serverIdentityId: 'home', accountId, ...chosenMachine } },
+                        });
+                        if (result.status === 'deferred') throw new Error('Expected the read to finish without approval');
+                        if (result.status !== 'executed') throw new PluginError({ code: result.code });
+                        return result.value;
+                    };
+                    const payload = await detail!.read(createTestResourceInvocationContext({
+                        context: { kind: 'surface', mountInstanceKey: 'member-chart-detail', launchInput: { artifactId } },
+                        readAction: async (ref, input) => {
+                            try {
+                                return { ok: true, result: await analytics.invokeAction(ref.localId, input, {
+                                    requesterAccount: { accountId },
+                                    services: { actions: { ...base.actions, execute: execute as typeof base.actions.execute } },
+                                }) };
+                            } catch (error) {
+                                if (!(error instanceof PluginError)) throw error;
+                                return { ok: false, errorCode: error.code, error: error.message };
+                            }
+                        },
+                    }));
+                    return JSON.parse(typeof payload === 'string' ? payload : new TextDecoder().decode(payload));
+                } finally { target.dispose(); }
+            }
+            const result = { document: { root: { children: expect.arrayContaining([expect.objectContaining({
+                kind: 'chart', data: { kind: 'value', value: { rows: [expect.objectContaining({ value: 4 }), expect.objectContaining({ value: 2 })] } },
+            })]) } } };
+            const ownerResult = await open(owner);
+            expect(ownerResult).toMatchObject(result);
+            const [memberResult, deniedResult] = await Promise.allSettled([open(member), open(denied)]);
+            // Simultaneous reads of one chart by one person share a single answer.
+            const [inventedResult] = await Promise.allSettled([open(member, invented)]);
+            expect.soft(memberResult).toMatchObject({ status: 'fulfilled', value: result });
+            expect.soft(deniedResult).toMatchObject({ status: 'rejected', reason: { code: 'collection_unavailable' } });
+            expect.soft(inventedResult).toMatchObject({ status: 'rejected', reason: { code: 'database_saved_query_revision_unavailable' } });
+            expect.soft(workbench.readQueryListCount()).toBe(0);
+        } finally {
+            await analytics.dispose();
+            await kit.dispose();
+            await workbench.dispose();
+        }
+    });
     it('refuses a null GitHub Channels setup account and admits an omitted one', async () => {
         const { id: pluginId, version: pluginVersion } = githubManifest;
         const localId = GITHUB_CHANNEL_ACTION_IDS.setup;

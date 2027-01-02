@@ -53,6 +53,22 @@ describe('host-admitted input type picker', () => {
     answer = 'one';
     expect(await invokeInputTypePicker(request)).toEqual({ status: 'selected', value: 'one' });
   });
+  it('passes advisory options to a contributed picker and admits an unlisted answer', async () => {
+    const suggestions = [{ value: 'one', label: 'One' }];
+    let available = true;
+    const host: InputTypePickerHostV1 = {
+      resolveType: async () => type,
+      resolveOptions: async () => available ? suggestions : { errorCode: 'input_type_options_unavailable' },
+      openPicker: async request => {
+        expect(request.launchInput.options).toEqual(available ? suggestions : undefined);
+        return { kind: 'completed', input: 'unlisted' };
+      },
+    };
+    const request = { field: { ...field, allowCustomValue: true }, host, signal: new AbortController().signal };
+    expect(await invokeInputTypePicker(request)).toEqual({ status: 'selected', value: 'unlisted' });
+    available = false;
+    expect(await invokeInputTypePicker(request)).toEqual({ status: 'selected', value: 'unlisted' });
+  });
   it('[blocked: authored contributed constraints] enforces consuming static and dynamic constraints for a picker-only contributed type', async () => {
     const pickerOnly = { ...type, definition: { ...type.definition, options: undefined } };
     let answer = 'excluded';
