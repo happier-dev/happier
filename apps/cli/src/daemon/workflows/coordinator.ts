@@ -51,6 +51,7 @@ import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorC
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, readWorkflowInvocationDefinitionPinV1, workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowRunDefinitionRevisionV1, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readWorkflowRunDisplayMetadataV1 } from '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
 import { projectWorkflowWaitMetadataV1, walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, WorkflowWaitEndsAtV1Schema, type WorkflowAcceptedStepExecutionSelectionV1, type WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -58,7 +59,7 @@ import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodin
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { completeActionSchemaConditionalInput } from '@happier-dev/protocol/actions/schemaInputHints';
 import { freezeWorkflowLoopLimitsV1, hasUnresolvedWorkflowValueV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { prepareWorkflowAcceptedStepSelectionV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, workflowActionInheritsRunPermissionModeV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { prepareWorkflowAcceptedStepSelectionV1, readWorkflowSessionContinuationProducerV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, workflowActionInheritsRunPermissionModeV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1, workflowActionAwaitsAgentV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -420,6 +421,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
   initialTriggers?: WorkflowMaterializedLeafV1['initialTriggers'];
   /** The step's visible ordinal (`workflowBlockOrdinalV1`), exactly as its heading and map node show it. */
   stepOrdinal?: string;
+  /** Automatic title when another accepted step continues a newly created Session. */
+  readSharedSessionTitle?: () => string | undefined;
   invocation: WorkflowProgressEnvelopeV1;
   /** Physical attempt row; exact input identities change across retries. */
   invocationRecordId?: string;
@@ -1779,6 +1782,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     runId: string;
     planSaveStart?: ExecutionContext['planSaveStart'];
     source?: WorkflowAcceptedSnapshotV1['source'];
+    metadata?: WorkflowAcceptedSnapshotV1['metadata'];
     definition: WorkflowDefinitionV1;
     authoredDefinition: WorkflowDefinitionV1;
     inputs: Readonly<Record<string, WorkflowJsonValue>>;
@@ -1830,7 +1834,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, planSaveStart, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, startedBy, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal, projectObservationFingerprint }) => {
+    run: async ({ runId, planSaveStart, source, metadata, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, startedBy, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal, projectObservationFingerprint }) => {
       if (checkNow !== undefined && selectWorkflowMetricCheckNowSource(definition, checkNow) === undefined) {
         return { state: 'failed', reason: 'check_now_unsupported' };
       }
@@ -1925,6 +1929,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         }
         const context = withAbortSignal({
           runId, planSaveStart, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
+          readRunTitle: () => readWorkflowRunDisplayMetadataV1({
+            source: source ?? { kind: 'inline' }, metadata, accepted: { authoredDefinition, inputs },
+          }, () => authoredDefinition)?.title,
           workSuggestionReadActions: readWorkSuggestionActionBindings(authoredDefinition), seed, selectedTestScopes,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, startedBy, automationCause,
           workflowReviewDocument: readAdmittedReviewWorkflowDocumentV1({ inputs, origin }),
@@ -2232,6 +2239,7 @@ type ExecutionContext = Readonly<{
   source?: WorkflowAcceptedSnapshotV1['source'];
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;
+  readRunTitle: () => string | undefined;
   workSuggestionReadActions?: ReadonlyMap<string, string>;
   suiteBrowserProfileId?: string;
   selectedDefinitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
@@ -7680,6 +7688,13 @@ async function executeStepBlockOnTarget(
       ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
       ...(selectedLeaf.initialTriggers?.length ? { initialTriggers: selectedLeaf.initialTriggers } : {}),
       ...(stepOrdinal === null ? {} : { stepOrdinal }),
+      readSharedSessionTitle: () => {
+        const hasContinuation = context.materializedLeaves.some(leaf => leaf.sourceKey === context.sourceKey
+          && readWorkflowSessionContinuationProducerV1(leaf) === effectiveStep.id);
+        if (!hasContinuation) return undefined;
+        if (frame.item) return projectWorkflowLoopItemDisplayLabelV1(frame.item.value) ?? String(frame.item.position);
+        return frame.iteration ? String(frame.iteration.position) : context.readRunTitle();
+      },
       invocation: { ...invocation, workspace: stepWorkspace,
         ...(preparedStep?.freshSessionWorkspace && preparedStep.poolWorkerStart ? { poolCapacityWait: undefined } : {}) },
       invocationRecordId: admitted.recordId,

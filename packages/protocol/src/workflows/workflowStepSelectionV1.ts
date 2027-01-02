@@ -146,6 +146,13 @@ export function resolveWorkflowEngineSelectionV1(input: ResolveWorkflowStepSelec
   return parsed.data;
 }
 
+/** Another accepted step can continue the producer's Session. A step referring to an earlier turn of itself does not count. */
+export function readWorkflowSessionContinuationProducerV1(leaf: WorkflowMaterializedLeafV1): string | undefined {
+  const conversation = leaf.selection.conversation;
+  return leaf.kind === 'step' && conversation?.kind === 'from_step' && conversation.producer.blockId !== leaf.blockId
+    ? conversation.producer.blockId : undefined;
+}
+
 /** Invocation admission can choose only a concrete engine already approved in this leaf. */
 export function listWorkflowAcceptedLeafSelectionsV1(leaf: WorkflowMaterializedLeafV1): readonly WorkflowMaterializedLeafV1[] {
   if (leaf.unavailableEngine) return [];

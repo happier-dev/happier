@@ -6601,6 +6601,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           workDepth: accepted.workDepth,
           authorization: accepted.authorization,
           source: accepted.source,
+          metadata: accepted.metadata,
           approvedOperation: accepted.approvedOperation,
           hasApprovedOperation: hasRunConsent,
           ...(accepted.origin ? { origin: accepted.origin } : {}),

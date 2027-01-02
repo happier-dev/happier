@@ -233,7 +233,8 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-function installSessionCreationTransport(events?: string[], agentMissing = false, agentOutdated = false) {
+function installSessionCreationTransport(events?: string[], agentMissing = false, agentOutdated = false,
+  createSessionId = (_index: number) => 'new-session') {
   // Only filesystem readiness, Home HTTP and exact-machine process transport
   // are replaced. Target preparation, creator, nonce settlement and schemas run.
   vi.spyOn(fs, 'access').mockResolvedValue(undefined);
@@ -285,7 +286,7 @@ function installSessionCreationTransport(events?: string[], agentMissing = false
         readySessionId = request.sessionId;
         return { type: 'success', sessionId: readySessionId };
       }
-      readySessionId = 'new-session';
+      readySessionId = createSessionId(launches.length);
       const spawnRequest = SpawnDaemonSessionRequestSchema.parse(request);
       launches.push(spawnRequest);
       spawnedSessionBirthMetadata.set(readySessionId, buildCommittedLaunchMetadata({ options: spawnRequest,
@@ -3824,8 +3825,92 @@ describe('workflow Session step executor', () => {
   });
 
 
+  const titlingStep = (id: string, name: string, producer?: string) => WorkflowStepSchema.parse({
+    kind: 'step', id, name, document: { text: name, references: [], attachments: [] }, result: { kind: 'text' },
+    execution: { conversation: producer
+      ? { kind: 'from_step', producer: { blockId: producer, scope: { kind: 'current' } } }
+      : { kind: 'fresh' } },
+  });
 
+  async function runSessionTitlingWorkflow(blocks: WorkflowDefinitionV1['blocks']) {
+    const launches = installSessionCreationTransport(undefined, false, false, index => `created-${index + 1}`);
+    const credentials = { token: 'token', encryption: null } as const;
+    const runId = 'session-titles';
+    const machineId = 'machine-1';
+    const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executeStep = createProductionWorkflowSessionStepExecutor({
+      credentials, machineId, machineAdmissionTransport: vi.fn(),
+      createFreshConversation: createProductionFreshWorkflowSessionConversation({
+        credentials, machineId, serverId: 'server-1', workDepth: 0, originRunId: runId, machineAdmissionTransport: vi.fn(),
+      }),
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async ({ producer, producerBinding }) => {
+        if (!producerBinding) throw new Error('Missing producer binding');
+        const record = await producerBinding.resolve(producer);
+        return (record?.execution?.kind === 'session' || record?.execution?.kind === 'session_ready') && record.workspace?.descriptor
+          ? { sessionId: record.execution.sessionId, machineId: record.workspace.descriptor.machineId,
+            directory: record.workspace.descriptor.directory }
+          : null;
+      },
+      resolveExistingSessionConversation: identity => resolveWorkflowSessionConversation({ credentials, ...identity }),
+      sessionInput: {
+        enqueue: async ({ workflow }) => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(workflow) }),
+        observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }),
+      },
+    });
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { agentTarget }, blocks }),
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, metadata: { title: 'Store refresh' },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const coordinator = createWorkflowCoordinator({
+      store, executeStep,
+      resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace, scm: {
+        inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
+        verifyRecordedWorkspace: async (descriptor, creationIntent) => verifyWorkflowWorkspaceCurrentness(descriptor, {
+          creationIntent, pathIsDirectory: async () => true,
+          inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
+        }),
+      } }),
+    });
+    const result = await coordinator.run({ ...accepted.snapshot, runId });
+    const failures = store.list().filter(row => row.lifecycle === 'failed')
+      .map(({ blockId, reason, reasonDetails, failureCause }) => ({ blockId, reason, reasonDetails, failureCause }));
+    expect(failures).toEqual([]);
+    expect(result).toMatchObject({ state: 'succeeded' });
+    return { launches, sessionsFor: (blockId: string) => store.list().filter(row => row.blockId === blockId)
+      .map(row => row.execution?.kind === 'session' ? row.execution.sessionId : row.lifecycle) };
+  }
 
+  it('names shared Workflow Sessions by their own loop part and keeps a lone step title', async () => {
+    const { launches, sessionsFor } = await runSessionTitlingWorkflow([{
+      kind: 'loop', id: 'parts',
+      repetition: { kind: 'items', items: { kind: 'literal', value: ['Sale page', 'Checkout'] },
+        execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: [titlingStep('draft', 'Draft'), titlingStep('polish', 'Polish', 'draft'), titlingStep('brief', 'Read the brief')],
+    }]);
+    expect(sessionsFor('draft')).toEqual(['created-1', 'created-3']);
+    expect(sessionsFor('polish')).toEqual(sessionsFor('draft'));
+    expect(sessionsFor('brief')).toEqual(['created-2', 'created-4']);
+    expect(launches.map(launch => launch.initialTitle)).toEqual([
+      'Sale page', '3 · Read the brief · Sale page', 'Checkout', '3 · Read the brief · Checkout',
+    ]);
+  });
+
+  it('names shared Workflow Sessions after the Run for a chain of continuations', async () => {
+    const { launches, sessionsFor } = await runSessionTitlingWorkflow([
+      titlingStep('prepare', 'Prepare'), titlingStep('check', 'Check', 'prepare'), titlingStep('finish', 'Finish', 'check'),
+    ]);
+    expect(sessionsFor('prepare')).toEqual(['created-1']);
+    expect(sessionsFor('check')).toEqual(sessionsFor('prepare'));
+    expect(sessionsFor('finish')).toEqual(sessionsFor('prepare'));
+    expect(launches.map(launch => launch.initialTitle)).toEqual(['Store refresh']);
+  });
 
   it('preserves the provider failure message and owner-reported usage when the exact Session input fails', async () => {
     const execute = createWorkflowSessionStepExecutor({

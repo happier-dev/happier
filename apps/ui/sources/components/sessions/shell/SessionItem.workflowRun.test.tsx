@@ -7,6 +7,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowRunSummaryFixture, createWorkflowInvocationIndexFixture, createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixture';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -161,6 +162,81 @@ describe('SessionItem workflow body', () => {
             expect(label()).not.toContain('workflows.invocationState.waiting_for_review');
         } finally { act(() => storage.setState(previous)); }
     });
+    it('keeps the saved Session title as linked steps take turns in a nested Run row', async () => {
+        const previous = storage.getState();
+        const serverId = 'server-a';
+        const runId = 'run-shared-part';
+        const sessionId = 'sale-page';
+        const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+        const definition = createWorkflowDefinitionFixture({
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            blocks: [{ kind: 'loop', id: 'parts',
+                repetition: { kind: 'items', items: { kind: 'literal', value: ['Sale page'] },
+                    execution: 'sequential', failurePolicy: 'fail_stop' },
+                body: [
+                    { kind: 'step', id: 'draft', name: 'Draft', document: { text: 'Draft', references: [], attachments: [] },
+                        input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } } },
+                    { kind: 'step', id: 'polish', name: 'Polish', document: { text: 'Polish', references: [], attachments: [] },
+                        input: [], result: { kind: 'text' },
+                        execution: { conversation: { kind: 'from_step', producer: { blockId: 'draft', scope: { kind: 'current' } } } } },
+                ] }],
+        });
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition,
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId,
+                executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+            admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        const snapshot = accepted.snapshot;
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'running' });
+        const detail = WorkflowRunGetResultV1Schema.parse({ run, definition: snapshot.definition, authoredDefinition: snapshot.authoredDefinition,
+            checkpoint: null, callerAccess: { canEdit: true }, acceptedContext: {
+                startedBy: snapshot.startedBy, source: snapshot.source, inputs: snapshot.inputs, machineId: snapshot.machineId,
+                executionTarget: snapshot.executionTarget, materializedLeaves: snapshot.materializedLeaves, frozenChildren: snapshot.frozenChildren,
+                workspaceTarget: snapshot.workspaceTarget, origin: snapshot.origin,
+            } });
+        const scope = [{ kind: 'iteration' as const, blockId: 'parts', index: 0 }];
+        const publish = (blockId: 'draft' | 'polish', lifecycle: 'running' | 'completed' | 'waiting_for_review') => {
+            const index = createWorkflowInvocationIndexFixture({ id: blockId, runId,
+                parentRecordId: 'part', sequence: blockId === 'draft' ? '1' : '2', lifecycle,
+                contentRevision: lifecycle === 'running' ? '0' : '1' });
+            const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1',
+                blockKind: 'step', attempt: '0', logicalInvocationRecordId: index.id,
+                invocationPath: { blockId, scope }, execution: { kind: 'session', sessionId, localInputId: `input-${blockId}` } };
+            storage.getState().upsertWorkflowRunInvocation({ runId, parentRevision: 1,
+                invocation: { ...index, opened: { index, progress, parentRevision: 1 } } });
+        };
+        try {
+            storage.setState({ profileScope: { serverId, accountId: 'account-a' } });
+            storage.getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run, null), detail }]);
+            const index = createWorkflowInvocationIndexFixture({ id: 'part', runId, sequence: '0' });
+            const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'loop',
+                attempt: '0', logicalInvocationRecordId: index.id, invocationPath: { blockId: 'parts', scope },
+                frame: { ownerBlockId: 'parts', source: { kind: 'item', index: '0', displayLabel: 'Sale page' } } };
+            storage.getState().upsertWorkflowRunInvocation({ runId, parentRevision: 1,
+                invocation: { ...index, opened: { index, progress, parentRevision: 1 } } });
+            publish('draft', 'running');
+            const session = createSessionFixture({ id: sessionId, origin: { kind: 'run_step', runId },
+                metadata: { name: 'Sale page', path: '/repo', host: 'test', machineId: workspace.machineId } });
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <SessionItem serverId={serverId} session={session} reportsDepth={1}
+                    rowViewModel={createSessionItemRowViewModel({ session, serverId, overrides: { identityDisplay: 'none' } })} />
+            </InjectedAuthProvider>);
+            const label = () => screen.findByTestId(`session-list-item-${sessionId}`)?.props.accessibilityLabel;
+            expect(label()).toMatch(/^Sale page/);
+            expect(label()).not.toContain('Draft');
+            act(() => {
+                publish('draft', 'completed');
+                publish('polish', 'waiting_for_review');
+            });
+            expect(label()).toMatch(/^Sale page/);
+            expect(label()).not.toContain('Polish');
+            expect(label()).toContain('workflows.invocationState.waiting_for_review');
+        } finally { act(() => storage.setState(previous)); }
+    });
+
     it('names a Review tester by its step alone, without the numbers and lanes of the workflow behind it', async () => {
         const previous = storage.getState();
         const sessionId = 'tester-session';

@@ -2020,10 +2020,11 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ? { ...authoredSelection, allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const }
         : authoredSelection;
       const frozenRole = deps.resolveFrozenRole?.(params);
-      const initialTitle = params.stepOrdinal === undefined ? null : formatWorkflowStepSessionTitle({
-        step: params.step, stepOrdinal: params.stepOrdinal,
-        ...(params.item ? { item: params.item } : {}),
-      });
+      const initialTitle = params.readSharedSessionTitle?.()
+        ?? (params.stepOrdinal === undefined ? null : formatWorkflowStepSessionTitle({
+          step: params.step, stepOrdinal: params.stepOrdinal,
+          ...(params.item ? { item: params.item } : {}),
+        }));
       const conversation = await deps.createFreshConversation({
         selection,
         ...(directory ? { directory } : {}),
