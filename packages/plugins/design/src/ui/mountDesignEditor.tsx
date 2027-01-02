@@ -1991,7 +1991,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (continuation?.pending && pluginJsonValuesEqual(continuation.ref, proposal.ref)) {
       return { accepted: false, handoff: continuation.pending };
     }
-    const target = resumed ? proposal.target : { ...proposal.target, ...nodeRef(proposal.target) };
+    const target = resumed?.target ?? { ...proposal.target, ...nodeRef(proposal.target) };
     const destination = resumed?.destination ?? (proposal.producerSessionId
       ? { serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId } : undefined);
     const previousContinuation = continuation;
@@ -2017,7 +2017,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         let saved = resumed;
         const keepReceipt = async (receipt: NonNullable<DesignHandoff['approvalPending']>) => {
           if (!device || saved?.receipt.artifactId === receipt.artifactId) return;
-          const submission = { text, receipt, destination };
+          const submission = { text, target, receipt, destination };
           await writeDesignProposalAskSubmission(device, id, submission).then(() => { saved = submission; }, reportDraftFailure);
         };
         const reportDraftFailure = () => {

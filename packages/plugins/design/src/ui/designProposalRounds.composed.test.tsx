@@ -1255,6 +1255,99 @@ it.each([
     expect(view.review()).toContain('Why Shorter');
 });
 
+it.each(['first', 'second', 'newer drawing'] as const)('recovers the admitted Ask target when reopening the %s proposal', async choice => {
+    const home = await createDesignMixFixture({
+        proposalSessionId: session.sessionId, requireHandoffApproval: 'child',
+        sessionSendReceipt: { status: 'accepted', localId: 'approved-ask' },
+        proposalReplySource: () => ({ sourceSessionId: session.sessionId, sourceInputId: 'approved-ask' }),
+    });
+    onTestFinished(home.dispose);
+    const root = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Root idea'), target: target() } as Invocation) as {
+        firstMessage: { messageRef: ProposalRef };
+    };
+    async function sibling(text: string) {
+        const response = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            ...change(text), target: target(), parentMessageRef: root.firstMessage.messageRef,
+        } as Invocation) as { message: { messageRef: ProposalRef } };
+        return response.message.messageRef;
+    }
+    const first = await sibling('First idea');
+    const second = await sibling('Second idea');
+    const parentMessageRef = choice === 'second' ? second : first;
+    home.advance(ref.artifactId, work('Peer copy', { ...pinned('destination'), frameRevision: 7 }));
+    // A rename also makes the header and body versions differ.
+    const drawn = home.revisions.get(ref.artifactId)!;
+    const admittedRevision = { ...drawn, headerVersion: drawn.headerVersion + 1 };
+    home.revisions.set(ref.artifactId, admittedRevision);
+    const expectedTarget = target(admittedRevision, 7);
+
+    const decided = Promise.withResolvers<void>();
+    onTestFinished(() => decided.resolve());
+    const waitForHandoffApproval = vi.fn(async (receipt: { artifactId: string; actionId: string }) => {
+        await decided.promise;
+        return home.readHandoffApproval(receipt.artifactId);
+    });
+    const executeAction = homeActions(home);
+    const deviceState = deviceDraftHost();
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    let notify!: (event: MountedAction) => void;
+
+    async function open() {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction, opened: { artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: parentMessageRef, refinement: true, waitForHandoffApproval,
+            reopen: async () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
+            hostApi: { openSideChat: vi.fn(async () => {}), deviceState, publishCurrentUiContext: publish,
+                watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+        }); });
+        return view;
+    }
+
+    function readCommand() {
+        const command = publish.mock.lastCall?.[0]?.commands?.find(entry =>
+            entry.command.kind === 'executeAction' && entry.command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+        return command?.kind === 'executeAction' ? command : undefined;
+    }
+    const view = await open();
+    expect(view.review()).toContain(choice === 'second' ? 'Why Second idea' : 'Why First idea');
+    await view.askAgain('Make it shorter.');
+    expect(readCommand()?.input).toMatchObject({ target: expectedTarget, parentMessageRef });
+    expect(home.sends).toHaveLength(0);
+    await view.close();
+    publish.mockClear();
+    if (choice === 'newer drawing') {
+        home.advance(ref.artifactId, work('Another peer copy', { ...pinned('destination'), frameRevision: 8 }));
+    }
+    await act(async () => {
+        expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+        decided.resolve();
+    });
+
+    const reopened = await open();
+    expect(waitForHandoffApproval).toHaveBeenCalledTimes(2);
+    expect(waitForHandoffApproval.mock.calls[1]?.[0]).toEqual(waitForHandoffApproval.mock.calls[0]?.[0]);
+    expect(home.sends).toMatchObject([{ session, input: { text: 'Make it shorter.' } }]);
+    const [badge] = (await home.resolveAttachment(home.sends[0]!.input.attachments![0]!)).attachments;
+    expect(badge).toMatchObject({ status: 'ready' });
+    const command = readCommand();
+    if (!command || badge?.status !== 'ready' || !badge.context) throw new Error('Refine did not publish the proposal and its selection');
+    expect(JSON.parse(badge.context)).toMatchObject({ target: expectedTarget, parentMessageRef });
+    expect(command.input).toMatchObject({ target: expectedTarget, parentMessageRef });
+    expect(publish.mock.lastCall?.[0]?.detail).toMatchObject({ frameId, selection: ['copy'], expectedFrameRevision: 7 });
+
+    if (choice === 'newer drawing') return;
+    const answer = { ...(command.input as Record<string, JsonValue>), ...change('Shorter peer copy') } as Invocation;
+    await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: answer as JsonValue,
+        result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, answer) as JsonValue }));
+    expect(reopened.review()).toContain('Why Shorter peer copy');
+    await reopened.press('Accept');
+    expect(home.revisions.get(ref.artifactId)?.bodyVersion).toBe(admittedRevision.bodyVersion + 1);
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter peer copy' });
+});
+
+
 it('keeps the next unsent Ask when an earlier request finishes on the same proposal', async () => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);

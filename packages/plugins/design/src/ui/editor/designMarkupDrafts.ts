@@ -1,4 +1,4 @@
-import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditProposeInputV1Schema, isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { ActionSessionAddressV1Schema, SessionInputHandoffResultV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
@@ -35,6 +35,7 @@ export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref'] | Readonly<{ 
 
 const ProposalAskSubmissionSchema = z.object({
   text: z.string(),
+  target: CanvasEditProposeInputV1Schema.shape.target,
   receipt: z.custom<ActionApprovalRequestCreatedResult>(isPluginActionApprovalRequestCreated),
   destination: z.custom<ActionSessionAddressV1>(address => ActionSessionAddressV1Schema.safeParse(address).success),
 });
