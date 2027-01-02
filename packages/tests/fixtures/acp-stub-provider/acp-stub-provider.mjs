@@ -191,6 +191,15 @@ function createSessionState(params) {
   };
 }
 
+// Tests can observe the accepted session opens without recording prompt or MCP configuration.
+const sessionOpenLogPath = process.argv[2] === '--session-open-log' ? process.argv[3] : undefined;
+
+function recordSessionOpen(method, sessionId, mcpServers) {
+  if (!sessionOpenLogPath) return;
+  const mcpServerNames = (mcpServers ?? []).map(server => server.name);
+  appendFileSync(sessionOpenLogPath, JSON.stringify({ method, sessionId, mcpServerNames }) + '\n');
+}
+
 class AcpStubAgent {
   constructor(connection) {
     this.connection = connection;
@@ -214,6 +223,7 @@ class AcpStubAgent {
     const sessionId = randomUUID();
     const state = createSessionState(params);
     this.sessions.set(sessionId, state);
+    recordSessionOpen('session/new', sessionId, params.mcpServers);
     return { sessionId, ...sessionModelFields(state) };
   }
 
@@ -222,6 +232,7 @@ class AcpStubAgent {
     if (!this.sessions.has(sessionId)) {
       this.sessions.set(sessionId, createSessionState(params));
     }
+    recordSessionOpen('session/load', sessionId, params?.mcpServers);
     return sessionModelFields(this.sessions.get(sessionId));
   }
 

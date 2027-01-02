@@ -4,7 +4,7 @@ import { createDaemonControlApp } from './controlServer';
 import { join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { AcpBackend } from '@/agent/acp/AcpBackend';
-import { createAcpSubprocessEnvScope, createAcpTestTransportHandler } from '@/agent/acp/testkit/subprocessHarness';
+import { createAcpTestTransportHandler } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
@@ -105,8 +105,7 @@ describe('daemon control server: session runner restarts', () => {
   });
   it('resumes an ACP fixture after a mid-turn capability edit with the new MCP set and delivers input queued during restart to the same vendor session', async () => {
     await withTempDir('happier-impl-p2c-u6-acp-', async directory => {
-      const env = createAcpSubprocessEnvScope();
-      env.patch({ HAPPIER_ACP_CAPTURE_IO: '1', HAPPIER_STACK_TOOL_TRACE_FILE: join(directory, 'trace.jsonl') });
+      const sessionOpenLogPath = join(directory, 'session-open.jsonl');
       let metadata = createTestMetadata({ path: directory });
       const catalog = McpServersSettingsV1Schema.parse({ v: 1, strictMode: false,
         servers: [{ id: 'linear', name: 'linear', transport: 'stdio', stdio: { command: 'linear-mcp', args: ['serve'] }, env: {}, createdAt: 1, updatedAt: 1 }],
@@ -117,7 +116,10 @@ describe('daemon control server: session runner restarts', () => {
       }).mcp.items.filter(item => item.selected).map(item => [item.name, { command: item.effectiveConfig.stdio!.command,
         args: item.effectiveConfig.stdio!.args ?? [], env: {} }]));
       const openBackend = () => new AcpBackend({ agentName: 'capability-fixture', cwd: directory,
-        command: process.execPath, args: [resolve(__dirname, '../../../../packages/tests/fixtures/acp-stub-provider/acp-stub-provider.mjs')],
+        command: process.execPath, args: [
+          resolve(__dirname, '../../../../packages/tests/fixtures/acp-stub-provider/acp-stub-provider.mjs'),
+          '--session-open-log', sessionOpenLogPath,
+        ],
         mcpServers: readMcpServers(), transportHandler: createAcpTestTransportHandler() });
       let backend = openBackend();
       const output: string[] = [];
@@ -189,15 +191,15 @@ describe('daemon control server: session runner restarts', () => {
         expect(pending?.message).toBe('ACP_STUB_USAGE_UPDATE=queued-during-restart');
         await backend.sendPrompt(vendorId, pending!.message); await backend.waitForResponseComplete();
         await expect.poll(() => output.join('')).toContain('ACP_STUB_USAGE_UPDATE_DONE queued-during-restart');
-        const calls = (await readFile(join(directory, 'acp.stdin.raw'), 'utf8')).split('\n').filter(Boolean)
-          .map(line => JSON.parse(line) as { method?: string; params?: { sessionId?: string; mcpServers?: unknown[] } });
-        expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
-        expect(calls.find(call => call.method === 'session/new')?.params?.mcpServers).toMatchObject([{ name: 'linear' }]);
-        expect(calls.find(call => call.method === 'session/load')?.params).toMatchObject({ sessionId: vendorId, mcpServers: [] });
+        const openedSessions = (await readFile(sessionOpenLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        expect(openedSessions).toEqual([
+          { method: 'session/new', sessionId: vendorId, mcpServerNames: ['linear'] },
+          { method: 'session/load', sessionId: vendorId, mcpServerNames: [] },
+        ]);
         expect(metadata.mcpSelectionRestartRequiredV1).toBeUndefined();
       } finally {
         releaseRestart(); await restart?.catch(() => {});
-        queue.close(); await backend.dispose(); await app.close(); env.restore();
+        queue.close(); await backend.dispose(); await app.close();
       }
     });
   });
