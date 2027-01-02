@@ -2097,6 +2097,7 @@
 | `./database` | `DATABASE_TARGETS_CONNECT_ACTION_ID_V1` | value | any |
 | `./database` | `DATABASE_TARGETS_FORGET_ACTION_ID_V1` | value | any |
 | `./database` | `DATABASE_TARGETS_LIST_ACTION_ID_V1` | value | any |
+| `./database` | `DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1` | value | any |
 | `./database` | `DatabaseAccessDecisionV1` | type | any |
 | `./database` | `DatabaseAccessReadResultV1` | type | any |
 | `./database` | `DatabaseAccessReadResultV1Schema` | value | any |
@@ -2416,6 +2417,7 @@
 | `./database` | `deploymentPageFileHeaders` | value | any |
 | `./database` | `deploymentPageFileRequest` | value | any |
 | `./database` | `deploymentProductAnalyticsReader` | value | any |
+| `./database` | `deploymentVersionVisitorAnalyticsFilterV1` | value | any |
 | `./database` | `fitDatabaseOperationResult` | value | any |
 | `./database` | `fitDatabaseRowsRead` | value | any |
 | `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |

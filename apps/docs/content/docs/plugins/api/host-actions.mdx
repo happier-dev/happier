@@ -6854,7 +6854,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `deployment.version.keep`
 
-**Keep tested version** — Keep tested version
+**Keep tested version** — Keep the chosen version for the tested audience, including any device, referral source or campaign selection.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -6933,7 +6933,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `deployment.version.setAudience`
 
-**Change deployment version audience** — Change deployment version audience
+**Change deployment version audience** — Set who gets a version using audience rules, including app groups or a visitor selection by device, referral source or campaign.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -6952,7 +6952,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `deployment.version.start`
 
-**Start test with visitors** — Start test with visitors
+**Start test with visitors** — Start a test for everybody, an app-known group, or visitors selected by device, referral source or campaign. Use either groupIds or visitors.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -6972,6 +6972,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `endsAtMs` (integer): Ends at ms
 - `participation` (integer): Participation
 - `groupIds` (text_list): Group ids
+- `visitors` (json): Visitors
 - `ruleId` (text): Rule id
 - `counted` (json): Counted
 - `publication` (json): Publication
@@ -7628,6 +7629,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `input.detail` (json): Detail
 - `input.savedEvidence` (json): Saved evidence
 - `input.withinMs` (json): Within ms
+- `input.visitors` (json): Visitors
 - `admissionOnly` (boolean): Admission only
 
 ## `deployments.environments.controller.set`
@@ -26455,6 +26457,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `live` (boolean): Live
 - `readiness` (boolean): Inspect execution readiness
 - `pendingRequest` (json): Pending request
+- `includePendingRequestPresentation` (boolean): Include pending request presentation
 - `includeAcceptedWorkspace` (boolean): Include accepted workspace
 - `evaluateTriggeringQuestion` (boolean): Evaluate triggering question
 - `operation` (select): Operation
