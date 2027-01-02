@@ -16,6 +16,8 @@ import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/m
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
+import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionActorV1';
+import type { SessionStoredTranscriptRowV1 } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol';
 import { SIDE_QUESTION_TRANSCRIPT_META_KEY, type SideQuestionTranscriptRefV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -37,13 +39,23 @@ export type ExecutionRunTranscriptPublisher = (
   opts?: Partial<Pick<CommittedTranscriptMessageOptions, 'localId' | 'meta' | 'toolNormalizationSource' | 'retainOnPersistenceFailure'>>,
 ) => Promise<void>;
 
+export type PublishDetachedExecutionRunInput = (input: Readonly<{
+  localId: string;
+  text: string;
+  actor?: ActionActorV1;
+}>) => Promise<void>;
+
+export type DetachedExecutionRunTranscriptPublisher = ExecutionRunTranscriptPublisher & {
+  publishInput: PublishDetachedExecutionRunInput;
+};
+
 export type DetachedExecutionRunTranscriptChanged = (runId: string, executionAuthorizationToken?: string) => void | Promise<void>;
 
 export type ReadDetachedExecutionRunTranscriptPublisher = (
   run: ExecutionRunState,
   profile: ExecutionRunIntentProfile,
   launch?: ExecutionRunProjectLaunchContext,
-) => ExecutionRunTranscriptPublisher | undefined;
+) => DetachedExecutionRunTranscriptPublisher | undefined;
 
 /** A replay of a submitted input keeps its answer's place in the retained conversation. */
 export function detachedExecutionRunAnswerId(inputId: string | undefined, occurrenceId: string, turnId: string): string {
@@ -61,7 +73,7 @@ export function createDetachedExecutionRunTranscriptPublisher(
     installedAccountId: string | undefined;
     onTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   }>,
-): ExecutionRunTranscriptPublisher {
+): DetachedExecutionRunTranscriptPublisher {
   const append = createRetainedExecutionRunTranscriptAppender(runId);
   let notify: (() => void | Promise<void>) | undefined;
   const onTranscriptChanged = admission?.onTranscriptChanged;
@@ -84,7 +96,24 @@ export function createDetachedExecutionRunTranscriptPublisher(
     permissionToolCallRawInputByProviderAndId: new Map(),
     toolCallInputByProviderAndId: new Map(),
   };
-  return async (provider, body, opts) => {
+  const publishRow = async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<void> => {
+    let committed: boolean;
+    try {
+      committed = await append(row);
+    } catch (error) {
+      logger.warn('[ExecutionRun] Could not append detached transcript', { code: readExecutionRunErrorCode(error) ?? 'unknown' });
+      return;
+    }
+    if (committed && notify) {
+      try {
+        const publication = notify();
+        if (publication) void publication.catch(reportHintFailure);
+      }
+      catch { reportHintFailure(); }
+    }
+  };
+
+  const publishObservation: ExecutionRunTranscriptPublisher = async (provider, body, opts) => {
     const localId = opts?.localId ?? ('id' in body && typeof body.id === 'string' ? body.id : undefined);
     // The Run is the root here. Preserve the sidechain of any helper inside it.
     const transcriptBody = body.sidechainId === rootSidechainId ? { ...body, sidechainId: undefined } : body;
@@ -101,21 +130,25 @@ export function createDetachedExecutionRunTranscriptPublisher(
       createdAt: now,
       updatedAt: now,
     };
-    let committed: boolean;
-    try {
-      committed = await append(row);
-    } catch (error) {
-      logger.warn('[ExecutionRun] Could not append detached transcript', { code: readExecutionRunErrorCode(error) ?? 'unknown' });
-      return;
-    }
-    if (committed && notify) {
-      try {
-        const publication = notify();
-        if (publication) void publication.catch(reportHintFailure);
-      }
-      catch { reportHintFailure(); }
-    }
+    await publishRow(row);
   };
+  const publishInput: PublishDetachedExecutionRunInput = async ({ localId, text, actor }) => {
+    const now = Date.now();
+    await publishRow({
+      id: `input:${localId}`,
+      localId,
+      messageRole: 'user',
+      sidechainId: null,
+      content: { t: 'plain', v: {
+        role: 'user',
+        content: { type: 'text', text: redactTranscriptSecrets(text) },
+        meta: { executionRunInputActor: actor ?? null },
+      } },
+      createdAt: now,
+      updatedAt: now,
+    });
+  };
+  return Object.assign(publishObservation, { publishInput });
 }
 
 /** Commits Run observations through their parent Session's existing custody boundary. */

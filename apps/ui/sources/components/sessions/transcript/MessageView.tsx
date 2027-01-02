@@ -523,6 +523,20 @@ export function MessageProvenanceAttribution(props: Readonly<{
     return <DiscussionMessageProvenanceAttribution messageId={props.message.id}
       discussionId={discussion.discussionId} senderSessionId={discussion.senderSessionId} serverId={props.serverId} />;
   }
+  if (!provenance && props.message.kind === 'user-text'
+    && props.message.meta?.executionRunInputActor !== undefined) {
+    const actor = props.message.meta.executionRunInputActor;
+    if (actor?.actorKind === 'agent') {
+      return <SessionMessageProvenanceAttribution messageId={props.message.id}
+        sourceSessionId={actor.sessionId} serverId={props.serverId} />;
+    }
+    if (actor?.actorKind === 'person') return null;
+    const source = actor?.actorKind === 'workflow'
+      ? actor.automationId ? t('message.provenanceAutomation') : t('message.provenanceWorkflow')
+      : t('message.forgeEvidence.author.unknown');
+    return <MessageProvenanceAttributionLabel testID={`transcript-provenance-attribution:${props.message.id}`}
+      label={t('message.provenanceFrom', { source })} />;
+  }
   if (!provenance || provenance.kind === 'host' || provenance.kind === 'happierApp'
     || provenance.kind === 'cli' || provenance.kind === 'voice') return null;
   // Words said to Voice are the person's own, whichever Voice service delivered them; "Spoken" beneath them says so.

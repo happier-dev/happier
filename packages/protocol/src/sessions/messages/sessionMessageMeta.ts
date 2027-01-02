@@ -1,3 +1,4 @@
+import { ActionActorV1Schema } from '../../actions/actionActorV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionHostOnboardingPresentationV1Schema } from '../creation/hostOnboardingPresentationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -197,6 +198,8 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       // Descriptive evidence is parsed by the Forge evidence reader.
       forgeEvidence: zod.optional(zod.unknown()),
       happierBrowserContext: z.catch(z.optional(BrowserContextMessageMetaV1Schema), undefined),
+      // Display attribution from the detached Run input owner.
+      executionRunInputActor: z.catch(z.optional(z.nullable(ActionActorV1Schema)), undefined),
       happierExecutionRunInputTurnV1: z.catch(z.optional(ExecutionRunInputTurnV1Schema), undefined),
       // A saved SCM result's publication or refusal beside its `scm_diff_summary.v1` envelope; the receipt reader validates it.
       scmResultUpdate: zod.optional(zod.unknown()),

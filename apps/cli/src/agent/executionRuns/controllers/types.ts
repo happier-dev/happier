@@ -48,6 +48,7 @@ export type ExecutionRunLiveIntervention = Readonly<{
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   effectiveCallerPermissionMode?: string;
   authorizeProviderEffect?: () => Promise<void>;
+  publishInput?: () => Promise<void>;
   resolve: () => void;
   reject: (e: Error) => void;
 }>;

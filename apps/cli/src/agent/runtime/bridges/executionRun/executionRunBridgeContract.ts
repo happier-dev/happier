@@ -146,6 +146,7 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     params: RequestedBy & Readonly<{
       message: string;
+      inputActor?: import('@happier-dev/protocol/actions/actionActorV1').ActionActorV1;
       resume?: boolean;
       delivery?: unknown;
       localInputId?: string;

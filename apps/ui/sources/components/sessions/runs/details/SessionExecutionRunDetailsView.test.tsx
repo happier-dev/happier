@@ -1330,6 +1330,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
     });
 
     it('renders and pages detached Run rows in the shared transcript beside its separate answer', async () => {
+        recyclerBoundary.measured = true;
         runState = liveRun();
         latestToolResult = 'The Run answer';
         const row = (seq: number, messageRole: string, data: Record<string, unknown>) => ({
@@ -1346,7 +1347,10 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             } : {
                 messages: [row(2, 'event', { type: 'tool-result', callId: 'fixture-call', output: '/fixture' }),
                     row(3, 'event', { type: 'event', id: 'notice-1',
-                        data: { type: 'message', message: 'Guardian notice fixture' } })],
+                        data: { type: 'message', message: 'Guardian notice fixture' } }),
+                    { id: 'input:run-workflow', seq: 4, localId: 'run-workflow', messageRole: 'user', createdAt: 400,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Read the next page' },
+                            meta: { executionRunInputActor: { actorKind: 'workflow', runId: 'workflow-run' } } } } }],
                 hasMore: true, nextBeforeSeq: 2,
             } } : {}),
         });
@@ -1355,6 +1359,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         const transcript = screen.findByType(ChainTranscriptList);
         expect(transcript.props.messages).toEqual([
             expect.objectContaining({ kind: 'agent-event', event: { type: 'message', message: 'Guardian notice fixture' } }),
+            expect.objectContaining({ kind: 'user-text', text: 'Read the next page' }),
         ]);
         await act(async () => {
             expect(await transcript.props.loadOlder()).toMatchObject({ loaded: 1, hasMore: false });
@@ -1362,7 +1367,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByType(ChainTranscriptList).props.messages).toEqual([
             expect.objectContaining({ kind: 'tool-call', tool: expect.objectContaining({ result: '/fixture' }) }),
             expect.objectContaining({ kind: 'agent-event', event: { type: 'message', message: 'Guardian notice fixture' } }),
+            expect.objectContaining({ kind: 'user-text', text: 'Read the next page' }),
         ]);
+        const workflowMessage = screen.findByType(ChainTranscriptList).props.messages.find(
+            (message: { realID?: string }) => message.realID === 'input:run-workflow');
+        expect(screen.findHostByTestId(`transcript-provenance-attribution:${workflowMessage.id}`)?.props.accessibilityLabel)
+            .toBe('message.provenanceFrom(source=message.provenanceWorkflow)');
         await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
         expect(screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children)
             .toBe(JSON.stringify('The Run answer'));

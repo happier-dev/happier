@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { workerDeliverableResultMaxLengthV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { reloadConfiguration } from '@/configuration';
@@ -49,8 +50,7 @@ it('keeps the complete plain Delegate answer in the Run and marks the shorter re
     });
     try {
       await run.waitForRunTerminal();
-      const response = await run.readAppRun();
-      if (!('run' in response)) throw new Error('The App could not read the Run');
+      const response = ExecutionRunGetResponseSchema.parse(await run.readAppRun());
       expect(response.run.status).toBe('succeeded');
       const answerRows = run.readRunTranscriptSources().rows.flatMap(row => row.role === 'agent'
         ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
@@ -96,8 +96,8 @@ describe('the reason a bounded Copilot Run failed', () => {
           await run.waitForRunTerminal();
           expect(engine.vendor.prompts).toHaveLength(promptCount);
 
-          const response = await run.readAppRun();
-          if (!('run' in response)) throw new Error(JSON.stringify(response));
+          const rawResponse = await run.readAppRun();
+          const response = ExecutionRunGetResponseSchema.parse(rawResponse);
           expect(response.run).toMatchObject({ status: 'failed', error: { code } });
           expect.soft(presentExecutionRunFailure(response.run.error)?.message).toBe(reason);
           expect.soft(presentExecutionRunFailureSummary(response.run.error)?.summary).toBe(reason);
@@ -112,7 +112,7 @@ describe('the reason a bounded Copilot Run failed', () => {
             expect.soft(JSON.stringify(response.latestToolResult)).not.toContain('unfinished JSON');
           }
           if (reply.includes(secret)) {
-            expect.soft(JSON.stringify(response)).not.toContain(secret);
+            expect.soft(JSON.stringify(rawResponse)).not.toContain(secret);
             expect.soft(update).toMatchObject({
               result: reason, executionRunOutcome: { error: { code: 'invalid_output', message: reason } },
             });
@@ -281,25 +281,28 @@ describe('Copilot terminal provider notices', () => {
       } finally { await session.dispose(); }
     }));
 
-    it('keeps only the recovered answer in a kept Run', () => withRecoveredAnswer(async engine => {
-      const run = await startRun(engine, 'Report what happened.', { provedStarter: true });
+    it('keeps the submitted prompt and only the recovered answer in a kept Run', () => withRecoveredAnswer(async engine => {
+      const prompt = 'Report what happened.';
+      const run = await startRun(engine, prompt, { provedStarter: true });
       try {
         expect(await run.outcome()).toMatchObject({ status: 'completed' });
         // A kept Run settles its result before its transcript row is stored.
         const response = await vi.waitFor(async () => {
-          const read = await run.readAppTranscript();
-          expect(read.transcript?.messages).not.toHaveLength(0);
+          const read = ExecutionRunGetResponseSchema.parse(await run.readAppTranscript());
+          expect(read.transcript?.messages.some(row => row.messageRole === 'agent')).toBe(true);
           return read;
         });
         expect(response).toMatchObject({ run: { inputTurns: { last: {
           state: 'completed', result: { kind: 'text', value: recoveryAnswer },
         } } } });
-        expect(response.transcript?.messages).toHaveLength(1);
-        expect(response.transcript?.messages[0]).toMatchObject({
-          messageRole: 'agent', content: { t: 'plain', v: {
+        expect(response.transcript?.messages).toMatchObject([
+          { seq: 1, messageRole: 'user', content: { t: 'plain', v: {
+            role: 'user', content: { type: 'text', text: prompt },
+          } } },
+          { seq: 2, messageRole: 'agent', content: { t: 'plain', v: {
             role: 'agent', content: { type: 'acp', data: { type: 'message', message: recoveryAnswer } },
-          } },
-        });
+          } } },
+        ]);
       } finally { await run.dispose(); }
     }));
 

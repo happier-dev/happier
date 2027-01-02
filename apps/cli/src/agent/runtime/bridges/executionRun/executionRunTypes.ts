@@ -54,6 +54,7 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  inputActor?: import('@happier-dev/protocol/actions/actionActorV1').ActionActorV1;
   agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
   prepareAgentAccountSettings?: (nearer?: readonly import('@happier-dev/protocol/teams/managedDefaults').LeveledSettingNearerLayerV1[])
     => Promise<ExecutionRunManagerStartParams['agentAccountSettings']>;

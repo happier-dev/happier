@@ -38,7 +38,7 @@ import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/exec
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { isHomeAdmittedPresentUserHostInvocation, isOwnWorkflowStepV1, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
-import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveActionRequestActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
@@ -440,6 +440,20 @@ function readRunRequestAttribution(
     requester: requester ? { serverId, accountId: requester } : null,
     ...(requester || ownerReceipt ? {} : { fromAnotherPerson: true }),
     persona: { serverId, sessionId }, origin: null };
+}
+
+function readDetachedRunInputActor(
+  caller: RpcActionExecutorContext | undefined,
+  actionId: Parameters<typeof deriveActionRequestActorV1>[1],
+  ownerAccountId: string | null | undefined,
+  requestedBy: ExecutionRunRequestedBy,
+) {
+  if (!caller) return undefined;
+  const actor = deriveActionRequestActorV1(caller, actionId);
+  if (actor?.actorKind === 'agent' || actor?.actorKind === 'workflow') return actor;
+  if (caller.agentAuthoredContent) return undefined;
+  return actor ?? (requestedBy === 'account_owner' && ownerAccountId
+    ? { actorKind: 'person' as const, accountId: ownerAccountId } : undefined);
 }
 
 /** The owner's own request, unless something limits it, may do in the Session whatever the Session's mode allows once the Run reports back. */
@@ -1244,8 +1258,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : undefined;
       const admittedPresetRevision = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runStartRequest.launchProfileId && actionOptions
         ? LaunchProfileRevisionV1Schema.safeParse(launchProfileRevision).data : undefined;
+      const inputActor = sessionId === null ? readDetachedRunInputActor(caller, actionId, params.context.runtimeAccountId, requestedBy) : undefined;
       const started = await params.manager.start({
         ...runStartRequest,
+        ...(inputActor ? { inputActor } : {}),
         ...(admittedPresetRevision ? { launchProfileRevision: admittedPresetRevision } : {}),
         ...(restrictedStart?.inheritsSessionAgent && runStartRequest.childSelection === 'agentDefault' ? { childSelection: undefined } : {}),
         ...(lentDefault && backendTarget ? {
@@ -1612,7 +1628,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       // A Home-admitted turn must not inherit the last requester if Home identity is unavailable.
       if (requestedBy === 'not_named' && readRunSessionWriteReceipt(sessionId, caller?.rpcSessionAuthorization)) return executionRunScopeMismatch();
       const startEnvironment = readRunInvocation(actionOptions?.runtimeAccountContext)?.heldStartEnvironment;
+      const inputActor = sessionId === null
+        ? readDetachedRunInputActor(caller, EXECUTION_RUN_SEND_ACTION_ID_V1, params.context.runtimeAccountId, requestedBy)
+        : undefined;
       const sent = await params.manager.send(parsed.runId, {
+        ...(inputActor ? { inputActor } : {}),
         ...(startEnvironment ? { startEnvironment } : {}),
         admittedRun: run,
         message: parsed.message,

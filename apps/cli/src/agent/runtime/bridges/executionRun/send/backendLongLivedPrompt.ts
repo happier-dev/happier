@@ -68,6 +68,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     senderLimits?: import('../executionRunHostRuntime').ExecutionRunNativeInputContext['senderLimits'];
     workflowObservationSink?: ExecutionRunWorkflowObservationSink;
   }>;
+  publishInput?: (fallbackId?: string) => Promise<void>;
   interruptedInputIds?: readonly string[];
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
@@ -238,6 +239,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const report = ctrl2.detachedReport;
     const activeTurn = report?.turn ?? ctrl2.currentInputTurn;
     const completion = report?.publication ?? (directCompletion?.epoch === activeEpoch ? directCompletion.settled : undefined);
+    const publishInput = args.publishInput;
     const action = resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' });
     if (transportSignal?.aborted) return cancelled;
     if (action === 'steer_unavailable') {
@@ -249,6 +251,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         const result = await dispatchExecutionRunInput({
           ...dispatchTarget,
           operation: 'steerInput',
+          ...(publishInput ? { publishInput: () => publishInput() } : {}),
           runtimeId: ctrl2.runtimeId!,
           input: {
             text: args.params.message,
@@ -338,6 +341,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     : undefined);
   // Saved Task settlement needs the turn witness even when Start supplied no input ID.
   const trackInput = arrivedDuringTurn || run.settleSavedTask !== undefined;
+  const publishInput = args.publishInput;
   const nativeInputId = submittedInputId || (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore || run.settleSavedTask
     ? randomUUID() : null);
   const localInputId = submittedInputId || (trackInput ? nativeInputId : null);
@@ -446,6 +450,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     return await dispatchExecutionRunInput({
       ...dispatchTarget,
       operation: 'deliverInput',
+      ...(publishInput ? {
+        publishInput: () => publishInput(nativeInputId ?? `${ctrl2.controllerOccurrenceId}:${turnId}`),
+      } : {}),
       runtimeId: ctrl2.runtimeId!,
       input: {
         text,

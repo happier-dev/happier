@@ -63,6 +63,7 @@ export async function dispatchExecutionRunInput(params: Readonly<{
   context?: ExecutionRunNativeInputContext;
   /** A coupled resume must keep the admitted work before the provider can act. */
   checkpointInputWork?: () => Promise<void>;
+  publishInput?: () => Promise<void>;
 }>): Promise<ExecutionRunHostInputResult> {
   const { backend, runtimeId, input, runs, runId, checkpointInputWork } = params;
   const { senderLimits, ...admittedContext } = params.context ?? {};
@@ -90,6 +91,8 @@ export async function dispatchExecutionRunInput(params: Readonly<{
       runs?.set(runId, { ...previous, launch: { ...previous.launch, ...work } });
       await checkpointInputWork();
     }
+    // When the Run retains a conversation, publish its input before the provider can emit its answer.
+    if (params.publishInput) await params.publishInput();
     // The caller has already selected a supported operation.
     taken = true;
     const outcome = await backend[params.operation]!(runtimeId, input, context);

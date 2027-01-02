@@ -173,7 +173,7 @@ import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessag
 import { findLast } from '@/utils/findLast';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
-import type { TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
+import { sortTranscriptMessagesOldestFirst, type TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
 
@@ -877,7 +877,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
             messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
         }] : []));
-        return reducer(createReducer(), normalized).messages;
+        return sortTranscriptMessagesOldestFirst(reducer(createReducer(), normalized).messages);
     }, [props.runId, props.sessionId, session?.ownerAccountId, sessionMessages, runSidechainMessages, detachedTranscriptRows]);
     // The Run can be admitted before its transcript marker is materialized. Keep
     // this brief state visible until the canonical sidechain/pending projections

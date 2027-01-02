@@ -426,6 +426,7 @@ export function createRetainedExecutionRunTranscriptAppender(runId: string) {
   const statePath = retainedStatePath(runId);
   const transcriptPath = retainedTranscriptPath(runId);
   let storage: DeviceLocalSecretStorage | undefined;
+  let inputIds: Set<string> | undefined;
   return async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<boolean> => {
     return await serializeRetainedStateWrite(runId, async () => {
       // Deletion and GC serialize here too. A late observation must not recreate the journal.
@@ -436,19 +437,26 @@ export function createRetainedExecutionRunTranscriptAppender(runId: string) {
         throw error;
       }
       storage ??= await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
+      if (row.messageRole === 'user') {
+        // Rehydrate from this journal after reopen. The existing serial write keeps replay and append ordered.
+        inputIds ??= new Set(Array.from((await readRetainedTranscriptRows(runId, storage)).values())
+          .filter(previous => previous.messageRole === 'user').map(previous => previous.id));
+        if (inputIds.has(row.id)) return false;
+      }
       const ciphertext = storage.sealJson({ purpose: 'execution_run_transcript', value: { runId, row } });
       await appendProtectedJsonl(transcriptPath, [ciphertext], 'cache');
+      if (row.messageRole === 'user') inputIds?.add(row.id);
       return true;
     });
   };
 }
 
-export async function readRetainedExecutionRunTranscript(runId: string, beforeSeq?: number) {
+async function readRetainedTranscriptRows(runId: string, storage?: DeviceLocalSecretStorage) {
+  const byId = new Map<string, SessionStoredTranscriptRowV1>();
   // Protected JSONL only returns complete, newline-terminated records.
   const records = await readProtectedJsonl(retainedTranscriptPath(runId));
-  if (!records?.length) return;
-  const storage = await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
-  const byId = new Map<string, SessionStoredTranscriptRowV1>();
+  if (!records?.length) return byId;
+  storage ??= await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
   for (const ciphertext of records) {
     if (typeof ciphertext !== 'string') continue;
     const { runId: sealedRunId, row } = readRecord(storage.openJson({ purpose: 'execution_run_transcript', ciphertext }));
@@ -458,6 +466,11 @@ export async function readRetainedExecutionRunTranscript(runId: string, beforeSe
     const existing = byId.get(parsed.data.id);
     byId.set(parsed.data.id, existing ? { ...parsed.data, seq: existing.seq, createdAt: existing.createdAt } : parsed.data);
   }
+  return byId;
+}
+
+export async function readRetainedExecutionRunTranscript(runId: string, beforeSeq?: number) {
+  const byId = await readRetainedTranscriptRows(runId);
   if (byId.size === 0) return;
   const eligible = Array.from(byId.values()).filter(row => beforeSeq === undefined || row.seq < beforeSeq);
   const messages = eligible.slice(-SESSION_MESSAGES_PAGE_SIZE);

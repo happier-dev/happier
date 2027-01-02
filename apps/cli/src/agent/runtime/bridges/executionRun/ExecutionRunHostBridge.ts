@@ -645,6 +645,7 @@ const SIDE_QUESTION_RUNNER_UNAVAILABLE = {
  */
 type ExecutionRunTurnInput = Readonly<{
   message: string;
+  inputActor?: import('@happier-dev/protocol/actions/actionActorV1').ActionActorV1;
   resume?: boolean;
   delivery?: unknown;
   localInputId?: string;
@@ -675,6 +676,8 @@ type ReturnLostClaims = boolean | StoppedRunClaims;
 type InterruptedInputContinuation = 'resume' | 'restart_input';
 type RequestedTurnInput = ExecutionRunTurnInput & Readonly<{
   requestedBy: ExecutionRunRequestedBy;
+  /** Startup owns the authored first input, before the provider prompt is composed. */
+  initialInputAlreadyPublished?: true;
   continuationAfterRestart?: InterruptedInputContinuation;
   interruptedInputIds?: readonly string[];
 }>;
@@ -787,7 +790,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private workerUpdateAcknowledgements: Promise<void> = Promise.resolve();
   private readonly getPermissionRequestStore: ExecutionRunPermissionRequestStoreProvider | null;
   private readonly runs = new Map<string, ExecutionRunState>();
-  private readonly detachedTranscriptPublishers = new Map<string, ExecutionRunTranscriptPublisher>();
+  private readonly detachedTranscriptPublishers = new Map<string, import('./executionRunTranscriptPublisher').DetachedExecutionRunTranscriptPublisher>();
   private readonly unsubscribeRetainedRunExpiry: () => void;
   private readonly unsubscribeHomeConnection: (() => void) | undefined;
   /** The Home refused this process's sign-in for good, so a finished answer has no receipt to wait for. */
@@ -5194,7 +5197,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     run: ExecutionRunState,
     profile?: ExecutionRunIntentProfile,
     launch?: ExecutionRunProjectLaunchContext,
-  ): ExecutionRunTranscriptPublisher | undefined {
+  ): import('./executionRunTranscriptPublisher').DetachedExecutionRunTranscriptPublisher | undefined {
     if (run.sessionId !== null) return undefined;
     const existing = this.detachedTranscriptPublishers.get(run.runId);
     if (existing) return existing;
@@ -5895,6 +5898,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           this.readRunTranscriptSecrets(runId, secrets);
           return this.takeTurn(runId, {
             ...sendParams,
+            initialInputAlreadyPublished: true,
             requestedBy: actionRequestAttributionV1 ?? 'not_named',
             ...(runInteractionStore ? { permissionRequestStore: runInteractionStore } : {}),
           });
@@ -6137,7 +6141,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     input: RequestedTurnInput,
   ): ReturnType<typeof sendBackendLongLivedRun> {
     if (!input.admittedRun) await this.recoverRetainedRun(runId);
-    const { requestedBy, continuationAfterRestart, interruptedInputIds, ...turn } = input;
+    const { requestedBy, continuationAfterRestart, interruptedInputIds, initialInputAlreadyPublished, ...turn } = input;
     const requester = resolveExecutionRunRequester(requestedBy,
       this.runs.get(runId)?.launch?.actionRequestAttributionV1, this.runtimeAccountId);
     let params: ExecutionRunTurnInput & Pick<ExecutionRunManagerStartParams, 'actionRequestAttributionV1'> = {
@@ -6189,6 +6193,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     let result: Awaited<ReturnType<typeof sendBackendLongLivedRun>>;
 
     const localInputId = params.localInputId;
+    // A native recovery replays an input already recorded by the original turn.
+    let transcriptInputId = localInputId?.trim() || params.actionRequestId;
+    const recordInput = run.sessionId === null && !continuationAfterRestart && !initialInputAlreadyPublished
+      ? (fallbackId?: string) => {
+        transcriptInputId ||= fallbackId ?? randomUUID();
+        return this.readDetachedTranscriptPublisher(this.runs.get(runId) ?? run)?.publishInput({
+          localId: transcriptInputId,
+          text: params.message,
+          actor: params.inputActor,
+        }) ?? Promise.resolve();
+      } : undefined;
     const readRetainedInputRefusal = (inputId: string | undefined, includePendingInterventions = true) => {
       const exactId = inputId?.trim();
       const current = this.runs.get(runId);
@@ -6395,7 +6410,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             requestLocalId: params.requestLocalId,
             resolve: resolveAdmission,
             reject: rejectAdmission,
-            checkpointInputWork: () => this.writeActivityMarker(runId, this.getNowMs(), { force: true, checkpointOnly: true }),
+            checkpointInputWork: async () => {
+              await this.writeActivityMarker(runId, this.getNowMs(), { force: true, checkpointOnly: true });
+              if (recordInput && resumedInputId) await recordInput(resumedInputId);
+            },
           },
         }, this.readRunProfileCatalog(runId));
         try {
@@ -6471,6 +6489,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
           ...(params.effectiveCallerPermissionMode !== undefined
             ? { effectiveCallerPermissionMode: params.effectiveCallerPermissionMode } : {}),
+          ...(recordInput ? { publishInput: recordInput } : {}),
           authorizeProviderEffect: async () => {
             if (exactPrompt) {
               // This intervention is already admitted and now occupies the active slot.
@@ -6531,6 +6550,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runId,
       reviewComments: this.reviewComments,
       params,
+      ...(recordInput ? { publishInput: recordInput } : {}),
       interruptedInputIds,
       runs: this.runs,
       controllers: this.controllers,

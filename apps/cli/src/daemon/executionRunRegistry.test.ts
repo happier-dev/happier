@@ -399,6 +399,32 @@ describe('executionRunRegistry', () => {
     expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([neighbor]);
   });
 
+  it('commits an admitted input once across appenders and preserves its order relative to the answer', async () => {
+    const registry = executionRunRegistry;
+    const runId = 'retained-input-replayed';
+    await registry.retainExecutionRunState({
+      runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      backendId: 'codex', instructions: 'Original request', permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1,
+    });
+    const first = registry.createRetainedExecutionRunTranscriptAppender(runId);
+    const input = {
+      id: 'input:original', localId: 'original', createdAt: 1, messageRole: 'user',
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Original request' } } },
+    } as const;
+    expect(await first(input)).toBe(true);
+    expect(await first({ id: 'answer:input:original', createdAt: 2, messageRole: 'agent',
+      content: { t: 'plain', v: { type: 'text', text: 'Answer' } } })).toBe(true);
+    const reopened = registry.createRetainedExecutionRunTranscriptAppender(runId);
+    expect(await reopened({ ...input, createdAt: 3, content: { t: 'plain', v: { text: 'Replay' } } })).toBe(false);
+    expect((await registry.readRetainedExecutionRunTranscript(runId))?.messages).toEqual([
+      { ...input, seq: 1 },
+      expect.objectContaining({ id: 'answer:input:original', messageRole: 'agent', seq: 2 }),
+    ]);
+  });
+
   it('lets a Run append while a retained steps page is paused and excludes an incomplete row', async () => {
     const registry = executionRunRegistry;
     const runId = 'running-steps';

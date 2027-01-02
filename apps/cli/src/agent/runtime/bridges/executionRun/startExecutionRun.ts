@@ -1338,6 +1338,15 @@ async function startAdmittedExecutionRunInWorkspace(
       return startResult;
     }
 
+    const inputText = args.authoredInstructions ?? args.params.instructions;
+    if (args.params.initialInput?.kind !== 'deferred_session_pending' && inputText?.trim()) {
+      await publishDetachedRunTranscript?.publishInput({
+        localId: resolveExecutionRunInitialInputLocalId(runId, args.params.localInputId),
+        text: inputText,
+        actor: args.params.inputActor,
+      });
+    }
+
     const workflowObservation = args.params.workflowObservationSink && args.params.localInputId ? {
       workflowRunId: args.params.workflowObservationSink.workflowRunId,
       localInputId: args.params.localInputId,

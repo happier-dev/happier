@@ -203,6 +203,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       input: AgentSessionInput,
       context?: ExecutionRunNativeInputContext,
       checkpointInputWork?: () => Promise<void>,
+      publishInput?: () => Promise<void>,
     ) {
       beginExecutionRunTurn(backendCtrl, context?.resultContract ?? params.resultContract);
       const result = await dispatchExecutionRunInput({
@@ -211,6 +212,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         runtimeId: backendCtrl.runtimeId!,
         input: { ...input, ...(outputSchema ? { outputSchema } : {}) },
         context,
+        ...(publishInput ? { publishInput } : {}),
         ...(checkpointInputWork ? { checkpointInputWork: async () => {
           await checkpointInputWork();
           throwIfExecutionRunControllerFailed(backendCtrl);
@@ -642,6 +644,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
             const result = await dispatchExecutionRunInput({
               ...dispatchTarget,
               operation: 'steerInput',
+              ...(next.publishInput ? { publishInput: next.publishInput } : {}),
               runtimeId: backendCtrl.runtimeId!,
               input: {
                 text: next.message,
@@ -698,12 +701,12 @@ export async function executeBoundedBackendRun(args: Readonly<{
           }
 
           const sendFollowUpPrompt = async () => {
-            if (!localInputId) return await sendTurnPrompt(prepared, inputContext);
+            if (!localInputId) return await sendTurnPrompt(prepared, inputContext, undefined, next.publishInput);
             const occurrenceId = backendCtrl.inputTurnOccurrenceId ??= backendCtrl.controllerOccurrenceId;
             const turnId = `${occurrenceId}-turn-${backendCtrl.turnEpoch + 1}`;
             const previousInputTurn = backendCtrl.currentInputTurn;
             beginExactInputTurn(localInputId, turnId);
-            const result = await sendTurnPrompt(prepared, { ...inputContext, turnId });
+            const result = await sendTurnPrompt(prepared, { ...inputContext, turnId }, undefined, next.publishInput);
             if (result.status !== 'admitted' && backendCtrl.currentInputTurn?.turnId === turnId) {
               backendCtrl.currentInputTurn = previousInputTurn;
               publishExactInputTurns();

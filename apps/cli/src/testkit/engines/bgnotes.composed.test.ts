@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, open, readdir, readFile, rename, rmdir, stat, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createDetachedExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import { configuration } from '@/configuration';
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
+import { logger } from '@/ui/logger';
 import { describe, expect, it, vi } from 'vitest';
 
 import { withDroidEngine } from './acp';
@@ -87,13 +89,13 @@ describe.each(notices)('$agent recorded non-terminal notice', ({ withEngine, mes
       await engine.vendor.finishTurn();
       expect(await run.outcome()).toMatchObject({ status: 'completed' });
       const reply = await run.readAppRun();
-      const result = reply.run.inputTurns?.last?.result;
+      const result = ExecutionRunGetResponseSchema.parse(reply).run.inputTurns?.last?.result;
       expect.soft(result, 'the final answer excludes the warning').toEqual({ kind: 'text', value: answer });
       if (surface === 'attached') {
         expect(JSON.stringify(run.readRunTranscriptSources().rows)).toContain(message);
       } else {
         await vi.waitFor(async () => {
-          expect(JSON.stringify((await run.readAppTranscript()).transcript), 'opt-in detached transcript').toContain(message);
+          expect(JSON.stringify(ExecutionRunGetResponseSchema.parse(await run.readAppTranscript()).transcript), 'opt-in detached transcript').toContain(message);
         });
       }
     } finally {
@@ -131,7 +133,7 @@ it('retains the detached transcript across reopening, disregards an interrupted 
       await engine.vendor.finishTurn();
       expect(await run.outcome()).toMatchObject({ status: 'completed' });
       const transcript = await vi.waitFor(async () => {
-        const page = await run.readAppTranscript();
+        const page = ExecutionRunGetResponseSchema.parse(await run.readAppTranscript());
         expect(JSON.stringify(page.transcript)).toContain(notice);
         return page.transcript;
       });
@@ -161,14 +163,16 @@ it('only returns detached transcript rows to the Account recorded as the starter
     await engine.vendor.finishTurn();
     expect(await run.outcome()).toMatchObject({ status: 'completed' });
     await vi.waitFor(async () => {
-      expect(JSON.stringify((await run.readAppTranscript()).transcript?.messages)).toContain(notice);
+      expect(JSON.stringify(ExecutionRunGetResponseSchema.parse(await run.readAppTranscript()).transcript?.messages)).toContain(notice);
     });
     expect(await run.readAppTranscript({ accountId: 'installed-owner' })).not.toHaveProperty('transcript');
     expect(await run.readAppTranscript({ accountId: 'another-person' })).not.toHaveProperty('transcript');
     expect(await run.readAppTranscript({ omitRequester: true })).not.toHaveProperty('transcript');
     expect(await run.readAppTranscriptAfterHostExit({ accountId: 'installed-owner' }, 'installed-owner'))
       .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
-    const reopened = await run.readAppTranscriptAfterHostExit(undefined, 'installed-owner');
+    const reopened = ExecutionRunGetResponseSchema.parse(
+      await run.readAppTranscriptAfterHostExit(undefined, 'installed-owner'),
+    );
     expect(JSON.stringify(reopened.transcript?.messages)).toContain(notice);
   } finally {
     await run.dispose();
@@ -179,9 +183,18 @@ it('only returns detached transcript rows to the Account recorded as the starter
 it('appends bytes proportional to 3,000 lines and pages the latest version of each row', () =>
   withCodexEngine(async engine => {
     const run = await startRun(engine, 'First message', { provedStarter: true });
+    const readPage = async (beforeSeq?: number) =>
+      ExecutionRunGetResponseSchema.parse(await run.readAppTranscript({ beforeSeq })).transcript;
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-      expect(await run.readAppTranscript()).not.toHaveProperty('transcript');
+      const initial = await readPage();
+      expect(initial).toMatchObject({
+        messages: [{ seq: 1, messageRole: 'user', content: {
+          t: 'plain', v: { role: 'user', content: { type: 'text', text: 'First message' } },
+        } }],
+        hasMore: false,
+        nextBeforeSeq: null,
+      });
       const { runId, sidechainId } = run.readRun()!;
       const publish = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId);
       const text = 'fixture output\n'.repeat(10);
@@ -218,23 +231,27 @@ it('appends bytes proportional to 3,000 lines and pages the latest version of ea
       }
 
       await write(0, 'Latest version');
-      const recent = (await run.readAppTranscript()).transcript!;
+      const recent = (await readPage())!;
       expect(recent.messages).toHaveLength(150);
-      expect(recent.nextBeforeSeq).toBe(151);
-      const earlier = (await run.readAppTranscript({ beforeSeq: recent.nextBeforeSeq! })).transcript!;
-      expect(earlier).toMatchObject({ hasMore: false, nextBeforeSeq: null });
+      expect(recent).toMatchObject({ hasMore: true, nextBeforeSeq: 152 });
+      expect(recent.messages.at(-1)).toMatchObject({ id: 'row-299', seq: 301 });
+      const earlier = (await readPage(recent.nextBeforeSeq!))!;
+      expect(earlier).toMatchObject({ hasMore: true, nextBeforeSeq: 2 });
       expect(earlier.messages).toHaveLength(150);
-      expect(earlier.messages[0]).toMatchObject({ id: 'row-000', seq: 1, content: {
+      expect(earlier.messages[0]).toMatchObject({ id: 'row-000', seq: 2, content: {
         t: 'plain', v: { content: { data: { message: 'Latest version' } } },
       } });
+      expect(earlier.messages.at(-1)).toMatchObject({ id: 'row-149', seq: 151 });
+      const oldest = await readPage(earlier.nextBeforeSeq!);
+      expect(oldest).toEqual(initial);
 
       await write(300, 'Interrupted version');
       await truncate(path, (await stat(path)).size - 1);
-      expect((await run.readAppTranscript()).transcript?.messages.some(row => row.id === 'row-300')).toBe(false);
+      expect((await readPage())?.messages.some(row => row.id === 'row-300')).toBe(false);
       await write(301, 'Next complete version');
-      const afterAppend = (await run.readAppTranscript()).transcript!.messages;
+      const afterAppend = (await readPage())!.messages;
       expect(afterAppend.some(row => row.id === 'row-300')).toBe(false);
-      expect(afterAppend.at(-1)?.id).toBe('row-301');
+      expect(afterAppend.at(-1)).toMatchObject({ id: 'row-301', seq: 302 });
     } finally {
       await run.dispose();
     }
@@ -246,23 +263,39 @@ it.each(['kept', 'bounded'] as const)('settles a completed %s answer when the jo
     const path = journalPath(run.readRun()!.runId);
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-      await mkdir(path);
-      for (const step of codexTool.steps) {
-        const toolFrames = step.frames.filter(frame => 'item' in frame.params && frame.params.item.type === 'commandExecution');
-        await engine.vendor.replay!(toolFrames);
+      const initial = ExecutionRunGetResponseSchema.parse(await run.readAppTranscript()).transcript;
+      const backup = path + '.fixture-backup';
+      await rename(path, backup);
+      try {
+        await mkdir(path);
+        const warnings = vi.spyOn(logger, 'warn');
+        try {
+          for (const step of codexTool.steps) {
+            const toolFrames = step.frames.filter(frame => 'item' in frame.params && frame.params.item?.type === 'commandExecution');
+            await engine.vendor.replay!(toolFrames);
+          }
+          await engine.vendor.say('The complete answer');
+          await engine.vendor.finishTurn();
+          expect(await run.outcome()).toMatchObject({ status: 'completed' });
+          await vi.waitFor(() => expect(warnings).toHaveBeenCalledWith(
+            '[ExecutionRun] Could not append detached transcript', expect.objectContaining({ code: expect.any(String) }),
+          ));
+          if (kind === 'bounded') {
+            await run.waitForRunTerminal();
+            expect(run.readRun()).toMatchObject({ status: 'succeeded' });
+          }
+          expect(await run.readAppRun()).toMatchObject({
+            run: { inputTurns: { last: { result: { kind: 'text', value: 'The complete answer' } } } },
+          });
+        } finally {
+          warnings.mockRestore();
+          await rmdir(path);
+        }
+      } finally {
+        await rename(backup, path);
       }
-      await engine.vendor.say('The complete answer');
-      await engine.vendor.finishTurn();
-      expect(await run.outcome()).toMatchObject({ status: 'completed' });
-      if (kind === 'bounded') {
-        await run.waitForRunTerminal();
-        expect(run.readRun()).toMatchObject({ status: 'succeeded' });
-      }
-      expect(await run.readAppRun()).toMatchObject({
-        run: { inputTurns: { last: { result: { kind: 'text', value: 'The complete answer' } } } },
-      });
+      expect(ExecutionRunGetResponseSchema.parse(await run.readAppTranscript()).transcript).toEqual(initial);
     } finally {
-      await rmdir(path);
       await run.dispose();
     }
   }));
@@ -284,23 +317,58 @@ it.each(['damaged row', 'missing key', 'unreadable journal'] as const)('keeps th
       await engine.vendor.say('The complete answer');
       await engine.vendor.finishTurn();
       expect(await run.outcome()).toMatchObject({ status: 'completed' });
-      await vi.waitFor(async () => {
-        const original = JSON.stringify((await run.readAppTranscript()).transcript);
-        for (const notice of notices) expect(original).toContain(notice);
+      const original = await vi.waitFor(async () => {
+        const { transcript } = ExecutionRunGetResponseSchema.parse(await run.readAppTranscript());
+        for (const notice of notices) expect(JSON.stringify(transcript)).toContain(notice);
+        return transcript!.messages;
       });
       if (fault === 'damaged row') {
-        const lines = (await readFile(path, 'utf8')).split('\n');
-        const parts = (JSON.parse(lines[1]!) as string).split('.');
-        const tag = parts[3]!;
-        parts[3] = (tag.startsWith('A') ? 'B' : 'A') + tag.slice(1);
-        lines[1] = JSON.stringify(parts.join('.'));
-        await writeFile(path, lines.join('\n'));
-        const result = await run.readAppTranscript();
-        expect(result).toMatchObject(expectedAnswer);
-        const rows = JSON.stringify(result.transcript);
-        expect(rows).toContain(notices[0]);
-        expect(rows).not.toContain(notices[1]);
-        expect(rows).toContain(notices[2]);
+        const lines = (await readFile(path, 'utf8')).trimEnd().split('\n');
+        // This fixture writes every row once, in the order returned by the transcript.
+        expect(lines).toHaveLength(original.length);
+        const noticeIndex = original.findIndex(row => JSON.stringify(row.content).includes(notices[1]!));
+        const personIndex = original.findIndex(row =>
+          row.messageRole === 'user' && JSON.stringify(row.content).includes('First message'));
+        expect(noticeIndex).toBeGreaterThanOrEqual(0);
+        expect(personIndex).toBeGreaterThanOrEqual(0);
+
+        lines[noticeIndex] = JSON.stringify('invalid journal record');
+        await writeFile(path, lines.join('\n') + '\n');
+        const withDamagedNotice = ExecutionRunGetResponseSchema.parse(await run.readAppTranscript());
+        expect(withDamagedNotice).toMatchObject(expectedAnswer);
+        expect(withDamagedNotice.transcript?.messages.map(row => row.id)).toEqual(
+          original.filter((_, index) => index !== noticeIndex).map(row => row.id),
+        );
+        const noticeRows = JSON.stringify(withDamagedNotice.transcript);
+        expect(noticeRows).toContain(notices[0]);
+        expect(noticeRows).not.toContain(notices[1]);
+        expect(noticeRows).toContain(notices[2]);
+
+        lines[personIndex] = JSON.stringify('invalid journal record');
+        await writeFile(path, lines.join('\n') + '\n');
+        const withDamagedPerson = ExecutionRunGetResponseSchema.parse(await run.readAppTranscript());
+        expect(withDamagedPerson).toMatchObject(expectedAnswer);
+        const survivingIds = original.filter((_, index) => index !== noticeIndex && index !== personIndex).map(row => row.id);
+        expect(withDamagedPerson.transcript?.messages.map(row => row.id)).toEqual(survivingIds);
+
+        const followUp = 'Continue after the damaged journal';
+        const reopened = await run.reopenAfterHostExit(followUp);
+        try {
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+          const beforeAnswer = ExecutionRunGetResponseSchema.parse(await reopened.readAppTranscript()).transcript!.messages;
+          expect(beforeAnswer.slice(0, -1).map(row => row.id)).toEqual(survivingIds);
+          expect(beforeAnswer.at(-1)).toMatchObject({
+            messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: followUp } } },
+          });
+          await engine.vendor.say('The follow-up answer');
+          await engine.vendor.finishTurn();
+          expect(await reopened.outcome()).toMatchObject({ status: 'completed' });
+          const afterAnswer = ExecutionRunGetResponseSchema.parse(await reopened.readAppTranscript());
+          expect(afterAnswer.run.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'The follow-up answer' });
+          expect(afterAnswer.transcript?.messages.filter(row => row.messageRole === 'user')).toEqual(beforeAnswer.slice(-1));
+        } finally {
+          await reopened.dispose();
+        }
       } else {
         const displaced = fault === 'missing key' ? key : path;
         const backup = displaced + '.fixture-backup';
@@ -371,7 +439,7 @@ it('journals native notices after resuming the detached Run', () => withCodexEng
       await engine.vendor.say('The resumed answer');
       await engine.vendor.finishTurn();
       expect(await reopened.outcome()).toMatchObject({ status: 'completed' });
-      const response = await reopened.readAppTranscript();
+      const response = ExecutionRunGetResponseSchema.parse(await reopened.readAppTranscript());
       expect(JSON.stringify(response.transcript)).toContain('A distinct fixture notice after reopening');
       expect(response.run.inputTurns?.last?.result).toMatchObject({ kind: 'text', value: 'The resumed answer' });
     } finally {

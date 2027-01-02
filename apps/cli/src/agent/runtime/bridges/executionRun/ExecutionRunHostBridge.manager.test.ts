@@ -4409,7 +4409,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     );
   }
 
-  it.each([false, true])('returns a detached follow-up in execution.run.get (restart: %s)', async (restart) => {
+  it.each([false, true])('returns the original detached inputs and answers in execution.run.get (restart: %s)', async (restart) => {
     const attribution = { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
     const initialAnswer = 'Initial retained answer';
     const followUpAnswer = 'Follow-up retained answer';
@@ -4422,13 +4422,13 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     });
     const first = openHost();
     let active = first;
-    const readTranscript = async (runId: string, marker: string) => {
-      const { executionRunGet } = createExecutionRunRpcActionDeps({
+    const runActions = () => createExecutionRunRpcActionDeps({
         manager: active, context: { sessionId: null, cwd: process.cwd(), runtimeAccountId: attribution.accountId },
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
         isExecutionRunsEnabled: () => true,
       });
-      const result = await executionRunGet!(null, { runId, transcript: {} }, { requesterWorkAttributionV1: attribution });
+    const readTranscript = async (runId: string, marker: string) => {
+      const result = await runActions().executionRunGet!(null, { runId, transcript: {} }, { requesterWorkAttributionV1: attribution });
       expect(result).toHaveProperty('transcript.messages');
       return (ExecutionRunGetResponseSchema.parse(result).transcript?.messages ?? [])
         .filter(row => JSON.stringify(row.content).includes(marker));
@@ -4437,8 +4437,9 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     try {
       const { runId } = await first.start({
         sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-        instructions: 'Read the first page', permissionMode: 'read_only', retentionPolicy: 'resumable',
-        runClass: 'long_lived', ioMode: 'streaming',
+        instructions: 'Read the first page', localInputId: 'first-page', permissionMode: 'read_only',
+        inputActor: { actorKind: 'person', accountId: attribution.accountId },
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
         requesterWorkAttributionV1: attribution, admittedAccountId: attribution.accountId,
       });
       await vi.waitFor(async () => {
@@ -4453,7 +4454,14 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       }
 
       const input = { message: 'Read the next page', localInputId: 'next-page' };
-      await expect(active.send(runId, input)).resolves.toMatchObject({ ok: true });
+      const workflowActor = { actorKind: 'workflow', runId: 'workflow-run' };
+      await expect(runActions().detachedExecutionRunSend!(null, { runId, ...input }, {
+        requesterWorkAttributionV1: attribution,
+        runtimeAccountContext: {
+          actionCaller: { kind: 'workflowRun', runId: workflowActor.runId,
+            authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } } },
+        },
+      })).resolves.toMatchObject({ ok: true });
       const completed = await vi.waitFor(async () => {
         const state = (await readRetainedExecutionRunRecord(runId))?.state;
         expect(state).toMatchObject({ turnInFlight: false, latestToolResult: followUpAnswer,
@@ -4462,9 +4470,20 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       });
       const rows = await readTranscript(runId, followUpAnswer);
       expect(rows).toHaveLength(1);
-      expect(await readTranscript(runId, initialAnswer)).toHaveLength(1);
+      const initialRows = await readTranscript(runId, 'Read the first page');
+      const followUpRows = await readTranscript(runId, input.message);
+      expect(initialRows).toMatchObject([{ localId: 'first-page', messageRole: 'user',
+        content: { v: { meta: { executionRunInputActor: { actorKind: 'person', accountId: attribution.accountId } } } } }]);
+      expect(followUpRows).toMatchObject([{ localId: input.localInputId, messageRole: 'user',
+        content: { v: { meta: { executionRunInputActor: workflowActor } } } }]);
+      const firstAnswerRows = await readTranscript(runId, initialAnswer);
+      expect(firstAnswerRows).toHaveLength(1);
+      expect(initialRows[0]!.seq).toBeLessThan(firstAnswerRows[0]!.seq);
+      expect(followUpRows[0]!.seq).toBeLessThan(rows[0]!.seq);
 
-      await expect(active.send(runId, input)).resolves.toMatchObject({ ok: true });
+      await expect(active.send(runId, { ...input, message: 'Read the next page again',
+        inputActor: { actorKind: 'agent', sessionId: 'another-agent' },
+      })).resolves.toMatchObject({ ok: true });
       await vi.waitFor(async () => {
         const state = (await readRetainedExecutionRunRecord(runId))?.state;
         expect(state?.turnInFlight).toBe(false);
@@ -4472,6 +4491,9 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         expect(state?.publishedTurn?.turnId).not.toBe(completed);
       });
       expect((await readTranscript(runId, followUpAnswer)).map(row => row.id)).toEqual(rows.map(row => row.id));
+      expect(await readTranscript(runId, 'Read the next page again')).toEqual([]);
+      expect(await readTranscript(runId, input.message)).toEqual(followUpRows);
+      expect((await readRetainedExecutionRunRecord(runId))?.state.latestToolResult).toBe(followUpAnswer);
     } finally {
       await active.dispose();
       if (active !== first) await first.dispose();
@@ -6018,15 +6040,19 @@ describe('Run file returns through the registered host', () => {
       createRuntime: () => createStaticJsonRuntime(JSON.stringify({ summary: 'Work complete', deliverables: [], evidence: [
         { kind: 'workspace_file', path: 'already.md' }, { kind: 'workspace_file', path: 'waiting.md' },
       ] })),
-      reportArtifacts: () => ({ recordReturn: async () => ({ ok: true }), publish: async (file, _returned, signal) => {
-        if (file.path === 'already.md') {
-          kept.add(file.path);
-          return { artifactId: 'already-kept', revision: { bodyVersion: 1 } };
-        }
-        if (!signal) throw new Error('Expected the Run lifecycle signal');
-        publishing.resolve(signal);
-        return await new Promise(() => {});
-      } }),
+      reportArtifacts: () => ({
+        recordReturn: async () => ({ ok: true }),
+        publishItem: async () => { throw new Error('Expected only workspace file returns'); },
+        publish: async (file, _returned, signal) => {
+          if (file.path === 'already.md') {
+            kept.add(file.path);
+            return { artifactId: 'already-kept', revision: { bodyVersion: 1 } };
+          }
+          if (!signal) throw new Error('Expected the Run lifecycle signal');
+          publishing.resolve(signal);
+          return await new Promise(() => {});
+        },
+      }),
     });
     try {
       const { runId } = await manager.start({ sessionId, intent: 'delegate', instructions: 'Return both files',
@@ -6055,10 +6081,14 @@ describe('Run file returns through the registered host', () => {
           parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
           sessionInteractionHost: createManagerParentHost(sessionId),
           createRuntime: () => createStaticJsonRuntime('Unexpected provider output'),
-          reportArtifacts: () => ({ recordReturn: async () => ({ ok: true }), publish: async file => {
-            kept.add(`successor:${file.path}`);
-            return { artifactId: 'duplicate', revision: { bodyVersion: 1 } };
-          } }),
+          reportArtifacts: () => ({
+            recordReturn: async () => ({ ok: true }),
+            publishItem: async () => { throw new Error('Expected only workspace file returns'); },
+            publish: async file => {
+              kept.add(`successor:${file.path}`);
+              return { artifactId: 'duplicate', revision: { bodyVersion: 1 } };
+            },
+          }),
         });
         try {
           await expect(successor.getForRequest(runId, sessionId, requester, { scopedWorkProof: undefined }))
