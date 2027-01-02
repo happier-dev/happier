@@ -375,12 +375,18 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
             expect(prepared, JSON.stringify(prepared)).toMatchObject({ kind: 'ready' });
             expect(artifacts.list()).toHaveLength(0);
         }
-        expect(queries).toEqual(mode === 'passive' || mode === 'manual' || send && mode !== 'person-send-now' && !sendAfterWake
+        const wakeBeforeSend = mode === 'person-send-now' || sendAfterWake;
+        const placedByHome = send && !wakeBeforeSend;
+        expect(queries).toEqual(mode === 'passive' || mode === 'manual' || placedByHome
             ? [] : [{ homeId, managedId: machine.id }]);
-        // Work that runs on the Machine waits for that Machine's own row; accepted input leaves placement to the Home.
-        const placedByHome = send && mode !== 'person-send-now' && !sendAfterWake;
-        expect(inventoryRequests).toEqual(mode === 'passive' || placedByHome ? []
-            : ['/v1/machines', '/v1/machines/read-batch']);
+        const inventoryRead = '/v1/machines';
+        const addressedMachineRead = '/v1/machines/read-batch';
+        // An explicit wake for Send resolves the Session's target. Direct work starts with its addressed Machine.
+        const expectedInventoryRequests = mode === 'passive' || placedByHome ? []
+            : wakeBeforeSend ? [inventoryRead, addressedMachineRead]
+                : mode === 'manual' ? [addressedMachineRead]
+                    : [addressedMachineRead, inventoryRead];
+        expect(inventoryRequests).toEqual(expectedInventoryRequests);
         if (mode === 'person-send-now') {
             if (prepared.kind !== 'ready') throw new Error('expected_ready_send');
             const result = await prepared.invocation.run();
