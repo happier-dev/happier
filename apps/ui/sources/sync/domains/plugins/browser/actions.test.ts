@@ -353,8 +353,10 @@ describe('plugin browser projection normalization', () => {
         });
         expect(action?.qualifiedActionId).toBe('acme.tools/open-preview');
         if (!action) throw new Error('The Session Browser control is missing');
+        // Narrow sessionActions keeps session-scoped Actions and Actions referenced by Session/Browser controls
+        // (including cross-plugin global Actions like acme.tools/open-preview), not unreferenced global Actions.
         expect(Object.keys(raw.actionsById).sort()).toEqual([
-            'acme.preview/open-preview', 'acme.session/open-preview', 'acme.tools/open-preview',
+            'acme.session/open-preview', 'acme.tools/open-preview',
         ]);
         const execute = vi.fn(async () => ({ supported: true as const, result: { ok: true as const, result: null } }));
 
