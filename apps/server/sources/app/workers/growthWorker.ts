@@ -4,6 +4,7 @@ import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { createHostedDeploymentVersionCloser } from '@/app/deployments/deploymentVersionCloseService';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
@@ -84,6 +85,7 @@ export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv; redisEnabl
 }
 
 function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
+    const closeDeploymentVersion = createHostedDeploymentVersionCloser(env);
     let growthMediaDeliveryPromise: Promise<ReturnType<typeof startHostedGrowthMediaDelivery>> | undefined;
     const getGrowthMediaDelivery = () => growthMediaDeliveryPromise ??= import('@/app/growth/hostedGrowthMediaDelivery')
         .then(({ startHostedGrowthMediaDelivery }) => startHostedGrowthMediaDelivery(env));
@@ -153,8 +155,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
                 () => { void heartbeat(); }, { unref: true });
             if (claim.jobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
-                const { executeHostedDeploymentVersionClose } = await import('@/app/deployments/deploymentVersionCloseService');
-                await executeHostedDeploymentVersionClose(claim, { workerId, signal });
+                await closeDeploymentVersion(claim, { workerId, signal });
                 return;
             }
             if (claim.jobKind === 'workflow_template') {

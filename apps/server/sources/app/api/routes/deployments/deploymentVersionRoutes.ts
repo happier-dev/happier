@@ -39,6 +39,7 @@ import {
     DeploymentVersionNoticePreferencesInputV1Schema, DeploymentVersionNoticePreferencesResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
+import type { HostedVersionComparisonReader } from '@/app/deployments/hostedAnalyticsService';
 import { resolveDeploymentVersionNoticePreferences } from '@/app/deployments/deploymentVersionNoticePreferences';
 
 const environmentParams = z.object({ environmentId: z.string() });
@@ -50,7 +51,7 @@ const failures = {
 };
 type FailureStatus = (result: { ok: false; error: string }) => 200 | keyof typeof failures;
 
-export function registerDeploymentVersionRoutes(app: Fastify, status: FailureStatus) {
+export function registerDeploymentVersionRoutes(app: Fastify, status: FailureStatus, readComparison?: HostedVersionComparisonReader) {
     registerDeploymentPageFileRoutes(app);
     function write<Schema extends z.ZodMiniType>(
         id: DeploymentVersionWriteActionIdV1, body: Schema, change: (input: z.infer<Schema>) => DeploymentVersionChange,
@@ -67,7 +68,7 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
             const authentication = readTeamOperationAuthenticationFromRequest(request);
             try {
                 const result = await changeDeploymentVersion(request.userId, authentication, next,
-                    next.kind === 'start' ? createRequestAbortSignal(reply) : undefined, request.externalActionDeploymentVersionWorkflowOrigin);
+                    next.kind === 'start' ? createRequestAbortSignal(reply) : undefined, request.externalActionDeploymentVersionWorkflowOrigin, readComparison);
                 if ('error' in result && result.error === 'credential_scope_denied') {
                     return reply.code(403).send({
                         error: result.error, authorizationRefusal: result.authorizationRefusal,

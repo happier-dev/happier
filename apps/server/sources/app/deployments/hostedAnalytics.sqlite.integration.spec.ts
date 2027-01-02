@@ -7,6 +7,7 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } 
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition, hostedAnalyticsQuiescencePrefix } from './hostedAnalyticsPartitionReads';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
@@ -72,6 +73,8 @@ import { createHostedDeploymentStoredContentInTx } from './deploymentStoredConte
 
 import { createCaptureSqliteWalFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { createSqliteAnalyticsStore, analyticsDatabaseDefinition } from '../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
+
+const nativeFetch = globalThis.fetch;
 
 const sqliteCollector = vi.hoisted(() => ({ current: undefined as typeof import('@happier-dev/plugins-telemetry/analytics').createClickHouseAnalyticsStore | undefined }));
 vi.mock('@happier-dev/plugins-telemetry/analytics', async importOriginal => {
@@ -516,7 +519,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const workerId = `rollout-${scenario}`;
         const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
         const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
-        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
         const runAt = async (at: number) => {
             vi.setSystemTime(at);
             expect((await runAutomationScheduleWorkerPass({ now: new Date() })).failed).toBe(false);
@@ -525,7 +528,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the deployment version effect');
             expect(claim).toMatchObject({ requesterAccountId: saver, target: { environmentId: f.environmentId, intent: { kind: 'step' } } });
             expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
-            await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+            await createHostedDeploymentVersionCloser(process.env)(claim, { workerId, signal: new AbortController().signal });
             return claim;
         };
         const counts = async () => Promise.all([
@@ -823,7 +826,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     } });
                     const settled = await counts();
                     expect(settled).toEqual([written[0]! + 1, written[1]! + 1]);
-                    await executeHostedDeploymentVersionClose(restored, { workerId, signal: new AbortController().signal });
+                    await createHostedDeploymentVersionCloser(process.env)(restored, { workerId, signal: new AbortController().signal });
                     expect(await runAt(startAt + 3 * hour)).toBeUndefined();
                     expect(await list(true)).toEqual(reopened);
                     expect(await counts()).toEqual(settled);
@@ -858,7 +861,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(written).toEqual([before[0]! + 1, before[1]]);
             }
             const storedBeforeReplay = await db.deploymentVersion.findFirstOrThrow({ where: { key, environmentId: f.environmentId } });
-            await executeHostedDeploymentVersionClose(claim!, { workerId, signal: new AbortController().signal });
+            await createHostedDeploymentVersionCloser(process.env)(claim!, { workerId, signal: new AbortController().signal });
             expect(await db.deploymentVersion.findFirstOrThrow({ where: { key, environmentId: f.environmentId } })).toEqual(storedBeforeReplay);
             expect(await counts()).toEqual(written);
         } finally {
@@ -928,7 +931,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
 
             const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
             const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
-            const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+            const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
             const workerId = 'counted-notice-worker';
             const check = async (afterDays: number) => {
                 vi.setSystemTime(startedAt + afterDays * day + 12 * 60 * 60_000);
@@ -939,7 +942,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 if (!claim) return false;
                 if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
                 expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
-                await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                await createHostedDeploymentVersionCloser(process.env)(claim, { workerId, signal: new AbortController().signal });
                 return true;
             };
             const notices = async (accountId: string) => {
@@ -1028,7 +1031,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         };
         const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
         const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
-        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
         const workerId = 'counted-notice-second-round-worker';
         const look = async (at: number, counts: 'worse' | 'winner' | 'empty') => {
             vi.setSystemTime(at);
@@ -1046,7 +1049,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             for (let claim = await claimNextCloudAutomationRun({ workerId }); claim; claim = await claimNextCloudAutomationRun({ workerId })) {
                 if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
                 expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
-                await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                await createHostedDeploymentVersionCloser(process.env)(claim, { workerId, signal: new AbortController().signal });
                 ran = true;
             }
             return ran;
@@ -1433,7 +1436,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             url: `${base}/${operation}`, headers, payload: { serverId, environmentId: f.environmentId, key, ...input } });
         const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
         const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
-        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
         const privateValue = 'private-plan-segment';
         const now = Date.now();
         const goal = { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
@@ -1477,7 +1480,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 const close = await claimNextCloudAutomationRun({ workerId: key });
                 if (close?.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted round close');
                 expect(await startCloudAutomationRun({ workerId: key, runId: close.runId, attempt: close.attempt })).toBe(true);
-                await executeHostedDeploymentVersionClose(close, { workerId: key, signal: new AbortController().signal });
+                await createHostedDeploymentVersionCloser(process.env)(close, { workerId: key, signal: new AbortController().signal });
                 const stored = await db.deploymentVersion.findUniqueOrThrow({ where: {
                     environmentId_key: { environmentId: f.environmentId, key },
                 }, select: { countedPlan: true, countedResults: true } });
@@ -2051,8 +2054,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 if (final?.jobKind !== 'deployment_version_effect') throw new Error('Expected the replacement close');
                 expect(final.target).toMatchObject({ allocationRevision: 3, intent: { resultOnMs: closeAt } });
                 expect(await startCloudAutomationRun({ workerId: 'replacement-close', runId: final.runId, attempt: final.attempt })).toBe(true);
-                const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
-                await executeHostedDeploymentVersionClose(final, { workerId: 'replacement-close', signal: new AbortController().signal });
+                const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
+                await createHostedDeploymentVersionCloser(process.env)(final, { workerId: 'replacement-close', signal: new AbortController().signal });
                 expect(await claim('extra-close')).toBeNull();
                 const reopened = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
                     headers, payload: { serverId, projectSourceId: f.sourceId } });
@@ -2162,7 +2165,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 updatedDraftContent = { artifactId: reference.contentArtifactId!, headerVersion: reference.contentHeaderVersion!,
                     bodyVersion: reference.contentBodyVersion! };
             }
-            const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+            const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
             const runWhere = { id: deserted.runId };
             const versionWhere = { environmentId_key: { environmentId: f.environmentId, key } };
             const readItem = async () => {
@@ -2203,14 +2206,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             };
             if (extendedWinner || exactWinner || missingPageEvent) {
                 if (!missingPageEvent) onAnalyticsRead = readFromStore;
-                await executeHostedDeploymentVersionClose(deserted, {
+                await createHostedDeploymentVersionCloser(process.env)(deserted, {
                     workerId: 'counted-before-restart', signal: new AbortController().signal,
                 });
             } else {
                 if (retryClose || mode === 'refuse unconfigured reader') {
                     onAnalyticsRead = retryClose ? async () => new Response('', { status: 503 }) : readFromStore;
                     if (mode === 'refuse unconfigured reader') vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', undefined);
-                    await executeHostedDeploymentVersionClose(deserted, {
+                    await createHostedDeploymentVersionCloser(process.env)(deserted, {
                         workerId: 'counted-before-restart', signal: new AbortController().signal,
                     });
                     const run = await db.automationRun.findUniqueOrThrow({ where: runWhere });
@@ -2299,7 +2302,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 if (!scopedWinner) {
                     expect(item.serving.rules[0]).toMatchObject(keepsWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
                 }
-                await executeHostedDeploymentVersionClose(deserted, {
+                await createHostedDeploymentVersionCloser(process.env)(deserted, {
                     workerId: 'counted-before-restart', signal: new AbortController().signal,
                 });
                 const again = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
@@ -3209,7 +3212,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         };
         const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
         const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
-        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             vi.setSystemTime(resultOnMs);
@@ -3219,7 +3222,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const claim = await claimNextCloudAutomationRun({ workerId });
             if (claim?.jobKind !== 'deployment_version_effect') throw new Error('Expected the scheduled result reading');
             expect(await startCloudAutomationRun({ workerId, runId: claim.runId, attempt: claim.attempt })).toBe(true);
-            await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+            await createHostedDeploymentVersionCloser(process.env)(claim, { workerId, signal: new AbortController().signal });
             expect(await db.automationRun.findUnique({ where: { id: claim.runId },
                 select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
             const request = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
@@ -4867,6 +4870,209 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
         expect((await read(stranger.token)).statusCode).toBe(404);
     });
+
+    it.each([2, 20])('measures %s Version comparisons and closes on one Home', async count => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_ANALYTICS_RETENTION_DAYS', '365');
+        const realClickHouse = process.env.VERSIONSTORE_DOCKER === '1';
+        let clickHouseUrl: string | undefined;
+        if (realClickHouse) {
+            const container = `happier-versionstore-${randomUUID()}`;
+            execFileSync('docker', ['run', '--detach', '--rm', '--name', container, '--publish', '127.0.0.1::8123',
+                '--env', 'CLICKHOUSE_SKIP_USER_SETUP=1', 'clickhouse/clickhouse-server:24.8-alpine']);
+            onTestFinished(() => { execFileSync('docker', ['rm', '-f', container]); });
+            clickHouseUrl = `http://${execFileSync('docker', ['port', container, '8123/tcp'], { encoding: 'utf8' }).trim()}`;
+            execFileSync('curl', ['--fail', '--silent', '--show-error', '--retry', '4', '--retry-delay', '15',
+                '--retry-connrefused', '--retry-all-errors', `${clickHouseUrl}/ping`]);
+        }
+        let cancelComparison: AbortController | undefined;
+        let cancelledReadSignal: AbortSignal | undefined;
+        const setup = { factory: 0, schema: 0, retention: 0, setupMs: 0, query: 0, queryMs: 0 };
+        const { createClickHouseAnalyticsStore } = await vi.importActual<typeof import('@happier-dev/plugins-telemetry/analytics')>(
+            '@happier-dev/plugins-telemetry/analytics');
+        const startSetup = performance.now();
+        const collector = clickHouseUrl ? undefined : await createCaptureSqliteWalFixture();
+        if (clickHouseUrl) {
+            vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', clickHouseUrl);
+        } else if (collector) {
+            onTestFinished(() => collector.dispose());
+            for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(collector.db);
+        }
+        const sqlite = collector && createSqliteAnalyticsStore(collector.db, () => {}, 365);
+        if (sqlite) onTestFinished(() => sqlite.close());
+        const sqliteSetupMs = sqlite ? performance.now() - startSetup : 0;
+        onTestFinished(() => { sqliteCollector.current = undefined; });
+        sqliteCollector.current = options => {
+            const startedAt = performance.now();
+            setup.factory++;
+            const clickHouse = createClickHouseAnalyticsStore({
+                ...options,
+                fetch: async (url, init) => {
+                    const sql = String(init?.body).trim();
+                    const retention = sql.startsWith('ALTER TABLE') && sql.includes('MODIFY TTL');
+                    const schema = !retention && /^(CREATE|ALTER) TABLE/u.test(sql);
+                    const start = performance.now();
+                    if (retention) setup.retention++;
+                    else if (schema) setup.schema++;
+                    try { return await nativeFetch(url, init); }
+                    finally { if (retention || schema) setup.setupMs += performance.now() - start; }
+                },
+            });
+            setup.setupMs += performance.now() - startedAt;
+            const store = sqlite ?? clickHouse;
+            return {
+                ...clickHouse,
+                ...(sqlite ? { hasQuiescentInserts: async () => true } : {}),
+                queryVersionComparison: async input => {
+                    if (cancelComparison) {
+                        cancelledReadSignal = input.signal;
+                        cancelComparison.abort();
+                        input.signal?.throwIfAborted();
+                    }
+                    setup.query++;
+                    const startedAt = performance.now();
+                    try { return await store.queryVersionComparison(input); }
+                    finally { setup.queryMs += performance.now() - startedAt; }
+                },
+            };
+        };
+        const analytics = await start();
+        registerDeploymentRoutes(app, analytics);
+        const f = await fixture();
+        const stranger = await fixture();
+        const headers = { authorization: `Bearer ${f.token}` };
+        const now = Date.now();
+        const versions = [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }];
+        const goal = { id: 'goal', kind: 'rate', direction: 'higher', unit: 'rate', step: { event: 'purchase' }, windowMs: 30_000 };
+        const furtherGoals = Array.from({ length: count - 1 }, (_, index) => ({ ...goal, id: `exploratory:${index}` }));
+        const comparison = { versions, goal, furtherGoals, limits: [] };
+        let wholeMs = 0;
+        const report = (operation: string, reset = true) => {
+            console.info('VERSIONSTORE', JSON.stringify({
+                backend: sqlite ? 'SQLite' : 'ClickHouse', count, operation, ...setup, wholeMs, sqliteSetupMs,
+            }));
+            if (reset) {
+                Object.assign(setup, { factory: 0, schema: 0, retention: 0, setupMs: 0, query: 0, queryMs: 0 });
+                wholeMs = 0;
+            }
+        };
+        const read = (token: string, testId: string) => app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${token}` },
+            payload: { operation: 'versionComparison', input: {
+                serverId, environmentId: f.environmentId, ...comparison, testId, round: 1, allocationRevision: 1,
+                enrollmentStartsAt: now - 60_000, enrollmentEndsAt: now - 30_000, evidenceEndsAt: now,
+                state: 'running', mode: 'concurrent', gaps: [],
+            } },
+        });
+        for (let index = 0; index < count; index++) {
+            if (index === 1) {
+                expect((await read(stranger.token, 'refused')).statusCode).toBe(404);
+                expect(setup.query).toBe(1);
+            }
+            const startedAt = performance.now();
+            const result = await read(f.token, `compare-${index}`);
+            wholeMs += performance.now() - startedAt;
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ ok: true, result: { testId: `compare-${index}` } });
+            if (index === 0) report('first compare', false);
+        }
+        expect(setup.query).toBe(count);
+        report('compare');
+
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const { createHostedDeploymentVersionCloser } = await import('./deploymentVersionCloseService');
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (key: string, operation: string, payload: object) => app.inject({ method: 'POST',
+            url: `${base}/${operation}`, headers, payload: { serverId, environmentId: f.environmentId, key, ...payload },
+        });
+        const createRound = async (key: string, begins: number) => {
+            vi.setSystemTime(begins);
+            const saved = await write(key, 'save', { expectedRevision: null, serving: {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                    { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                allowedOrigins: [],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const started = await write(key, 'start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: begins + 60_000, resultOnMs: begins + 120_000,
+                counted: { kind: 'hosted', decision: 'manual', comparison },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+        };
+        const closeExecution = async (begins: number) => {
+            vi.setSystemTime(begins + 120_000);
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ progressed: true, failed: false });
+            const claim = await claimNextCloudAutomationRun({ workerId: 'versionstore' });
+            if (claim?.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted round close');
+            expect(await startCloudAutomationRun({ workerId: 'versionstore', runId: claim.runId, attempt: claim.attempt })).toBe(true);
+            return claim;
+        };
+        const round = (key: string) => db.deploymentVersion.findUniqueOrThrow({ where: {
+            environmentId_key: { environmentId: f.environmentId, key },
+        }, select: { countedPlan: true, countedResults: true } });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            let closeVersion: ReturnType<typeof createHostedDeploymentVersionCloser> | undefined;
+            for (let index = 0; index < count; index++) {
+                const key = `close-${index}`;
+                const begins = now + index * 360_000;
+                if (index === 1) {
+                    const cancelledAt = begins - 180_000;
+                    await createRound('cancelled-close', cancelledAt);
+                    const claim = await closeExecution(cancelledAt);
+                    const controller = new AbortController();
+                    cancelComparison = controller;
+                    try {
+                        await closeVersion!(claim, { workerId: 'versionstore', signal: controller.signal });
+                    } finally {
+                        cancelComparison = undefined;
+                    }
+                    expect(cancelledReadSignal).toBe(controller.signal);
+                    expect(controller.signal.aborted).toBe(true);
+                    expect(await round('cancelled-close')).toMatchObject({ countedPlan: expect.any(Object) });
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim.runId }, select: { state: true } }))
+                        .toEqual({ state: 'running' });
+                    expect(await settleCloudAutomationRun({ workerId: 'versionstore', runId: claim.runId,
+                        attempt: claim.attempt, outcome: { kind: 'failed' } })).toBe(true);
+                }
+                await createRound(key, begins);
+                const claim = await closeExecution(begins);
+                const startedAt = performance.now();
+                closeVersion ??= createHostedDeploymentVersionCloser(process.env);
+                await closeVersion(claim, { workerId: 'versionstore', signal: new AbortController().signal });
+                wholeMs += performance.now() - startedAt;
+                if (index === 0) report('first close', false);
+                expect(await round(key)).toMatchObject({ countedPlan: null, countedResults: [{ choice: { kind: 'ask' } }] });
+            }
+            expect(setup.query).toBe(count);
+            const closeStores = setup.factory;
+            report('close');
+            expect(closeStores).toBe(1);
+
+            for (let index = 0; index < count; index++) {
+                const key = `stopped-${index}`;
+                const begins = now + (count + index) * 360_000;
+                await createRound(key, begins);
+                vi.setSystemTime(begins + 30_000);
+                const startedAt = performance.now();
+                const stopped = await write(key, 'stop', { expectedRevision: 2 });
+                wholeMs += performance.now() - startedAt;
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect(await round(key)).toMatchObject({ countedPlan: null, countedResults: [{ choice: { kind: 'record' } }] });
+                if (index === 0) report('first early stop', false);
+            }
+            expect(setup.query).toBe(count);
+            const stopStores = setup.factory;
+            report('early stop');
+            expect(stopStores).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    }, 180_000);
 
     it.each(['plain', 'e2ee'] as const)('reads the way for a counted test on a %s Environment', async mode => {
         await start();

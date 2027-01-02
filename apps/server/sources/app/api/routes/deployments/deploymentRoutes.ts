@@ -124,10 +124,10 @@ function projectDeploymentEnvironmentWriteFailure(error: unknown) {
 
 /** Deployment storage and the Home's finite hosted target inspection. */
 export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<ReturnType<typeof createHostedAnalyticsService>,
-    'admitInsightsPageInTx' | 'readInsightsPage'>): void {
+    'admitInsightsPageInTx' | 'readInsightsPage' | 'readAdmittedVersionComparison'>): void {
     registerDeploymentAppEnrollmentRoute(app);
     registerDeploymentDomainRoutes(app);
-    registerDeploymentVersionRoutes(app, status);
+    registerDeploymentVersionRoutes(app, status, hostedAnalytics?.readAdmittedVersionComparison);
     registerDeploymentVersionAnswerRoutes(app);
     app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true,

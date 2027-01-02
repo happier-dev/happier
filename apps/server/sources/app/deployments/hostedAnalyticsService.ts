@@ -455,6 +455,8 @@ type Address = Readonly<{ serverId: string; environmentId: string }>;
 type Schema<I> = { safeParse(value: unknown): { success: true; data: I } | { success: false } };
 type LoadedEnvironment = Extract<Awaited<ReturnType<typeof admitHostedAnalyticsReadInTx>>, { ok: true }>;
 
+export type HostedVersionComparisonReader = ReturnType<typeof createHostedAnalyticsService>['readAdmittedVersionComparison'];
+
 /** Owns hosted event admission, metering and the conversion from Environment authority to a storage partition. */
 export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChange?: (environmentId: string) => void) {
     const { url, visitorSaltSecret, configured: ingestionConfigured } = readHostedAnalyticsIngestConfiguration(env);

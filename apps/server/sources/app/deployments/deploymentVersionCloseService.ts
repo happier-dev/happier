@@ -3,12 +3,20 @@ import { CLOUD_AUTOMATION_LEASE_MS, settleCloudAutomationRun, type CloudAutomati
 import type { DeploymentVersionCountedResultV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DeploymentVersionEvidenceChangedError, readAdmittedDeploymentVersionClose, prepareAdmittedDeploymentVersionCloseInTx,
     readAdmittedDeploymentVersionStep, prepareAdmittedDeploymentVersionStepInTx } from './deploymentVersionService';
-import { createHostedAnalyticsService } from './hostedAnalyticsService';
+import { createHostedAnalyticsService, type HostedVersionComparisonReader } from './hostedAnalyticsService';
 
 type CloseClaim = Extract<CloudAutomationClaim, { jobKind: 'deployment_version_effect' }>;
 
-export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
-    { workerId, signal }: Readonly<{ workerId: string; signal: AbortSignal }>): Promise<void> {
+type CloseExecution = Readonly<{ workerId: string; signal: AbortSignal }>;
+
+export function createHostedDeploymentVersionCloser(env: NodeJS.ProcessEnv) {
+    const { readAdmittedVersionComparison } = createHostedAnalyticsService(env);
+    return (claim: CloseClaim, execution: CloseExecution) =>
+        executeHostedDeploymentVersionClose(claim, execution, readAdmittedVersionComparison);
+}
+
+async function executeHostedDeploymentVersionClose(claim: CloseClaim,
+    { workerId, signal }: CloseExecution, readComparison: HostedVersionComparisonReader): Promise<void> {
     const { runId, attempt, requesterAccountId, target } = claim;
     const { environmentId } = target;
     const settlement = { workerId, runId, attempt };
@@ -17,7 +25,7 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
         const address = { ...target, requesterAccountId, intent: target.intent };
         const now = Date.now();
         const admitted = await readAdmittedDeploymentVersionStep(address, now);
-        const reading = admitted && await createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
+        const reading = admitted && await readComparison(
             admitted.projectSourceId, environmentId, admitted.comparison, now, signal);
         if (signal.aborted) return;
         const result = reading?.kind === 'finished' ? reading.result : undefined;
@@ -40,8 +48,7 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
         await settleCloudAutomationRun({ ...settlement, outcome: { kind: 'succeeded' }, deploymentVersionClose: { writesNotice: false, prepare: async () => null } });
         return;
     }
-    const analytics = createHostedAnalyticsService(process.env);
-    const reading = await analytics.readAdmittedVersionComparison(projectSourceId, environmentId, plan.comparison, now, signal);
+    const reading = await readComparison(projectSourceId, environmentId, plan.comparison, now, signal);
     if (signal.aborted) return;
     if (reading.kind === 'pending' || (reading.kind === 'unavailable' && reading.cause === 'analytics_store_unavailable')) {
         await settleCloudAutomationRun({

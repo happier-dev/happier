@@ -22,7 +22,7 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 
 import { createHostedDeploymentStoredContentInTx } from './deploymentStoredContent';
-import { executeHostedDeploymentVersionClose } from './deploymentVersionCloseService';
+import { createHostedDeploymentVersionCloser } from './deploymentVersionCloseService';
 import { hostedAnalyticsPartition } from './hostedAnalyticsPartitionReads';
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
@@ -176,7 +176,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
             expect(await startCloudAutomationRun({ workerId, runId: claim.runId, attempt: claim.attempt })).toBe(true);
             const worker = { workerId, signal: new AbortController().signal };
             if (mode === 'keep-while-pending') {
-                const closing = executeHostedDeploymentVersionClose(claim, worker);
+                const closing = createHostedDeploymentVersionCloser(process.env)(claim, worker);
                 try {
                     await Promise.race([comparisonSent.promise, closing.then(() => {
                         throw new Error('The close finished before querying the comparison');
@@ -214,7 +214,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
             // This paid Account uses the plan limit. Lower it after admission, before the Inbox write.
             if (mode === 'quota') vi.stubEnv('HAPPIER_PLANS__CONFIG', plans?.replace('"artifactStorageBytes":60000', '"artifactStorageBytes":1'));
             try {
-                await executeHostedDeploymentVersionClose(claim, worker);
+                await createHostedDeploymentVersionCloser(process.env)(claim, worker);
             } finally {
                 if (mode === 'quota') vi.stubEnv('HAPPIER_PLANS__CONFIG', plans);
             }
@@ -243,7 +243,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
                 expect(await db.accountChange.findFirst({ where: { accountId, entityId: publication.entityId } }))
                     .toMatchObject({ hint: publication.hint });
             }
-            await executeHostedDeploymentVersionClose(claim, worker);
+            await createHostedDeploymentVersionCloser(process.env)(claim, worker);
             expect(await db.artifact.findMany({ where: notices, select: { id: true } })).toEqual(notice);
             expect(await db.deploymentVersion.findUniqueOrThrow({ where: version })).toMatchObject({ revision: 3, countedResults: item.countedResults });
         }, { authentication: 'real' });

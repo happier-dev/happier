@@ -35,7 +35,7 @@ import { cancelHostedDeploymentVersionCloseInTx, hasHostedVersionComparisonFilte
     retargetHostedDeploymentVersionCloseInTx, scheduleHostedDeploymentVersionCloseInTx, scheduleHostedDeploymentVersionStepInTx,
     type HostedDeploymentVersionStepAddress, type HostedDeploymentVersionCloseAddress } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { admitHostedAnalyticsActivationInTx } from './hostedAnalyticsAdmission';
-import { createHostedAnalyticsService } from './hostedAnalyticsService';
+import { createHostedAnalyticsService, type HostedVersionComparisonReader } from './hostedAnalyticsService';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDeployers';
 import {
@@ -335,7 +335,12 @@ function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: s
     return { ...serving, rules, test: { ...settled, ruleId: keptRuleId, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
 }
 
-type CountedRoundReading = Awaited<ReturnType<ReturnType<typeof createHostedAnalyticsService>['readAdmittedVersionComparison']>>;
+type CountedRoundReading = Awaited<ReturnType<HostedVersionComparisonReader>>;
+type CountedRoundReader = (...args: Parameters<HostedVersionComparisonReader>) => Promise<CountedRoundReading>;
+
+// Standalone transactions acquire Analytics only if they reach an evidence read.
+const readStandaloneCountedRound: CountedRoundReader = (...args) =>
+    createHostedAnalyticsService(process.env).readAdmittedVersionComparison(...args);
 
 function settledCountedReading(reading: DeploymentVersionCountedResultV1, goal: HostedCountedPlan['comparison']['goal'],
     operands: HostedCountedPlan['comparison'] | undefined): DeploymentVersionCountedResultV1 {
@@ -359,8 +364,8 @@ function stoppedCountedReading(comparison: HostedCountedPlan['comparison'], resu
 }
 
 async function recordStoppedCountedRound(versionId: string, projectSourceId: string, environmentId: string,
-    comparison: HostedCountedPlan['comparison'], nowMs: number, signal: AbortSignal): Promise<void> {
-    const reading = await createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
+    comparison: HostedCountedPlan['comparison'], nowMs: number, signal: AbortSignal, readComparison: CountedRoundReader): Promise<void> {
+    const reading = await readComparison(
         projectSourceId, environmentId, comparison, nowMs, signal);
     if (reading.kind !== 'finished') return;
     const settled = stoppedCountedReading(comparison, reading.result);
@@ -394,14 +399,15 @@ class DeploymentPublicationStartRefused extends Error {
 }
 
 export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange,
-    signal = new AbortController().signal, workflowOrigin?: VerifiedWorkflowStepRun): Promise<DeploymentVersionChangeResult> {
+    signal = new AbortController().signal, workflowOrigin?: VerifiedWorkflowStepRun,
+    readComparison?: CountedRoundReader): Promise<DeploymentVersionChangeResult> {
     const pageFiles = new DeploymentWriteEffect<void>();
     const roundReading = new DeploymentWriteEffect<CountedRoundReading>();
     const nowMs = Date.now();
     try {
         return await pageFiles.run(() => inTx(async tx => {
             const apply = (next: DeploymentVersionChange, deferPageFiles?: (write: () => void) => void) =>
-                changeDeploymentVersionInTx(tx, actor, authentication, next, nowMs, pageFiles, roundReading, signal, deferPageFiles, workflowOrigin);
+                changeDeploymentVersionInTx(tx, actor, authentication, next, nowMs, pageFiles, roundReading, signal, deferPageFiles, workflowOrigin, readComparison);
             if (change.kind !== 'start' || !change.input.publication) return apply(change);
 
             const { environmentId, key, serverId, expectedRevision, publication, counted } = change.input;
@@ -432,9 +438,10 @@ export async function changeDeploymentVersion(actor: string, authentication: Dep
 export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authentication: DeploymentAuthentication,
     change: DeploymentVersionChange, nowMs = Date.now(), fileEffect = new DeploymentWriteEffect<void>(),
     roundReading = new DeploymentWriteEffect<CountedRoundReading>(), signal = new AbortController().signal,
-    deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun): Promise<DeploymentVersionChangeResult> {
+    deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun,
+    readComparison?: CountedRoundReader): Promise<DeploymentVersionChangeResult> {
     return await writeDeploymentVersionChangeInTx(tx, actor, authentication, change, nowMs, fileEffect, roundReading,
-        signal, deferPageFiles, workflowOrigin);
+        signal, deferPageFiles, workflowOrigin, undefined, readComparison);
 }
 
 /** Withdraw an admitted allocation without waiting for optional Analytics or notice delivery. */
@@ -449,7 +456,8 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     change: DeploymentVersionChange, nowMs: number, fileEffect: DeploymentWriteEffect<void>,
     roundReading: DeploymentWriteEffect<CountedRoundReading>, signal: AbortSignal,
     deferPageFiles?: (write: () => void) => void, workflowOrigin?: VerifiedWorkflowStepRun,
-    afterWithdrawal?: (publish: (parent: Tx) => Promise<void>) => void): Promise<DeploymentVersionChangeResult> {
+    afterWithdrawal?: (publish: (parent: Tx) => Promise<void>) => void,
+    readComparison = readStandaloneCountedRound): Promise<DeploymentVersionChangeResult> {
     const { serverId, environmentId, key, expectedRevision } = change.input;
     const publishesPage = change.kind === 'save' && change.input.serving?.versions.some(version => version.value.kind === 'page');
     if (publishesPage) {
@@ -527,7 +535,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     const readPartialRound = (prior: HostedCountedPlan['comparison']) => {
         const comparison = partialRoundComparison(prior, nowMs);
         const reading = roundReading.read(JSON.stringify(prior), () =>
-            createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
+            readComparison(
                 loaded.row.projectSourceId, environmentId, comparison, nowMs, signal));
         return { cutoff: comparison.evidenceEndsAt, comparison, reading };
     };
@@ -639,7 +647,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     if (pendingReading) {
         const { comparison } = pendingReading;
         const reading = roundReading.read(JSON.stringify(comparison), () =>
-            createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
+            readComparison(
                 loaded.row.projectSourceId, environmentId, comparison, nowMs, signal));
         if (reading.kind !== 'finished') return { ok: false as const, error: reading.cause };
         countedResults = [...history, settledCountedReading({ choice: { kind: 'record' }, result: reading.result },
@@ -762,7 +770,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     }
     if (stoppedComparison) {
         const comparison = stoppedComparison;
-        afterTx(tx, () => recordStoppedCountedRound(versionId, loaded.row.projectSourceId, environmentId, comparison, nowMs, signal));
+        afterTx(tx, () => recordStoppedCountedRound(versionId, loaded.row.projectSourceId, environmentId, comparison, nowMs, signal, readComparison));
     }
     if (previous && change.kind !== 'save') {
         const address = { serverId, projectSourceId: loaded.admission.source.id, environmentId, key };

@@ -53,7 +53,7 @@ import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/
 import { commitWorkflowInvocationFact, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { claimNextCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
-import { executeHostedDeploymentVersionClose } from '@/app/deployments/deploymentVersionCloseService';
+import { createHostedDeploymentVersionCloser } from '@/app/deployments/deploymentVersionCloseService';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { observeSqliteRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
@@ -592,7 +592,7 @@ describe('visitor round Actions at the Home', () => {
                         code: 'P2034', clientVersion: 'fixture',
                     });
                 } });
-                const closing = order.run('close', () => executeHostedDeploymentVersionClose(claim, {
+                const closing = order.run('close', () => createHostedDeploymentVersionCloser(process.env)(claim, {
                     workerId, signal: new AbortController().signal,
                 }));
                 let stopping: ReturnType<typeof stopRun> | undefined;
@@ -819,14 +819,14 @@ describe('visitor round Actions at the Home', () => {
             const closeReading = async () => {
                 const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
                 const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
-                const { executeHostedDeploymentVersionClose } = await import('../deployments/deploymentVersionCloseService');
+                const { createHostedDeploymentVersionCloser } = await import('../deployments/deploymentVersionCloseService');
                 const workerId = 'visitor-counted-reading';
                 expect((await runAutomationScheduleWorkerPass({ now: new Date() })).failed).toBe(false);
                 let closed = false;
                 for (let claim = await claimNextCloudAutomationRun({ workerId }); claim; claim = await claimNextCloudAutomationRun({ workerId })) {
                     if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
                     expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
-                    await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                    await createHostedDeploymentVersionCloser(process.env)(claim, { workerId, signal: new AbortController().signal });
                     closed = true;
                 }
                 expect(closed).toBe(true);
