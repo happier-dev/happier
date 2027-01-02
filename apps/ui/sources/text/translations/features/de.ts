@@ -5377,6 +5377,8 @@ const de: BoardsTranslations = {
         testFailed: "Der Test konnte nicht gesendet werden",
         testSettingsWithheld: "Wähle zum Senden der Zusammenfassung einen eigenen Computer, da dieser Computer deine Benachrichtigungseinstellungen nicht öffnen kann.",
         pdfUnsupported: "Dieses Ziel nimmt keine PDFs an. Schalte „Als PDF anhängen“ aus, um den Text zu senden.",
+        testReached: "Angekommen",
+        deliveryUnknown: "Wir wissen nicht, ob es angekommen ist. Sieh dort nach, bevor du es noch einmal sendest.",
         saveFailed: "Die Zusammenfassung konnte nicht gespeichert werden",
         attachPdf: "Als PDF anhängen",
         downloadPdf: "PDF herunterladen",

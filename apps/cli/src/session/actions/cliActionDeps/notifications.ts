@@ -334,7 +334,9 @@ function createCliNotificationActionDepsForHost(
         sendsToInbox ? writeInbox() : undefined,
       ]);
       // A family can reject after another destination has confirmed delivery.
-      if (!sendsToInbox && sent.status === 'rejected' && reached.length === 0) return notificationFailure(sent.reason);
+      // One family's refusal never speaks for a destination whose answer was lost: that one may have the message.
+      const answerLost = notReached.some(entry => entry.reason === 'plugin_notification_outcome_unknown');
+      if (!sendsToInbox && sent.status === 'rejected' && reached.length === 0 && !answerLost) return notificationFailure(sent.reason);
       const outboundCounts = sent.status === 'fulfilled' && sent.value ? sent.value : {
         attemptedChannels: reached.length + notReached.length, deliveredChannels: reached.length,
       };

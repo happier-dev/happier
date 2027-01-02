@@ -5400,6 +5400,8 @@ const fr: BoardsTranslations = {
         testFailed: "Impossible d'envoyer le test",
         testSettingsWithheld: "Cet ordinateur ne peut pas ouvrir tes paramètres de notification, alors choisis l’un de tes propres ordinateurs pour envoyer le résumé.",
         pdfUnsupported: "Cette destination n’accepte pas les PDF. Désactive « Joindre un PDF » pour envoyer le texte.",
+        testReached: "Bien arrivé",
+        deliveryUnknown: "Nous ne savons pas si c’est arrivé. Regarde là-bas avant de renvoyer.",
         saveFailed: "Impossible d'enregistrer le résumé",
         attachPdf: "Joindre un PDF",
         downloadPdf: "Télécharger le PDF",

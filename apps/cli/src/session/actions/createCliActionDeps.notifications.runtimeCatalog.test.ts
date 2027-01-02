@@ -924,6 +924,26 @@ describe('CLI Notify me host composition', () => {
     expect(boundary.send).not.toHaveBeenCalled();
   });
 
+  it('keeps a lost answer beside a refused attachment when no destination confirmed delivery', async () => {
+    const channel = (id: string) => ({ provenance: 'external' as const, source: { kind: 'path' as const }, pluginId: 'acme.delivery',
+      definition: { id, kind: 'plugin' as const, title: id, defaultEnabled: true } });
+    const deps = createCliActionDeps({
+      ...hostParams(accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, channels: { expo_push: { enabled: false } } } })),
+      resolvePluginNotifications: () => createStablePluginNotificationsOwner({
+        categories: [], channels: [channel('chat'), channel('text')], activateChannel: async () => {},
+        readChannel: ref => ({ occurrenceId: ref.localId, isCurrent: () => true,
+          send: async request => ref.localId === 'chat'
+            ? { deliveryId: request.deliveryId, channelId: request.channelId, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' }
+            : { deliveryId: request.deliveryId, channelId: request.channelId, status: 'failed',
+              code: 'notification_attachments_unsupported', retryable: false } }),
+      }),
+    });
+    await expect(deps.notificationsNotifyMe?.({ message: 'ready', channels: ['acme.delivery/chat', 'acme.delivery/text'] }, { surface: 'cli' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable', details: { deliveredChannels: 0,
+        notReached: [{ channelId: 'acme.delivery/chat', reason: 'plugin_notification_outcome_unknown' },
+          { channelId: 'acme.delivery/text', reason: 'notification_attachments_unsupported' }] } });
+  });
+
   it('lists configured channels and names a channel removed since authoring as not reached', async () => {
     const deps = host(accountSettingsParse({ attentionDeliveryPolicyV1: {
       v: 1, channels: { expo_push: { enabled: false }, webhook: { enabled: true } },

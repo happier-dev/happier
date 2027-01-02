@@ -6,6 +6,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { AgentQuestionAnswerRefusalV1Schema, type AgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { NotificationsNotifyMeResultV1Schema, type NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1, REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -358,6 +359,23 @@ export function describeQuestionAnswerRefusal(code: unknown): string | null {
 /** A digest's destination only takes text. Its window and a scheduled digest's Run say the same. */
 export function describeNotificationAttachmentRefusal(code: unknown): string | null {
     return code === 'notification_attachments_unsupported' ? t('boards.digest.pdfUnsupported') : null;
+}
+
+/** The connection broke or went silent, so the message may have arrived before its answer was lost. */
+const notificationAnswerLostReasons: ReadonlySet<string> = new Set([
+    'plugin_notification_outcome_unknown', 'timeout', 'network', 'ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'EPIPE',
+]);
+
+/** Whether a destination that confirmed nothing may still have the message. Sending again could then repeat it. */
+export function isNotificationDeliveryUnknown(reason: string): boolean {
+    return notificationAnswerLostReasons.has(reason) || isActionOutcomeUnknownErrorCodeV1(reason);
+}
+
+/** Who got a notification and who didn't, from a delivery's result or from the details of its refusal. */
+export function readNotificationDelivery(value: unknown): Pick<NotificationsNotifyMeResultV1, 'reached' | 'notReached'> {
+    const { reached, notReached } = NotificationsNotifyMeResultV1Schema.shape;
+    const delivery = asRecord(value);
+    return { reached: reached.safeParse(delivery?.reached).data, notReached: notReached.safeParse(delivery?.notReached).data };
 }
 
 const savedKeyRefusalKeys = {
@@ -1002,6 +1020,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (questionAnswerRefusal) return questionAnswerRefusal;
     const attachmentRefusal = describeNotificationAttachmentRefusal(code);
     if (attachmentRefusal) return attachmentRefusal;
+    if (code === 'notification_delivery_unavailable'
+        && readNotificationDelivery(record.details).notReached?.some(entry => isNotificationDeliveryUnknown(entry.reason))) {
+        return t('boards.digest.deliveryUnknown');
+    }
     if (code === 'present_user_required') return t('askSomebody.needsPerson.action');
     const teamAuthentication = resolveTeamAuthenticationRefusalCopy(code);
     if (teamAuthentication) return teamAuthentication;

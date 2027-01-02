@@ -5389,6 +5389,8 @@ const pl: BoardsTranslations = {
         testFailed: "Nie udało się wysłać testu",
         testSettingsWithheld: "Ten komputer nie może odczytać twoich ustawień powiadomień, więc wybierz jeden ze swoich komputerów, aby wysłać podsumowanie.",
         pdfUnsupported: "To miejsce docelowe nie przyjmuje plików PDF. Wyłącz „Dołącz PDF”, aby wysłać tekst.",
+        testReached: "Dotarło",
+        deliveryUnknown: "Nie wiemy, czy dotarło. Sprawdź tam, zanim wyślesz ponownie.",
         saveFailed: "Nie udało się zapisać podsumowania",
         attachPdf: "Dołącz PDF",
         downloadPdf: "Pobierz PDF",

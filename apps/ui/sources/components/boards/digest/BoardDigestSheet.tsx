@@ -2,10 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
+import { NotificationDestinationSelectionV1Schema } from '@happier-dev/channels-protocol/v1';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
-import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestResultV1Schema, type ReportsBoardDigestResultV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestResultV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -17,7 +17,7 @@ import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
-import { createDefaultWhen } from '@/components/workflows/triggers/sessionTriggerForm';
+import { createDefaultWhen, type NotificationSendTo } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
 import { estimateScheduledBoardDigest, ScheduledQueryEstimateRow } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
@@ -30,7 +30,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeNotificationAttachmentRefusal, isNotificationDeliveryUnknown, readNotificationDelivery, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
@@ -66,6 +66,42 @@ const MISSING_REASON = {
 } as const satisfies Record<BoardDigestMissing, string>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
+
+type FooterStatus = Readonly<{ text: string; tone?: 'danger' }>;
+
+/**
+ * What became of a test: the outcome, then who got it, who didn't and why, and who may have it although the answer was
+ * lost. "Couldn't send" is only said when nobody can have it. The danger tone gives these lines a row of their own.
+ */
+function describeTestDelivery(outcome: string, reachedNobody: boolean, result: unknown, chosen: readonly NotificationSendTo[],
+    channelLabel: (channelId: string) => string): FooterStatus {
+    const { reached = [], notReached = [] } = readNotificationDelivery(result);
+    if (notReached.length === 0) return { text: outcome };
+    const describe = (entry: NotificationSendTo) => formatNotificationSendTo(channelLabel(entry.channelId), entry.destination);
+    const reachedPlaces = [...new Set(reached.map(entry => {
+        const sendTo = NotificationDestinationSelectionV1Schema.safeParse(entry);
+        return describe(sendTo.success ? sendTo.data : { channelId: entry.channelId });
+    }))];
+    const missed = [...new Set(notReached.map(entry => entry.channelId))].flatMap(channelId => {
+        const reasons = [...new Set(notReached.filter(entry => entry.channelId === channelId).map(entry => entry.reason))];
+        // A reason names its channel, not its recipient, so a recipient is named only when it is the one left.
+        const left = chosen.filter(entry => entry.channelId === channelId).map(describe).filter(place => !reachedPlaces.includes(place));
+        const place = left.length === 1 ? left[0]! : channelLabel(channelId);
+        return reasons.map(reason => ({ place, unknown: isNotificationDeliveryUnknown(reason),
+            why: describeNotificationAttachmentRefusal(reason) }));
+    });
+    const placesOf = (entries: typeof missed) => [...new Set(entries.map(entry => entry.place))].join(', ');
+    const unknown = missed.filter(entry => entry.unknown);
+    const refused = missed.filter(entry => !entry.unknown);
+    const lines = [
+        reachedNobody && unknown.length > 0 ? null : outcome,
+        reachedPlaces.length > 0 ? joinHappierFacts(t('boards.digest.testReached'), reachedPlaces.join(', ')) : null,
+        ...[...new Set(refused.map(entry => entry.why))].map(why => joinHappierFacts(t('workflows.run.notReached'),
+            placesOf(refused.filter(entry => entry.why === why)), why)),
+        unknown.length > 0 ? joinHappierFacts(placesOf(unknown), t('boards.digest.deliveryUnknown')) : null,
+    ];
+    return { text: lines.filter(Boolean).join('\n'), tone: 'danger' };
+}
 
 /** The Account turned "Show message content" off, so a digest arrives without its words. */
 function hidesDigestContent(settings: unknown): boolean {
@@ -184,7 +220,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     const { record, setChrome, onClose, boardId, boardName } = props;
     const gutter = useFlowSheetGutterPx();
     const [value, setValue] = React.useState(() => initialValue(record, props.widgets));
-    const [status, setStatus] = React.useState<string | null>(null);
+    const [status, setStatus] = React.useState<FooterStatus | null>(null);
     const [pending, setPending] = React.useState<'save' | 'test' | null>(null);
     const mode = useAccountEncryptionMode();
     const channels = useNotifyMeChannelOptions(true);
@@ -204,7 +240,8 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     const write = built.ready ? built.write : null;
     const blockedReason = built.ready ? undefined : t(MISSING_REASON[built.missing]);
     // The footer's own line says what is missing, above the buttons it holds back; nothing floats over them.
-    const footerStatus = status ?? blockedReason ?? null;
+    const footerStatus = status?.text ?? blockedReason ?? null;
+    const footerTone = status?.tone;
     const testInput = React.useMemo(() => buildBoardDigestTestInput(boardId, chosen), [boardId, chosen]);
     const change = React.useCallback((next: Partial<BoardDigestValue>) => {
         setStatus(null);
@@ -230,7 +267,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
             onClose();
         } catch (error) {
             // The owner's typed refusal is the message the person reads.
-            setStatus(error instanceof Error ? error.message : t('boards.digest.saveFailed'));
+            setStatus({ text: error instanceof Error ? error.message : t('boards.digest.saveFailed') });
         } finally {
             setPending(null);
         }
@@ -238,33 +275,25 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
 
     const sendTest = React.useCallback(async () => {
         if (!testInput) return;
-        const withMissedRecipients = (message: string, notReached: ReportsBoardDigestResultV1['notReached']) => {
-            const options = channels.result?.kind === 'ready' ? channels.result.options : [];
-            const missed = [...new Set(notReached?.map(entry => entry.channelId))].map(channelId => {
-                const label = options.find(option => option.value === channelId)?.label ?? channelId;
-                const recipient = chosen.channels.find(entry => entry.channelId === channelId);
-                return formatNotificationSendTo(label, recipient?.destination);
-            });
-            return missed.length ? joinHappierFacts(message, t('workflows.run.notReached'), missed.join(', ')) : message;
-        };
+        const options = channels.result?.kind === 'ready' ? channels.result.options : [];
+        const show = (message: string, reachedNobody: boolean, delivery: unknown) => setStatus(describeTestDelivery(message, reachedNobody, delivery, chosen.channels,
+            channelId => options.find(option => option.value === channelId)?.label ?? channelId));
         setPending('test');
         try {
             const result = await callWorkflowAction({ actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: testInput,
                 parseResult: value => ReportsBoardDigestResultV1Schema.parse(value) });
-            const message = t(result.deliveredChannels === 0 ? 'boards.digest.testFailed'
-                : result.unavailableWidgets ? 'boards.digest.testSentIncomplete' : 'boards.digest.testSent');
-            setStatus(withMissedRecipients(message, result.notReached));
+            show(t(result.deliveredChannels === 0 ? 'boards.digest.testFailed'
+                : result.unavailableWidgets ? 'boards.digest.testSentIncomplete' : 'boards.digest.testSent'), result.deliveredChannels === 0, result);
         } catch (error) {
             // A test that reached nobody is refused with the same delivery facts a partly delivered one returns.
             const failure = error instanceof WorkflowActionError ? error : null;
-            const delivery = failure ? NotificationsNotifyMeResultV1Schema.safeParse(failure.rawDetails) : null;
             const message = failure?.rawCode === 'notification_delivery_unavailable' || !(error instanceof Error)
                 ? t('boards.digest.testFailed')
                 : error.message;
             const recovery = failure && failure.rawCode !== 'notification_delivery_unavailable'
                 ? resolveActionExecutionFailureMessage(failure.actionFailure, message, { boardDigestTest: true })
                 : null;
-            setStatus(withMissedRecipients(recovery ?? message, delivery?.data?.notReached));
+            show(recovery ?? message, failure?.rawCode === 'notification_delivery_unavailable', failure?.rawDetails);
         } finally {
             setPending(null);
         }
@@ -275,7 +304,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
             footer: <ModalCardFooterActions
                 lead={footerStatus ? undefined : <Text variant="meta" style={styles.footerNote}>
                     {contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')}
-                </Text>} status={footerStatus} statusTestID="board-digest.status">
+                </Text>} status={footerStatus} statusTestID="board-digest.status" statusTone={footerTone}>
                 <RoundButton testID="board-digest.test" display="secondary" title={t('boards.digest.sendTest')}
                     disabled={!write || !testInput || pending !== null}
                     accessibilityHint={blockedReason} loading={pending === 'test'} onPress={sendTest} />
@@ -283,7 +312,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     disabled={!write || pending !== null} accessibilityHint={blockedReason}
                     loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
-    }, [setChrome, props.title, footerStatus, testInput, pending, sendTest, submit, write, record, blockedReason, contentHidden]);
+    }, [setChrome, props.title, footerStatus, footerTone, testInput, pending, sendTest, submit, write, record, blockedReason, contentHidden]);
 
     return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>

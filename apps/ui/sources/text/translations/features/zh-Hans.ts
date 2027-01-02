@@ -5264,6 +5264,8 @@ const zhHans: BoardsTranslations = {
         testFailed: "无法发送测试",
         testSettingsWithheld: "这台电脑无法读取你的通知设置，请选择你自己的电脑来发送摘要。",
         pdfUnsupported: "这个目的地无法接收 PDF。关闭“附上 PDF”即可发送文字。",
+        testReached: "已送达",
+        deliveryUnknown: "我们不知道是否已送达。再次发送前，请先到那里查看。",
         saveFailed: "无法保存摘要",
         attachPdf: "附上 PDF",
         downloadPdf: "下载 PDF",

@@ -5359,6 +5359,8 @@ const pt: BoardsTranslations = {
         testFailed: "Não foi possível enviar o teste",
         testSettingsWithheld: "Este computador não consegue abrir as suas definições de notificações, por isso escolha um dos seus computadores para enviar o resumo.",
         pdfUnsupported: "Este destino não aceita PDF. Desative “Anexar um PDF” para enviar o texto.",
+        testReached: "Chegou",
+        deliveryUnknown: "Não sabemos se chegou. Veja lá antes de enviar de novo.",
         saveFailed: "Não foi possível guardar o resumo",
         attachPdf: "Anexar um PDF",
         downloadPdf: "Descarregar PDF",

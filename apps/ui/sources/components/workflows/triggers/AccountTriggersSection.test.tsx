@@ -46,6 +46,7 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machi
 import { createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } from '../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import capturedBuiltinTriggerSet from './builtinTriggerSet.testFixture.json';
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -5257,6 +5258,50 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
+    it.each([
+        ['a lost answer stays unknown', 'plugin_notification_outcome_unknown', 'deliveryUnknown'],
+        ['a webhook that stopped answering stays unknown', 'timeout', 'deliveryUnknown'],
+        ['a refused PDF says why it was not reached', 'notification_attachments_unsupported', 'pdfUnsupported'],
+    ] as const)('says what each destination of a partly delivered test got: %s', async (_name, reason, sentence) => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const execute = vi.fn(() => ({ artifactId: 'digest-test', attemptedChannels: 2, deliveredChannels: 1,
+            reached: [{ channelId: 'mail' }], notReached: [{ channelId: 'ops-chat', reason }] }));
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0, execute });
+        const screen = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+            await screen.pressByTestIdAsync('board-digest.test');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSent')));
+            const lines = String(screen.findByTestId('board-digest.status')?.props.children).split('\n');
+            expect(lines).toEqual([t('boards.digest.testSent'), joinHappierFacts(t('boards.digest.testReached'), 'mail'),
+                sentence === 'deliveryUnknown' ? joinHappierFacts('ops-chat', t('boards.digest.deliveryUnknown'))
+                    : joinHappierFacts(t('workflows.run.notReached'), 'ops-chat', t('boards.digest.pdfUnsupported'))]);
+            // The window never sends again by itself.
+            expect(execute).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('never says a test failed when the only answer was lost', async () => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0,
+            execute: () => ({ refused: true }),
+            failure: () => ({ errorCode: 'notification_delivery_unavailable', error: 'No notification destination confirmed delivery.',
+                details: { attemptedChannels: 1, deliveredChannels: 0, notReached: [{ channelId: 'ops-chat', reason: 'plugin_notification_outcome_unknown' }] } }) });
+        const screen = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+            await screen.pressByTestIdAsync('board-digest.test');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.status')?.props.children)
+                .toBe(joinHappierFacts('ops-chat', t('boards.digest.deliveryUnknown'))));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('says to turn off the PDF when the chosen destination only takes text', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const refusal = 'notification_attachments_unsupported';
@@ -5406,6 +5451,16 @@ describe('Board digest sheet over the Account trigger owner', () => {
             await screen.pressByTestIdAsync('board-digest.test');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSent')));
             expect(execute.mock.lastCall?.[0]).toMatchObject({ boardId: 'board-1', channelDestinations: [selected] });
+
+            // A partly delivered test names the mailbox that has it, apart from the place whose answer was lost.
+            const partly = { artifactId: 'digest-test', attemptedChannels: 2, deliveredChannels: 1,
+                reached: [selected], notReached: [{ channelId: 'ops-chat', reason: 'plugin_notification_outcome_unknown' }] };
+            execute.mockReturnValueOnce(partly);
+            await screen.pressByTestIdAsync('board-digest.test');
+            await waitForHomeGovernance(() => expect(screen.getTextContent())
+                .toContain(joinHappierFacts(t('boards.digest.testReached'), channel.label, mailbox)));
+            expect(screen.getTextContent()).toContain(joinHappierFacts('ops-chat', t('boards.digest.deliveryUnknown')));
+            expect(screen.getTextContent()).not.toContain(t('workflows.run.notReached'));
 
             await screen.pressByTestIdAsync('board-digest.submit');
             await waitForHomeGovernance(() => expect(rows).toHaveLength(1));

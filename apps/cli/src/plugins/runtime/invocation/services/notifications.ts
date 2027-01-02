@@ -586,6 +586,9 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
             const deliveryId = `notification_${clientRequestId}`;
             const signal = available.binding.retirementSignal ?? new AbortController().signal;
             if (request.beforeSend) await request.beforeSend();
+            if (signal.aborted) return false;
+            // From here the channel may have sent it: without its own answer, nobody knows whether it arrived.
+            const outcomeUnknown = () => notificationError('plugin_notification_outcome_unknown', 'The channel did not confirm the notification');
             try {
                 const result = await waitForNotificationSender(available.binding, Object.freeze({
                     clientRequestId, deliveryId, channelId: request.channelId, title: request.title,
@@ -596,7 +599,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     ...(destination === undefined ? {} : { destination }),
                 }), signal, request.actionContext, request.requesterAccount);
                 if (result === NOTIFICATION_SENDER_RETIRED || signal.aborted
-                    || !await isSenderBindingCurrent(available.binding)) return false;
+                    || !await isSenderBindingCurrent(available.binding)) throw outcomeUnknown();
                 const delivery = readSenderResult(result, deliveryId, request.channelId);
                 if (delivery.status !== 'accepted') {
                     throw new PluginError({ code: delivery.code,
@@ -605,7 +608,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 return true;
             } catch (error) {
                 if (isPluginError(error)) throw error;
-                return false;
+                throw outcomeUnknown();
             }
         },
         bind(seed, options) {

@@ -237,7 +237,7 @@ describe('stable plugin notifications service', () => {
         })).resolves.toBe(false);
         await expect(owner.sendHostNotification({
             channelId: 'acme.notifications/configured', title: 'Retired during send',
-        })).resolves.toBe(false);
+        })).rejects.toMatchObject({ code: 'plugin_notification_outcome_unknown' });
         await expect(owner.availableHostChannels()).resolves.toEqual([]);
         await expect(owner.sendHostNotification({
             channelId: 'acme.notifications/configured', title: 'Retired before send',
@@ -245,7 +245,7 @@ describe('stable plugin notifications service', () => {
         expect(requests).toHaveLength(1);
     });
 
-    it('settles a host send as undelivered when its channel retires before the sender answers', async () => {
+    it('settles a host send as unknown when its channel retires before the sender answers', async () => {
         const retirement = new AbortController();
         let started!: () => void;
         const sending = new Promise<void>((resolve) => { started = resolve; });
@@ -267,7 +267,17 @@ describe('stable plugin notifications service', () => {
         });
         await sending;
         retirement.abort();
-        await expect(result).resolves.toBe(false);
+        await expect(result).rejects.toMatchObject({ code: 'plugin_notification_outcome_unknown' });
+    });
+
+    it('keeps a host send whose sender broke off as unknown', async () => {
+        const owner = createStablePluginNotificationsOwner({
+            categories: [], channels, async activateChannel() {},
+            readChannel: () => ({ occurrenceId: 'channel-occurrence', isCurrent: () => true,
+                send: async () => { throw new Error('socket closed after writing'); } }),
+        });
+        await expect(owner.sendHostNotification({ channelId: 'acme.notifications/configured', title: 'Ready' }))
+            .rejects.toMatchObject({ code: 'plugin_notification_outcome_unknown' });
     });
 
     it('demands the exact qualified channel, re-reads its occurrenceId, and replays stable per-channel results', async () => {

@@ -5365,6 +5365,8 @@ const ca: BoardsTranslations = {
         testFailed: "No s'ha pogut enviar la prova",
         testSettingsWithheld: "Aquest ordinador no pot obrir la teva configuració de notificacions, així que tria un dels teus ordinadors per enviar el resum.",
         pdfUnsupported: "Aquesta destinació no admet PDF. Desactiva «Adjunta un PDF» per enviar el text.",
+        testReached: "Ha arribat",
+        deliveryUnknown: "No sabem si ha arribat. Mira-ho allà abans de tornar-ho a enviar.",
         saveFailed: "No s'ha pogut desar el resum",
         attachPdf: "Adjunta un PDF",
         downloadPdf: "Baixa el PDF",
