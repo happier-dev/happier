@@ -35,6 +35,7 @@ import { WorkflowEventValueContext } from '../editor/WorkflowEventValueContext';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Modal } from '@/modal';
+import { HappyError } from '@/utils/errors/errors';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -291,6 +292,27 @@ export type WorkflowEditorSource =
     }>;
 
 type SavedRevision = Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>, 'definitionId' | 'revision' | 'metadata' | 'definition' | 'savedBy' | 'savedAt'>;
+type StoreCopyComparison = NonNullable<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']> & Readonly<{
+    localRevision: SavedRevision['revision'];
+    latestVersion: string;
+    refreshedAfterConflict?: true;
+}>;
+
+async function readStoreCopyComparison(
+    saved: SavedRevision,
+    draftId: string,
+    latestVersion: string,
+    recipient: ServerAccountScopeLifetime,
+): Promise<StoreCopyComparison> {
+    const upstream = await readStoreCopyWorkflowVersion({ definitionId: saved.definitionId, latestVersion, recipient });
+    return {
+        basis: 'storeCopy', latestVersion, localRevision: saved.revision, bundle: upstream.comparison,
+        localDraft: buildWorkflowEditorDraftFromDefinition({ draftId, name: saved.metadata.title, definition: saved.definition }),
+        localDescription: saved.metadata.description ?? '',
+        currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId, name: upstream.title, definition: upstream.definition }),
+        currentDescription: upstream.description, currentRevision: null,
+    };
+}
 
 function isWorkflowRevisionBehind(revision: SavedRevision['revision'], known: SavedRevision['revision']): boolean {
     return revision.headerVersion < known.headerVersion || revision.bodyVersion < known.bodyVersion;
@@ -691,7 +713,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [createOwner, setCreateOwner] = React.useState(initialCreateOwner);
     const [storeCopyUpdate, setStoreCopyUpdate] = React.useState<StoreCopyUpdateCheckResult | null>(null);
     const [storeCopyUpdatePending, setStoreCopyUpdatePending] = React.useState(false);
-    const [storeCopyComparison, setStoreCopyComparison] = React.useState<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']>(null);
+    const [storeCopyComparison, setStoreCopyComparison] = React.useState<StoreCopyComparison | null>(null);
     /** One Store check belongs to one logical editor opening, never to every saved revision. */
     const checkedStoreCopyOpenRef = React.useRef<string | null>(null);
     const savedRef = React.useRef<SavedRevision | null>(saved);
@@ -2524,7 +2546,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         try { await checkStoreCopy(); }
         finally { if (sourceIsCurrent()) setStoreCopyUpdatePending(false); }
     });
-    const applyStoreCopyUpdate = useEventCallback(async (mode: 'replace' | 'copy_separate') => {
+    const applyStoreCopyUpdate = useEventCallback(async (mode: 'replace' | 'copy_separate', reviewed?: StoreCopyComparison) => {
         const update = currentStoreCopyUpdate;
         const lifetime = accountLifetime;
         const lineage = saved?.metadata.storeCopy?.lineage;
@@ -2532,6 +2554,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             || (update.state !== 'update_available' && update.state !== 'needs_choice')) return;
         const sourceIsCurrent = captureSourceGeneration();
         if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
+        if (reviewed && (reviewed !== storeCopyComparison || reviewed.latestVersion !== update.latestVersion)) return;
         if (mode === 'copy_separate' && update.state !== 'needs_choice') return;
         if (mode === 'replace' && update.state === 'needs_choice') {
             const replace = await Modal.confirm(t('common.update'), t('workflows.save.storeUpdateReplaceEdits'), {
@@ -2540,11 +2563,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             if (!replace || !lifetime.isCurrent() || !sourceIsCurrent()) return;
         }
         setStoreCopyUpdatePending(true);
+        const request = {
+            definitionId: saved.definitionId,
+            expectedRevision: mode === 'replace' && reviewed ? reviewed.localRevision : saved.revision,
+            latestVersion: update.latestVersion,
+            mode: mode === 'copy_separate' ? mode : update.state === 'needs_choice' ? 'replace_confirmed' : 'replace_unedited',
+        } as const;
         try {
-            const request = { definitionId: saved.definitionId, expectedRevision: saved.revision,
-                latestVersion: update.latestVersion,
-                mode: mode === 'copy_separate' ? mode : update.state === 'needs_choice' ? 'replace_confirmed' : 'replace_unedited',
-            } as const;
             const applied = await applyStoreCopyWorkflowUpdate({ ...request, recipient: lifetime });
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
             if (applied.kind === 'needs_choice') {
@@ -2592,7 +2617,23 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             setStoreCopyComparison(null);
             setStoreCopyUpdate({ state: 'up_to_date', currentVersion: update.latestVersion, locallyModified: false });
         } catch (cause) {
-            if (lifetime.isCurrent() && sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(cause));
+            if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
+            let failure = cause;
+            if (mode === 'replace' && reviewed && cause instanceof HappyError && cause.code === 'currentness_conflict') {
+                try {
+                    const current = await getWorkflowDefinition({ definitionId: request.definitionId, accountLifetime: lifetime });
+                    if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
+                    setDefinitionAccess(current.access);
+                    acceptSavedRevision(current);
+                    const refreshed = await readStoreCopyComparison(current, reviewed.localDraft.draftId, request.latestVersion, lifetime);
+                    if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
+                    setStoreCopyComparison(active => active === reviewed ? { ...refreshed, refreshedAfterConflict: true } : active);
+                    return;
+                } catch (refreshFailure) {
+                    failure = refreshFailure;
+                }
+            }
+            if (lifetime.isCurrent() && sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(failure));
         } finally {
             if (lifetime.isCurrent() && sourceIsCurrent()) setStoreCopyUpdatePending(false);
         }
@@ -2608,29 +2649,28 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
         setStoreCopyUpdatePending(true);
         try {
-            const upstream = await readStoreCopyWorkflowVersion({ definitionId: saved.definitionId, latestVersion: update.latestVersion, recipient: lifetime });
-            if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
             const localDraft = draftStore.get();
             if (localDraft === null) return;
-            setStoreCopyComparison({ localDraft, basis: 'storeCopy', bundle: upstream.comparison, localDescription: saved.metadata.description ?? '',
-                currentDescription: upstream.description, currentRevision: null,
-                currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: localDraft.draftId, name: upstream.title,
-                    definition: upstream.definition }) });
+            const comparison = await readStoreCopyComparison(saved, localDraft.draftId, update.latestVersion, lifetime);
+            if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
+            setStoreCopyComparison(comparison);
         } catch (cause) {
             if (lifetime.isCurrent() && sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(cause));
         } finally {
             if (lifetime.isCurrent() && sourceIsCurrent()) setStoreCopyUpdatePending(false);
         }
     }, [accountLifetime, captureSourceGeneration, currentStoreCopyUpdate, draftStore, routeDraftDirty, saved]);
-    const storeCopyComparisonFooter = React.useMemo(() => <ModalCardFooterActions>
-        {currentStoreCopyUpdate?.state === 'needs_choice' ? <RoundButton display="secondary" title={t('workflows.save.storeUpdateKeepCopy')}
-            testID="workflow-editor-store-update-comparison-keep"
-            disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
-            onPress={() => { void applyStoreCopyUpdate('copy_separate'); }} /> : null}
-        <RoundButton title={t('common.update')} testID="workflow-editor-store-update-comparison-update"
-            disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
-            onPress={() => { void applyStoreCopyUpdate('replace'); }} />
-    </ModalCardFooterActions>, [applyStoreCopyUpdate, canEditDefinition, currentStoreCopyUpdate?.state, routeDraftDirty, storeCopyUpdatePending]);
+    const storeCopyComparisonFooter = React.useMemo(() => storeCopyComparison === null ? null : (
+        <ModalCardFooterActions status={storeCopyComparison.refreshedAfterConflict ? t('workflows.save.conflictTitle') : null} statusTone="danger">
+            {currentStoreCopyUpdate?.state === 'needs_choice' ? <RoundButton display="secondary" title={t('workflows.save.storeUpdateKeepCopy')}
+                testID="workflow-editor-store-update-comparison-keep"
+                disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
+                onPress={() => { void applyStoreCopyUpdate('copy_separate', storeCopyComparison); }} /> : null}
+            <RoundButton title={t('common.update')} testID="workflow-editor-store-update-comparison-update"
+                disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
+                onPress={() => { void applyStoreCopyUpdate('replace', storeCopyComparison); }} />
+        </ModalCardFooterActions>
+    ), [applyStoreCopyUpdate, canEditDefinition, currentStoreCopyUpdate?.state, routeDraftDirty, storeCopyComparison, storeCopyUpdatePending]);
     useWorkflowDraftComparison({
         comparison: storeCopyComparison,
         title: t('workflows.save.compare'),

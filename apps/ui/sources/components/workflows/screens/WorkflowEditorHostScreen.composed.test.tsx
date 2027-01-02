@@ -2655,7 +2655,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(reopened.findHostByTestId('workflow-editor-store-update-notice')).toBeNull();
     });
 
-    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'conflict', 'offline', 'mixed'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
+    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'conflict', 'offline', 'mixed',
+        'peer save before Update', 'peer save during confirmation', 'peer save before Keep', 'peer edits an unedited copy'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -2707,7 +2708,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         const registryPaths: string[] = [];
         const serveListing = serveWeeklyReviewListing(source, publication, registryPaths);
         let offline = false;
-        const storedDefinition = choice === 'unedited' ? v1Definition
+        const startsUnedited = choice === 'unedited' || choice === 'peer edits an unedited copy';
+        const storedDefinition = startsUnedited ? v1Definition
             : choice === 'deleted-child' ? withChild(localDefinition, deletedId)
                 : choice === 'keep' ? withPrompt(localDefinition) : localDefinition;
         const boundary = await serveMountedDraftActionHome(storedDefinition, true, undefined, undefined, 'plain', [], [], undefined,
@@ -2733,7 +2735,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(screen.findHostByTestId(`${comparison}-map-node-review`)).not.toBeNull();
         await screen.pressByTestIdAsync(`${comparison}-map-node-review`);
         expect(screen.findHostByTestId(`${comparison}-block:review-field:0`)?.props['aria-pressed']).toBe(true);
-        expect(screen.getTextContent()).toContain(choice === 'unedited' ? 'Review version one' : 'Keep my local review');
+        expect(screen.getTextContent()).toContain(startsUnedited ? 'Review version one' : 'Keep my local review');
         expect(screen.getTextContent()).toContain('Review version two');
         const generalRow = screen.findHostByTestId(`${comparison}-block:review`);
         if (mixed) {
@@ -2752,7 +2754,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             `POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`,
             'GET /v1/community-index/listings/weekly-review/versions/2',
         ]);
-        expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep') !== null).toBe(choice !== 'unedited');
+        expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep') !== null).toBe(!startsUnedited);
         expect(screen.findHostByTestId('workflow-editor-store-update-comparison-update')).not.toBeNull();
         if (choice === 'deleted-child') {
             expect(screen.getTextContent()).toContain('Release checklist');
@@ -2769,6 +2771,81 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(copiedChild.definition).toEqual(v2Definition);
             expect(copiedChild.id).not.toBe(memberId);
             expect(boundary.updates).toEqual([]);
+            return;
+        }
+        if (choice === 'peer save before Update' || choice === 'peer save during confirmation'
+            || choice === 'peer save before Keep' || choice === 'peer edits an unedited copy') {
+            const confirmUpdate = async () => {
+                void screen.pressByTestIdAsync('workflow-editor-store-update-comparison-update');
+                await vi.waitFor(() => expect(readConfirmation()).toBeDefined());
+            };
+            const pushBeforeUpdate = choice === 'peer save before Update';
+            const keepAfterPush = choice === 'peer save before Keep';
+            if (choice === 'peer save during confirmation') await confirmUpdate();
+            const peerRevision = { headerVersion: 2, bodyVersion: 2 };
+            const peerDefinition = WorkflowDefinitionV1Schema.parse({ ...storedDefinition, blocks: [{
+                ...storedDefinition.blocks[0], name: 'Step renamed in the other window',
+                document: { text: 'Keep my peer edit', references: [], attachments: [] },
+            }] });
+            const header = WorkflowDefinitionArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(boundary.artifact.header));
+            boundary.artifact.header = encodePlainArtifactStoredContent({ ...header,
+                revision: peerRevision, metadata: { ...header.metadata, title: 'Saved in the other window' },
+            });
+            boundary.artifact.body = encodePlainArtifactStoredContent({
+                body: JSON.stringify({ kind: 'workflow-definition.v1', definition: peerDefinition }),
+            });
+            Object.assign(boundary.artifact, peerRevision);
+            const peerArtifact = { ...boundary.artifact };
+            if (pushBeforeUpdate || keepAfterPush) {
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], {
+                    changeKinds: ['artifact'],
+                }));
+                await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.blocks).toMatchObject(peerDefinition.blocks));
+                expect(screen.getTextContent()).not.toContain('Keep my peer edit');
+            }
+            const keepSeparateCopy = async () => {
+                await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
+                await vi.waitFor(() => expect(boundary.creates.length > 0 || readAlert() !== undefined).toBe(true));
+                expect(readAlert()).toBeUndefined();
+                expect(boundary.creates).toHaveLength(1);
+                expect(boundary.creates[0].id).not.toBe(SAVED_TRIGGER_WORKFLOW_ID);
+                const stored = decodePlainArtifactStoredContent(boundary.creates[0].body) as { body: string };
+                expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored.body)).definition).toEqual(v2Definition);
+                expect(boundary.updates).toEqual([]);
+                expect(boundary.artifact).toEqual(peerArtifact);
+            };
+            if (keepAfterPush) {
+                await keepSeparateCopy();
+                return;
+            }
+            if (startsUnedited) {
+                await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-update');
+                expect(readConfirmation()).toBeUndefined();
+            } else {
+                if (pushBeforeUpdate) await confirmUpdate();
+                await pressConfirmation(true);
+            }
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.save.conflictTitle')), { timeout: 3_000 });
+            expect(screen.getTextContent()).toContain(t('workflows.page.saveStatus.compareYours', { value: 'Saved in the other window' }));
+            expect(screen.getTextContent()).toContain('Keep my peer edit');
+            expect(boundary.updates).toEqual([]);
+            expect(boundary.creates).toEqual([]);
+            expect(boundary.artifact).toMatchObject(peerRevision);
+            const peerBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
+            expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(peerBody.body)).definition).toEqual(peerDefinition);
+            expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep')).not.toBeNull();
+            expect(screen.findHostByTestId('workflow-editor-store-update-comparison-update')).not.toBeNull();
+            if (startsUnedited) {
+                await keepSeparateCopy();
+                return;
+            }
+
+            await confirmUpdate();
+            await pressConfirmation(true);
+            await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+            const stored = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
+            expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored.body)).definition).toEqual(v2Definition);
             return;
         }
         if (choice === 'conflict') {
