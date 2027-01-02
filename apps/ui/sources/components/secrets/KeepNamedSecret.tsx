@@ -120,7 +120,7 @@ export function KeepNamedSecretControls(props: Readonly<{
     return <>
         {props.again ? null : (
             <HappierFieldBoxHeightScope heightPx={phone ? 38 : 32}>
-                <View style={fieldStyle.field} onTouchStart={event => event.stopPropagation()}>
+                <View style={[fieldStyle.field, props.onUseSaved ? fieldStyle.ownLine : null]} onTouchStart={event => event.stopPropagation()}>
                     <FieldTextInput testID={`${props.testIDPrefix}.value`} value={props.value} onChangeText={props.onChangeText} secureTextEntry
                         placeholder={t('tools.askUserQuestion.projectKey.placeholder')} accessibilityLabel={props.label}
                         autoCapitalize="none" autoComplete="off" editable={props.editable} onSubmitEditing={props.onKeep} />
@@ -140,4 +140,6 @@ export function KeepNamedSecretControls(props: Readonly<{
 const fieldStyle = StyleSheet.create({
     // On a phone it takes the room beside the button, and the button wraps below it only when its word needs the room.
     field: { flexGrow: { xs: 1, md: 0 }, flexBasis: { xs: 150, md: 170 } },
+    // With two buttons the phone keeps them together on the line below.
+    ownLine: { flexBasis: { xs: '100%', md: 170 } },
 });

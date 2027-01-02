@@ -104,7 +104,7 @@ const raised = SessionNeedsYouRaiseInputV1Schema.parse({
 if (!('questions' in raised)) throw new Error('Expected a raised question');
 const questionInput = toStructuredQuestionPermissionInput({
     ...normalizeInteractionTransientQuestionsV1({ kind: 'questions', questions: raised.questions }),
-    task: raised.task, projectSecret: raised.projectSecret,
+    task: { taskId: 'basket', ownerAccountId: 'owner' }, projectSecret: raised.projectSecret,
 });
 
 const OLDER_KEY = 'sk-kept-last-year';
