@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,10 @@ import { createSessionHooksService } from '@/plugins/runtime/hooks/session/servi
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 import { createClaudeUnifiedTerminalTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { resolveClaudeProjectId } from '../../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/handoff/path';
+import {
+  pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript,
+} from '../../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
@@ -102,7 +106,7 @@ it.each(['fresh', 'source_loss', 'disposed_source_loss'] as const)(
         if (result.status === 'unavailable') throw new Error(result.code);
         return result.binding;
       },
-    },
+    } satisfies typeof base.agentRuntime.transcripts,
   });
   const operations = createClaudeUnifiedTerminalTurnOperations({ ctx, directory,
     happierSessionId: sessionId, hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default' });
@@ -222,7 +226,7 @@ it.each(['plain', 'protected', 'other_saved_identity'] as const)(
         if (result.status === 'unavailable') throw new Error(result.code);
         return result.binding;
       },
-    },
+    } satisfies typeof base.agentRuntime.transcripts,
   });
   const operations = createClaudeUnifiedTerminalTurnOperations({ ctx, directory,
     happierSessionId: sessionId, hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
@@ -269,6 +273,155 @@ it.each(['plain', 'protected', 'other_saved_identity'] as const)(
     unsubscribeEvents();
     subscription();
     await native.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it.each(['retained hook', 'mismatched hook', 'pathless hook', 'foreign project hook', 'foreign home hook'] as const)(
+  'follows a retained Claude transcript with the correct native source (%s)', async observation => {
+  const directory = await mkdtemp(join(tmpdir(), 'claude-terminal-retained-source-'));
+  const sessionId = 'retained-terminal-source';
+  const providerSessionId = 'native-retained-terminal-source';
+  const configDir = join(directory, 'selected-native-home');
+  const projectId = resolveClaudeProjectId(directory);
+  const projectPath = join(configDir, 'projects', projectId);
+  const transcriptPath = join(projectPath, `${providerSessionId}.jsonl`);
+  const foreignProjectPath = observation === 'foreign project hook' ? join(configDir, 'projects', '-other-project')
+    : observation === 'foreign home hook' ? join(directory, 'other-native-home', 'projects', projectId)
+      : null;
+  const hookPath = foreignProjectPath ? join(foreignProjectPath, `${providerSessionId}.jsonl`) : transcriptPath;
+  const prior = { type: 'user', uuid: 'prior-input', sessionId: providerSessionId,
+    timestamp: new Date().toISOString(), origin: { kind: 'human' }, isSidechain: false, cwd: directory,
+    message: { role: 'user', content: 'Prior native input' } };
+  await mkdir(projectPath, { recursive: true });
+  await writeFile(transcriptPath, JSON.stringify(prior) + '\n');
+  if (foreignProjectPath) {
+    await mkdir(foreignProjectPath, { recursive: true });
+    await writeFile(hookPath, JSON.stringify(prior) + '\n');
+  }
+  const launchEnv = { CLAUDE_CONFIG_DIR: configDir };
+  const lifetime = new AbortController();
+  const grants = createTranscriptFileFollowPathGrantRegistry();
+  const scope = { kind: 'session' as const, sessionId };
+  const identity = { pluginId: 'happier.agent.claude', runtimeId: sessionId };
+  const fileFollow = createPluginTranscriptFileFollowService({
+    ...identity, readSessionId: () => sessionId, fileFollowPathGrants: grants,
+  });
+  const hooks = createSessionHooksService({
+    happyHomeDir: directory, hasCapability: capability => capability === 'sessionHooks',
+    grantTranscriptFileFollowPath: async request => {
+      await grants.grant({
+        ...identity, scope, path: request.transcriptPath, reason: 'providerTranscriptSource', evidence: request.evidence,
+      });
+    },
+  });
+  const server: { current?: Awaited<ReturnType<typeof hooks.startServer>> } = {};
+  const terminal = createTerminalHostFixture();
+  vi.mocked(terminal.service.adoptExistingHost!).mockResolvedValue(terminal.handle);
+  const base = createPluginContextFixture(terminal.service, createEventsFixture().service);
+  const userRows: string[] = [];
+  const transcript: RuntimeTranscriptProjectionSession = {
+    sessionId, enqueueUserTextMessageCommitted: async text => {
+      userRows.push(text);
+      return { persisted: true, delivered: true };
+    },
+  };
+  let readNativeAppend: (() => Promise<void>) | undefined;
+  const source = createHostTerminalTranscriptFollowService({
+    signal: lifetime.signal,
+    loadCommittedLocalIdBaseline: async () => ({ complete: true, localIds: new Set<string>() }),
+    // Replace process transport and wakeup only: the native cursor, ordered
+    // reader, Terminal mapping, and Home projection are real.
+    followProviderSession: async (request, listener) => {
+      const read = { source: { kind: 'claudeConfig' as const, configDir, projectId }, env: launchEnv,
+        providerSessionId: request.providerSessionId, projection: 'terminal' as const,
+        signal: request.signal, maxItems: 40, maxBytes: 64 * 1024 };
+      const initial = await pageClaudeExternalSessionTranscript({ ...read, direction: 'older' });
+      if (!initial.tailCursor) throw new Error('Expected the retained native cursor');
+      const startingCursor = initial.tailCursor;
+      await listener({ kind: 'data', phase: 'initial_replay', providerSessionId: request.providerSessionId,
+        fromCursor: null, nextCursor: startingCursor, items: initial.items.map(mapPluginExternalTerminalSourceItem) });
+      readNativeAppend = async () => {
+        const append = await readAfterClaudeExternalSessionTranscript({ ...read, cursor: startingCursor });
+        if (!append.nextCursor) throw new Error('Expected the new native cursor');
+        await listener({ kind: 'data', providerSessionId: request.providerSessionId,
+          fromCursor: startingCursor, nextCursor: append.nextCursor, items: append.items.map(mapPluginExternalTerminalSourceItem) });
+      };
+      return { status: 'following', startingCursor, subscription: { dispose: async () => {} } };
+    },
+    publish: createExternalSessionTerminalFollowProjector({
+      sessionId, agentId: 'claude',
+      observeSourceTranscript: async event => await native.observeSourceTranscript?.(event),
+      projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+        session: transcript, provider: 'claude', event, admission, ...source,
+      }),
+    }),
+  });
+  const ctx = createPluginContextFixture(terminal.service, createEventsFixture().service, {
+    sessionHooks: { ...hooks, startServer: async request => {
+      server.current = await hooks.startServer(request);
+      return server.current;
+    } } satisfies typeof hooks,
+    transcripts: { ...base.agentRuntime.transcripts, fileFollow, followSource: async request => {
+      const result = await source.bindProviderSession({ agentId: 'claude', ...request });
+      if (result.status !== 'following') throw new Error(result.code);
+      return result.binding;
+    } } satisfies typeof base.agentRuntime.transcripts,
+  });
+  const operations = createClaudeUnifiedTerminalTurnOperations({
+    ctx, directory, happierSessionId: sessionId, hostPreference: 'zellij', launchEnv, permissionMode: 'default',
+    launchIntent: { kind: 'resume_native', providerSessionId },
+  });
+  const native = createClaudeNativeSessionRuntimeFromOperations(operations,
+    { kind: 'resume', providerSessionId, sessionId, cwd: directory }, {
+      session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+    } as unknown as AgentSessionRuntimeContext);
+  try {
+    expect(await operations.prepareTerminalPresentation()).toEqual({ kind: 'managed_terminal', handle: terminal.handle });
+    const binding = server.current;
+    if (!binding?.sessionHookSecretFile) throw new Error('Missing replacement hook server');
+    const secretFile = binding.sessionHookSecretFile;
+    const assets = await hooks.resolveForwarderAssets();
+    const forward = async (script: string, args: string[], payload: unknown) => await new Promise<number | null>((resolve, reject) => {
+      const child = spawn(assets.nodeExecutable, [script, String(binding.port), ...args,
+        '--secret-file', secretFile], { stdio: ['pipe', 'ignore', 'ignore'] });
+      child.on('error', reject);
+      child.on('close', resolve);
+      child.stdin.on('error', reject);
+      child.stdin.end(JSON.stringify(payload));
+    });
+    const next = { ...prior, uuid: 'next-input', parentUuid: prior.uuid,
+      timestamp: new Date().toISOString(), message: { role: 'user', content: 'First native input after adoption' } };
+    expect(await forward(assets.sessionForwarderScript, ['UserPromptSubmit'], {
+      hook_event_name: 'UserPromptSubmit', prompt: next.message.content, cwd: directory,
+      session_id: observation === 'mismatched hook' ? 'different-provider-session' : providerSessionId,
+      ...(observation === 'pathless hook' ? {} : { transcript_path: hookPath }),
+    })).toBe(0);
+    if (observation !== 'retained hook') {
+      expect(await grants.canFollowPath({ ...identity, scope, path: hookPath })).toBe(false);
+      expect(readNativeAppend).toBeUndefined();
+      expect(userRows).toEqual([]);
+      if (observation === 'mismatched hook') return;
+      if (!assets.statuslineForwarderScript) throw new Error('Missing native statusline forwarder');
+      expect(await forward(assets.statuslineForwarderScript, [], {
+        session_id: providerSessionId, transcript_path: transcriptPath,
+      })).toBe(0);
+      // Statusline acknowledges before its consumer runs; wait for its ordered admission.
+      await vi.waitFor(() => expect(readNativeAppend).toBeDefined());
+    }
+    const previousRows = userRows.length;
+    // The retained process forwards UserPromptSubmit, then appends the first
+    // input while still busy, before its Stop or its next statusline.
+    await appendFile(transcriptPath, JSON.stringify(next) + '\n');
+    await readNativeAppend?.();
+    expect(userRows.slice(previousRows), 'the first retained native input must reach Home while the turn is still running')
+      .toEqual([next.message.content]);
+  } finally {
+    await native.dispose();
+    await server.current?.dispose();
+    lifetime.abort();
+    await source.releaseActiveBindings();
+    await grants.revokeScope({ ...identity, scope });
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -348,7 +501,7 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
         } });
         return nativeServer.current;
       },
-    } : hooks.service,
+    } satisfies typeof nativeHooks : hooks.service,
     transcripts: { ...base.agentRuntime.transcripts,
       fileFollow: { follow: async input => {
         if (delayedFollow) {
@@ -358,7 +511,7 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
         }
         return await fileFollow.follow(input);
       } },
-      followSource: async (request: Parameters<NonNullable<typeof base.agentRuntime.transcripts.followSource>>[0]) => {
+      followSource: async request => {
         const result = await sourceFollow.bindProviderSession({ agentId: 'claude', ...request });
         if (result.status !== 'following') {
           baselineFailed.resolve();
@@ -367,7 +520,7 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
         baselineAdmitted.resolve();
         return { dispose: () => result.binding.dispose() };
       },
-    },
+    } satisfies typeof base.agentRuntime.transcripts,
   });
   let latestState: unknown;
   const projection = createHostRuntimeActivityProjection({

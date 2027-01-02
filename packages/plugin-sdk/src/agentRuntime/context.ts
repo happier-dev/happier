@@ -79,7 +79,14 @@ export type AgentSessionHookProviderPayload = Readonly<Record<string, unknown>>;
 export type AgentSessionHookServerStartRequest = Readonly<{
   /** Ephemeral resources for one execution; omission preserves the host's Session retention. */
   lifetime?: 'invocation';
-  onSessionHook?: (providerSessionId: string, data: AgentSessionHookProviderPayload) => void | Promise<void>;
+  onSessionHook?: (
+    providerSessionId: string,
+    data: AgentSessionHookProviderPayload,
+    authenticatedHook?: Readonly<{
+      /** Admit this authenticated hook's path only if it resolves to the physical primary file located by the Agent. */
+      admitRetainedTranscriptPath(expectedPrimaryPath: string): Promise<string | null>;
+    }>,
+  ) => void | Promise<void>;
   /** The signal withdraws this hook's permission wait when its HTTP transport retires. */
   onPermissionHook?: (
     data: AgentSessionHookProviderPayload,

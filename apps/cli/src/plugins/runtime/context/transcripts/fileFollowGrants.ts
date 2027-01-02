@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod/mini';
 
-import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { FilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import type { FilesystemEffectConfiguration } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import type { AgentTranscriptFileFollowHandle, AgentTranscriptFileFollowService } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -26,6 +26,7 @@ export type TranscriptFileFollowPathGrantReason =
 export type TranscriptFileFollowPathGrantEvidence =
     | Readonly<{ kind: 'sessionStartTranscriptPath'; providerSessionId?: string }>
     | Readonly<{ kind: 'authenticatedStatuslineTranscriptPath'; providerSessionId?: string }>
+    | Readonly<{ kind: 'retainedSessionHookTranscriptPath'; providerSessionId: string; expectedPrimaryPath: string }>
     | Readonly<{ kind: 'acpProviderSessionJournal'; providerSessionId: string }>
     | Readonly<{ kind: 'hostMaterializedTranscriptPath'; sourceId?: string }>
     | Readonly<{ kind: 'testOnly' }>;
@@ -445,6 +446,13 @@ export function createTranscriptFileFollowPathGrantRegistry(): TranscriptFileFol
                 throw new PluginContextServiceError(
                     'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_GRANT_INVALID',
                     'Transcript file-follow grant path could not be resolved',
+                );
+            }
+            if (input.evidence.kind === 'retainedSessionHookTranscriptPath'
+                && !canonicalAbsolutePathsEqual(realPath, input.evidence.expectedPrimaryPath)) {
+                throw new PluginContextServiceError(
+                    'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_GRANT_INVALID',
+                    'Retained hook path does not match the primary transcript',
                 );
             }
             const expiresAtMs = normalizeGrantExpiresAtMs(input.expiresAtMs);

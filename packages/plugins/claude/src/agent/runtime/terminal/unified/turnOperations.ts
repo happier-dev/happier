@@ -5,6 +5,9 @@ import { releaseUsageLimitDialogBeforePromptInjection } from './usageLimitPrompt
 
 import { sleep } from '@happier-dev/plugin-sdk/async';
 import { prepareClaudeTerminalConfigHome } from '../configHome.js';
+import { resolveClaudeConfigDir } from '../../../environment.js';
+import { resolveClaudeJsonlSessionFile } from '../../../surfaces/sessions/external/files.js';
+import { resolveClaudeProjectId } from '../../../surfaces/sessions/handoff/path.js';
 import { buildClaudeMcpConfigArgs, materializeClaudeMcpConfigArgsForSpawn } from '../../../mcp/materializeConfigArgs.js';
 import type { Disposable, JsonValue } from '@happier-dev/plugin-sdk';
 import type {
@@ -2374,7 +2377,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           if (observation) await nativeRuntime.observeTerminalLifecycle(observation);
         },
       });
-      const onSessionHook: NonNullable<Parameters<ClaudeUnifiedSessionHooksService['startServer']>[0]['onSessionHook']> = async (providerSessionId, payload) => {
+      const onSessionHook: NonNullable<Parameters<ClaudeUnifiedSessionHooksService['startServer']>[0]['onSessionHook']> = async (providerSessionId, payload, authenticatedHook) => {
           const observedAt = Date.now();
           const lifecycle = readClaudeTaskLifecycleEnvelope(payload);
           const bufferedNativeStart = lifecycle?.knownOnly === true && lifecycle.resumed === true
@@ -2525,7 +2528,23 @@ export function createClaudeUnifiedTerminalTurnOperations(
             clearTaskNotificationReaction();
           }
           let bindResult: Awaited<ReturnType<typeof providerTranscriptPublisher.bindFromSessionHook>>;
-          try { bindResult = await providerTranscriptPublisher.bindFromSessionHook(providerSessionId, payload); }
+          try {
+            let retainedTranscriptPath: string | null = null;
+            if (authenticatedHook && hookEventName === 'UserPromptSubmit' && retainedHostAdopted
+              && explicitResumeIdentityEstablished && requestedResumeProviderSessionId === providerSessionId
+              && providerTranscriptPublisher.readSourceFollowReadiness().status === 'unbound'
+              && (readNonEmptyString(payload.transcript_path) ?? readNonEmptyString(payload.transcriptPath))) {
+              const primary = await resolveClaudeJsonlSessionFile({
+                source: { kind: 'claudeConfig', configDir: resolveClaudeConfigDir(params.launchEnv),
+                  projectId: resolveClaudeProjectId(params.directory) },
+                env: params.launchEnv, remoteSessionId: providerSessionId,
+              });
+              if (primary) retainedTranscriptPath = await authenticatedHook.admitRetainedTranscriptPath(primary.filePath);
+            }
+            bindResult = retainedTranscriptPath
+              ? await providerTranscriptPublisher.bindKnownLiveTranscript({ providerSessionId, transcriptPath: retainedTranscriptPath })
+              : await providerTranscriptPublisher.bindFromSessionHook(providerSessionId, payload);
+          }
           catch (error) {
             params.ctx.logger.warn('[ClaudeUnifiedTerminal] ordered source transcript baseline failed', { error });
             throw error;

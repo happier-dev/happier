@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { SESSION_PROVIDER_TRANSCRIPT_EVENT_ID_V1, SessionProviderTranscriptEventPayloadV1Schema } from '@happier-dev/protocol/plugins/events/session';
 import type { PluginExecutionScopeV1 } from '@happier-dev/protocol';
 
@@ -290,35 +290,46 @@ async function grantSessionHookTranscriptPath(params: Readonly<{
     request: HostSessionHookObservationRequest;
     providerSessionId: string;
     data: SessionHookPayload;
+    transcript: Readonly<{ eventName: string | null; path: string | null }>;
     admissions: Map<string, Promise<void>>;
-}>): Promise<void> {
+    expectedPrimaryPath?: string;
+}>): Promise<string | null> {
+    const { eventName, path: transcriptPath } = params.transcript;
+    if (!eventName || !transcriptPath) return null;
+    const expectedPrimaryPath = params.expectedPrimaryPath;
+    if (expectedPrimaryPath ? eventName !== 'UserPromptSubmit' : eventName !== 'SessionStart' && eventName !== 'Statusline') return null;
     const grant = params.service.grantTranscriptFileFollowPath;
-    if (!grant) return;
-    const eventName = readSessionHookEventName(params.data);
-    if (eventName !== 'SessionStart' && eventName !== 'Statusline') return;
-    const transcriptPath = readSessionHookTranscriptPath(params.data);
-    if (!transcriptPath) return;
+    if (!grant) return expectedPrimaryPath ? null : transcriptPath;
     const scope = params.request.scope !== undefined
         ? params.request.scope
         : Object.freeze({ kind: 'session' as const, sessionId: params.request.sessionId });
-    const key = JSON.stringify([params.request.providerId, scope, params.providerSessionId, transcriptPath]);
+    const providerSessionId = params.providerSessionId;
+    const evidence: TranscriptFileFollowPathGrantEvidence = expectedPrimaryPath
+        ? { kind: 'retainedSessionHookTranscriptPath', providerSessionId, expectedPrimaryPath }
+        : { kind: eventName === 'SessionStart' ? 'sessionStartTranscriptPath' : 'authenticatedStatuslineTranscriptPath', providerSessionId };
+    // A retained hook proves an existing exact file only. A later startup or
+    // statusline observation keeps its own pending-file and companion authority.
+    const key = JSON.stringify([params.request.providerId, scope, providerSessionId, transcriptPath, expectedPrimaryPath]);
+    // Bind the checked physical coordinate, not a mutable alias from the hook.
+    const admittedPath = expectedPrimaryPath ?? transcriptPath;
     const existing = params.admissions.get(key);
-    if (existing) return await existing;
+    if (existing) {
+        await existing;
+        return admittedPath;
+    }
     const admission = grant({
         providerId: params.request.providerId,
         scope,
         providerSessionId: params.providerSessionId,
         eventName,
         transcriptPath,
-        evidence: {
-            kind: eventName === 'SessionStart' ? 'sessionStartTranscriptPath' : 'authenticatedStatuslineTranscriptPath',
-            providerSessionId: params.providerSessionId,
-        },
+        evidence,
         providerPayload: params.data,
     });
     // Admission belongs to this native binding, including a settled refusal.
     params.admissions.set(key, admission);
     await admission;
+    return admittedPath;
 }
 
 async function createHookSecretFiles(params: Readonly<{
@@ -433,7 +444,9 @@ export function createSessionHooksService(
 
     async function observeSessionHook(request: HostSessionHookObservationRequest): Promise<void> {
         await grantSessionHookTranscriptPath({ service: params, request,
-            providerSessionId: request.providerSessionId, data: request.payload, admissions: transcriptAdmissions });
+            providerSessionId: request.providerSessionId, data: request.payload, admissions: transcriptAdmissions,
+            transcript: { eventName: readSessionHookEventName(request.payload), path: readSessionHookTranscriptPath(request.payload) },
+        });
     }
 
     async function disposeRegisteredHookPluginDir(pluginDir: string): Promise<void> {
@@ -492,14 +505,30 @@ export function createSessionHooksService(
                         : { session: { providerId: request.providerId, sessionId: request.sessionId } }),
                     onSessionHook: request.onSessionHook
                         ? async (providerSessionId: string, data: SessionHookPayload) => {
+                            // Capture the admission inputs before exposing the payload to the Agent.
+                            const observation = {
+                                service: params, request: { ...request, providerSessionId, payload: data },
+                                providerSessionId, data, admissions: transcriptAdmissions,
+                                transcript: { eventName: readSessionHookEventName(data), path: readSessionHookTranscriptPath(data) },
+                            };
                             try {
                                 // Command observations reach this owner only after the HTTP secret
-                                // check (always configured). Owned stdio observations enter it directly.
-                                await observeSessionHook({ ...request, providerSessionId, payload: data });
+                                // check (always configured).
+                                await grantSessionHookTranscriptPath(observation);
                             } catch {
                                 logger.debug('[sessionHookServer] Session hook transcript grant failed');
                             }
-                            await request.onSessionHook?.(providerSessionId, data);
+                            await request.onSessionHook?.(providerSessionId, data, {
+                                admitRetainedTranscriptPath: async expectedPrimaryPath => {
+                                    if (!expectedPrimaryPath) return null;
+                                    try {
+                                        return await grantSessionHookTranscriptPath({ ...observation, expectedPrimaryPath });
+                                    } catch (error) {
+                                        if (isPluginError(error) && error.code === 'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_GRANT_INVALID') return null;
+                                        throw error;
+                                    }
+                                },
+                            });
                         }
                         : undefined,
                     onPermissionHook: request.onPermissionHook
