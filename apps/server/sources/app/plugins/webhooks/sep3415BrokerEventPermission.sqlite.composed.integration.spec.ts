@@ -793,7 +793,8 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                     headers: { 'content-type': 'application/json', 'webhook-id': webhookId, 'webhook-timestamp': webhookTimestamp,
                         'webhook-signature': signStandardWebhook({ keyBytes: Buffer.from(secret.slice('whsec_'.length), 'base64'), webhookId, webhookTimestamp, rawBody }) } });
             };
-            expect((await send({ ...body, name: 'issues.closed' })).statusCode).toBe(202);
+            const wrongEvent = await send({ ...body, name: 'issues.closed' });
+            expect(wrongEvent.statusCode, wrongEvent.body).toBe(400);
             expect(await db.automationRun.count({ where: { accountId: scope.accountId } })).toBe(0);
             const staleBody = { ...body, eventId: 'evt_private_workflow_before_permission' };
             const stale = await send(staleBody, randomUUID(), now - 10_000);
