@@ -136,6 +136,11 @@ export function putWorkflowRunStepChangeOn(change: WorkflowRunStepChange, now: W
         : { definition, shown: shown.definition, leftOut, blockIds, added: shown.added };
 }
 
+/** Whether two changes of the same Run ask for the same steps, also when one was read back from this device. */
+export function isSameWorkflowRunStepChange(left: WorkflowRunStepChange, right: WorkflowRunStepChange, now: WorkflowRunStepsBase): boolean {
+    return sameValue(putWorkflowRunStepChangeOn(left, now)?.definition ?? null, putWorkflowRunStepChangeOn(right, now)?.definition ?? null);
+}
+
 /**
  * The lists of a Run that is going on that take a new step at all. The Run's owner decides that; a Wait, the step
  * everybody may add, asks it for each list, so this page holds no copy of the rule.

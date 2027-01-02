@@ -1,4 +1,8 @@
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
+import { readWorkflowRunStepsDeviceDraft, writeWorkflowRunStepsDeviceDraft, type WorkflowRunStepsDeviceDraft } from '@/components/workflows/screens/useWorkflowDeviceDraft';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import * as React from 'react';
 import { createStore } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 
@@ -16,12 +20,13 @@ import { t } from '@/text';
 /** What a person asks of a running experiment, over what stands by then. Null where it already stands. */
 export type ExperimentEdit = (now: ExperimentAgreement) => ExperimentAgreement | null;
 
-/** Changed steps of a Run. They go with whichever answer comes first, and only with that one: `question` is the one they went with, null once the Run refused them. */
-type HeldSteps = Readonly<{ change: WorkflowRunStepChange; question?: string | null }>;
+/** Changed steps of a Run. They go with whichever answer comes first, and only with that one. */
+type HeldSteps = WorkflowRunStepsDeviceDraft;
 
 type Held = Readonly<{
     edits?: readonly ExperimentEdit[];
-    steps?: HeldSteps;
+    /** Also on this device, as every Workflow draft. Absent until this window held or dropped some; null once dropped. */
+    steps?: HeldSteps | null;
     /** The same change answered again is the same request, so a lost answer never counts it twice. */
     request?: Readonly<{ content: string; requestId: string }>;
 }>;
@@ -65,22 +70,48 @@ export function applyExperimentEdits(now: ExperimentAgreement, edits: readonly E
 }
 
 export function holdRunSteps(runId: string, scope: ServerAccountScope, change: WorkflowRunStepChange): void {
-    heldChanges.setState({ [workflowRunStoreKey(runId, scope)]: { steps: { change } } });
+    const steps = { change };
+    heldChanges.setState({ [workflowRunStoreKey(runId, scope)]: { steps } });
+    writeWorkflowRunStepsDeviceDraft(scope, runId, steps);
+}
+
+/** What became of held steps at an answer. Somebody who took them back or signed out meanwhile has nothing left on this device. */
+function settleQuestion(runId: string, scope: ServerAccountScope, steps: HeldSteps): void {
+    heldChanges.setState({ [workflowRunStoreKey(runId, scope)]: { steps } });
+    if (readWorkflowRunStepsDeviceDraft(scope, runId) !== null) writeWorkflowRunStepsDeviceDraft(scope, runId, steps);
 }
 
 export function readHeldRunSteps(runId: string, scope: ServerAccountScope): HeldSteps | undefined {
-    return heldChanges.getState()[workflowRunStoreKey(runId, scope)]?.steps;
+    const steps = heldChanges.getState()[workflowRunStoreKey(runId, scope)]?.steps;
+    return (steps === undefined ? readWorkflowRunStepsDeviceDraft(scope, runId) : steps) ?? undefined;
 }
 
 export function dropHeldRunSteps(runId: string, scope: ServerAccountScope): void {
-    dropHeldExperimentEdits(workflowRunStoreKey(runId, scope));
+    heldChanges.setState({ [workflowRunStoreKey(runId, scope)]: { steps: null } });
+    writeWorkflowRunStepsDeviceDraft(scope, runId, null);
 }
 
-const goesWith = (steps: HeldSteps | undefined, key: string) => steps !== undefined && (steps.question === undefined || steps.question === key);
+/** Held steps are done with once the Run has all of them, or has ended. */
+export function dropSettledRunSteps(detail: WorkflowRunGetResultV1, scope: ServerAccountScope): void {
+    const held = readHeldRunSteps(detail.run.id, scope);
+    if (held === undefined) return;
+    if (isTerminalWorkflowRunState(detail.run.state) || (detail.editor?.kind === 'available'
+        && putWorkflowRunStepChangeOn(held.change, readWorkflowRunStepsBase(detail, detail.editor)) === null)) dropHeldRunSteps(detail.run.id, scope);
+}
+
+const goesWith = (steps: HeldSteps | null | undefined, key: string) => !!steps && steps.omittedPrivateValues !== true && (steps.question === undefined || steps.question === key);
 
 /** Whether changed steps go along with the answer to this question. */
 export function useRunStepsGoAlong(runId: string, scope: ServerAccountScope | null, key: string | null): boolean {
-    return useStore(heldChanges, (state) => scope !== null && key !== null && goesWith(state[workflowRunStoreKey(runId, scope)]?.steps, key));
+    const { serverId, accountId } = scope ?? {};
+    // A reload leaves only what this device kept.
+    const recovered = React.useMemo(() => serverId === undefined || accountId === undefined ? null
+        : readWorkflowRunStepsDeviceDraft({ serverId, accountId }, runId), [accountId, runId, serverId]);
+    return useStore(heldChanges, (state) => {
+        if (scope === null || key === null) return false;
+        const steps = state[workflowRunStoreKey(runId, scope)]?.steps;
+        return goesWith(steps === undefined ? recovered : steps, key);
+    });
 }
 
 /** What goes along with the answer, over what the Run has now; undefined where nothing was changed. Null where the Run takes no change of this person. */
@@ -112,8 +143,8 @@ export async function readHeldRunUpdate(input: Readonly<{
     const content = JSON.stringify([editor.revision, definition]);
     const before = heldChanges.getState()[key]?.request;
     const request = before?.content === content ? before : { content, requestId: randomUUID() };
-    heldChanges.setState((state) => ({ [key]: { ...state[key], request },
-        ...(steps ? { [workflowRunStoreKey(runId, scope)]: { steps: { ...steps, question: key } } } : {}) }));
+    heldChanges.setState((state) => ({ [key]: { ...state[key], request } }));
+    if (steps) settleQuestion(runId, scope, { ...steps, question: key });
     return { requestId: request.requestId, expectedRevision: editor.revision, definition };
 }
 
@@ -124,6 +155,6 @@ export function readRefusedRunAnswer(runId: string, scope: ServerAccountScope, e
     const problem = resolveWorkflowProblemPresentation(code === 'stale_revision' ? new WorkflowActionError({ message: code, rawCode: 'currentness_conflict' }) : error);
     const held = readHeldRunSteps(runId, scope);
     if (!held?.question || (code !== 'needs_new_start' && code !== 'unsupported_change' && code !== 'invalid_input')) return problem;
-    heldChanges.setState({ [workflowRunStoreKey(runId, scope)]: { steps: { ...held, question: null } } });
+    settleQuestion(runId, scope, { ...held, question: null });
     return code === 'invalid_input' ? problem : { ...problem, message: t('workflows.run.stepsEdit.needsNewStartBody') };
 }

@@ -54,6 +54,7 @@ import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 
 import { useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { dropSettledRunSteps } from '@/components/experiments/experimentHeldChanges';
 import { ExperimentRunPage } from '@/components/experiments/ExperimentRunPage';
 import { isExperimentQuestion } from '@/components/experiments/experimentStarter';
 import { ExperimentQuestionStep } from '@/components/experiments/ExperimentQuestionStep';
@@ -1000,6 +1001,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     // as `unavailable` locked a perfectly readable Run in the
                     // collection and in every Session card that reads the same row.
                     publishOpenedWorkflowRunDetail(detail, lifetime.scope);
+                    dropSettledRunSteps(detail, lifetime.scope);
                     setContentScopeKey(requestScopeKey);
                 }
 

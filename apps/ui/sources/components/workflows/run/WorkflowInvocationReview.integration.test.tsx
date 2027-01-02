@@ -15,7 +15,7 @@ import {
 import {
     WorkflowAcceptedSnapshotV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { WorkflowDefinitionV1Schema} from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { createWorkflowLeafBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowInvocationPublishDraftResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowProgressEnvelopeV1Schema,
@@ -62,8 +62,10 @@ import { WorkflowEditorBody } from '../screens/WorkflowEditorBody';
 import { WorkflowRunScreen } from '../screens/WorkflowRunScreen';
 import { WorkflowRunStepsEditorRoute } from '../screens/WorkflowRunStepsEditor';
 import { dropHeldRunSteps, holdRunSteps } from '@/components/experiments/experimentHeldChanges';
+import { readWorkflowRunStepsDeviceDraft, writeWorkflowRunStepsDeviceDraft } from '@/components/workflows/screens/useWorkflowDeviceDraft';
 import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import type { WorkflowRunStepChange } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -1037,6 +1039,34 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         const scopeOf = async () => ({ serverId: (await import('@/sync/domains/server/serverRuntime')).getActiveServerSnapshot().serverId, accountId });
         // Held for as long as the App is open; these cases share one Run.
         afterEach(async () => dropHeldRunSteps(runId, await scopeOf()));
+
+        const onceMore = (seen: WorkflowDefinitionV1): WorkflowRunStepChange => ({ seen, leftOut: [], edited: { ...seen,
+            blocks: seen.blocks.map((block): WorkflowBlock => block.kind === 'step' ? { ...block, retry: { maxAttempts: 3, allowSideEffects: true } } : block) } });
+        // First here: this window holds nothing of this Run yet.
+        it('says so at the question also after the App started again, and sends in what this device kept', async () => {
+            const h = await harness({ wait: true, fieldlessWait: true, stepBehind: true });
+            expect(goesAlong(h.screen)).toBe(false);
+            await h.leaveRoute();
+            const seen = h.detail.authoredDefinition;
+            writeWorkflowRunStepsDeviceDraft(await scopeOf(), runId, { change: onceMore(seen) });
+            await h.refresh();
+            await vi.waitFor(() => expect(goesAlong(h.screen)).toBe(true));
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+            const decision = h.readProgress().review?.decision;
+            expect(decision?.kind === 'use_result' ? decision.update?.revisionRecord.contentEnvelope : undefined).toContain('"maxAttempts":3');
+        });
+
+        it('forgets what this device kept once the Run page shows that the Run ended', async () => {
+            const ended = await harness({ endedRun: true, wait: true, fieldlessWait: true, stepBehind: true, runScreen: true });
+            await ended.leaveRoute();
+            const seen = ended.detail.authoredDefinition;
+            const scope = await scopeOf();
+            holdRunSteps(runId, scope, onceMore(seen));
+            expect(readWorkflowRunStepsDeviceDraft(scope, runId)).not.toBeNull();
+            await ended.refresh();
+            await vi.waitFor(() => expect(readWorkflowRunStepsDeviceDraft(scope, runId)).toBeNull());
+        });
 
         it('keeps what was changed and saved, says so at the question, and sends it in with the answer', async () => {
             viewport.window = { width: 1440, height: 900, scale: 1, fontScale: 1 };

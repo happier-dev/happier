@@ -9,7 +9,7 @@ import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type Workflow
 
 import { useDestinationParams, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
-import { dropHeldRunSteps, holdRunSteps, readHeldRunSteps } from '@/components/experiments/experimentHeldChanges';
+import { dropHeldRunSteps, dropSettledRunSteps, holdRunSteps, readHeldRunSteps } from '@/components/experiments/experimentHeldChanges';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -28,7 +28,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { canLeaveOutWorkflowRunStep, projectWorkflowRunStepEdits, putWorkflowRunStepChangeOn, readWorkflowRunHeldLaunch, readWorkflowRunListsTakingSteps, readWorkflowRunMissedResults, readWorkflowRunStepsBase, type WorkflowRunStepChange, type WorkflowRunStepsBase, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
+import { canLeaveOutWorkflowRunStep, isSameWorkflowRunStepChange, projectWorkflowRunStepEdits, putWorkflowRunStepChangeOn, readWorkflowRunHeldLaunch, readWorkflowRunListsTakingSteps, readWorkflowRunMissedResults, readWorkflowRunStepsBase, type WorkflowRunStepChange, type WorkflowRunStepsBase, withoutWorkflowRunSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -49,6 +49,7 @@ import { presentWorkflowRunTitle, resolveWorkflowRunDisplayName } from '../prese
 import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
+import { hasMissingRecoveredActionInputs } from './useWorkflowDeviceDraft';
 import { WorkflowEditorBody, type WorkflowEditorView } from './WorkflowEditorBody';
 
 type AvailableEditor = Extract<WorkflowRunEditorV1, { kind: 'available' }>;
@@ -110,6 +111,7 @@ export function WorkflowRunStepsEditor(props: Readonly<{
                     if (!mounted.current || !lifetime.isCurrent()) return null;
                     // The Run page shows the same Run, so it says who changed a step as soon as somebody goes back to it.
                     if (execute === undefined) publishOpenedWorkflowRunDetail(detail, lifetime.scope);
+                    dropSettledRunSteps(detail, lifetime.scope);
                     // The Run opened, but what may change in it could not be read.
                     if (detail.editor === undefined) throw new WorkflowActionError({ message: 'content_unavailable', rawCode: 'content_unavailable' });
                     opened = detail.editor.kind === 'available' ? { detail, editor: detail.editor } : null;
@@ -209,7 +211,8 @@ function OpenedStepsEditor(props: Readonly<{
     const [before] = React.useState(() => {
         const held = readHeldRunSteps(runId, lifetime.scope);
         const put = held && putWorkflowRunStepChangeOn(held.change, base);
-        return put ? { ...put, kept: held.question === undefined && detail.run.state === 'waiting_for_review' } : null;
+        return put ? { ...put, recovered: held.recovered, missing: held.omittedPrivateValues === true,
+            kept: held.question === undefined && held.omittedPrivateValues !== true && detail.run.state === 'waiting_for_review' } : null;
     });
     const [draftStore] = React.useState(() => createWorkflowEditorReadable(draftOf(before?.shown ?? base.displayDefinition)));
     const [leftOut, setLeftOut] = React.useState(before?.leftOut ?? NO_STEPS);
@@ -224,7 +227,8 @@ function OpenedStepsEditor(props: Readonly<{
     };
     const [saving, setSaving] = React.useState(false);
     const [savedAtMs, setSavedAtMs] = React.useState<number | null>(null);
-    const [problem, setProblem] = React.useState<StepsProblem | null>(before?.kept ? { kind: 'kept' } : null);
+    const [problem, setProblem] = React.useState<StepsProblem | null>(before?.kept ? { kind: 'kept' }
+        : before?.missing ? { kind: 'failed', reason: t('workflows.save.deviceDraftPrivateValues') } : null);
     const [newer, setNewer] = React.useState<OpenedRun | null>(null);
     const request = React.useRef<Readonly<{ content: string; requestId: string }> | null>(null);
 
@@ -307,6 +311,10 @@ function OpenedStepsEditor(props: Readonly<{
 
     const save = useEventCallback(async () => {
         if (saving || !dirty) return;
+        if (before?.recovered && hasMissingRecoveredActionInputs(draftStore.get(), before.recovered)) {
+            setProblem({ kind: 'failed', reason: t('workflows.save.deviceDraftPrivateValues') });
+            return;
+        }
         history.commit();
         const sent = written();
         const { definition, blockIds, added: adding } = edits();
@@ -403,7 +411,8 @@ function OpenedStepsEditor(props: Readonly<{
     const guard = useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty && !kept, onLeave: props.onBackToRun,
         // A change that was kept and that no answer took is discarded with the page's own.
         onDiscard: () => {
-            if (JSON.stringify(readHeldRunSteps(runId, lifetime.scope)?.change) === JSON.stringify(written())) dropHeldRunSteps(runId, lifetime.scope);
+            const held = readHeldRunSteps(runId, lifetime.scope);
+            if (held && isSameWorkflowRunStepChange(held.change, written(), baseRef.current)) dropHeldRunSteps(runId, lifetime.scope);
         }, tag: 'WorkflowRunStepsEditor.beforeRemove' });
 
     const stepEdits = React.useMemo(() => readWorkflowStepEdits(detail.definitionRevisionHistory, detail.authoredDefinition),

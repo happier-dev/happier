@@ -16,11 +16,13 @@ import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happi
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1Schema } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { WorkflowRunStepChange } from '@/sync/domains/workflows/workflowRunStepEdits';
 import type { TriggerWhenValue } from '../triggers/sessionTriggerForm';
 import type { WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
 import type { WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
@@ -300,6 +302,75 @@ function isWorkflowActionReferenceBinding(binding: unknown): boolean {
 function storageKeyFor(account: Readonly<{ scope: ServerAccountScope }>, sourceKey: string): string {
     // MMKV Web reserves backslashes in keys, including JSON's source-key escapes.
     return WORKFLOW_DEVICE_DRAFT_PREFIX + encodeURIComponent(JSON.stringify([serverAccountScopeKeySuffix(account.scope), sourceKey]));
+}
+
+const runStepsRecordSchema = z.object({
+    version: z.literal(1),
+    // Two drafts as this device keeps every other one, so both lose the same private values.
+    seen: z.string(),
+    edited: z.string(),
+    leftOut: z.array(z.string()),
+    question: z.optional(z.nullable(z.string())),
+    omittedPrivateValues: z.boolean(),
+});
+
+/** Changed steps of a Run that wait for an answer. `question` is the one they went with, null once the Run refused them. */
+export type WorkflowRunStepsDeviceDraft = Readonly<{
+    change: WorkflowRunStepChange;
+    question?: string | null;
+    /** A new step had private values that this device never keeps. */
+    omittedPrivateValues?: boolean;
+    /** The changed steps as this device had them, only where they came back from it. */
+    recovered?: WorkflowDeviceDraft;
+}>;
+
+const runStepsSourceKey = (runId: string): string => `run-steps:${runId}`;
+
+function definitionDraft(definition: WorkflowDefinitionV1): WorkflowDeviceDraft {
+    return { baseRevision: null, snapshot: {
+        draft: buildWorkflowEditorDraftFromDefinition({ draftId: 'run-steps', name: '', definition }),
+        description: '', projectTarget: null, executionTarget: 'session',
+        triggers: { rows: [], project: null, inputs: {} }, incompleteTriggers: { pending: [], edits: {} },
+    } };
+}
+
+export function readWorkflowRunStepsDeviceDraft(scope: ServerAccountScope, runId: string): WorkflowRunStepsDeviceDraft | null {
+    try {
+        const raw = getPersistenceStorage().getString(storageKeyFor({ scope }, runStepsSourceKey(runId)));
+        if (raw === undefined) return null;
+        const { seen, edited, leftOut, question, omittedPrivateValues } = runStepsRecordSchema.parse(JSON.parse(raw));
+        const [before, after] = [decode(seen), decode(edited)];
+        return before === null || after === null ? null : {
+            change: { seen: buildWorkflowDefinitionCandidate(before.snapshot.draft), edited: buildWorkflowDefinitionCandidate(after.snapshot.draft), leftOut },
+            ...(question === undefined ? {} : { question }),
+            ...(omittedPrivateValues ? { omittedPrivateValues } : {}),
+            recovered: after,
+        };
+    } catch {
+        return null;
+    }
+}
+
+export function writeWorkflowRunStepsDeviceDraft(scope: ServerAccountScope, runId: string, draft: WorkflowRunStepsDeviceDraft | null): void {
+    try {
+        const storage = getPersistenceStorage();
+        const key = storageKeyFor({ scope }, runStepsSourceKey(runId));
+        if (draft === null) {
+            storage.delete(key);
+            return;
+        }
+        const { change: { seen, edited, leftOut }, question } = draft;
+        const before = definitionDraft(seen).snapshot.draft;
+        // What a step of the Run already holds stays with the Run. Only a new step's private values are gone with this device's memory.
+        const known = getWorkflowDraftBlockIndex(before).blocksById;
+        const added = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(edited)).filter(({ id }) => !known.has(id));
+        const omittedPrivateValues = draft.omittedPrivateValues === true
+            || decode(encode(definitionDraft({ version: 1, inputs: [], defaults: {}, blocks: added }), null))?.omittedPrivateValues === true;
+        storage.set(key, JSON.stringify({ version: 1, seen: encode(definitionDraft(seen), null), edited: encode(definitionDraft(edited), before),
+            leftOut: [...leftOut], question, omittedPrivateValues } satisfies z.infer<typeof runStepsRecordSchema>));
+    } catch {
+        // The change still waits in this window; only a reload would lose it.
+    }
 }
 
 export function useWorkflowDeviceDraft(lifetime: ServerAccountScopeLifetime | null, sourceKey: string) {

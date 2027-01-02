@@ -8,7 +8,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
-import type { WorkflowBlock, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, type WorkflowBlock, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { listWorkflowDraftDifferences } from '@/sync/domains/workflows/workflowDraftDifferences';
 import { WorkflowInputsEditor } from '../editor/WorkflowInputsEditor';
@@ -16,7 +16,7 @@ import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdit
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
-    hasMissingRecoveredActionInputs, restoreDeviceDraftActionInputs, useWorkflowDeviceDraft,
+    hasMissingRecoveredActionInputs, readWorkflowRunStepsDeviceDraft, restoreDeviceDraftActionInputs, useWorkflowDeviceDraft, writeWorkflowRunStepsDeviceDraft,
     WORKFLOW_DEVICE_DRAFT_PREFIX, type WorkflowDeviceDraft,
 } from './useWorkflowDeviceDraft';
 
@@ -351,4 +351,26 @@ it.each([
     });
     expect(validateWorkflowEditorDraft({ ...recovered.draft, blocks: [corrected] }).valid).toBe(true);
     await reopened.unmount();
+});
+
+it('keeps changed steps of a Run without their private values, and says when a new step lost some', () => {
+    const secret = 'not-for-this-device';
+    const running = { kind: 'step', id: 'write', document: { text: 'Write it' }, execution: { environmentVariables: { TOKEN: secret } } };
+    const definitionOf = (...blocks: readonly unknown[]) => WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { environmentVariables: { TOKEN: secret } }, blocks });
+    const seen = definitionOf(running);
+    const edited = definitionOf({ ...running, document: { text: 'Write it well' } });
+    writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', { change: { seen, edited, leftOut: ['write'] }, question: 'asked' });
+    expect(storedKeys().map(key => getPersistenceStorage().getString(key)).join()).not.toContain(secret);
+    const kept = readWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1');
+    expect(kept).toMatchObject({ change: { edited: { blocks: [{ document: { text: 'Write it well' } }] }, leftOut: ['write'] }, question: 'asked' });
+    // The Run still holds what its own steps lost here.
+    expect(kept?.omittedPrivateValues).toBeUndefined();
+    expect(readWorkflowRunStepsDeviceDraft({ ...lifetime.scope, accountId: 'somebody-else' }, 'run-1')).toBeNull();
+
+    const added = { kind: 'action', id: 'post', actionId: 'example.unknown/post', input: { token: { kind: 'literal', value: secret } } };
+    writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', { change: { seen, edited: definitionOf(running, added), leftOut: [] } });
+    expect(storedKeys().map(key => getPersistenceStorage().getString(key)).join()).not.toContain(secret);
+    expect(readWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1')?.omittedPrivateValues).toBe(true);
+    writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', null);
+    expect(storedKeys()).toEqual([]);
 });
