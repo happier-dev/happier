@@ -36,6 +36,7 @@ type AuthProfileTarget = Readonly<{
 export type AuthProfileSnapshot = AuthProfileTarget & Readonly<{
   credentialState: 'missing' | 'valid' | 'invalid' | 'unknown' | 'stored-unverified';
   machineRegistered: boolean;
+  connectionFailureMessage?: string;
   registrationBlocker?: typeof OLDER_HOME_CODE;
   isActive: boolean;
 }>;

@@ -85,6 +85,22 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
     });
   });
 
+  it('preserves the identity mismatch when another Home answers at the saved address', async () => {
+    const { SavedHttpHomeUnavailableError } = await import('@/api/client/savedHttpHomeAnswer');
+    const { HOME_IDENTITY_MISMATCH_FAILURE_CODE } = await import('@/api/connection/createLoopbackReadinessProbe');
+    const { validateStoredAuthTokenAgainstServer } = await import('./validateStoredAuthTokenAgainstActiveServer');
+    const failure = new SavedHttpHomeUnavailableError({
+      status: 'server_unreachable',
+      errorMessage: 'A different Home is answering at the address of the saved Home.',
+      failure: { code: HOME_IDENTITY_MISMATCH_FAILURE_CODE, retryable: true },
+    });
+
+    await expect(validateStoredAuthTokenAgainstServer({
+      token: 'fixture', baseUrl: 'https://home.example.test',
+      fetchImpl: async () => { throw new Error('Profile request failed', { cause: failure }); },
+    })).resolves.toEqual({ state: 'unknown', httpStatus: null, reasonCode: 'identity_mismatch' });
+  });
+
   it.each(['proxy', 'certificate'] as const)('reports a protected Home %s failure', async kind => {
     const { InvalidHomeProxyConfigurationError } = await import('@/utils/proxy/resolveProxyForUrl');
     const { HomeClientCertificateUnavailableError } = await import('@/server/homeClientCertificateFiles');

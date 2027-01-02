@@ -75,6 +75,7 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
   const activeToken = String(credentials?.token ?? '').trim();
   let activeCredentialState: AuthSignalsForProfile['credentialState'] = 'missing';
   let activeApiUrl: string | undefined;
+  let activeConnectionFailureMessage: string | undefined;
   if ((params.targetServerId === null || activeProfile) && activeToken) {
     const profileOrigin = params.targetServerId === null ? null : resolveServerProfileApiUrl(activeProfile!);
     activeApiUrl = profileOrigin === null
@@ -82,6 +83,7 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
       : resolveStoredProfileHttpBaseUrl(effectiveActiveServerId, profileOrigin) ?? normalizeServerHttpBaseUrl(profileOrigin);
     const result = await validateStoredAuthTokenAgainstServer({ baseUrl: activeApiUrl, token: activeToken });
     activeCredentialState = result.state;
+    if (result.state === 'unknown') activeConnectionFailureMessage = result.connectionFailureMessage;
   }
 
   const inactiveCredentialStateByServerId = new Map(
@@ -111,6 +113,7 @@ export async function resolveDoctorRepairAuthContext(params: Readonly<{
         : inactiveCredentialStateByServerId.get(profile.id) ?? 'missing',
       machineRegistered,
       ...(registrationBlocker ? { registrationBlocker } : {}),
+      ...(isActive && activeConnectionFailureMessage ? { connectionFailureMessage: activeConnectionFailureMessage } : {}),
       isActive,
     };
   }));

@@ -116,7 +116,7 @@ export function describeStoredSignIn(credentialState: AuthProfileSnapshot['crede
 
 function remedyFor(p: AuthProfileSnapshot, status: ProfileStatus, invoker: string): string | null {
   if (status === 'unreachable') {
-    return severity.info('server didn’t respond — credential state couldn’t be verified');
+    return severity.info(p.connectionFailureMessage ?? 'server didn’t respond — credential state couldn’t be verified');
   }
   switch (status) {
     case 'signed-in': return null;

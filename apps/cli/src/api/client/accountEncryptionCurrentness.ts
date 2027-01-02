@@ -296,7 +296,9 @@ async function performConditionalCurrentnessGet(params: Readonly<{
     if (error instanceof CredentialRequestRedirectError || error instanceof SignedHomeAuthorizationHttpError
         || error instanceof ConfiguredHomeGatewayRefusal) throw error;
     if (params.signal?.aborted) throw error;
-    throw new AccountEncryptionCurrentnessUnavailableError(undefined, undefined, { cause: error });
+    const { readHomeTransportFailure } = await import('./homeTransportFailureMessage');
+    const failure = readHomeTransportFailure(error, params.serverBaseUrl);
+    throw new AccountEncryptionCurrentnessUnavailableError(failure?.message, undefined, { cause: error });
   }
   if (cacheKey && (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404)) {
     conditionalCurrentnessCache.delete(cacheKey);

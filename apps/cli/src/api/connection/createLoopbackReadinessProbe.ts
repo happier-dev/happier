@@ -6,11 +6,12 @@ import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/con
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
 import { isAuthenticationStatus, isHomeHttpRefusal, isHomeRefusalBody } from '@/api/client/httpStatusError';
-import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
+import { formatHomeTlsFailureMessage } from '@/api/client/tlsError';
+import { readHomeTransportFailure } from '@/api/client/homeTransportFailureMessage';
 import { configuration } from '@/configuration';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
-import { captureSavedHomeProbe, holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { captureSavedHomeProbe, holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer, SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/readRestrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -63,13 +64,10 @@ function readHomeProbeFailure(
   if (error instanceof CredentialRequestRedirectError || error instanceof TerminalAuthEnrollmentVerificationError) {
     return homeReadinessRefusal(error.code, error.message);
   }
-  for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
-    if ('code' in cause && typeof cause.code === 'string' && isNativeHomeTlsErrorCode(cause.code, serverUrl.startsWith('https:'))) {
-      return homeReadinessRefusal('home_tls_failed', 'The TLS connection to the Home could not be verified.');
-    }
-    if (cause === cause.cause) break;
-  }
-  return { status: 'server_unreachable', errorMessage: error instanceof Error ? error.message : String(error) };
+  const failure = readHomeTransportFailure(error, serverUrl);
+  if (failure?.kind === 'saved' && failure.error instanceof SavedHttpHomeUnavailableError) return failure.error.readiness;
+  if (failure?.kind === 'tls') return homeReadinessRefusal('home_tls_failed', failure.message);
+  return { status: 'server_unreachable', errorMessage: failure?.message ?? (error instanceof Error ? error.message : String(error)) };
 }
 
 export function createLoopbackHomeIdentityProbe(params: Readonly<{
@@ -114,7 +112,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       }
 
       if (snapshot.status === 'error' && snapshot.transportCategory === 'tls_error') {
-        return homeReadinessRefusal('home_tls_failed', 'The TLS connection to the Home could not be verified.');
+        return homeReadinessRefusal('home_tls_failed', snapshot.transportMessage ?? formatHomeTlsFailureMessage(undefined, serverUrl));
       }
       if (snapshot.status === 'error' && snapshot.httpStatus !== undefined && isHomeHttpRefusal(snapshot.httpStatus)) {
         if (!snapshot.homeRefused) {
@@ -139,7 +137,8 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
           status: 'server_unreachable',
           errorMessage: snapshot.status === 'error' && snapshot.httpStatus
             ? `Home identity probe returned ${snapshot.httpStatus}`
-            : `Home identity probe failed: ${snapshot.reason}`,
+            : (!isHeld && snapshot.status === 'error' ? snapshot.transportMessage : undefined)
+              ?? `Home identity probe failed: ${snapshot.reason}`,
         };
       }
       if (expected.length > 0) {

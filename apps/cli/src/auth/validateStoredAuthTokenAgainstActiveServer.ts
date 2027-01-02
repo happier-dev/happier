@@ -1,3 +1,4 @@
+import { CLI_HOME_UNREACHABLE_MESSAGE, readHomeTransportFailure } from '@/api/client/homeTransportFailureMessage';
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
@@ -46,7 +47,7 @@ export type ActiveServerStoredTokenValidationResult = Readonly<
   /** `accountLabel`: a readable name for the validated account (username, else display name), never an email. */
   | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null; keptApplicationUrl?: string }
   | { state: 'invalid'; httpStatus: number; reasonCode: StoredTokenValidationReason; bearerRefused?: true }
-  | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason }
+  | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason; connectionFailureMessage?: string }
 >;
 
 type StoredAuthTokenValidationParams = Readonly<{
@@ -106,9 +107,16 @@ async function validateRestrictedMachineToken(
   const accountId = readAccountIdFromToken(params.token);
   if (readiness.status === 'ready' && accountId) return { state: 'valid', httpStatus: 200, accountId, accountLabel: null };
   const httpStatus = 'statusCode' in readiness ? readiness.statusCode ?? null : null;
-  return httpStatus !== null && readiness.status === 'auth_failed'
-    ? { state: 'invalid', httpStatus, reasonCode: 'not_authenticated' }
-    : { state: 'unknown', httpStatus, reasonCode: readiness.status === 'auth_failed' ? 'identity_mismatch' : 'request_error' };
+  if (httpStatus !== null && readiness.status === 'auth_failed') {
+    return { state: 'invalid', httpStatus, reasonCode: 'not_authenticated' };
+  }
+  const connectionFailureMessage = readiness.status === 'server_unreachable'
+    && (readiness.failure?.code === 'home_tls_failed' || readiness.errorMessage === CLI_HOME_UNREACHABLE_MESSAGE)
+    ? readiness.errorMessage : undefined;
+  return {
+    state: 'unknown', httpStatus, reasonCode: readiness.status === 'auth_failed' ? 'identity_mismatch' : 'request_error',
+    ...(connectionFailureMessage ? { connectionFailureMessage } : {}),
+  };
 }
 
 export async function validateStoredAuthTokenAgainstServer(
@@ -165,8 +173,12 @@ export async function validateStoredAuthTokenAgainstServer(
   } catch (error) {
     params.signal?.throwIfAborted();
     if (error instanceof CredentialRequestRedirectError) throw error;
-    return readProtectedHomeValidationFailure(error)
-      ?? { state: 'unknown', httpStatus: null, reasonCode: readRequestFailureReason(error) };
+    const failure = readHomeTransportFailure(error, baseUrl);
+    return readProtectedHomeValidationFailure(error) ?? {
+      state: 'unknown', httpStatus: null,
+      reasonCode: readRequestFailureReason(failure?.kind === 'saved' ? failure.error : error),
+      ...(failure && failure.kind !== 'saved' ? { connectionFailureMessage: failure.message } : {}),
+    };
   }
 }
 

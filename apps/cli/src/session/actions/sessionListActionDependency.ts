@@ -405,9 +405,18 @@ export function createSessionListActionDeps(params: Readonly<{
       if (error instanceof SessionListAdmittedQueryUnsupportedError) {
         return unsupportedSessionListQueryArmsResult(error.arms);
       }
-      // The list reads several things at once. Whichever fails first, a Home that didn't answer is the reason to name.
-      const { SavedHttpHomeUnavailableError } = await import('@/api/client/savedHttpHomeAnswer');
-      if (error instanceof Error && error.cause instanceof SavedHttpHomeUnavailableError) throw error.cause;
+      const { readHomeTransportFailure } = await import('@/api/client/homeTransportFailureMessage');
+      const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+      const failure = readHomeTransportFailure(error, params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl());
+      if (failure?.kind === 'saved') throw failure.error;
+      if (failure && context.surface === 'cli' && !context.externalActionExecutionAuthorization && !signal?.aborted) {
+        const { createActionExecuteFailureError, projectActionFailureCauseV1 } =
+          await import('@happier-dev/protocol/actions/actionExecutionResult');
+        throw createActionExecuteFailureError({
+          ok: false, errorCode: 'server_unreachable', error: failure.message,
+          failureCause: projectActionFailureCauseV1(error, 'session.list'),
+        });
+      }
       throw error;
     }
   };

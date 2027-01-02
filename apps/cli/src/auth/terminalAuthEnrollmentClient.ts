@@ -77,8 +77,7 @@ export class HomeFeaturesUnreadableError extends TerminalAuthEnrollmentVerificat
   }
 }
 
-export const CLI_HOME_UNREACHABLE_MESSAGE =
-  'Can\u2019t reach the selected Home. Check its address and your connection, then try again.';
+export { CLI_HOME_UNREACHABLE_MESSAGE } from '@/api/client/homeTransportFailureMessage';
 
 export function createTerminalAuthHomeFeaturesError(
   snapshot: Extract<CliServerFeaturesSnapshot, { status: 'error' }>,
@@ -86,7 +85,7 @@ export function createTerminalAuthHomeFeaturesError(
 ): TerminalAuthEnrollmentVerificationError {
   if (snapshot.reason === 'network') {
     return new TerminalAuthEnrollmentVerificationError(
-      'HOME_FEATURES_NETWORK', 'The selected Home features could not be reached. Check connectivity and retry.',
+      'HOME_FEATURES_NETWORK', snapshot.transportMessage ?? 'The selected Home features could not be reached. Check connectivity and retry.',
       { cause: { code: 'ERR_NETWORK' }, authCategory: snapshot.transportCategory ?? 'network_error', ...(carrier ? { carrierFailure: { attemptedCarrier: carrier, reason: 'transport' } } : {}) },
     );
   }

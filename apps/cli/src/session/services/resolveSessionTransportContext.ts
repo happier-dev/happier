@@ -13,6 +13,7 @@ import { projectLegacySessionAccessCapabilitiesV1, readSessionAccessProjectionRo
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import {
+    AccountEncryptionCurrentnessUnavailableError,
     fetchAccountEncryptionCurrentness,
     isAccountEncryptionCurrentnessRouteAbsent,
     readPlainBearerToken,
@@ -22,6 +23,7 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTransport';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { readHomeTransportFailure } from '@/api/client/homeTransportFailureMessage';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 import type {
@@ -281,12 +283,18 @@ async function resolveSessionTransport(
             throw params.actionRequestId ? Object.assign(error, { requestId: params.actionRequestId }) : error;
         }
         if (error instanceof ConfiguredHomeGatewayRefusal) throw error;
-        const { kind, statusCode } = classifyServerEndpointError(error);
+        const transportFailure = readHomeTransportFailure(
+            error instanceof AccountEncryptionCurrentnessUnavailableError ? error.cause : error,
+            resolveServerHttpBaseUrl(),
+        );
+        const { kind, statusCode } = classifyServerEndpointError(transportFailure?.kind === 'saved' ? transportFailure.error : error);
         const authenticationFailed = kind === 'auth_failed';
         if (authenticationFailed || kind === 'network' || kind === 'timeout' || kind === 'server_error'
-            || kind === 'dependency_unavailable' || kind === 'rate_limited') {
+            || kind === 'dependency_unavailable' || kind === 'rate_limited' || transportFailure) {
             const code = authenticationFailed ? 'not_authenticated' : 'server_unreachable';
-            const message = authenticationFailed ? `${subject} authentication failed` : `${subject} Home is unavailable`;
+            const message = authenticationFailed
+                ? `${subject} authentication failed`
+                : transportFailure?.message ?? `${subject} Home is unavailable`;
             const refusal = Object.assign(new Error(message, { cause: error }), { code });
             const failure = {
                 ok: false,

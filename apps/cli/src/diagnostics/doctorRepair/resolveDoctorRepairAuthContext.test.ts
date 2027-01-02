@@ -51,6 +51,41 @@ describe('doctor repair auth context', () => {
     });
   });
 
+  it('reports the certificate failure for a stored sign-in in text and JSON', async () => {
+    await withTempDir('doctor-home-tls-', async (homeDir) => {
+      const origin = 'https://home-certificate.test';
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      await updateSettings((current) => ({ ...current, activeServerId: 'home-cert', servers: { ...current.servers, 'home-cert': {
+        id: 'home-cert', name: 'Home', serverUrl: origin, webappUrl: origin, createdAt: 0, updatedAt: 0, lastUsedAt: 0,
+      } } }));
+      reloadConfiguration();
+      await writeCredentialsTokenOnly({ token: 'fixture-stored-sign-in' });
+      vi.stubGlobal('fetch', async () => {
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error('private diagnostic'), { code: 'CERT_HAS_EXPIRED' }) });
+      });
+      const result = await resolveDoctorRepairAuthContext();
+      expect(result.authSignals).toEqual(expect.arrayContaining([expect.objectContaining({
+        serverId: 'home-cert', isActive: true, credentialState: 'unknown',
+      })]));
+      const report = await buildDoctorRepairReport({
+        ...result,
+        currentCli: { releaseChannel: 'dev', ringId: 'publicdev', version: '0.0.0', binaryPath: null, shim: 'hdev', invoker: 'happier', pathWinnerShim: null, pathWinnerResolvesToThisBinary: null },
+        automaticStartup: [], currentlyRunning: [], localRelays: [],
+        plan: { currentReleaseChannel: 'publicdev', existingServices: [], actions: [], manualWarnings: [] },
+        currentServerId: configuration.activeServerId, preferredMode: 'user',
+        latestRelayVersionForCurrentChannel: null, platform: 'linux', uid: null,
+      });
+      const text = renderAuthentication(report.authProfiles, report.hasAnyServerProfile).join('\n');
+      expect(text).toContain(`This computer doesn’t trust the Home’s own certificate at ${origin}.`);
+      expect(text).toContain('Ask the person who runs it.');
+      expect(JSON.parse(JSON.stringify(report)).authProfiles).toEqual(expect.arrayContaining([
+        expect.objectContaining({ connectionFailureMessage: expect.stringContaining(origin), credentialState: 'unknown' }),
+      ]));
+      expect(text).not.toContain('private diagnostic');
+    });
+  });
+
   it.each(['missing', 'invalid', 'valid', 'older-home'] as const)('offers executable repair guidance for a %s runtime-only Home without persisting a profile', async (scenario) => {
     const credentialState = scenario === 'older-home' ? 'valid' : scenario;
     await withTempDir('doctor-runtime-only-home-', async (homeDir) => {

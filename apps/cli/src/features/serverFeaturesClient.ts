@@ -12,7 +12,6 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeBoundedResponseText, parseFeatureResponseJson, parseServerFeatures } from './serverFeaturesParse';
 import { createHttpStatusError, isHomeGatewayPageStatus, isHomeRefusalBody, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
-import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { hasSessionStartHomeWaits, isSilentHome, observeCommandHomeWait, resolveHomeAnswerTimeoutMs, withoutSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -39,6 +38,7 @@ export type CliServerFeaturesSnapshot =
       homeRefused?: true;
       homeRefusalCode?: string;
       transportCategory?: 'tls_error';
+      transportMessage?: string;
       /** When the server said how long it will be unavailable (Retry-After on a non-OK response). */
       retryLater?: RetryLaterHints;
     }>;
@@ -302,12 +302,11 @@ async function requestServerFeaturesSnapshot(
     if (error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError) throw error;
     const isTimeout = error instanceof Error && error.name === 'AbortError';
     if (isTimeout) observation?.timedOut(timeoutMs);
-    const cause = error instanceof Error ? error.cause : undefined;
-    const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
-      : error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    const { readHomeTransportFailure } = await import('@/api/client/homeTransportFailureMessage');
+    const failure = readHomeTransportFailure(error, params.serverUrl);
     return { status: 'error', reason: isTimeout ? 'timeout' : 'network',
-      ...(typeof code === 'string' && isNativeHomeTlsErrorCode(code, params.serverUrl.startsWith('https:'))
-        ? { transportCategory: 'tls_error' as const } : {}) };
+      ...(failure ? { transportMessage: failure.message } : {}),
+      ...(failure?.kind === 'tls' ? { transportCategory: 'tls_error' as const } : {}) };
   }
 }
 

@@ -219,6 +219,7 @@ export async function buildDoctorRepairReport(params: Readonly<{
       serverUrl: s.serverUrl,
       credentialState: s.credentialState,
       machineRegistered: s.machineRegistered,
+      ...(s.connectionFailureMessage ? { connectionFailureMessage: s.connectionFailureMessage } : {}),
       ...(s.registrationBlocker ? { registrationBlocker: s.registrationBlocker } : {}),
       isActive: s.isActive,
       ...(s.isRuntimeOnly ? { isRuntimeOnly: true } : {}),

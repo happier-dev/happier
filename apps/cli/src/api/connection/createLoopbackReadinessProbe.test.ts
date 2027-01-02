@@ -235,6 +235,11 @@ describe('createLoopbackReadinessProbe', () => {
             expect(result).toMatchObject({ status: 'server_unreachable', failure: untrustedServer || redirected
               ? { code: 'home_tls_failed', retryable: false }
               : { code: 'client_certificate_unavailable', reason: 'missing' } });
+            if (untrustedServer) {
+              expect(result).toMatchObject({
+                errorMessage: expect.stringContaining(`This computer doesn’t trust the Home’s own certificate at ${origin}. Ask the person who runs it.`),
+              });
+            }
             return;
           }
           expect(verifiedRequests).toBe(1);
