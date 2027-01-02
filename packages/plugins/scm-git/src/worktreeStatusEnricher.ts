@@ -109,6 +109,11 @@ async function readIndexFacts(path: string, timeoutMs: number, directories: Read
     return { hasSubmodules, trackedDirectories };
 }
 
+/** Whether a checkout's index has a submodule; undefined when it couldn't be read. */
+export async function readGitIndexHasSubmodules(path: string): Promise<boolean | undefined> {
+    return (await readIndexFacts(path, 60_000, new Set()))?.hasSubmodules;
+}
+
 async function readLastReflogTime(gitDirPath: string, command: (args: string[]) => Promise<ScmExecResult>): Promise<number | undefined> {
     const files = readRepositoryFileSystem();
     try {

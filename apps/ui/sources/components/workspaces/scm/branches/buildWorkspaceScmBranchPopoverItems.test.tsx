@@ -99,6 +99,16 @@ describe('buildWorkspaceScmBranchPopoverItems (Git lab BR)', () => {
         expect(screen.tree.findByType(StartEllipsisText).props.children).toBe('~/projects/repository/worktrees/feature-north');
     });
 
+    it.each([true, false])('says that a worktree was merged by squash or rebase (can open it: %s)', async (canOpenWorktree) => {
+        const { buildWorkspaceScmBranchPopoverItems } = await import('./buildWorkspaceScmBranchPopoverItems');
+        const { worktreeItems } = buildWorkspaceScmBranchPopoverItems({ ...base, canCreateWorktrees: true, canLaunchWorktreeSession: true,
+            canOpenWorktree, hasMachineTarget: true,
+            worktreeRows: [{ path: '/repo/.dev/worktree/north', branch: 'north', mergeStatus: 'merged_patch_id' }] });
+        const row = worktreeItems.find(({ id }) => id === `worktree:${canOpenWorktree ? 'open' : 'remove'}:/repo/.dev/worktree/north`);
+        expect(row?.accessibilityLabel).toContain('north');
+        expect(row?.accessibilityLabel).toContain('sessionGitBranches.mergedByPatchId');
+    });
+
     // The menu draws a checked row's check beside its designation; a row that drew its own showed two.
     it('leaves the check of the current branch and worktree to the menu, keeping the ahead mark', async () => {
         const { Icon } = await import('@/components/ui/icons/Icon');

@@ -10,6 +10,7 @@ import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { readGitRetentionKind } from './worktreeRetentionFacts.js';
+import { readGitIndexHasSubmodules } from '../worktreeStatusEnricher.js';
 
 type Input = Readonly<{ context: ScmBackendContext; request: ScmWorktreeRetireRequest; signal?: AbortSignal }>;
 function failure(error: string, errorCode: ScmOperationErrorCode = SCM_OPERATION_ERROR_CODES.COMMAND_FAILED): ScmWorktreeRemoveResponse {
@@ -121,9 +122,9 @@ async function move(input: Input, restoring: boolean): Promise<ScmWorktreeRemove
         const unlock = await command(input, ['worktree', 'unlock', '--', worktreePath]);
         if (!unlock.success) return failure(unlock.stderr);
     } else {
-        const submodules = await command(input, ['-C', worktreePath, 'ls-files', '--stage', '-z']);
-        if (!submodules.success) return failure(submodules.stderr);
-        if (submodules.stdout.split('\0').some(entry => entry.startsWith('160000 ')))
+        const hasSubmodules = await readGitIndexHasSubmodules(worktreePath);
+        if (hasSubmodules === undefined) return failure('Failed to read the files of the worktree');
+        if (hasSubmodules)
             return failure('Worktree has submodules; only Delete now is supported', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
         await input.context.beforeFilesystemMutation?.();
     }

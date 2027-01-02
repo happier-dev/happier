@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createGitBackend } from '../backend.js';
-import { runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
 import { createStorageWorktreeOperations } from '@/storage/worktrees/storageWorktreeOperations';
@@ -315,6 +315,41 @@ describe('worktree retention through the Git backend', () => {
             await expect(lstat(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(git(f.root, 'show-ref', '--verify', 'refs/heads/feature')).toContain('refs/heads/feature');
         });
+    });
+    it.each([undefined, 2])('lets Git keep a clean worktree when a file arrives at the moment of its removal (accepted: %s)', async accepted => {
+        const f = await fixture();
+        git(f.root, 'config', 'status.showUntrackedFiles', 'no');
+        const late = join(f.path, 'late');
+        const run = createRealGitScmBackendRuntimeServices().runCommand;
+        const removals: (readonly string[])[] = [];
+        const remove = (discardUncommittedChanges?: number) => runWithGitScmCommandRunner(async input => {
+            if (input.args.includes('remove')) {
+                if (removals.length === 0) await writeFile(late, 'saved at the last moment');
+                removals.push(input.args);
+            }
+            return run(input);
+        }, () => f.backend.worktreeRemove({ context: f.context, request: { worktreePath: f.path, confirmed: true,
+            authorizationToken: 'remove-worktree', ...(discardUncommittedChanges ? { discardUncommittedChanges } : {}) } }));
+
+        expect(await remove(accepted)).toMatchObject(accepted === undefined
+            ? { success: false, errorCode: 'CONFLICTING_WORKTREE', uncommittedChangeCount: 1 } : { success: false });
+        expect(removals).toHaveLength(1);
+        expect(await readFile(late, 'utf8')).toBe('saved at the last moment');
+        expect(await readFile(join(f.path, 'file'), 'utf8')).toBe('original');
+        expect(git(f.root, 'worktree', 'list', '--porcelain')).toContain(f.path);
+
+        expect(await remove(1)).toMatchObject({ success: true });
+        await expect(lstat(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+    it('removes a clean worktree with ignored files', async () => {
+        const f = await fixture();
+        await mkdir(join(f.path, 'trash')); await writeFile(join(f.path, 'trash', 'cache'), 'ignored');
+        await runWithRealGitScmRuntime(async () => {
+            expect(await f.backend.worktreeRemove({ context: f.context, request: { worktreePath: f.path, confirmed: true, authorizationToken: 'remove-worktree' } }))
+                .toMatchObject({ success: true });
+        });
+        await expect(lstat(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(git(f.root, 'worktree', 'list', '--porcelain')).not.toContain(f.path);
     });
     it.each(['assume-unchanged', 'skip-worktree'])('requires accepting an edit hidden by %s before deleting a worktree', async flag => {
         const f = await fixture();

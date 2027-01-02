@@ -26,6 +26,7 @@ import { readGitPathOutput } from '../readGitPathOutput.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { countGitAssumeUnchangedFiles, GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
 import { readGitRetentionKind } from './worktreeRetentionFacts.js';
+import { readGitIndexHasSubmodules } from '../worktreeStatusEnricher.js';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 
 function normalizeBaseRef(value: string | null | undefined): string | null {
@@ -227,17 +228,20 @@ export async function gitWorktreeRemove(input: {
                 error: 'Nested registered worktrees must be removed first' };
         }
         let retainedEntry: string | null = null;
+        let locked = false;
         if (identity) {
             try {
                 const files = readRepositoryFileSystem();
                 const lock = Buffer.from(await files.readFile(files.commandPaths?.fromCommandPath(join(identity.gitDirPath, 'locked')) ?? join(identity.gitDirPath, 'locked'))).toString('utf8').trim();
+                locked = true;
                 if (lock.startsWith('happier-trash:')) retainedEntry = lock.slice('happier-trash:'.length);
             } catch { /* Ordinary worktrees are unlocked. */ }
         }
 
-        // Git only checks this without --force, which clean worktrees with submodules or a lock need.
+        // Read here to say how many changes there are, and for the worktrees Git only removes with --force.
         const accepted = input.request.discardUncommittedChanges;
         const checksChanges = identity !== null && retainedEntry === null && accepted !== 'all';
+        let discardsChanges = false;
         const refuseUnacceptedChanges = async (): Promise<ScmWorktreeRemoveResponse | null> => {
             if (!checksChanges) return null;
             const status = await runScmCommand({ bin: 'git', cwd: path, env: buildScmNonInteractiveEnv(),
@@ -249,6 +253,7 @@ export async function gitWorktreeRemove(input: {
             if (hidden === null) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
                 error: 'Failed to read the uncommitted changes of the worktree' };
             const uncommittedChangeCount = reportedPaths.size + hidden;
+            discardsChanges = uncommittedChangeCount > 0;
             if (uncommittedChangeCount <= (accepted ?? 0)) return null;
             return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE, uncommittedChangeCount,
                 error: `Nothing was removed: uncommitted changes in this worktree: ${uncommittedChangeCount}. Commit or move them, or accept their loss with discardUncommittedChanges.` };
@@ -257,13 +262,21 @@ export async function gitWorktreeRemove(input: {
         if (refused) return refused;
 
         await input.context.beforeFilesystemMutation?.(missingWorktree);
+        // Git refuses a missing, locked or submodule worktree without --force.
+        const commandPaths = readRepositoryFileSystem().commandPaths;
+        const needsForce = identity === null || locked || accepted === 'all'
+            || await readPathIdentity(commandPaths?.fromCommandPath(join(identity.gitDirPath, 'modules')) ?? join(identity.gitDirPath, 'modules')) !== null
+            || await readGitIndexHasSubmodules(path) === true;
         // Project cleanup can wait for a person, and work can go on meanwhile.
         const refusedAfterCleanup = await refuseUnacceptedChanges();
         if (refusedAfterCleanup) return refusedAfterCleanup;
+        // For every other worktree Git's own last check stands, so a file that arrives after ours is kept.
+        const force = needsForce || discardsChanges;
         const result = await runScmCommand({
             bin: 'git',
             cwd: input.context.cwd,
-            args: ['worktree', 'remove', '--force', '--force', '--', path],
+            args: force ? ['worktree', 'remove', '--force', '--force', '--', path]
+                : [...GIT_WORKTREE_REMOVAL_STATUS_OPTIONS, '-c', 'status.showUntrackedFiles=all', 'worktree', 'remove', '--', path],
             timeoutMs: 60_000,
             env: buildScmNonInteractiveEnv(),
         });
@@ -277,6 +290,10 @@ export async function gitWorktreeRemove(input: {
             const guarded = (repositoryRoot !== null && isCanonicalAbsolutePathInsideRoot(join(repositoryRoot, '.dev', 'worktree'), path))
                 || (retainedEntry !== null && basename(path) === 'payload' && basename(dirname(path)) === retainedEntry);
             const registeredPaths = registered.success ? parseGitWorktreeListPorcelain({ worktreesOutput: registered.stdout, currentWorktreePath: null }) : null;
+            if (!force && !result.success && registeredPaths?.some(entry => canonicalAbsolutePathsEqual(entry.path, path))) {
+                return await refuseUnacceptedChanges() ?? { success: false, stdout: result.stdout, stderr: result.stderr,
+                    error: result.stderr || 'Failed to remove worktree', errorCode: mapGitErrorCode(result.stderr) };
+            }
             const fresh = await readPathIdentity(path);
             const repository = identity ? await inspectGitCheckoutIdentity({ cwd: input.context.cwd }) : null;
             const same = before && fresh && before.dev === fresh.dev && before.ino === fresh.ino && fresh.isDirectory() && !fresh.isSymbolicLink()

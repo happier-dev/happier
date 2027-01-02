@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execOrThrow, stageProcessCustodyRuntime } from '@happier-dev/cli-common/componentArtifacts';
@@ -15,6 +15,9 @@ export async function createProcessCustodyFixture(input: Readonly<{ repoRoot?: s
         await stageProcessCustodyRuntime({ repoRoot, payloadDir: payload, target,
             prebuiltExecutablePath: executablePath, runCommand: execOrThrow,
         });
+        // An installed computer has the process tree owner beside the helper; stopping a command early loads it.
+        await mkdir(join(payload, 'scripts'), { recursive: true });
+        await copyFile(join(repoRoot, 'apps', 'cli', 'scripts', 'process_tree.cjs'), join(payload, 'scripts', 'process_tree.cjs'));
         Object.defineProperty(process, 'execPath', { ...originalExecutable, value: join(payload, 'happier') });
     } catch (error) { await rm(scratch, { recursive: true, force: true }); throw error; }
     return async () => {

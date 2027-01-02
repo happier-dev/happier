@@ -15,7 +15,7 @@ import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeMo
 import { formatScmTimelineWhen } from '@/scm/history/historyPresentation';
 import { resolveScmStashIconName, resolveScmStashOrigin, resolveScmStashTitle } from '@/scm/stash/stashPresentation';
 
-import { renderWorktreePatchMergeBadge } from '../worktrees/WorktreePatchMergeBadge';
+import { readWorktreePatchMergeLabel, renderWorktreePatchMergeBadge } from '../worktrees/WorktreePatchMergeBadge';
 
 function WorktreePathSubtitle({ path }: Readonly<{ path: string }>) {
     return <StartEllipsisText style={useItemSubtitleTextStyle()}>{path}</StartEllipsisText>;
@@ -112,6 +112,7 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
     if (input.canLaunchWorktreeSession && input.worktreeRows.length > 0) {
         for (const worktree of input.worktreeRows) {
             const mergeBadge = renderWorktreePatchMergeBadge(worktree);
+            const mergeLabel = readWorktreePatchMergeLabel(worktree);
             if (input.canOpenWorktree !== false) {
                 const title = worktree.branch ?? worktree.path;
                 const path = <WorktreePathSubtitle path={formatPathRelativeToHome(worktree.path, input.homeDir)} />;
@@ -120,7 +121,7 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
                     title,
                     subtitle: worktree.path,
                     subtitleNode: mergeBadge ? <WorktreeMergedSubtitle badge={mergeBadge}>{path}</WorktreeMergedSubtitle> : path,
-                    accessibilityLabel: worktree.branch ? `${worktree.branch}, ${worktree.path}` : worktree.path,
+                    accessibilityLabel: [worktree.branch, worktree.path, mergeLabel].filter(Boolean).join(', '),
                     category: t('sessionGitBranches.category.worktrees'),
                     left: glyph('git-branch'),
                     disabled: worktree.isCurrent === true,
@@ -139,7 +140,7 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
                     ...(input.canOpenWorktree === false && mergeBadge
                         ? {
                             subtitleNode: <WorktreeMergedSubtitle badge={mergeBadge}>{subtitle}</WorktreeMergedSubtitle>,
-                            accessibilityLabel: `${t('files.branchMenu.worktrees.removeTitle')}. ${subtitle}`,
+                            accessibilityLabel: `${t('files.branchMenu.worktrees.removeTitle')}. ${subtitle}. ${mergeLabel}`,
                         }
                         : {}),
                     disabled: !input.hasMachineTarget,

@@ -12,7 +12,7 @@ import { t } from '@/text';
 import type { RepoWorktreeRow } from '../branches/buildWorkspaceScmBranchPopoverItems';
 import { filterVisibleRepoWorktreeRows } from './filterVisibleRepoWorktreeRows';
 import { sortRepoWorktreeRows } from './sortRepoWorktreeRows';
-import { renderWorktreePatchMergeBadge } from './WorktreePatchMergeBadge';
+import { readWorktreePatchMergeLabel, renderWorktreePatchMergeBadge } from './WorktreePatchMergeBadge';
 import { Icon } from '@/components/ui/icons/Icon';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -84,11 +84,13 @@ export const WorkspaceWorktreeListSection = React.memo((props: Readonly<{
             ) : (
                 filteredWorktrees.map((worktree) => {
                     const mergeBadge = renderWorktreePatchMergeBadge(worktree);
+                    const mergeLabel = readWorktreePatchMergeLabel(worktree);
                     return <Item
                         key={worktree.path}
                         testID={`workspace-worktree-row:${worktree.path}`}
                         title={worktree.branch ?? worktree.path}
                         subtitle={worktree.path}
+                        accessibilityLabel={mergeLabel ? [worktree.branch, worktree.path, mergeLabel].filter(Boolean).join(', ') : undefined}
                         selected={props.selectedRootPath === worktree.path}
                         onPress={() => props.onSelectRootPath(worktree.path)}
                         rightElement={(mergeBadge || worktree.isCurrent) ? (

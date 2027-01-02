@@ -120,5 +120,7 @@ describe('WorkspaceWorktreeListSection', () => {
         );
 
         expect(screen.findByTestId('workspace-worktree-merged-patch-id:/repo/.worktrees/feature-squash')).not.toBeNull();
+        expect(screen.findByTestId('workspace-worktree-row:/repo/.worktrees/feature-squash')?.props.accessibilityLabel)
+            .toBe('feature/squash, /repo/.worktrees/feature-squash, sessionGitBranches.mergedByPatchId');
     });
 });
