@@ -549,10 +549,22 @@ test('a changed paragraph is followed by its earlier words, and the rest of the 
         const [drawn, earlier] = await Promise.all([page.locator('.layout-page-mirror .layout-run-text', { hasText: 'We are closed' }).first(), before.locator('p')]
             .map(words => words.evaluate(element => getComputedStyle(element).fontFamily)));
         expect(earlier!.split(',')[0]).toBe(drawn!.split(',')[0]);
-        await expect.poll(() => before.locator('p').evaluate(words => {
-            const families = getComputedStyle(words).fontFamily.split(',').map(family => family.trim().replace(/"/gu, ''));
-            return [...document.fonts].some(face => face.status === 'loaded' && families.includes(face.family));
-        })).toBe(true);
+        // Chromium reports the faces that actually paint these words, including local faces.
+        const fontInspector = await page.context().newCDPSession(page);
+        try {
+            await fontInspector.send('DOM.enable');
+            await fontInspector.send('CSS.enable');
+            const { root } = await fontInspector.send('DOM.getDocument');
+            const { nodeId } = await fontInspector.send('DOM.querySelector', {
+                nodeId: root.nodeId, selector: '[data-testid="office-paragraph-before"] p',
+            });
+            await expect.poll(async () => {
+                const { fonts } = await fontInspector.send('CSS.getPlatformFontsForNode', { nodeId });
+                return fonts.filter(face => face.glyphCount > 0).map(face => face.familyName);
+            }).toEqual([expect.stringMatching(/^(?:Times New Roman|Liberation Serif)$/u)]);
+        } finally {
+            await fontInspector.detach();
+        }
         const changed = page.locator('.office-docx-mark[data-paragraph="2"]').last();
         const [now, was, pushed] = await Promise.all([changed.boundingBox(), before.boundingBox(), next.boundingBox()]);
         expect(was!.y).toBeGreaterThanOrEqual(now!.y + now!.height);
