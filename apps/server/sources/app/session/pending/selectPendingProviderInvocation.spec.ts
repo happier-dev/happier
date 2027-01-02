@@ -21,6 +21,52 @@ describe('selectPendingProviderInvocation', () => {
         rows, foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle', allowPersonBeforeReports,
     });
 
+    describe.each([
+        { recipient: 'Session', allowPersonBeforeReports: true },
+        { recipient: 'Run', allowPersonBeforeReports: false },
+    ])('idle $recipient with a check-in hold', ({ allowPersonBeforeReports }) => {
+        const held = { ...row('held', 'enqueue', 1), deliveryState: 'blocked',
+            deliveryBlockedReason: 'autonomous_check_in', autonomousExchangeCause: 'agent_session' };
+        const machineReceipt = { v: 1, issuer: 'authenticatedMachine',
+            admittedTarget: { homeId: 'home', accountId: 'account-1', sessionId: 'session', machineId: 'machine', installationId: 'installation' } };
+        const direct = (id: string, position: number) => ({
+            ...row(id, 'enqueue', position), messageRole: 'user', inputAdmissionReceipt: machineReceipt,
+        });
+        const select = (...later: Parameters<typeof selectPendingProviderInvocation>[0]['rows']) =>
+            selectFifo([held, ...later], allowPersonBeforeReports);
+
+        it('claims a machine-carried person message without verifiedPresentUser', () => {
+            expect(select(direct('person', 2))).toEqual({ localId: 'person', providerAction: 'send' });
+        });
+
+        it('claims a returned answer that keeps Follow context', () => {
+            expect(select({ ...direct('answer', 2), autonomousExchangeCause: 'returned_answer',
+                inputAdmissionReceipt: { ...machineReceipt, followDeliveryV1: reportReceipt.followDeliveryV1 } }))
+                .toEqual({ localId: 'answer', providerAction: 'send' });
+        });
+
+        it('leaves a causally settled agent message waiting even with a direct receipt', () => {
+            expect(select({ ...direct('agent', 2), autonomousExchangeCause: 'agent_session', inputAdmissionReceipt: personReceipt }))
+                .toEqual({ deferredReason: 'waiting_for_predecessor' });
+        });
+
+        it('claims a Workflow or Automation step with its direct machine receipt', () => {
+            expect(select(direct('workflow-step', 2))).toEqual({ localId: 'workflow-step', providerAction: 'send' });
+        });
+
+        it('keeps two held exchanges and quiet Follow context waiting while admitting the next direct input', () => {
+            const anotherHold = { ...held, localId: 'another-exchange', position: 2 };
+            const quiet = { ...direct('quiet-context', 3),
+                inputAdmissionReceipt: { ...machineReceipt,
+                    followDeliveryV1: { ...reportReceipt.followDeliveryV1, delivery: 'next_turn' } } };
+            const fileNote = { ...direct('file-note', 4),
+                inputAdmissionReceipt: { ...machineReceipt, nextTurnNote: 'file_review_note.v1' } };
+            expect(select(anotherHold, quiet, fileNote)).toEqual({ deferredReason: 'waiting_for_predecessor' });
+            expect(select(anotherHold, quiet, fileNote, direct('later-person', 5)))
+                .toEqual({ localId: 'later-person', providerAction: 'send' });
+        });
+    });
+
     it('sends the first person input ahead of an unclaimed prefix of Follow reports', () => {
         const workflowReport = { ...row('workflow-report', 'enqueue', 2), autonomousExchangeCause: null,
             inputAdmissionReceipt: { ...reportReceipt, followDeliveryV1: { ...reportReceipt.followDeliveryV1,

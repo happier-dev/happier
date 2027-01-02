@@ -201,14 +201,16 @@ function selectFifoCandidate(ordered: readonly PendingInvocationCandidate[], all
         return (allowPersonBeforeReports ? selectPendingPersonBeforeReports(ordered) : undefined) ?? head;
     }
 
-    // Person intervention can start a fresh exchange while the previous
-    // autonomous original stays under its own check-in controls.
+    // Fresh inputs and returned answers can pass a paused exchange. Home still checks
+    // the protected source and its exchange limit when the receiver settles an input.
     for (const row of ordered) {
         if (isAutonomousCheckInHold(row)) continue;
         if (row.deliveryState != null) break;
         if (row.messageRole !== 'user') continue;
+        if (row.autonomousExchangeCause === 'returned_answer') return row;
+        if (row.autonomousExchangeCause != null) continue;
         const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-        if (receipt?.issuer === 'authenticatedAccount' && isDirectAutonomousExchangeRootReceipt(receipt, row.localId)) return row;
+        if (receipt && !receipt.nextTurnNote && isDirectAutonomousExchangeRootReceipt(receipt, row.localId)) return row;
     }
     return head;
 }

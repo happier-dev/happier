@@ -181,6 +181,10 @@ export function createSessionAccountActionExecutor(params: Readonly<{
             needsSessionTargetTransport = normalizeSessionTargetV1(operand) !== params.client.sessionId || boundSendNeedsDaemon;
           } catch { /* The canonical Action validator reports malformed operands. */ }
         }
+        // A Run without a local Machine port sends through its occurrence-bound daemon admission.
+        needsSessionTargetTransport ||= actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+          && context?.runtimeRunOccurrenceId !== undefined
+          && !params.client.getMachineAdmissionTransport?.();
       }
       // The bound host owns its Board key, wake schedules and admitted MCP profile.
       // Other Session readers use the credentialed owner, including reads of children.

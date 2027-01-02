@@ -6,6 +6,8 @@ import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
+import { AUTONOMOUS_EXCHANGE_ROOT_STATE_SELECT, readAutonomousExchangeRootAfterMessageMissInTx,
+    updatePendingAutonomousExchangeRootInTx } from './pendingAutonomousExchangeRoot';
 
 let resolvedStoredAutonomousExchangeStateSchema: typeof AutonomousExchangeStateV1Schema | null = null;
 function getStoredAutonomousExchangeStateSchema(): typeof AutonomousExchangeStateV1Schema {
@@ -23,16 +25,19 @@ function rootPairKey(sessionId: string, localId: string): string {
     return `${sessionId.length}:${sessionId}:${localId}`;
 }
 
-/** Join host-accepted input to the canonical started Turn, whichever persisted first. */
+/** Count the provider-accepted Run input, or join primary acceptance to its published Turn. */
 export async function reconcileAutonomousExchangeAcceptedTurnInTx(
     tx: Tx,
-    params: Readonly<{ sessionId: string; turnId: string; startingInputId?: string }>,
+    params: Readonly<{ sessionId: string; turnId: string }> & (
+        | Readonly<{ targetExecutionRunId: string; startingInputId?: never }>
+        | Readonly<{ targetExecutionRunId?: never; startingInputId?: string }>
+    ),
 ): Promise<void> {
-    const started = await tx.sessionTurn.findUnique({
+    const targetExecutionRunId = params.targetExecutionRunId ?? null;
+    if (targetExecutionRunId === null && !await tx.sessionTurn.findUnique({
         where: { sessionId_turnId: { sessionId: params.sessionId, turnId: params.turnId } },
         select: { id: true },
-    });
-    if (!started) return;
+    })) return;
     if (params.startingInputId) {
         // Pending remains the exact original-input custody owner until retirement.
         // ACK and Turn begin can arrive in either order, so stamp whichever row exists.
@@ -54,7 +59,7 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
     }
     const inputs = await tx.sessionMessage.findMany({
         where: { sessionId: params.sessionId, acceptedTurnId: params.turnId,
-            targetExecutionRunId: null, turnStartWitnessId: params.turnId,
+            targetExecutionRunId, ...(targetExecutionRunId === null ? { turnStartWitnessId: params.turnId } : {}),
             acceptedTurnCounted: false, autonomousExchangeCause: 'agent_session',
             autonomousExchangeRootSessionId: { not: null },
             autonomousExchangeRootLocalId: { not: null },
@@ -88,7 +93,7 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
             where: {
                 sessionId: params.sessionId,
                 acceptedTurnId: params.turnId,
-                targetExecutionRunId: null,
+                targetExecutionRunId,
                 acceptedTurnCounted: true,
                 OR: pairs.map(pair => ({
                     autonomousExchangeRootSessionId: pair.rootSessionId,
@@ -121,8 +126,7 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
             where: {
                 OR: pairs.map(pair => ({ sessionId: pair.rootSessionId, localId: pair.rootLocalId })),
             },
-            select: { id: true, sessionId: true, localId: true, rowRevision: true, inputAdmissionReceipt: true,
-                autonomousExchangeState: true, session: { select: { accountId: true } } },
+            select: { ...AUTONOMOUS_EXCHANGE_ROOT_STATE_SELECT, sessionId: true, localId: true, rowRevision: true },
         });
         for (const root of roots) {
             if (root.localId !== null) {
@@ -144,7 +148,9 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
         if (!rootSessionId || !rootLocalId || !input.acceptedTurnKind) continue;
         const key = rootPairKey(rootSessionId, rootLocalId);
         if (countedRoots.has(key)) continue;
-        const root = rootsByKey.get(key);
+        const committedRoot = rootsByKey.get(key);
+        const root = committedRoot ? { storage: 'message' as const, ...committedRoot }
+            : await readAutonomousExchangeRootAfterMessageMissInTx(tx, { sessionId: rootSessionId, localId: rootLocalId });
         // Only the receiving Account's root can count its native starts. A
         // foreign cause carries neither its actor nor its private preference.
         if (!root || root.session.accountId !== session.accountId
@@ -155,7 +161,11 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
             cause: 'agent_session', deliveryKind: input.acceptedTurnKind === 'followUp' ? 'followUp' : 'newTurn',
             turnId: params.turnId, startsNewTurn: true,
         });
-        pendingRootUpdates.push({ id: root.id, rowRevision: root.rowRevision, next });
+        if (root.storage === 'pending') {
+            await updatePendingAutonomousExchangeRootInTx(tx, root, next);
+        } else {
+            pendingRootUpdates.push({ id: root.id, rowRevision: root.rowRevision, next });
+        }
         countedRoots.add(key);
         countedInputIds.push(input.id);
     }

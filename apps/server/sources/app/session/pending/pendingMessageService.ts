@@ -2,6 +2,8 @@ import { isTerminalWorkflowReturnForOriginInTx } from '@/app/workflows/workflowR
 import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { randomUUID } from 'node:crypto';
+import { AUTONOMOUS_EXCHANGE_ROOT_STATE_SELECT, readAutonomousExchangeRootAfterMessageMissInTx,
+    updatePendingAutonomousExchangeRootInTx } from './pendingAutonomousExchangeRoot';
 
 import { HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY, HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { matchesSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
@@ -59,7 +61,7 @@ import { derivePendingSendAsNewLocalId, isRefusedPendingInput, isUnavailablePend
 import { resolveSessionAccountChangePublications, type SessionAccountChangePublication } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
-import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere, pendingQueueCountChange, readPendingQueueCountsInTx, visibleMainPendingMessageWhere } from './pendingQueueVisibility';
+import { buildVisiblePendingDiscardedWhere, claimedRunInputWhere, ordinaryPendingMessageWhere, pendingQueueCountChange, readPendingQueueCountsInTx, visibleMainPendingMessageWhere } from './pendingQueueVisibility';
 import { readAdmittedHomeSessionMessagePicture } from '@/app/session/inputPictures/readCommittedHomeSessionInputPicture';
 import { isPendingReplyRestoreBlocked, mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -601,6 +603,40 @@ export function needsPendingSessionHydration(rows: readonly PendingMessageRowRaw
     ));
 }
 
+async function projectPendingAutonomousExchangeRootsInTx(
+    tx: Tx, sessionId: string, actorAccountId: string, authentication: SessionAccessAuthentication,
+    rows: readonly PendingMessageRowRaw[], pending: PendingMessageRow[],
+): Promise<PendingMessageRow[]> {
+    // A shared viewer can inspect Pending without seeing the owning Account's
+    // original input pointer. Read exact stored roots in a batch; never infer
+    // an exchange from the newest transcript message.
+    const roots = new Map<string, NonNullable<PendingMessageRow['autonomousExchangeRoot']>>();
+    const held = rows.filter(row => row.status === 'queued' && row.deliveryState === 'blocked'
+        && row.deliveryBlockedReason === 'autonomous_check_in'
+        && row.autonomousExchangeRootSessionId && row.autonomousExchangeRootLocalId);
+    if (held.length && !authentication.sessionRuntimePrincipal && !authentication.contentDisclosureSessionId && !authentication.apiTokenGrant
+        && await tx.session.findFirst({ where: { id: sessionId, accountId: actorAccountId }, select: { id: true } })) {
+        const accessWhere = await buildSessionAccessWhere({ mode: 'effective_access_v1', tx,
+            accountId: actorAccountId, capability: 'readTranscript', authentication });
+        for (let offset = 0; offset < held.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+            const readable = await tx.sessionMessage.findMany({ where: {
+                OR: held.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE).map(row => ({
+                    sessionId: row.autonomousExchangeRootSessionId!, localId: row.autonomousExchangeRootLocalId!,
+                })), session: { AND: [{ accountId: actorAccountId, archivedAt: null }, accessWhere] },
+            }, select: { sessionId: true, localId: true } });
+            for (const root of readable) if (root.localId) roots.set(JSON.stringify([root.sessionId, root.localId]),
+                { sessionId: root.sessionId, localId: root.localId });
+        }
+    }
+    const rawByLocalId = new Map(held.map(row => [row.localId, row]));
+    if (!roots.size) return pending;
+    return pending.map(row => {
+        const raw = rawByLocalId.get(row.localId);
+        const root = raw && roots.get(JSON.stringify([raw.autonomousExchangeRootSessionId, raw.autonomousExchangeRootLocalId]));
+        return root ? { ...row, autonomousExchangeRoot: root } : row;
+    });
+}
+
 async function projectPendingSessionMessageRows(sessionId: string, actorAccountId: string, rows: readonly PendingMessageRowRaw[],
     authentication: SessionAccessAuthentication, isOwner: boolean): Promise<PendingMessageRow[]> {
     if (rows.length === 0) return [];
@@ -615,34 +651,10 @@ async function projectPendingSessionMessageRows(sessionId: string, actorAccountI
         const pending = await projectPendingMessageRows(tx, rows, isOwner, recipientAccountId);
         const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows,
             forEmbedVisitor: authentication.sentByEmbedVisitor !== undefined });
-        // A shared viewer can inspect Pending without seeing the owning Account's
-        // original input pointer. Read exact stored roots in a batch; never infer
-        // an exchange from the newest transcript message.
-        const roots = new Map<string, NonNullable<PendingMessageRow['autonomousExchangeRoot']>>();
-        const held = rows.filter(row => row.status === 'queued' && row.deliveryState === 'blocked'
-            && row.deliveryBlockedReason === 'autonomous_check_in'
-            && row.autonomousExchangeRootSessionId && row.autonomousExchangeRootLocalId);
-        if (held.length && !authentication.sessionRuntimePrincipal && !authentication.contentDisclosureSessionId && !authentication.apiTokenGrant
-            && await tx.session.findFirst({ where: { id: sessionId, accountId: actorAccountId }, select: { id: true } })) {
-            const accessWhere = await buildSessionAccessWhere({ mode: 'effective_access_v1', tx,
-                accountId: actorAccountId, capability: 'readTranscript', authentication });
-            for (let offset = 0; offset < held.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
-                const readable = await tx.sessionMessage.findMany({ where: {
-                    OR: held.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE).map(row => ({
-                        sessionId: row.autonomousExchangeRootSessionId!, localId: row.autonomousExchangeRootLocalId!,
-                    })), session: { AND: [{ accountId: actorAccountId, archivedAt: null }, accessWhere] },
-                }, select: { sessionId: true, localId: true } });
-                for (const root of readable) if (root.localId) roots.set(JSON.stringify([root.sessionId, root.localId]),
-                    { sessionId: root.sessionId, localId: root.localId });
-            }
-        }
-        const rawByLocalId = new Map(held.map(row => [row.localId, row]));
-        return pending.map(row => {
+        const withRoots = await projectPendingAutonomousExchangeRootsInTx(tx, sessionId, actorAccountId, authentication, rows, pending);
+        return withRoots.map(row => {
             const activationHoldReason = holds.get(row.localId);
-            const raw = rawByLocalId.get(row.localId);
-            const autonomousExchangeRoot = raw && roots.get(JSON.stringify([raw.autonomousExchangeRootSessionId, raw.autonomousExchangeRootLocalId]));
-            return { ...row, ...(activationHoldReason ? { activationHoldReason } : {}),
-                ...(autonomousExchangeRoot ? { autonomousExchangeRoot } : {}) };
+            return activationHoldReason ? { ...row, activationHoldReason } : row;
         });
     }, { transactionClass: 'pending-activation-holds-read' });
 }
@@ -936,10 +948,12 @@ export async function listPendingMessages(
                         targetPendingState,
                     } as const;
                 }
+                const rows = [...queued, ...discarded] as PendingMessageRowRaw[];
+                const pending = await projectPendingMessageRows(tx, rows, decision.access.level === 'owner',
+                    params.authentication.sentByEmbedVisitor ? undefined : actorUserId);
                 return {
                     ok: true,
-                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[], decision.access.level === 'owner',
-                        params.authentication.sentByEmbedVisitor ? undefined : actorUserId),
+                    pending: await projectPendingAutonomousExchangeRootsInTx(tx, sessionId, actorUserId, params.authentication, rows, pending),
                     targetPendingState,
                 } as const;
             });
@@ -3341,53 +3355,79 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
             where: { id: sourceSession.sourceSessionId }, select: { accountId: true },
         });
         if (!source) return { ok: false };
-        let sourceTurnInitiator: string | undefined;
-        let sourceTurnAnchors: string | null | undefined;
-        if (params.targetExecutionRunId === null && source.accountId === params.accountId) {
-            const sourceTurn = await params.tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
-                sessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId,
-            } }, select: { initiator: true, transcriptAnchorsJson: true } });
-            if (!sourceTurn) return { ok: false };
-            sourceTurnInitiator = sourceTurn.initiator;
-            sourceTurnAnchors = sourceTurn.transcriptAnchorsJson;
-        }
-        // Foreign causes use only the receiving side's existing facts. In
-        // particular a private source Run need not manufacture a SessionTurn.
-        // Exact Run targets have their own lifecycle and no Session allowance.
-        if (params.targetExecutionRunId === null && source.accountId !== params.accountId) {
+        if (source.accountId !== params.accountId) {
+            // A foreign cause uses only the receiver's own inputs.
             askedByAnotherPerson = !followDelivery;
             exchangeRoot = await readReceiverAutonomousExchangeRootInTx(params.tx, {
-                accountId: params.accountId, sessionId: params.targetSessionId,
+                accountId: params.accountId, sessionId: params.targetSessionId, targetExecutionRunId: params.targetExecutionRunId,
             }) ?? { sessionId: params.targetSessionId, localId: params.localId };
-        } else if (params.targetExecutionRunId === null) {
-            const sourceInputs = sourceSession.sourceInputId
-                ? await params.tx.sessionMessage.findMany({
-                    where: { sessionId: sourceSession.sourceSessionId,
-                        localId: sourceSession.sourceInputId },
+        } else {
+            const sourceKey = sourceSession.sourceInputId
+                ? { sessionId: sourceSession.sourceSessionId, localId: sourceSession.sourceInputId } : null;
+            const readSourceMessage = () => sourceKey ? params.tx.sessionMessage.findUnique({
+                where: { sessionId_localId: sourceKey },
+                select: { ...AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, replyProgress: true },
+            }) : null;
+            let sourceMessage = await readSourceMessage();
+            const claimedRunInput = sourceKey && (!sourceMessage || sourceMessage.targetExecutionRunId !== null && sourceMessage.acceptedTurnId === null)
+                ? await params.tx.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: sourceKey, ...claimedRunInputWhere, AND: ordinaryPendingMessageWhere() },
+                    select: { localId: true, targetExecutionRunId: true, turnStartWitnessId: true, replyProgress: true,
+                        inputAdmissionReceipt: true, autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true },
+                }) : null;
+            if (sourceKey && !claimedRunInput && (!sourceMessage || sourceMessage.targetExecutionRunId !== null && sourceMessage.acceptedTurnId === null)) {
+                sourceMessage = await readSourceMessage();
+            }
+            const exactInput = claimedRunInput ? { ...claimedRunInput, acceptedTurnId: null, acceptedTurnKind: null } : sourceMessage;
+            const sourceExecutionRunId = exactInput?.targetExecutionRunId ?? undefined;
+            const unacceptedRunInput = sourceExecutionRunId !== undefined && exactInput?.acceptedTurnId === null;
+            if (sourceExecutionRunId !== undefined && !unacceptedRunInput && exactInput?.acceptedTurnId !== sourceSession.sourceTurnId) {
+                return { ok: false, rejectionCode: 'session_input_invalid' };
+            }
+            const primaryTurn = sourceExecutionRunId === undefined ? await params.tx.sessionTurn.findUnique({
+                where: { sessionId_turnId: { sessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId } },
+                select: { initiator: true, transcriptAnchorsJson: true },
+            }) : null;
+            // A direct Run send can come from a turn that has no Home input.
+            // In that case the receiving Run supplies the root, never its lead's input.
+            const inputlessRunTurn = !primaryTurn && (unacceptedRunInput
+                || sourceExecutionRunId === undefined && !exactInput && !followDelivery
+                    && params.targetExecutionRunId !== null);
+            if (sourceExecutionRunId === undefined && !primaryTurn && !inputlessRunTurn) return { ok: false };
+            const startingRunInput = exactInput?.acceptedTurnKind === 'steer' && sourceExecutionRunId !== undefined
+                ? await params.tx.sessionMessage.findFirst({
+                    where: { sessionId: sourceSession.sourceSessionId, targetExecutionRunId: sourceExecutionRunId,
+                        acceptedTurnId: sourceSession.sourceTurnId, acceptedTurnKind: { in: ['newTurn', 'followUp'] } },
+                    orderBy: { seq: 'asc' },
                     select: { ...AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, replyProgress: true },
-                })
-                : await params.tx.sessionMessage.findMany({
-                    where: { sessionId: sourceSession.sourceSessionId,
+                }) : exactInput;
+            const sourceInputs = sourceSession.sourceInputId
+                ? startingRunInput ? [startingRunInput] : []
+                : primaryTurn ? await params.tx.sessionMessage.findMany({
+                    where: { sessionId: sourceSession.sourceSessionId, targetExecutionRunId: null,
                         acceptedTurnId: sourceSession.sourceTurnId },
                     select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT,
-                });
-            const inputlessTurnRoot = sourceInputs.length === 0 ? await readInputlessTurnExchangeRootInTx(params.tx, {
+                }) : [];
+            const inputlessTurnRoot = sourceInputs.length === 0 && primaryTurn ? await readInputlessTurnExchangeRootInTx(params.tx, {
                 accountId: params.accountId, sourceSessionId: sourceSession.sourceSessionId,
-                turnInitiator: sourceTurnInitiator, receiverSessionId: params.targetSessionId, sentLocalId: params.localId,
+                turnInitiator: primaryTurn.initiator, receiverSessionId: params.targetSessionId,
+                receiverExecutionRunId: params.targetExecutionRunId, sentLocalId: params.localId,
             }) : null;
             const resolved = inputlessTurnRoot ? { status: 'found' as const, root: inputlessTurnRoot } : await readAutonomousExchangeSourceRoot({
                 tx: params.tx,
                 sourceSessionId: sourceSession.sourceSessionId,
                 actorAccountId: params.accountId,
                 expectedTurnId: sourceSession.sourceTurnId,
-                ...(sourceSession.sourceInputId ? {
-                    currentAuthorityInput: readStoredSessionTurnAuthorityInput(sourceTurnAnchors),
+                sourceExecutionRunId,
+                unacceptedRunInput,
+                ...(sourceSession.sourceInputId && primaryTurn ? {
+                    currentAuthorityInput: readStoredSessionTurnAuthorityInput(primaryTurn.transcriptAnchorsJson),
                 } : {}),
                 sourceInputs,
             });
-            if (resolved.status === 'colleague') {
+            if (resolved.status === 'colleague' || inputlessRunTurn && resolved.status !== 'found') {
                 exchangeRoot = await readReceiverAutonomousExchangeRootInTx(params.tx, {
-                    accountId: params.accountId, sessionId: params.targetSessionId,
+                    accountId: params.accountId, sessionId: params.targetSessionId, targetExecutionRunId: params.targetExecutionRunId,
                 }) ?? { sessionId: params.targetSessionId, localId: params.localId };
             } else if (resolved.status !== 'found') {
                 if (resolved.status === 'invalid') return { ok: false, rejectionCode: 'session_input_invalid' };
@@ -3398,9 +3438,10 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 return { ok: false, failureCause: projectActionFailureCauseV1(undefined, 'session.input.follow_source_turn_root'), holdReason: 'session_input_target_unavailable' };
             } else exchangeRoot = resolved.root;
             // A Follow delivery already received this fact at admission.
-            if (!followDelivery) {
+            if (!followDelivery && (primaryTurn || sourceExecutionRunId !== undefined)) {
                 askedByAnotherPerson = await isOwnWorkAskedByColleagueInTx(params.tx, {
                     accountId: params.accountId, sourceSessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId,
+                    targetExecutionRunId: sourceExecutionRunId ?? null,
                     includeClaimedInputs: Boolean(sourceSession.sourceInputId) && sourceInputs[0]?.acceptedTurnId === null,
                 });
             }
@@ -3449,6 +3490,8 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 // acceptance and the shared owner derives inherited or human roots.
                 const resolved = await readAutonomousExchangeSourceRoot({ tx: params.tx, sourceSessionId: returnedAnswer.requestSessionId,
                     actorAccountId: params.accountId, expectedTurnId: progress.data.acceptedTurnId,
+                    preserveHumanReturnRoot: Boolean(progress.data.humanOrigin),
+                    sourceExecutionRunId: originalMessage.targetExecutionRunId ?? undefined,
                     sourceInputs: [{ ...originalMessage,
                         autonomousExchangeRootSessionId: original.autonomousExchangeRootSessionId,
                         autonomousExchangeRootLocalId: original.autonomousExchangeRootLocalId }] });
@@ -3484,16 +3527,16 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         // A receiver whose choice can't be read holds nothing back: its exchange keeps the check-in it has, or starts with the default.
         const choice = params.validation?.autonomousCheckIn;
         const initialAfterTurns = choice ? choice.afterTurns : DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS;
-        const root = await params.tx.sessionMessage.findUnique({
-            where: { sessionId_localId: { sessionId: exchangeRoot.sessionId,
-                localId: exchangeRoot.localId } },
-            select: { id: true, rowRevision: true, inputAdmissionReceipt: true,
-                autonomousExchangeState: true, session: { select: { accountId: true } } },
+        const committedRoot = await params.tx.sessionMessage.findUnique({
+            where: { sessionId_localId: exchangeRoot },
+            select: { ...AUTONOMOUS_EXCHANGE_ROOT_STATE_SELECT, rowRevision: true },
         });
+        const isIncomingRoot = exchangeRoot.sessionId === params.targetSessionId && exchangeRoot.localId === params.localId;
+        const root = committedRoot ? { storage: 'message' as const, ...committedRoot }
+            : isIncomingRoot ? null : await readAutonomousExchangeRootAfterMessageMissInTx(params.tx, exchangeRoot);
         // With no local input yet, the protected incoming input itself becomes
         // the receiving Account's root when this admission materializes it.
-        if (!root && exchangeRoot.sessionId === params.targetSessionId && exchangeRoot.localId === params.localId
-            && originalReceipt && isAutonomousExchangeRootReceiptForAccount(
+        if (!root && isIncomingRoot && originalReceipt && isAutonomousExchangeRootReceiptForAccount(
                 originalReceipt, params.accountId, params.targetSessionId)) {
             exchangeRootState = await initializeAutonomousExchangeRootStateInTx(params.tx, initialAfterTurns, addressing?.discussionId);
         } else {
@@ -3515,11 +3558,15 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                     : { ...state.data, afterTurns: choice.afterTurns }
                 : await initializeAutonomousExchangeRootStateInTx(params.tx, initialAfterTurns, discussionId);
             if (!state.success || current !== state.data) {
-                const updated = await params.tx.sessionMessage.updateMany({
-                    where: { id: root.id, rowRevision: root.rowRevision },
-                    data: { autonomousExchangeState: current, rowRevision: { increment: BigInt(1) } },
-                });
-                if (updated.count !== 1) throw new TransactionReplayRequiredError('autonomous-exchange-root-changed');
+                if (root.storage === 'pending') {
+                    await updatePendingAutonomousExchangeRootInTx(params.tx, root, current);
+                } else {
+                    const updated = await params.tx.sessionMessage.updateMany({
+                        where: { id: root.id, rowRevision: root.rowRevision },
+                        data: { autonomousExchangeState: current, rowRevision: { increment: BigInt(1) } },
+                    });
+                    if (updated.count !== 1) throw new TransactionReplayRequiredError('autonomous-exchange-root-changed');
+                }
             }
             const exchangeAdmission = readAutonomousExchangeAdmissionV1(current);
             if (exchangeAdmission === 'stopped') {
@@ -3960,12 +4007,21 @@ export async function settlePendingInputAdmission(params: Readonly<{
             if (!await isSessionInputTargetCurrentForPublisherInTx(tx, admissionReceipt, params.publisherAuthority)) {
                 return { ok: false, error: "forbidden" } as const;
             }
-            const repeatsStoredContent = existing.targetExecutionRunId === null && params.decision.kind === 'admit'
+            const repeatsStoredContent = params.decision.kind === 'admit'
                 && isDeepStrictEqual(existing.content, params.decision.finalContent);
+            const existingEquality = existing.requestEqualityEvidenceV1 == null
+                ? undefined
+                : StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1);
+            // Exact Run admission keeps its transformed envelope on the Pending row until the provider accepts it.
+            const rejoiningRunAdmission = existing.targetExecutionRunId !== null && repeatsStoredContent
+                && existingEquality?.success === true
+                && (existing.content.t === 'encrypted'
+                    || readSessionInputAuthority(readPlainMessageMeta(existing.content), 'stored') !== null);
+            const repeatsPrimaryContent = existing.targetExecutionRunId === null && repeatsStoredContent;
             const { currentStorageState } = publisher.session;
             const boundSessions = await readExternalLinkedInputAuthority([{ id: sessionId, currentStorageState }], undefined, tx);
             const keptOutsideHome = isSessionTranscriptKeptOutsideHome(currentStorageState, boundSessions.has(sessionId));
-            const committedAdmission = repeatsStoredContent && !keptOutsideHome
+            const committedAdmission = repeatsPrimaryContent && !keptOutsideHome
                 ? await tx.sessionMessage.findUnique({
                     where: { sessionId_localId: { sessionId, localId } },
                     select: { contentBytes: true, content: true, inputAdmissionReceipt: true },
@@ -3976,7 +4032,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 && isDeepStrictEqual(committedAdmission.content, existing.content)
                 && isSameSessionInputAdmission(readStoredSessionInputAdmissionReceipt(committedAdmission.inputAdmissionReceipt) ?? null, admissionReceipt)
                 // Without a message row, what settlement wrote on this entry is that proof.
-                || repeatsStoredContent && keptOutsideHome && (existing.content.t === "encrypted"
+                || repeatsPrimaryContent && keptOutsideHome && (existing.content.t === "encrypted"
                     // A tag can arrive with the message; only settlement writes the digest of the replaced envelope.
                     ? StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1).data?.kind === "accountEncryptedRequestDigest"
                     : existing.requestEqualityEvidenceV1 != null
@@ -3990,7 +4046,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 && 'sessionId' in followOriginal.source && followOriginal.source.sessionId === sessionId;
             // The current publisher is retiring an exact claim before dispatch. No
             // provider input or autonomous exchange is being admitted in this case.
-            const domainValidation: Awaited<ReturnType<typeof validateInputSettlementDomainFactsInTx>> = withdrawParentRunFollow || withdrawAnsweredRequest
+            const domainValidation: Awaited<ReturnType<typeof validateInputSettlementDomainFactsInTx>> = (rejoiningRunAdmission && (existing.autonomousExchangeRootLocalId !== null || !params.decision.validation?.sourceSession))
+                || withdrawParentRunFollow || withdrawAnsweredRequest
                 ? { ok: true }
                 // Only a receipt carries another person's authorship and permission limit into the turn.
                 : !admissionReceipt && params.decision.kind === "admit" && existing.authorAccountId !== actorUserId
@@ -4008,8 +4065,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     ...(params.decision.validation ? { validation: params.decision.validation } : {}),
                 });
             if (!domainValidation.ok && domainValidation.holdReason) {
-                const blocked = pendingDeliveryStatusToPersistence({ status: 'blocked',
-                    reason: domainValidation.blockedReason ?? domainValidation.holdReason });
+                const held = { status: 'blocked', reason: domainValidation.blockedReason ?? domainValidation.holdReason } as const;
+                const blocked = pendingDeliveryStatusToPersistence(held);
                 await tx.sessionPendingMessage.update({
                     where: { sessionId_localId: { sessionId, localId } },
                     data: { status: blocked.status, deliveryState: blocked.deliveryState,
@@ -4025,14 +4082,14 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     await markDiscussionReadersChangedInTx({ tx, discussionId: admissionReceipt.discussionAddressing.discussionId });
                 }
                 const state = await applyPendingSessionStateChange({ tx, sessionId,
-                    pendingBlockedCountDelta: 1 });
+                    ...pendingQueueCountChange(existing.targetExecutionRunId, readPendingDeliveryStatus(existing), held) });
                 return { ok: true, result: { status: 'held', localId,
                     code: domainValidation.holdReason,
                     ...(domainValidation.failureCause ? { failureCause: domainValidation.failureCause } : {}) }, ...state,
                     recipientCursorsPending: state.recipientCursors,
                     recipientCursorsMessage: [] } as const;
             }
-            // Domain validation writes only the exchange root's transcript row, never this Pending row.
+            // Domain validation may update the existing exchange root before this input is settled.
             const progress = existing.replyProgress == null ? null : SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
             const preDispatchRefusal = params.decision.kind === "reject" && isPreDispatchInputRejectionCodeV1(params.decision.code);
             if (preDispatchRefusal && (existing.targetExecutionRunId !== null || existing.turnStartWitnessId !== null)) {
@@ -4103,9 +4160,6 @@ export async function settlePendingInputAdmission(params: Readonly<{
             const publisherEquality = decision.requestEqualityEvidenceV1 === undefined
                 ? undefined
                 : SessionInputRequestEqualityEvidenceV1Schema.safeParse(decision.requestEqualityEvidenceV1);
-            const existingEquality = existing.requestEqualityEvidenceV1 == null
-                ? undefined
-                : StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1);
             if (publisherEquality !== undefined && (
                 !publisherEquality.success
                 || publisherEquality.data.kind !== "e2eeTag"
@@ -4136,11 +4190,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     return { ok: true, result: { status: "alreadyAccepted", localId }, ...state, recipientCursorsPending: [], recipientCursorsMessage: [] } as const;
                 }
             }
-            if (existing.targetExecutionRunId !== null && existingEquality !== undefined
-                && isDeepStrictEqual(requestContent, finalContent)) {
-                if (!existingEquality.success || (requestContent.t === "plain" && !readSessionInputAuthority(readPlainMessageMeta(requestContent), 'stored'))) {
-                    return { ok: false, error: "conflict" } as const;
-                }
+            if (existing.targetExecutionRunId !== null && existingEquality !== undefined && repeatsStoredContent) {
+                if (!rejoiningRunAdmission) return { ok: false, error: "conflict" } as const;
                 const state = await readCurrentPendingMutationState(tx, sessionId);
                 return { ok: true, result: { status: "alreadyAccepted", localId }, ...state, recipientCursorsPending: [], recipientCursorsMessage: [] } as const;
             }
@@ -4188,6 +4239,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 && requestContent.c !== finalContent.c
                 ? deriveAccountEncryptedRequestDigest({ content: requestContent, requestedAction: requestedAction.data })
                 : undefined;
+            const settledReceipt = admissionReceipt && domainValidation.ok && domainValidation.askedByAnotherPerson
+                ? { ...admissionReceipt, followSetByAnotherPerson: true as const } : admissionReceipt;
             if (existing.targetExecutionRunId !== null) {
                 if (hasConflictingPendingRunRecipient(finalContent, existing.targetExecutionRunId)) {
                     return { ok: false, error: "conflict" } as const;
@@ -4200,7 +4253,16 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId: existing.targetExecutionRunId, deliveryState: "delivering" },
                     // Preparing a Run claim can change the envelope without changing its delivery revision.
                     data: { content: finalContent, usageTimingV1: decision.usageTimingV1 ?? getActivePrismaRuntime().DbNull,
-                        requestEqualityEvidenceV1: equality, updatedAt: existing.updatedAt },
+                        requestEqualityEvidenceV1: equality, updatedAt: existing.updatedAt,
+                        ...(settledReceipt && settledReceipt !== admissionReceipt ? { inputAdmissionReceipt: settledReceipt } : {}),
+                        ...(domainValidation.ok && domainValidation.exchangeCause
+                            ? { autonomousExchangeCause: domainValidation.exchangeCause } : {}),
+                        ...(domainValidation.ok && domainValidation.exchangeRoot ? {
+                            autonomousExchangeRootSessionId: domainValidation.exchangeRoot.sessionId,
+                            autonomousExchangeRootLocalId: domainValidation.exchangeRoot.localId,
+                            ...(domainValidation.exchangeRootState ? { autonomousExchangeState: domainValidation.exchangeRootState } : {}),
+                        } : {}),
+                    },
                 });
                 const state = await applyPendingSessionStateChange({ tx, sessionId });
                 return { ok: true, result: { status: "accepted", localId }, ...state, recipientCursorsPending: state.recipientCursors, recipientCursorsMessage: [] } as const;
@@ -4209,8 +4271,6 @@ export async function settlePendingInputAdmission(params: Readonly<{
             const sessionEncryptionMode = session.encryptionMode === "plain" ? "plain" : "e2ee";
             if (existingEquality !== undefined && !existingEquality.success) return { ok: false, error: "conflict" } as const;
             const retainedEquality = existingEquality?.data ?? accountEncryptedRequestDigest;
-            const settledReceipt = admissionReceipt && domainValidation.ok && domainValidation.askedByAnotherPerson
-                ? { ...admissionReceipt, followSetByAnotherPerson: true as const } : admissionReceipt;
             const committed = await createSessionMessageFromPending(tx, {
                 sessionId,
                 sessionEncryptionMode,
@@ -6018,6 +6078,13 @@ async function commitResolvedPendingDelivery(
             recipientCursors,
         };
     }
+    const targetExecutionRunId = params.existing.targetExecutionRunId ?? null;
+    const retiredRunInput = targetExecutionRunId !== null && committed.message
+        ? await tx.sessionPendingMessage.delete({
+            where: { sessionId_localId: { sessionId: params.sessionId, localId: params.localId } },
+            select: { autonomousExchangeCause: true, autonomousExchangeRootSessionId: true,
+                autonomousExchangeRootLocalId: true, autonomousExchangeState: true },
+        }) : null;
     if (params.target.reason === 'provider_accepted') {
         const receipt = inputAdmissionReceipt;
         const originalKey = receipt?.followDeliveryV1
@@ -6027,17 +6094,27 @@ async function commitResolvedPendingDelivery(
                 data: { acceptedFollowOriginalKey: originalKey, updatedAt: committed.message.updatedAt } });
             await settleSessionFollowInputFromReceiptInTx(tx, { destinationSessionId: params.sessionId, receipt });
         }
-        if (acceptedTurn && committed.message) {
+        if (committed.message && (acceptedTurn || retiredRunInput?.autonomousExchangeState != null)) {
+            const runExchangeCause = retiredRunInput?.autonomousExchangeCause;
+            const runExchangeRootSessionId = retiredRunInput?.autonomousExchangeRootSessionId;
+            const runExchangeRootLocalId = retiredRunInput?.autonomousExchangeRootLocalId;
             const stamped = await tx.sessionMessage.updateMany({
                 where: { sessionId: params.sessionId, localId: params.localId, acceptedTurnId: null },
                 data: {
-                    acceptedTurnKind: acceptedTurn.kind,
-                    acceptedTurnId: acceptedTurn.turnId,
+                    ...(acceptedTurn ? { acceptedTurnKind: acceptedTurn.kind, acceptedTurnId: acceptedTurn.turnId } : {}),
+                    ...(runExchangeCause ? { autonomousExchangeCause: runExchangeCause } : {}),
+                    ...(targetExecutionRunId !== null && runExchangeRootSessionId && runExchangeRootLocalId ? {
+                        autonomousExchangeRootSessionId: runExchangeRootSessionId,
+                        autonomousExchangeRootLocalId: runExchangeRootLocalId,
+                    } : {}),
+                    ...(retiredRunInput?.autonomousExchangeState == null ? {} : {
+                        autonomousExchangeState: retiredRunInput.autonomousExchangeState,
+                    }),
                     // Preserve the transcript revision already captured for the live update.
                     updatedAt: committed.message.updatedAt,
                 },
             });
-            if (stamped.count !== 1) {
+            if (acceptedTurn && stamped.count !== 1) {
                 const existingTurn = await tx.sessionMessage.findUnique({
                     where: { sessionId_localId: { sessionId: params.sessionId, localId: params.localId } },
                     select: { acceptedTurnKind: true, acceptedTurnId: true },
@@ -6047,9 +6124,16 @@ async function commitResolvedPendingDelivery(
                     return { ok: false, error: 'invalid-params' };
                 }
             }
-            await reconcileAutonomousExchangeAcceptedTurnInTx(tx, {
-                sessionId: params.sessionId, turnId: acceptedTurn.turnId,
-            });
+            if (acceptedTurn && targetExecutionRunId === null) {
+                await reconcileAutonomousExchangeAcceptedTurnInTx(tx, {
+                    sessionId: params.sessionId, turnId: acceptedTurn.turnId,
+                });
+            } else if (acceptedTurn && targetExecutionRunId !== null && runExchangeCause === 'agent_session' && runExchangeRootSessionId && runExchangeRootLocalId
+                && acceptedTurn.kind !== 'steer') {
+                await reconcileAutonomousExchangeAcceptedTurnInTx(tx, {
+                    sessionId: params.sessionId, turnId: acceptedTurn.turnId, targetExecutionRunId,
+                });
+            }
         }
         if (publishedTurn && params.existing.replyDisposition != null) {
             await projectSessionInputRepliesFromTurnInTx(tx, publishedTurn, params.localId);
@@ -6068,7 +6152,7 @@ async function commitResolvedPendingDelivery(
         : undefined;
 
     if (committed.message) {
-        await tx.sessionPendingMessage.delete({
+        if (!retiredRunInput) await tx.sessionPendingMessage.delete({
             where: { sessionId_localId: { sessionId: params.sessionId, localId: params.localId } },
         });
     } else {

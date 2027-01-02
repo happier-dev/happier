@@ -958,7 +958,10 @@ async function runSdkStreamUntilEof() {
       emitSdk({ type: 'command_lifecycle', command_uuid: submittedUuid, state: 'started', uuid: randomUUID(), session_id: sessionId });
     }
     const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
-    const sessionActionIndex = promptText.indexOf(sessionActionMarker);
+    // Agent messages arrive as one JSON string in the production context frame.
+    const framedAction = /^message=("SESSION_MCP_ACTION_JSON:.*")\n<\/happier_session_message>$/mu.exec(promptText);
+    const actionText = framedAction ? JSON.parse(framedAction[1]) : promptText;
+    const sessionActionIndex = actionText.indexOf(sessionActionMarker);
     // The real CLI finishes SessionStart before it takes the first message.
     if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once' || scenario === 'usage-limit-on-pool-account'
         || scenario === 'delegate-json' || scenario === 'delegate-evidence-json' || scenario === 'voice-resume'
@@ -1865,7 +1868,7 @@ async function runSdkStreamUntilEof() {
     // carry no bearer, and the real Session MCP owner admits this Agent tree.
     if (sessionActionIndex >= 0) {
       // The fixture command is one JSON line. Native dispatch can append live-work context.
-      const commandLine = promptText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
+      const commandLine = actionText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
       const request = JSON.parse(commandLine);
       if (request.useOfficeSelection === true) {
         // An attachment reaches the Agent as one quoted reference line.

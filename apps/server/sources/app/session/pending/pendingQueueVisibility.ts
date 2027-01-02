@@ -29,6 +29,12 @@ export function ordinaryPendingMessageSql(row: string, provider = getDbProviderF
     return `COALESCE(${column} ->> '${path}', '') <> '${PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind}'`;
 }
 
+export const claimedRunInputWhere = {
+    status: 'queued',
+    deliveryState: 'delivering',
+    targetExecutionRunId: { not: null },
+} as const;
+
 export const primaryDeliveringInputWhere = {
     deliveryState: 'delivering',
     targetExecutionRunId: null,

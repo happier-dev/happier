@@ -36,6 +36,7 @@ const LATEST_PERSON_SCAN_PAGE_SIZE = 32;
 export const AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT = {
     localId: true,
     acceptedTurnId: true,
+    acceptedTurnKind: true,
     targetExecutionRunId: true,
     inputAdmissionReceipt: true,
     turnStartWitnessId: true,
@@ -46,6 +47,7 @@ export const AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT = {
 type SourceInput = Readonly<{
     localId: string | null;
     acceptedTurnId: string | null;
+    acceptedTurnKind?: string | null;
     targetExecutionRunId: string | null;
     inputAdmissionReceipt: unknown;
     turnStartWitnessId: string | null;
@@ -94,9 +96,21 @@ export async function readCommittedPersonFollowRootInTx(tx: Tx, input: Readonly<
     if (isDirectAutonomousExchangeRootReceipt(receipt, sourceMessage.localId)) return { sessionId: sourceSessionId, localId: sourceMessage.localId };
 }
 
+async function readForeignRootSessionIdsInTx(tx: Tx, accountId: string, sessionIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const foreign = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const sessions = await tx.session.findMany({
+            where: { id: { in: [...chunk] }, accountId: { not: accountId } },
+            select: { id: true },
+        });
+        for (const session of sessions) foreign.add(session.id);
+    }
+    return foreign;
+}
+
 /** Foreign causes join the receiver's current local input/root, not the sender's private lineage. */
 export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string; selection?: 'latest_person';
+    accountId: string; sessionId: string; targetExecutionRunId?: string | null; selection?: 'latest_person';
 }>): Promise<AutonomousExchangeRoot | null> {
     if (input.selection === 'latest_person') {
         // Run wakes belong to the receiving person's exchange, not the root
@@ -125,13 +139,18 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
         }
     }
     const current = await tx.sessionMessage.findFirst({
-        where: { sessionId: input.sessionId, targetExecutionRunId: null, messageRole: 'user', localId: { not: null } },
+        where: { sessionId: input.sessionId, targetExecutionRunId: input.targetExecutionRunId ?? null,
+            messageRole: 'user', localId: { not: null } },
         orderBy: { seq: 'desc' },
         select: { localId: true, inputAdmissionReceipt: true,
             autonomousExchangeRootSessionId: true, autonomousExchangeRootLocalId: true },
     });
     if (!current) return null;
     if (current.autonomousExchangeRootSessionId && current.autonomousExchangeRootLocalId) {
+        if (current.autonomousExchangeRootSessionId !== input.sessionId
+            && (await readForeignRootSessionIdsInTx(tx, input.accountId, [current.autonomousExchangeRootSessionId])).size > 0) {
+            return null;
+        }
         return { sessionId: current.autonomousExchangeRootSessionId, localId: current.autonomousExchangeRootLocalId };
     }
     return current.localId && isAutonomousExchangeRootReceiptForAccount(current.inputAdmissionReceipt, input.accountId, input.sessionId)
@@ -145,11 +164,14 @@ export async function readReceiverAutonomousExchangeRootInTx(tx: Tx, input: Read
  * as after text typed only in a terminal, the message being sent begins the exchange.
  */
 export async function readInputlessTurnExchangeRootInTx(tx: Tx, input: Readonly<{
-    accountId: string; sourceSessionId: string; turnInitiator: string | undefined; receiverSessionId: string; sentLocalId?: string;
+    accountId: string; sourceSessionId: string; turnInitiator: string | undefined; receiverSessionId: string;
+    receiverExecutionRunId?: string | null; sentLocalId?: string;
 }>): Promise<AutonomousExchangeRoot | null> {
     if (input.turnInitiator !== 'host' && input.turnInitiator !== 'workflow') return null;
     return await readReceiverAutonomousExchangeRootInTx(tx, { accountId: input.accountId, sessionId: input.sourceSessionId })
-        ?? await readReceiverAutonomousExchangeRootInTx(tx, { accountId: input.accountId, sessionId: input.receiverSessionId })
+        ?? await readReceiverAutonomousExchangeRootInTx(tx, {
+            accountId: input.accountId, sessionId: input.receiverSessionId, targetExecutionRunId: input.receiverExecutionRunId,
+        })
         ?? (input.sentLocalId ? { sessionId: input.receiverSessionId, localId: input.sentLocalId } : null);
 }
 
@@ -188,7 +210,7 @@ export async function isOwnWorkAskedByColleagueInTx(tx: Tx, input: OwnReportedWo
     // so an acceptance between statements remains visible under Read Committed.
     const claimed = input.includeClaimedInputs ? await tx.sessionPendingMessage.findMany({
         where: { sessionId: input.sourceSessionId, session: { accountId: input.accountId },
-            status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null },
+            status: 'queued', deliveryState: 'delivering', targetExecutionRunId: input.targetExecutionRunId ?? null },
         select: { inputAdmissionReceipt: true, replyProgress: true },
     }) : undefined;
     const accepted = await readOwnWorkAskedByColleagueInTx(tx, { accountId: input.accountId, reports: [input] });
@@ -220,7 +242,7 @@ export async function isOwnMessageAskedByColleagueInTx(tx: Tx, input: Readonly<{
 }
 
 type OwnReportedWork = Readonly<{
-    sourceSessionId: string; turnId: string | undefined; reported?: Readonly<{ afterSeq: number; throughSeq: number }>;
+    sourceSessionId: string; turnId: string | undefined; targetExecutionRunId?: string | null; reported?: Readonly<{ afterSeq: number; throughSeq: number }>;
 }>;
 
 /** The reports, of many Sessions at once, that `isOwnWorkAskedByColleagueInTx` answers yes for. */
@@ -229,20 +251,21 @@ export async function readOwnWorkAskedByColleagueInTx<Report extends OwnReported
 }>): Promise<ReadonlySet<Report>> {
     const asked = new Set<Report>();
     const reports = input.reports.filter(report => report.turnId || report.reported);
-    for (const chunk of portableQueryChunks({ values: reports, bindingsPerValue: 4, fixedBindings: 1 })) {
+    for (const chunk of portableQueryChunks({ values: reports, bindingsPerValue: reports.some(report => report.targetExecutionRunId != null) ? 5 : 4, fixedBindings: 1 })) {
         const inputs = await tx.sessionMessage.findMany({
-            where: { session: { accountId: input.accountId }, OR: chunk.map(({ sourceSessionId, turnId, reported }) => ({
-                sessionId: sourceSessionId, OR: [
+            where: { session: { accountId: input.accountId }, OR: chunk.map(({ sourceSessionId, turnId, reported, targetExecutionRunId }) => ({
+                sessionId: sourceSessionId, targetExecutionRunId, OR: [
                     ...(turnId ? [{ acceptedTurnId: turnId }] : []),
                     ...(reported ? [{ acceptedTurnId: { not: null }, seq: { gt: reported.afterSeq, lte: reported.throughSeq } }] : []),
                 ],
             })) },
-            select: { sessionId: true, seq: true, acceptedTurnId: true, inputAdmissionReceipt: true, replyProgress: true },
+            select: { sessionId: true, seq: true, acceptedTurnId: true, targetExecutionRunId: true, inputAdmissionReceipt: true, replyProgress: true },
         });
         const byColleague = inputs.filter(row => isInputByOrAskedForByColleague(row, input.accountId));
         for (const report of chunk) {
-            const { sourceSessionId, turnId, reported } = report;
-            if (byColleague.some(row => row.sessionId === sourceSessionId && (turnId !== undefined && row.acceptedTurnId === turnId
+            const { sourceSessionId, turnId, reported, targetExecutionRunId } = report;
+            if (byColleague.some(row => row.sessionId === sourceSessionId
+                && (targetExecutionRunId === undefined || row.targetExecutionRunId === targetExecutionRunId) && (turnId !== undefined && row.acceptedTurnId === turnId
                 || reported !== undefined && row.seq > reported.afterSeq && row.seq <= reported.throughSeq))) asked.add(report);
         }
     }
@@ -250,15 +273,18 @@ export async function readOwnWorkAskedByColleagueInTx<Report extends OwnReported
 }
 
 /**
- * The sole root decision for exact source input(s), including Follow batches. `colleague`: only other people wrote
- * them. No input of this Account is their cause, so a Follow update joins its receiver's own exchange.
+ * The sole root decision for exact source inputs, including Follow batches. A colleague's input or a confirmed
+ * foreign root can join the receiver's exchange when no root of this Account anchors the work.
  */
 export async function readAutonomousExchangeSourceRoot(input: Readonly<{
     tx: Tx;
     sourceSessionId: string;
     actorAccountId: string;
     expectedTurnId?: string;
+    sourceExecutionRunId?: string;
+    unacceptedRunInput?: boolean;
     currentAuthorityInput?: SessionTurnAuthorityInputV1;
+    preserveHumanReturnRoot?: boolean;
     sourceInputs: readonly SourceInput[];
 }>): Promise<Readonly<{ status: 'found'; root: AutonomousExchangeRoot }>
     | Readonly<{ status: 'colleague' | 'unavailable' | 'invalid' }>> {
@@ -288,8 +314,11 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
         }>;
     const prepared: PreparedInput[] = [];
     const lookupMessageIds = new Set<string>();
+    const inheritedSessionIds = new Set<string>();
     for (const sourceInput of input.sourceInputs) {
-        if (sourceInput.targetExecutionRunId !== null) {
+        if (sourceInput.targetExecutionRunId !== (input.sourceExecutionRunId ?? null)
+            || input.sourceExecutionRunId !== undefined && !input.unacceptedRunInput
+                && sourceInput.acceptedTurnKind !== 'newTurn' && sourceInput.acceptedTurnKind !== 'followUp') {
             if (lookupMessageIds.size === 0) return { status: 'unavailable' };
             prepared.push({ status: 'unavailable' });
             break;
@@ -298,7 +327,8 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
             input.actorAccountId, input.sourceSessionId);
         // The published Turn identifies its owned input before the first provider receipt.
         const authority = input.currentAuthorityInput;
-        const turnId = sourceInput.acceptedTurnId ?? (authority && authority.turnId === input.expectedTurnId
+        const pendingTurnId = input.unacceptedRunInput && receipt ? input.expectedTurnId : undefined;
+        const turnId = sourceInput.acceptedTurnId ?? pendingTurnId ?? (authority && authority.turnId === input.expectedTurnId
             && authority.localId === sourceInput.localId && receipt
             && !isAskedForByColleague(sourceInput, input.actorAccountId, receipt)
             ? authority.turnId : null);
@@ -325,6 +355,7 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
                 ? { sessionId: input.sourceSessionId, localId: sourceInput.localId }
                 : null;
         if (candidate) {
+            if (candidate.sessionId !== input.sourceSessionId) inheritedSessionIds.add(candidate.sessionId);
             prepared.push({ status: 'candidate', candidate });
             continue;
         }
@@ -366,6 +397,10 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
         }
     }
 
+    // A verified human return can carry its original cause for provenance.
+    // Later sends count only roots of their own Account. A missing Session still reaches custody validation.
+    const foreignRootSessions = input.preserveHumanReturnRoot ? undefined
+        : await readForeignRootSessionIdsInTx(input.tx, input.actorAccountId, [...inheritedSessionIds]);
     for (const step of prepared) {
         if (step.status === 'invalid' || step.status === 'unavailable') return { status: step.status };
         let candidate: AutonomousExchangeRoot | null = step.status === 'candidate' ? step.candidate : null;
@@ -381,6 +416,10 @@ export async function readAutonomousExchangeSourceRoot(input: Readonly<{
             }
         }
         if (!candidate) return { status: 'unavailable' };
+        if (foreignRootSessions?.has(candidate.sessionId)) {
+            colleague = true;
+            continue;
+        }
         if (root && (root.sessionId !== candidate.sessionId || root.localId !== candidate.localId)) {
             return { status: 'unavailable' };
         }

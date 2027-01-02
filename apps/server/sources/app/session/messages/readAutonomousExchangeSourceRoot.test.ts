@@ -57,7 +57,7 @@ describe('autonomous exchange source root', () => {
 
     it('carries an inherited Discussion root without rereading its original question', async () => {
         const findUnique = vi.fn();
-        const tx = { discussionMessage: { findUnique } } as unknown as Tx;
+        const tx = { discussionMessage: { findUnique }, session: { findMany: vi.fn().mockResolvedValue([]) } } as unknown as Tx;
         const addressing = { discussionId: 'discussion', messageId: 'agent-question', throughSeq: 3,
             participantSessionId: 'source' };
         expect(await readAutonomousExchangeSourceRoot({ tx, sourceSessionId: 'source', actorAccountId: 'actor', expectedTurnId: 'turn',
@@ -66,6 +66,16 @@ describe('autonomous exchange source root', () => {
                 autonomousExchangeRootSessionId: 'original-session', autonomousExchangeRootLocalId: 'original-input' }] }))
             .toEqual({ status: 'found', root: { sessionId: 'original-session', localId: 'original-input' } });
         expect(findUnique).not.toHaveBeenCalled();
+    });
+
+    it('does not use a foreign inherited root when the latest receiver input is itself a returned answer', async () => {
+        const findFirst = vi.fn().mockResolvedValue({ localId: 'answer', inputAdmissionReceipt: null,
+            autonomousExchangeRootSessionId: 'foreign-session', autonomousExchangeRootLocalId: 'question' });
+        const findMany = vi.fn().mockResolvedValue([{ id: 'foreign-session' }]);
+        const tx = { sessionMessage: { findFirst }, session: { findMany } } as unknown as Tx;
+        expect(await readReceiverAutonomousExchangeRootInTx(tx, {
+            accountId: 'receiver-account', sessionId: 'receiver-session',
+        })).toBeNull();
     });
 
     it('never treats an Execution Run input as a Session Turn cause when their turn IDs collide', async () => {

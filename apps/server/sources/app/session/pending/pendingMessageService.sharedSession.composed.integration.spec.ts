@@ -3231,6 +3231,119 @@ describe("pendingMessageService (shared sessions)", () => {
             sidechainId: target.expectedSidechainId ?? null } })).toBe(1);
     });
 
+    it.each([
+        { sender: 'pending', receiver: 'run' },
+        { sender: 'pending', receiver: 'session' },
+        { sender: 'without-home-input', receiver: 'run' },
+        { sender: 'local-only-input', receiver: 'run' },
+    ] as const)('settles a Run send from $sender to a $receiver', async ({ sender, receiver }) => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const owner = await createAccount('run-without-accepted-input');
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const machineId = publisherAuthority.machineId;
+        await db.machine.update({ where: { id: machineId }, data: {
+            installationId: `install-${machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const request = { actorUserId: owner.id, sessionId: session.id, publisherAuthority };
+        const target = receiver === 'run'
+            ? { targetExecutionRunId: 'run-receiver', expectedSidechainId: 'receiver-sidechain' } : {};
+        const senderRun = { targetExecutionRunId: 'run-sender', expectedSidechainId: 'sender-sidechain' };
+        const rootLocalId = 'starting-run-input';
+        const sourceRequest = { ...request, localId: rootLocalId };
+        const requestEqualityEvidenceV1 = { kind: 'e2eeTag', tag: 'A'.repeat(43) } as const;
+        const enqueue = async (localId: string, recipient: { targetExecutionRunId?: string; expectedSidechainId?: string }) => {
+            expect(await enqueuePendingMessageByAuthenticatedMachine({
+                accountId: owner.id, sourceMachineId: machineId, targetMachineId: machineId,
+                sessionId: session.id, localId, targetExecutionRunId: recipient.targetExecutionRunId,
+                content: { t: 'encrypted', c: 'protected-original' },
+                requestEqualityEvidenceV1, requestedAction: { v: 1, kind: 'enqueue' },
+            })).toMatchObject({ status: 'accepted' });
+            expect(await materializeNextPendingMessage({ ...request, ...recipient }))
+                .toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        };
+        if (sender === 'pending') {
+            expect(await enqueuePendingMessage({
+                ...sourceRequest, ...senderRun, targetMachineId: machineId, ciphertext: 'starting-input',
+            })).toMatchObject({ ok: true });
+            expect(await materializeNextPendingMessage({ ...sourceRequest, ...senderRun }))
+                .toMatchObject({ ok: true, didMaterialize: true });
+            expect(await settlePendingInputAdmission({ ...sourceRequest, decision: {
+                kind: 'admit', finalContent: { t: 'encrypted', c: 'starting-input-admitted' },
+                requestEqualityEvidenceV1,
+            } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await db.sessionPendingMessage.findUnique({
+                where: { sessionId_localId: { sessionId: session.id, localId: rootLocalId } },
+            })).toMatchObject({ targetExecutionRunId: senderRun.targetExecutionRunId, deliveryState: 'delivering' });
+            expect(await db.sessionMessage.findUnique({
+                where: { sessionId_localId: { sessionId: session.id, localId: rootLocalId } },
+            })).toBeNull();
+        } else {
+            // The receiving Run already started from its own person input.
+            await enqueue(rootLocalId, target);
+            expect(await settlePendingInputAdmission({ ...sourceRequest, decision: {
+                kind: 'admit', finalContent: { t: 'encrypted', c: 'receiving-input-admitted' },
+                requestEqualityEvidenceV1,
+            } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery({
+                ...sourceRequest, ...target, expectedSidechainId: 'receiver-sidechain',
+                acceptedTurn: { kind: 'newTurn', turnId: 'receiver-first-turn' },
+                acceptedDelivery: { t: 'encrypted', c: 'receiver-provider-receipt' },
+            })).toMatchObject({ ok: true, didResolve: true });
+        }
+        const sent = { ...request, localId: 'early-agent-message' };
+        await enqueue(sent.localId, target);
+        expect(await settlePendingInputAdmission({ ...sent, decision: {
+            kind: 'admit', finalContent: { t: 'encrypted', c: 'agent-text-admitted' },
+            ...(receiver === 'run' ? { requestEqualityEvidenceV1 } : {}),
+            validation: { autonomousCheckIn: { afterTurns: 2 }, sourceSession: {
+                sourceSessionId: session.id, sourceTurnId: 'sender-turn', via: 'action',
+                ...(sender === 'without-home-input' ? {} : { sourceInputId: sender === 'pending' ? rootLocalId : 'local-input-only' }),
+            } },
+        } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        const retainedRoot = {
+            autonomousExchangeRootSessionId: session.id, autonomousExchangeRootLocalId: rootLocalId,
+        };
+        expect(await db.sessionPendingMessage.findUnique({
+            where: { sessionId_localId: { sessionId: session.id, localId: sent.localId } },
+        })).toMatchObject(retainedRoot);
+
+        const acceptedTurn = { kind: 'newTurn', turnId: 'receiver-agent-turn' } as const;
+        if (receiver === 'session') {
+            const lifecycle = createSessionTurnLifecycle({ agentId: 'custom-acp',
+                readTurnFacts: () => ({ initiator: 'agent_session', workDepth: 1 }),
+                readStartingInput: () => ({ inputId: sent.localId, turnId: acceptedTurn.turnId }),
+                onAcceptedTurnLifecycle: async () => {},
+                session: { sessionId: session.id, enqueueSessionTurnMutation: async mutation => {
+                    expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation }))
+                        .toMatchObject({ ok: true, didApply: true });
+                } },
+            });
+            lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({ kind: 'turn-start', sequence: 1,
+                sessionId: session.id, turnId: acceptedTurn.turnId, startedBy: 'host', emittedAtMs: Date.now() }));
+            await lifecycle.drainAcceptedLifecycle();
+        }
+        expect(await resolveAcceptedPendingDelivery({
+            ...sent, ...target, acceptedTurn, acceptedDelivery: { t: 'encrypted', c: 'provider-receipt' },
+            ...(receiver === 'run' ? { expectedSidechainId: 'receiver-sidechain' } : {}),
+        })).toMatchObject({ ok: true, didResolve: true });
+        if (sender === 'pending') {
+            expect(await db.sessionPendingMessage.findUnique({
+                where: { sessionId_localId: { sessionId: session.id, localId: rootLocalId } },
+            })).toMatchObject({ autonomousExchangeState: { observedStarts: 1, afterTurns: 2 } });
+            expect(await resolveAcceptedPendingDelivery({
+                ...sourceRequest, ...senderRun, expectedSidechainId: 'sender-sidechain',
+                acceptedTurn: { kind: 'newTurn', turnId: 'sender-turn' },
+                acceptedDelivery: { t: 'encrypted', c: 'provider-receipt' },
+            })).toMatchObject({ ok: true, didResolve: true });
+        }
+        expect(await db.sessionMessage.findUnique({
+            where: { sessionId_localId: { sessionId: session.id, localId: rootLocalId } },
+        })).toMatchObject({ autonomousExchangeState: { observedStarts: 1, afterTurns: 2 } });
+    });
+
     it("settles target input authority without publishing its user anchor before runtime acceptance", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
         const owner = await createAccount("target-authority-owner");
@@ -3299,8 +3412,7 @@ describe("pendingMessageService (shared sessions)", () => {
         const { happier: _recipient, ...mainMeta } = content.v.meta;
         expect(await enqueuePendingMessageByAuthenticatedMachine({ ...replay, content: { ...content, v: { ...content.v, meta: mainMeta } } })).toMatchObject({ status: "rejected", code: "session_input_idempotency_conflict" });
 
-        // Exact Runs are bounded by their own lifecycle, not the parent
-        // Session's check-in allowance, and need no Session start witness.
+        // A Run ACK can count the accepted input without changing the lead's Turn.
         const rootedRunLocalId = `rooted-run-${randomUUID()}`;
         expect(await enqueuePendingMessageByAuthenticatedMachine({
             accountId: owner.id, sourceMachineId: publisherAuthority.machineId,
@@ -3320,8 +3432,8 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
             sessionId: session.id, localId: rootedRunLocalId } } })).toMatchObject({
             status: 'queued', deliveryState: 'delivering', deliveryBlockedReason: null,
-            autonomousExchangeRootSessionId: null,
-            autonomousExchangeRootLocalId: null,
+            autonomousExchangeRootSessionId: source.id,
+            autonomousExchangeRootLocalId: sourceInputId,
         });
         expect(await db.sessionMessage.findUnique({ where: { sessionId_localId: {
             sessionId: session.id, localId: rootedRunLocalId } } })).toBeNull();
@@ -3333,10 +3445,11 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: {
             sessionId: session.id, localId: rootedRunLocalId } } })).toMatchObject({
             targetExecutionRunId: 'run-a', autonomousExchangeState: null,
-            autonomousExchangeRootSessionId: null, autonomousExchangeRootLocalId: null, acceptedTurnCounted: false,
+            autonomousExchangeRootSessionId: source.id, autonomousExchangeRootLocalId: sourceInputId, acceptedTurnCounted: true, turnStartWitnessId: null,
         });
+        expect(await db.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId: session.id, turnId: "run-native-turn" } } })).toBeNull();
         expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: {
-            sessionId: source.id, localId: sourceInputId } } })).autonomousExchangeState).toBeNull();
+            sessionId: source.id, localId: sourceInputId } } })).autonomousExchangeState).toMatchObject({ observedStarts: 1 });
     });
 
     it("settles and rejoins plain Workflow V2 target input through the shared pending owner", async () => {
@@ -4946,6 +5059,308 @@ describe("pendingMessageService (shared sessions)", () => {
 
         expect(await db.sessionMessage.count({ where: { sessionId: receiver.sessionId, localId: paused.localId } })).toBe(0);
         expect(await count(first, prior.localId)).toMatchObject({ ok: true, state: { observedStarts: 1 } });
+    });
+
+    it.each([null, 'run-paused'])('claims a machine-carried send into a paused target (%s) before settling its cause', async runId => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const owner = await createAccount('machine-send-check-in');
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const machineId = publisherAuthority.machineId;
+        await db.machine.update({ where: { id: machineId }, data: { installationId: `install-${machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1 } });
+        const actor = { actorUserId: owner.id, sessionId: session.id, publisherAuthority };
+        const target = runId === null ? {} : { targetExecutionRunId: runId, expectedSidechainId: 'sidechain-paused' };
+        const stored = (localId: string) => db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId } },
+        });
+        const equalityEvidence = (tag: string) => runId === null ? {} : {
+            requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag },
+        };
+        const enqueue = async (localId: string, tag: string) => {
+            expect(await enqueuePendingMessageByAuthenticatedMachine({
+                accountId: owner.id, sourceMachineId: machineId, targetMachineId: machineId,
+                sessionId: session.id, targetExecutionRunId: runId, localId,
+                content: { t: 'encrypted', c: localId }, requestedAction: { v: 1, kind: 'steer_if_active' },
+                ...equalityEvidence(tag),
+            })).toMatchObject({ status: 'accepted' });
+            const pending = await stored(localId);
+            expect(pending).toMatchObject({ targetExecutionRunId: runId, deliveryState: null, autonomousExchangeCause: null,
+                inputAdmissionReceipt: { issuer: 'authenticatedMachine', admittedTarget: { sessionId: session.id } } });
+            expect(pending.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+        };
+        const rootLocalId = 'rated-start';
+        const sourceTurnId = 'rated-turn';
+        await db.sessionMessage.create({ data: {
+            sessionId: session.id, localId: rootLocalId, seq: 1, messageRole: 'user', targetExecutionRunId: runId,
+            content: { t: 'encrypted', c: rootLocalId },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' },
+            acceptedTurnId: sourceTurnId, acceptedTurnKind: 'newTurn', autonomousExchangeState: {
+                v: 1, afterTurns: 2, observedStarts: 2, pauseAtStarts: 2, stopped: false },
+        } });
+        if (runId === null) await db.sessionTurn.create({ data: { sessionId: session.id, turnId: sourceTurnId,
+            status: 'completed', startedAt: 1n, updatedAt: 1n, terminalAt: 1n } });
+        await db.session.update({ where: { id: session.id }, data: { seq: 1 } });
+        const claim = () => materializeNextPendingMessage({ ...actor, ...target });
+        const settle = (localId: string, tag: string, validation?: import('@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1').SessionInputSettlementValidationV1) =>
+            settlePendingInputAdmission({ ...actor, localId, decision: { kind: 'admit', finalContent: { t: 'encrypted', c: `settled-${localId}` },
+                ...equalityEvidence(tag), ...(validation ? { validation } : {}),
+            } });
+        const agent = { autonomousCheckIn: { afterTurns: 2 }, sourceSession: {
+            sourceSessionId: session.id, sourceTurnId, sourceInputId: rootLocalId, via: 'action' as const,
+        } };
+        await enqueue('held-agent', 'A'.repeat(43));
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'held-agent' } });
+        expect(await settle('held-agent', 'A'.repeat(43), agent))
+            .toMatchObject({ ok: true, result: { status: 'held', code: 'autonomous_check_in' } });
+
+        await enqueue('next-agent', 'B'.repeat(43));
+        await enqueue('person-action', 'C'.repeat(43));
+        // Before the runner opens the envelope, the next agent send has the
+        // same stored receipt as the person send. Settlement still enforces the root.
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'next-agent' } });
+        expect(await settle('next-agent', 'B'.repeat(43), agent))
+            .toMatchObject({ ok: true, result: { status: 'held', code: 'autonomous_check_in' } });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'person-action' } });
+        expect(await settle('person-action', 'C'.repeat(43)))
+            .toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await resolveAcceptedPendingDelivery({ ...actor, ...target, localId: 'person-action' }))
+            .toMatchObject({ ok: true, didResolve: true });
+
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Automation after check-in', enabled: true, targetType: 'existing_session',
+            templateCiphertext: 'opaque-template', templateVersion: 1,
+        } });
+        const now = new Date();
+        const automationRun = await db.automationRun.create({ data: {
+            automationId: automation.id, accountId: owner.id, linkedAccountId: owner.id, state: 'queued',
+            causeKind: 'manual', causeOccurredAt: now, scheduledAt: now, dueAt: now,
+        } });
+        const automationLocalId = `automation:run:${automationRun.id}`;
+        await enqueue(automationLocalId, 'D'.repeat(43));
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: automationLocalId } });
+        expect(await settle(automationLocalId, 'D'.repeat(43), { automation: { automationId: automation.id, runId: automationRun.id } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted' } });
+        for (const localId of ['held-agent', 'next-agent']) {
+            expect(await stored(localId)).toMatchObject({
+                deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in', autonomousExchangeCause: 'agent_session',
+            });
+        }
+    });
+
+    it.each([
+        { topology: 'sessions', afterTurns: 2, starterRoot: 'carries the lead root' },
+        { topology: 'runs', afterTurns: 2, starterRoot: 'carries the lead root' },
+        { topology: 'runs', afterTurns: 5, starterRoot: 'carries the lead root', rejoin: true },
+        { topology: 'runs', afterTurns: null, starterRoot: 'carries the lead root' },
+        { topology: 'mixed', afterTurns: 2, starterRoot: 'carries the lead root' },
+        { topology: 'sessions', afterTurns: 2, starterRoot: 'has no root' },
+        { topology: 'runs', afterTurns: 2, starterRoot: 'has no root' },
+    ] as const)('A/B and a later C→D send ($topology, $afterTurns, start $starterRoot)', async (scenario) => {
+        const { topology, afterTurns, starterRoot } = scenario;
+        const startsCarryLeadRoot = starterRoot === 'carries the lead root';
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const owner = await createAccount('shared-fanout-exchange');
+        const lead = await createSession(owner.id);
+        const createPublisher = async (sessionId: string) => {
+            const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId });
+            await db.machine.update({ where: { id: publisher.machineId }, data: {
+                installationId: `install-${publisher.machineId}`,
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            return publisher;
+        };
+        const leadPublisher = await createPublisher(lead.id);
+        const helpers = await Promise.all(['a', 'b', 'c', 'd'].map(async (name, index) => {
+            const isRun = topology === 'runs' || (topology === 'mixed' && index % 2 === 0);
+            const session = isRun ? lead : await createSession(owner.id);
+            return {
+                sessionId: session.id,
+                publisherAuthority: isRun ? leadPublisher : await createPublisher(session.id),
+                targetExecutionRunId: isRun ? `run-${name}` : null,
+                localId: `starter-${name}`,
+                turnId: `starter-turn-${name}`,
+            };
+        }));
+        const [a, b, c, d] = helpers;
+        if (!a || !b || !c || !d) throw new Error('Expected four helpers');
+        const leadRoot = { sessionId: lead.id, localId: 'lead-original' };
+        const root = startsCarryLeadRoot ? leadRoot : { sessionId: a.sessionId, localId: a.localId };
+        const receipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' };
+        await db.sessionMessage.create({ data: {
+            ...leadRoot, seq: 1, messageRole: 'user', inputAdmissionReceipt: receipt,
+            content: { t: 'encrypted', c: 'lead-input' },
+        } });
+        // Supply the admitted starters at the launch boundary. From here on Home
+        // resolves the protected inputs, root, counter, hold and replay itself.
+        for (const [index, helper] of helpers.entries()) {
+            const seq = 2 + index;
+            await db.session.update({ where: { id: helper.sessionId }, data: { seq } });
+            await db.sessionMessage.create({ data: {
+                sessionId: helper.sessionId, localId: helper.localId, seq, messageRole: 'user',
+                targetExecutionRunId: helper.targetExecutionRunId, inputAdmissionReceipt: receipt,
+                acceptedTurnId: helper.turnId, acceptedTurnKind: 'newTurn',
+                ...(startsCarryLeadRoot ? {
+                    autonomousExchangeRootSessionId: leadRoot.sessionId, autonomousExchangeRootLocalId: leadRoot.localId,
+                } : {}),
+                content: { t: 'encrypted', c: 'helper-start' },
+            } });
+            if (helper.targetExecutionRunId === null) await db.sessionTurn.create({ data: {
+                sessionId: helper.sessionId, turnId: helper.turnId, startedAt: 1n, updatedAt: 1n,
+                ...(helper === d && !startsCarryLeadRoot ? { status: 'completed', terminalAt: 1n } : { status: 'in_progress' }),
+            } });
+        }
+        let sequence = 0;
+        const send = async (source: typeof a, receiver: typeof a) => {
+            const localId = `fanout-${++sequence}`;
+            const request = { actorUserId: owner.id, sessionId: receiver.sessionId,
+                publisherAuthority: receiver.publisherAuthority, localId };
+            const target = receiver.targetExecutionRunId === null ? {} : {
+                targetExecutionRunId: receiver.targetExecutionRunId,
+                expectedSidechainId: `sidechain-${receiver.targetExecutionRunId}`,
+            };
+            expect(await enqueuePendingMessageByAuthenticatedMachine({
+                accountId: owner.id, sourceMachineId: receiver.publisherAuthority.machineId,
+                targetMachineId: receiver.publisherAuthority.machineId, sessionId: receiver.sessionId, localId,
+                targetExecutionRunId: target.targetExecutionRunId,
+                content: { t: 'encrypted', c: 'protected-request' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+                requestedAction: { v: 1, kind: 'enqueue' },
+            })).toMatchObject({ status: 'accepted' });
+            expect(await materializeNextPendingMessage({ ...request, ...target })).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId, providerAction: 'send' },
+            });
+            const settle = () => settlePendingInputAdmission({ ...request,
+                decision: { kind: 'admit', finalContent: { t: 'encrypted', c: 'protected-final' },
+                    ...(receiver.targetExecutionRunId === null ? {} : {
+                        requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+                    }),
+                    validation: { autonomousCheckIn: { afterTurns }, sourceSession: {
+                        sourceSessionId: source.sessionId, sourceTurnId: source.turnId, sourceInputId: source.localId, via: 'action',
+                    } },
+                },
+            });
+            return { request, target, settle, settled: await settle() };
+        };
+        const accept = async (receiver: typeof a, sent: Awaited<ReturnType<typeof send>>) => {
+            expect(sent.settled).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            // Use the same raw provider turn id for the first two Run recipients
+            // to prove that counting distinguishes exact Runs in one Session.
+            const turnId = topology === 'runs' && sequence <= 2 ? 'shared-provider-id' : `fanout-turn-${sequence}`;
+            if (receiver.targetExecutionRunId === null) {
+                const lifecycle = createSessionTurnLifecycle({ agentId: 'custom-acp',
+                    readTurnFacts: () => ({ initiator: 'agent_session', workDepth: 1 }),
+                    readStartingInput: () => ({ inputId: sent.request.localId, turnId }),
+                    onAcceptedTurnLifecycle: async () => {},
+                    session: { sessionId: receiver.sessionId, enqueueSessionTurnMutation: async mutation => {
+                        expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation }))
+                            .toMatchObject({ ok: true, didApply: true });
+                    } },
+                });
+                lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({ kind: 'turn-start', sequence: 1,
+                    sessionId: receiver.sessionId, turnId, startedBy: 'host', emittedAtMs: Date.now() }));
+                await lifecycle.drainAcceptedLifecycle();
+            }
+            const accepted = { ...sent.request, ...sent.target, acceptedDelivery: { t: 'encrypted', c: 'provider-acceptance' },
+                acceptedTurn: { kind: 'newTurn', turnId },
+                ...(receiver.targetExecutionRunId === null ? {} : { expectedSidechainId: `sidechain-${receiver.targetExecutionRunId}` }),
+            } as const;
+            expect(await resolveAcceptedPendingDelivery(accepted)).toMatchObject({ ok: true, didResolve: true });
+            expect(await resolveAcceptedPendingDelivery(accepted)).toMatchObject({ ok: true, didResolve: false });
+            return { ...receiver, localId: sent.request.localId, turnId };
+        };
+        let source = a;
+        let receiver = b;
+        const hopCount = afterTurns ?? 6;
+        const prepared = 'rejoin' in scenario ? await send(c, d) : null;
+        if (prepared) expect(prepared.settled).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        for (let hop = 0; hop < hopCount; hop++) {
+            const started = await accept(receiver, await send(source, receiver));
+            receiver = source;
+            source = started;
+        }
+        const readRoot = () => db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: root } });
+        expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount, afterTurns } });
+        if (afterTurns !== null) {
+            const nextFromAOrB = await send(source, receiver);
+            expect(nextFromAOrB.settled).toMatchObject({ ok: true, result: { status: 'held', code: 'autonomous_check_in' } });
+        }
+        if (prepared) {
+            expect(await prepared.settle()).toMatchObject({ ok: true, result: { status: 'alreadyAccepted' } });
+            expect(await resolveAcceptedPendingDelivery({
+                ...prepared.request, ...prepared.target, expectedSidechainId: 'sidechain-run-d',
+                acceptedDelivery: { t: 'encrypted', c: 'provider-acceptance' },
+                acceptedTurn: { kind: 'steer', turnId: 'starter-turn-d' },
+            })).toMatchObject({ ok: true, didResolve: true });
+        }
+        const fromCToD = await send(c, d);
+        if (!startsCarryLeadRoot) {
+            const started = await accept(d, fromCToD);
+            expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount, afterTurns } });
+            const cRoot = { sessionId: c.sessionId, localId: c.localId };
+            expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: cRoot } }))
+                .toMatchObject({ autonomousExchangeState: { observedStarts: 1, afterTurns } });
+            expect(await db.sessionMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId: d.sessionId, localId: fromCToD.request.localId } },
+            })).toMatchObject({
+                acceptedTurnId: started.turnId,
+                autonomousExchangeRootSessionId: cRoot.sessionId,
+                autonomousExchangeRootLocalId: cRoot.localId,
+            });
+            expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: leadRoot } }))
+                .toMatchObject({ autonomousExchangeState: null });
+            return;
+        }
+        if (afterTurns === null) {
+            await accept(d, fromCToD);
+            expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount + 1, afterTurns: null } });
+            return;
+        }
+        expect(fromCToD.settled).toMatchObject({ ok: true, result: { status: 'held', code: 'autonomous_check_in' } });
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: d.sessionId, ...fromCToD.target }))
+            .toMatchObject({ pending: expect.arrayContaining([expect.objectContaining({
+                localId: fromCToD.request.localId, deliveryBlockedReason: 'autonomous_check_in', autonomousExchangeRoot: root,
+                ...(d.targetExecutionRunId === null ? {} : { recipient: { kind: 'execution_run', runId: d.targetExecutionRunId } }),
+            })]) });
+        expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount, afterTurns } });
+        if (topology !== 'runs') return;
+        const human = { ...fromCToD.request, localId: 'person-while-paused' };
+        expect(await enqueuePendingMessage({ ...human, ...fromCToD.target, targetMachineId: human.publisherAuthority.machineId,
+            messageRole: 'user', ciphertext: 'person-request' })).toMatchObject({ ok: true, didWrite: true });
+        expect(await materializeNextPendingMessage({ ...human, ...fromCToD.target }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId: human.localId } });
+        expect(await settlePendingInputAdmission({ ...human, decision: {
+            kind: 'admit', finalContent: { t: 'encrypted', c: 'person-admitted' },
+            requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) },
+        } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await resolveAcceptedPendingDelivery({
+            ...human, ...fromCToD.target, expectedSidechainId: 'sidechain-run-d',
+            acceptedDelivery: { t: 'encrypted', c: 'person-acceptance' }, acceptedTurn: { kind: 'newTurn', turnId: 'person-turn' },
+        })).toMatchObject({ ok: true, didResolve: true });
+        expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount } });
+
+        const controlOwner = { actorUserId: owner.id, sessionId: root.sessionId, originInputLocalId: root.localId };
+        const beforeControl = await readAutonomousExchangeControl(controlOwner);
+        if (!beforeControl.ok) throw new Error('Expected the original exchange control');
+        const control = afterTurns === 2 ? 'continue' : 'continue_more_10';
+        expect(await controlAutonomousExchange({ ...controlOwner, request: { control,
+            observedRevision: beforeControl.observedRevision } })).toMatchObject({
+            ok: true, state: { pauseAtStarts: hopCount + (control === 'continue' ? afterTurns : 10) },
+        });
+        expect(await materializeNextPendingMessage({ ...fromCToD.request, ...fromCToD.target }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId: fromCToD.request.localId } });
+        await accept(d, { ...fromCToD, settled: await fromCToD.settle() });
+        expect(await readRoot()).toMatchObject({ autonomousExchangeState: { observedStarts: hopCount + 1 } });
+
+        const beforeStop = await readAutonomousExchangeControl(controlOwner);
+        if (!beforeStop.ok) throw new Error('Expected the continued exchange control');
+        expect(await controlAutonomousExchange({ ...controlOwner, request: {
+            control: 'stop', observedRevision: beforeStop.observedRevision } }))
+            .toMatchObject({ ok: true, state: { stopped: true } });
+        expect(await send(c, d)).toMatchObject({ settled: { ok: true,
+            result: { status: 'rejected', code: 'session_input_cancelled' } } });
     });
 
     it.each(['authenticatedAccount', 'authenticatedMachine'] as const)("binds an admitted agent input to the original protected input across native starts, fanout and controls (%s)", async issuer => {

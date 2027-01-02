@@ -629,6 +629,58 @@ describe('socket pending-changed receipt scope', () => {
             .toEqual(['run-row-1']);
     });
 
+    it('keeps two held Run exchanges distinct through socket refresh and reload', async () => {
+        const { activatePendingQueueScope } = await import('../pending/pendingQueueV2.testHelpers');
+        const { fetchAndApplyPendingMessagesV2 } = await import('../pending/pendingQueueV2');
+        const scope = { serverId: 'native-answer.home.test', accountId: 'reader' };
+        await activatePendingQueueScope(scope);
+        const session = { ...buildSession(SESSION_ID), serverId: scope.serverId, encryptionMode: 'plain' as const };
+        storage.getState().applySessions([session]);
+        const rows = [
+            { localId: 'held-one', recipient: { kind: 'execution_run', runId: 'run_a' },
+                autonomousExchangeRoot: { sessionId: 'root-source', localId: 'first-input' } },
+            { localId: 'held-two', recipient: { kind: 'execution_run', runId: 'run_b' },
+                autonomousExchangeRoot: { sessionId: 'root-source', localId: 'second-input' } },
+        ] as const;
+        const fetchRow = (row: typeof rows[number]) => fetchAndApplyPendingMessagesV2({
+            sessionId: SESSION_ID, recipient: row.recipient, outboxScope: scope, encryption: null,
+            request: async () => Response.json({
+                pendingVersion: row.localId === 'held-one' ? 4 : 5, pending: [{ ...row, position: 0, createdAt: 1, updatedAt: 1, messageRole: 'user',
+                    status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'autonomous_check_in',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: row.localId } } } }],
+            }),
+        });
+        const refreshes: Array<ReturnType<typeof fetchRow>> = [];
+        const params = buildBaseParams({
+            refreshPendingForRecipient: async (sessionId, recipient) => {
+                expect(sessionId).toBe(SESSION_ID);
+                const row = rows.find(candidate => candidate.recipient.runId === recipient.runId);
+                if (!row) throw new Error('Unexpected refresh recipient');
+                const refresh = fetchRow(row);
+                refreshes.push(refresh);
+                await refresh;
+            },
+        });
+        for (const [index, row] of rows.entries()) {
+            const notice = buildPendingChangedUpdate({ seq: index + 2, pendingCount: 0, pendingVersion: index + 4 });
+            await handleUpdateContainer({ ...params, updateData: {
+                ...notice, body: { ...notice.body, recipient: row.recipient },
+            } as ApiUpdateContainer });
+        }
+        expect(refreshes).toHaveLength(2);
+        await Promise.all(refreshes);
+        const expected = rows.map(row => ({ localId: row.localId, recipient: row.recipient,
+            pendingDeliveryBlockedReason: 'autonomous_check_in', pendingAutonomousExchangeRoot: row.autonomousExchangeRoot }));
+        expect(storage.getState().sessionPending[SESSION_ID]?.messages)
+            .toEqual(expect.arrayContaining(expected.map(row => expect.objectContaining(row))));
+        storage.setState(initialStorageState, true);
+        await activatePendingQueueScope(scope);
+        storage.getState().applySessions([session]);
+        await Promise.all(rows.map(fetchRow));
+        expect(storage.getState().sessionPending[SESSION_ID]?.messages)
+            .toEqual(expect.arrayContaining(expected.map(row => expect.objectContaining(row))));
+    });
+
     it('refreshes the exact Run target on a recipient-bearing receipt and leaves a main-only receipt to the count', async () => {
         storage.getState().applySessions([buildSession(SESSION_ID)]);
         const refreshPendingForRecipient = vi.fn(async () => undefined);
