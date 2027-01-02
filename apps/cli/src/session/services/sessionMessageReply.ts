@@ -34,7 +34,7 @@ import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
-import { InvalidSessionMessageReplyError, sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
+import { InvalidSessionMessageReplyError, sendSessionMessage, waitForSessionInputResult, type WaitForSessionInputReplyResult } from './sendSessionMessage';
 import { deriveQuestionReplyLocalId } from './questionReplyLocalId';
 
 export { deriveQuestionReplyLocalId } from './questionReplyLocalId';
@@ -157,6 +157,24 @@ export async function waitForSessionMessageReplySettled(input: ReplyAddress & Re
   if (held.success) return held.data;
   const reply = parseSessionMessageReplyAnswer(response.data);
   return isSessionMessageReplyReadSettledV1(reply) ? { v: 1, settled: 'reply', reply } : 'unsupported';
+}
+
+/** Project the public Ask outcome only from the original reply's exact settlement. */
+export function projectObservedSessionMessageReplyOutcome(observed: Extract<WaitForSessionInputReplyResult, { ok: true }>) {
+  const { result, replyOutcome: saved } = observed;
+  return result.kind === 'final_text' && result.messageRef
+    && saved?.kind === 'answer' && 'result' in saved
+    && saved.result.sessionId === result.messageRef.session.sessionId
+    && saved.result.messageId === result.messageRef.messageId
+    ? { kind: 'answer' as const, text: result.text, messageRef: result.messageRef }
+    : result.kind === 'cancelled' && result.partialText !== undefined && result.messageRef
+      && saved?.kind === 'cancelled' && 'result' in saved
+      && saved.result.sessionId === result.messageRef.session.sessionId && saved.result.messageId === result.messageRef.messageId
+      ? { kind: 'cancelled' as const, partialText: result.partialText, messageRef: result.messageRef }
+    : result.kind === 'failed' && saved?.kind === 'failed'
+      ? { ...saved, ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) }
+    : result.kind === 'fulfilled' && !('result' in result.outcome)
+      ? result.outcome : null;
 }
 
 /** One exact-result projection shared by recovery and the authenticated return publisher. */

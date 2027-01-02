@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import fastify from 'fastify';
+import { SessionMessageReplyMutationResultV1Schema, SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { deriveActionRequestPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createSessionAccountActionExecutor } from './createSessionAccountActionExecutor';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
@@ -46,6 +51,96 @@ const createRestrictedExecutor = () => createCliActionExecutor({
 });
 
 describe('Session MCP Account routing', () => {
+  it.each(['original', 'other-turn', 'other-requester', 'missing'] as const)(
+    'reads only the admitted reply after the daemon loses the Action result (%s)', async custody => {
+      const sessionId = `c${'a'.repeat(24)}`;
+      const targetId = `c${'b'.repeat(24)}`;
+      const turnId = 'source-turn';
+      const inputId = 'source-input';
+      const actionRequestId = 'ask-during-cutover';
+      const localId = deriveActionRequestPendingLocalId(actionRequestId);
+      const answerId = 'answer-after-approval';
+      const home = fastify();
+      const serverUrl = 'http://retained-ask-home.test';
+      const targetPath = `/v2/sessions/${targetId}`;
+      const replyPath = `${targetPath}/messages/by-local-id/${encodeURIComponent(localId)}/reply`;
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.fixture`;
+      const reads: string[] = [];
+      const consumed: unknown[] = [];
+      home.addHook('onRequest', async (request, response) => {
+        reads.push(request.url);
+        if (request.headers.authorization !== `Bearer ${token}`) return response.code(401).send({});
+      });
+      home.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } }));
+      home.get(targetPath, async () => ({ session: createSessionRecordFixture({
+        id: targetId, encryptionMode: 'plain', metadata: '{}', active: true,
+      }) }));
+      home.get(`${targetPath}/messages/by-local-id/:localId`, async () => ({ message: {
+        id: 'target-input', seq: 40, localId, createdAt: 1, updatedAt: 1, content: { t: 'plain', v: {
+          role: 'user', content: { type: 'text', text: 'Ask the person' },
+        } },
+      } }));
+      home.get(`${targetPath}/pending`, async () => ({ pending: [] }));
+      home.get<{ Querystring: { messageId?: string; scope?: string } }>(`/v1/sessions/${targetId}/messages`,
+        async request => ({ hasMore: false, messages: request.query.messageId === answerId && request.query.scope === 'main' ? [{
+        id: answerId, seq: 44, localId: null, createdAt: 2, updatedAt: 2, content: { t: 'plain', v: {
+          role: 'agent', content: { type: 'text', text: 'Approved and answered.' },
+        } },
+      }] : [] }));
+      const owner = { sourceSessionId: sessionId, sourceTurnId: custody === 'other-turn' ? 'earlier-turn' : turnId,
+        sourceInputId: inputId, via: 'action' };
+      const progress = { v: 1, mode: 'wait', disposition: 'observing', sourceSession: owner,
+        acceptedTurnId: 'target-turn', outcome: { kind: 'answer', result: { sessionId: targetId, messageId: answerId } } };
+      const stored = SessionMessageReplyReadResultV1Schema.parse(custody === 'missing' ? { v: 1, status: 'none' }
+        : { v: 1, status: 'available', progress });
+      home.get<{ Params: { localId: string } }>(`${targetPath}/messages/by-local-id/:localId/reply`,
+        async request => request.params.localId === localId ? stored : { v: 1, status: 'none' });
+      const restore = installAxiosFastifyAdapter({ app: home, origin: serverUrl });
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId, actionServiceFailure: {
+        ok: false, error: { code: NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE, message: 'Daemon connection ended after admission' },
+      }, execute: async () => { throw new Error('The disconnected daemon must not run this Action again'); } });
+      try {
+        const credentials = { token, encryption: null };
+        const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), hasAccountAuthority: true,
+          replyCredentials: credentials, client: {
+          sessionId, getServerBinding: () => ({ serverId: 'test-home', serverUrl }),
+          rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+          hasOwnerMetadataAuthority: () => true,
+          mutateSessionMessageReply: async input => {
+            consumed.push(input);
+            return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: true,
+              progress: { ...progress, disposition: 'inline' } });
+          },
+          getActiveTurnAdmissionWitness: () => ({ turnId, inputId, userMessageSeq: 1, userMessageSeqs: [1],
+            agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            ...(custody === 'other-requester' ? { actionRequestAttributionV1: {
+              requestRef: 'different-requester', requester: { accountId: 'other-account', serverId: 'test-home' },
+              persona: { serverId: 'test-home', sessionId }, origin: null,
+            } } : {}) }),
+        } });
+        const result = await executor.execute('session.message.send', { sessionId: targetId, message: 'Ask the person', reply: 'wait' },
+          { surface: 'agent', actionRequestId });
+        expect(daemon.actionRequestCount).toBe(1);
+        if (custody === 'original') {
+          expect(result, 'Home requests: ' + JSON.stringify(reads)).toMatchObject({ ok: true, result: { status: 'replied', localId,
+            outcome: { kind: 'answer', text: 'Approved and answered.', messageRef: { messageId: answerId } } } });
+          expect(consumed).toEqual([{ requestSessionId: targetId, requestLocalId: localId, operation: { kind: 'inline' } }]);
+        } else {
+          expect(result).toEqual({ ok: false, errorCode: 'outcome_uncertain', error: 'outcome_uncertain' });
+          expect(consumed).toEqual([]);
+          if (custody === 'other-requester') expect(reads).toEqual([]);
+          else expect(reads).toEqual([replyPath]);
+        }
+      } finally {
+        await daemon.close();
+        restore();
+        await home.close();
+      }
+    },
+  );
+
   it('returns the field that needs repair in a malformed Provider update', async () => {
     const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), client: {
       sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),

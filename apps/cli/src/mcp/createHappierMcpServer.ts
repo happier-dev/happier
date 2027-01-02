@@ -1052,6 +1052,7 @@ function createHappierMcpToolRuntime(
     observeQuota: (...args) => readAdmittedAuthenticationHost().observeQuota(...args),
   }));
   const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
+    ...(credentials ? { replyCredentials: credentials } : {}),
     sessionReader: opts?.sessionList ? 'list_and_targets' : sessionList ? 'list' : undefined,
     writeOwnSessionField: async (actionId, input, context) => {
       const admission = resolveInitiatingActionCaller();

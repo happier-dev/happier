@@ -918,20 +918,8 @@ export function createCliMessageActionDeps(
               ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
           }
           const result = observed.result;
-          const saved = observed.replyOutcome;
-          const outcome = result.kind === 'final_text' && result.messageRef
-            && saved?.kind === 'answer' && 'result' in saved
-            && saved.result.sessionId === result.messageRef.session.sessionId
-            && saved.result.messageId === result.messageRef.messageId
-            ? { kind: 'answer' as const, text: result.text, messageRef: result.messageRef }
-            : result.kind === 'cancelled' && result.partialText !== undefined && result.messageRef
-              && saved?.kind === 'cancelled' && 'result' in saved
-              && saved.result.sessionId === result.messageRef.session.sessionId && saved.result.messageId === result.messageRef.messageId
-              ? { kind: 'cancelled' as const, partialText: result.partialText, messageRef: result.messageRef }
-            : result.kind === 'failed' && saved?.kind === 'failed'
-              ? { ...saved, ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) }
-            : result.kind === 'fulfilled' && !('result' in result.outcome)
-              ? result.outcome : null;
+          const { projectObservedSessionMessageReplyOutcome } = await import('@/session/services/sessionMessageReply');
+          const outcome = projectObservedSessionMessageReplyOutcome(observed);
           if (!outcome) return await failObservation('session_reply_unavailable');
           if (observePublisherLoss && result.kind === 'fulfilled'
             && outcome.kind === 'failed' && outcome.runtimeIssueV1?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) {

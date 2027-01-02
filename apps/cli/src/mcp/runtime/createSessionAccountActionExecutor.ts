@@ -1,3 +1,11 @@
+import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
+import { deriveActionRequestPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
+import { projectSessionMessageTurnFailureV1, SessionInputSourceSessionV1Schema,
+  type SessionInputSourceSessionV1, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { StoredCredentials } from '@/persistence';
 import { SessionTurnPublicationRejectedError } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -68,6 +76,8 @@ export function createSessionAccountActionExecutor(params: Readonly<{
   client: HappyMcpSessionClient;
   /** Local Account ports do not replace the Session's daemon admission. */
   hasAccountAuthority?: boolean;
+  /** The source host's own Home sign-in can read an already admitted Ask. */
+  replyCredentials?: StoredCredentials;
   /** Actions served by the host's admitted Session reader. */
   sessionReader?: 'list' | 'list_and_targets';
   executeInCurrentProcess?(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<CurrentProcessPluginActionExecutionAttempt>;
@@ -302,6 +312,38 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         path, sessionId: params.client.sessionId };
       const send = !executionRun && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
         ? SessionSendMessageInputSchema.safeParse(input) : undefined;
+      const recoverLostReply = async (): Promise<ActionExecuteResult> => {
+        if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        const credentials = params.replyCredentials;
+        const request = send?.success && send.data;
+        const publishObservation = params.client.mutateSessionMessageReply?.bind(params.client);
+        if (!credentials || !publishObservation || params.client.hasOwnerMetadataAuthority?.() !== true || !request
+          || !('reply' in request) || request.reply !== 'wait' || !('sessionId' in request)
+          || typeof request.sessionId !== 'string' || request.recipient || request.sessionSelection
+          || request.idempotencyKey || request.source || witness.discussionAddressing || voiceRun) return uncertain();
+        const { serverId, serverUrl } = params.client.getServerBinding();
+        const target = SessionIdSchema.safeParse(request.sessionId);
+        if (!target.success) return uncertain();
+        const sessionId = target.data;
+        const attribution = witness.actionRequestAttributionV1;
+        if (attribution && (!attribution.requester || attribution.requester.accountId !== readAccountIdFromToken(credentials.token)
+          || !await isServerProfileHomeIdentity(serverId, attribution.requester.serverId))) return uncertain();
+
+        const source = SessionInputSourceSessionV1Schema.safeParse({ sourceSessionId: params.client.sessionId,
+          sourceTurnId: witness.turnId, ...readTurnSourceInput(witness), via: 'action' });
+        if (!source.success) return uncertain();
+        const localId = deriveActionRequestPendingLocalId(requestId);
+        if (request.localId !== undefined && request.localId !== localId) return uncertain();
+        try {
+          const result = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: serverUrl }, () => readAdmittedReply({
+            credentials, serverId, sessionId, localId, source: source.data,
+            alreadySettledOnly: request.timeoutSeconds !== undefined, signal,
+            publishObservation,
+          }));
+          if (result) return { ok: true, result };
+        } catch { /* An unreadable reply cannot resolve an ambiguous Action. */ }
+        return signal?.aborted ? { ok: false, errorCode: 'cancelled', error: 'cancelled' } : uncertain();
+      };
       let stopRequest: Promise<unknown> | undefined;
       const waitsForReply = send?.success && 'reply' in send.data && send.data.reply === 'wait';
       // The daemon can't open another person's Session to settle the reply, so their own process does.
@@ -367,14 +409,14 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           }
           return outcome;
         }
-        return response.error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE ? uncertain() : {
+        return response.error.code === NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE ? await recoverLostReply() : {
           ok: false, errorCode: response.error.code, error: response.error.message,
           ...(response.error.cause ? { details: response.error.cause } : {}),
           ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
         };
       } catch (error) {
         if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-        if (isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(error)) return uncertain();
+        if (isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(error)) return await recoverLostReply();
         throw error;
       } finally {
         signal?.removeEventListener('abort', abortAction);
@@ -382,4 +424,46 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       }
     };
   return { execute: (actionId, input, context) => execute(actionId, input, context) };
+}
+
+/** Rejoin observation of one durable Action input after losing its daemon response. */
+async function readAdmittedReply(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  sessionId: string;
+  localId: string;
+  source: SessionInputSourceSessionV1;
+  alreadySettledOnly: boolean;
+  signal?: AbortSignal;
+  publishObservation: NonNullable<HappyMcpSessionClient['mutateSessionMessageReply']>;
+}>): Promise<SessionMessageSendResultV1 | null> {
+  const { readSessionMessageReply, mutateSessionMessageReplyObservation, projectObservedSessionMessageReplyOutcome } =
+    await import('@/session/services/sessionMessageReply');
+  const { credentials, sessionId, localId, signal, source } = params;
+  const address = { credentials, sessionId, localId, signal };
+  const original = await readSessionMessageReply(address);
+  if (original.status !== 'available' || original.recipient || original.returnRecipient
+    || original.awaitsPersonReview || original.sidechainId) return null;
+  const { progress } = original;
+  const route = progress.sourceSession;
+  if (!route || route.sourceSessionId !== source.sourceSessionId || route.sourceTurnId !== source.sourceTurnId
+    || route.sourceInputId !== source.sourceInputId || route.requestLocalId !== source.requestLocalId
+    || route.via !== source.via || route.discussionAddressing || progress.discussion || progress.workflow || progress.humanOrigin
+    || progress.mode !== 'wait' || (progress.disposition !== 'observing' && progress.disposition !== 'inline')
+    || (params.alreadySettledOnly && !progress.outcome)) return null;
+
+  const { waitForSessionInputResult } = await import('@/session/services/sendSessionMessage');
+  const observed = await waitForSessionInputResult({ credentials, serverId: params.serverId, idOrPrefix: sessionId, localId,
+    signal, observeReply: true, observeThroughHomeReplyWait: true,
+    // Preserve a bounded caller's original budget. A settled reply needs only a snapshot.
+    observation: progress.outcome ? { kind: 'snapshot', atMs: Date.now() } : { kind: 'no_deadline' } });
+  if (!observed.ok || observed.sessionId !== sessionId) return null;
+  const outcome = projectObservedSessionMessageReplyOutcome(observed);
+  if (!outcome) return null;
+  const consumed = await mutateSessionMessageReplyObservation({ ...address, operation: 'inline',
+    sourceSession: { mutateSessionMessageReply: params.publishObservation } });
+  if (!consumed.ok) return null;
+  if (outcome.kind === 'failed') return projectSessionMessageTurnFailureV1(outcome, localId);
+  return { status: 'replied', localId, outcome,
+    ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
 }
