@@ -518,23 +518,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // only the seed for this logical source; the committed editor consumes it.
     const reviewedRunSeedState = useWorkflowEditorDraftSeed(reviewedRunSeedId, readWorkflowReviewedRunSeed, props.accountLifetime);
     const reviewedRunSeed = reviewedRunSeedState.seed;
-    // "Debug in editor": a failed Run's step, only ever for the saved workflow that Run came from.
-    const debugRunSeedState = useWorkflowEditorDraftSeed(props.source.kind === 'saved' ? props.source.debugRunSeedId ?? null : null,
-        readWorkflowDebugRunSeed, props.accountLifetime);
-    const debugRunSeed = props.source.kind === 'saved' && debugRunSeedState.seed?.definitionId === props.source.definitionId
-        ? debugRunSeedState.seed : null;
-    const [debugOccurrence, setDebugOccurrence] = useWorkflowDebugOccurrence(debugRunSeed);
-    const debugRun = React.useMemo(() => debugRunSeed === null || debugOccurrence === null ? null
-        : { runId: debugRunSeed.sourceRunId, fromOccurrencePath: debugOccurrence.fromOccurrencePath,
-            sourceAttemptId: debugOccurrence.sourceAttemptId }, [debugOccurrence, debugRunSeed]);
-    const locateDebugOccurrence = React.useMemo(() => debugRunSeed === null ? null
-        : createWorkflowAuthoredOccurrenceLocatorV1(debugRunSeed.sourceStructure.definition, debugRunSeed.sourceStructure.frozenChildren),
-    [debugRunSeed]);
-    const debugReplayEligible = locateDebugOccurrence !== null && debugOccurrence !== null
-        && resolveWorkflowExecutionSeedTargetV1(locateDebugOccurrence, debugOccurrence.fromOccurrencePath, 'replay') !== undefined;
-    const debugChildSource = debugOccurrence === debugRunSeed ? debugRunSeed?.childSourceRef : undefined;
-    const rerunFromHere = useWorkflowRunNowController(accountLifetime, debugRunSeed === null ? undefined : `rerun:${debugRunSeed.sourceRunId}`);
-
     /**
      * A private seed belongs to the exact server and Account that opened it.
      *
@@ -564,6 +547,24 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // Save and Copy acknowledge the current definition before any route change.
     const editableDefinitionId = initializedKey === initializationKey
         ? saved?.definitionId ?? sourceDefinitionId : sourceDefinitionId;
+    const routeSavedSourceIsCurrent = props.source.kind === 'saved' && props.source.definitionId === editableDefinitionId;
+    // "Debug in editor": a failed Run's step, only ever for the saved workflow that Run came from.
+    const debugRunSeedState = useWorkflowEditorDraftSeed(props.source.kind === 'saved' ? props.source.debugRunSeedId ?? null : null,
+        readWorkflowDebugRunSeed, props.accountLifetime);
+    const debugRunSeed = routeSavedSourceIsCurrent && debugRunSeedState.seed?.definitionId === sourceDefinitionId
+        ? debugRunSeedState.seed : null;
+    const [debugOccurrence, setDebugOccurrence] = useWorkflowDebugOccurrence(debugRunSeed);
+    const debugRun = React.useMemo(() => debugRunSeed === null || debugOccurrence === null ? null
+        : { runId: debugRunSeed.sourceRunId, fromOccurrencePath: debugOccurrence.fromOccurrencePath,
+            sourceAttemptId: debugOccurrence.sourceAttemptId }, [debugOccurrence, debugRunSeed]);
+    const locateDebugOccurrence = React.useMemo(() => debugRunSeed === null ? null
+        : createWorkflowAuthoredOccurrenceLocatorV1(debugRunSeed.sourceStructure.definition, debugRunSeed.sourceStructure.frozenChildren),
+    [debugRunSeed]);
+    const debugReplayEligible = locateDebugOccurrence !== null && debugOccurrence !== null
+        && resolveWorkflowExecutionSeedTargetV1(locateDebugOccurrence, debugOccurrence.fromOccurrencePath, 'replay') !== undefined;
+    const debugChildSource = debugOccurrence === debugRunSeed ? debugRunSeed?.childSourceRef : undefined;
+    const rerunFromHere = useWorkflowRunNowController(accountLifetime, debugRunSeed === null ? undefined : `rerun:${debugRunSeed.sourceRunId}`);
+
     const deviceDraft = useWorkflowDeviceDraft(accountLifetime,
         editableDefinitionId === null ? unsavedSourceKey : `saved:${editableDefinitionId}`);
     const deviceDraftBasisRef = React.useRef<Readonly<{ key: string | null; draft: WorkflowDeviceDraft }> | null>(null);
@@ -710,7 +711,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // Definition grants do not confer ownership of anyone else's trigger set.
     // Every admitted reader manages only the active Account's personal set.
     const canManagePersonalTriggers = accessResolved;
-    const routeAgentSourceIsCurrent = props.source.kind === 'saved' && props.source.definitionId === editableDefinitionId;
     const sourceKind = source.kind;
     const createOwnerTeamId = createOwner?.teamId;
     const createOwnerOverride = sourceKind === 'new' && saved === null && createOwnerTeamId !== teamCreation?.teamId
@@ -747,12 +747,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const pinnedAuthoringSession = selectedRecordSession ?? locallyCreatedSession;
     // A Create receipt can supply revisions without having a record association at Session birth.
     const authoringSessionId = pinnedAuthoringSession?.sessionId
-        ?? (routeAgentSourceIsCurrent && props.source.kind === 'saved' ? agentSeed?.sessionId ?? null : null);
+        ?? (routeSavedSourceIsCurrent && props.source.kind === 'saved' ? agentSeed?.sessionId ?? null : null);
     const authoringServerId = pinnedAuthoringSession?.serverId ?? activeAccountScope?.serverId ?? null;
     const authoringHomeIsActive = authoringServerId !== null && focusedAccountScope !== null
         && areServerProfileIdentifiersEquivalent(authoringServerId, focusedAccountScope.serverId);
     const liveAgentRevision = useWorkflowAgentRevision(authoringHomeIsActive ? authoringSessionId : null, editableDefinitionId, `${authoringSourceKey}\u0000${accountScopeKey ?? ''}`);
-    const initialAgentRevision = routeAgentSourceIsCurrent && props.source.kind === 'saved' ? props.source.agentRevision ?? agentSeed?.snapshot ?? null : null;
+    const initialAgentRevision = routeSavedSourceIsCurrent && props.source.kind === 'saved' ? props.source.agentRevision ?? agentSeed?.snapshot ?? null : null;
     const agentRevision = liveAgentRevision && (!initialAgentRevision
         || liveAgentRevision.revision.headerVersion > initialAgentRevision.revision.headerVersion
         || liveAgentRevision.revision.bodyVersion > initialAgentRevision.revision.bodyVersion) ? liveAgentRevision : initialAgentRevision;
@@ -3617,7 +3617,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // is no id to re-open it under this one and no honest way to keep showing
     // it, so the editor states that rather than presenting the previous
     // Account's prompts with this Account's Save.
-    if (privateSeedWithdrawn || (routeAgentSourceIsCurrent && agentSeedId !== null && agentSeedState.lifetime !== null
+    if (privateSeedWithdrawn || (routeSavedSourceIsCurrent && agentSeedId !== null && agentSeedState.lifetime !== null
         && !agentSeedState.lifetime.isCurrent())) {
         return (
             <SurfaceStateCard replacesContent
@@ -3632,7 +3632,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // A reloaded private seed needs its device draft until the first Save
     // supplies the definition for route promotion.
     if (deviceDraft.recovered === null
-        && ((privateDraftSeedUnavailable && saved === null) || (routeAgentSourceIsCurrent && agentSeedId !== null && agentSeed === null))) {
+        && ((privateDraftSeedUnavailable && saved === null) || (routeSavedSourceIsCurrent && agentSeedId !== null && agentSeed === null))) {
         return <WorkflowMissingDefinitionState testID="workflow-editor-draft-unavailable"
             source={privateDraftSeedUnavailable ? 'unsaved-copy' : 'definition'}
             onOpenCollection={() => openSection('/workflows', true)} />;

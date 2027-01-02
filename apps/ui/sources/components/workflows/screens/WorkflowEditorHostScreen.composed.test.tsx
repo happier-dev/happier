@@ -4404,6 +4404,95 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.updates).toHaveLength(1);
     });
 
+    it('retires the original Debug context when Save as copy adopts a new Workflow during a title edit', async () => {
+        const copyStarted = createDeferred<void>();
+        const releaseCopy = createDeferred<void>();
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const boundary = await serveMountedDraftActionHome(createCompleteWorkflowDefinitionFixture(), true, undefined, undefined, 'plain',
+            [], [], undefined, undefined, undefined, undefined, {
+                handle(path, init) {
+                    if (new URL(path, 'https://app.test').pathname !== '/v1/artifacts' || init?.method !== 'POST') {
+                        return artifacts.handle(path, init);
+                    }
+                    copyStarted.resolve();
+                    return releaseCopy.promise.then(() => {
+                        const response = artifacts.handle(path, init);
+                        if (!response) throw new Error('Artifact fixture did not handle the save as copy');
+                        return response;
+                    });
+                },
+            });
+        artifacts.replaceStoredRow({ ...boundary.artifact, access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
+        getStorage().setState({ settings: { ...settingsDefaults, experiments: true,
+            featureToggles: { ...settingsDefaults.featureToggles, automations: true } } });
+        const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+        const definition = createCompleteWorkflowDefinitionFixture();
+        const debugRunSeedId = storeWorkflowDebugRunSeed({
+            sourceRunId: 'source-run', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            fromOccurrencePath: { blockId: definition.blocks[0]!.id, scope: [] }, sourceAttemptId: 'source-attempt',
+            stepLabel: 'Analyze', sourceStructure: { definition, frozenChildren: {} },
+            inputs: { revision: 'next' }, project: { machineId: 'machine-1', directory: '/repo' },
+            executionTarget: { kind: 'session' },
+        });
+        let href = `/workflows/${SAVED_TRIGGER_WORKFLOW_ID}?debugRunSeedId=${debugRunSeedId}`;
+        function EditorAtBrowserAddress() {
+            const [address, setAddress] = React.useState(href);
+            routerSpy.replace.mockImplementation(destination => {
+                void runGuardedNavigation(() => {
+                    href = destination;
+                    setAddress(destination);
+                });
+            });
+            const url = new URL(address, 'https://app.test');
+            nativeRouteBoundary.pathname = url.pathname;
+            nativeRouteBoundary.params = { ...Object.fromEntries(url.searchParams), id: url.pathname.split('/').at(-1) };
+            return <WorkflowEditorRoute />;
+        }
+        const editTitle = (name: string) => act(async () => {
+            const editor = readBodyProps()!;
+            editor.onChange({ ...editor.draftStore.get()!, name });
+        });
+        const peerEdit = async (definitionId: string, title: string) => {
+            const current = await getWorkflowDefinition({ definitionId });
+            return await updateWorkflowDefinition({ definitionId, expectedRevision: current.revision,
+                definition: current.definition, metadata: { ...current.metadata, title } });
+        };
+
+        const screen = await renderRunEditor(<EditorAtBrowserAddress />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.name).toBe('Saved workflow'));
+        expect(readBodyProps()?.debugRun).toMatchObject({ runId: 'source-run', sourceAttemptId: 'source-attempt' });
+        if (screen.findByTestId('workflow-editor-step-io-close')) await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        await editTitle('B local changes');
+        const original = await peerEdit(SAVED_TRIGGER_WORKFLOW_ID, 'A saved elsewhere');
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveConflict?.currentDraft?.name).toBe('A saved elsewhere'));
+        const copy = screen.findAllByType(WorkflowEditorBody)[0]!.findAll(node =>
+            typeof node.props.testID === 'string' && node.props.testID.endsWith('-save-as-copy')
+            && typeof node.props.onPress === 'function')[0];
+        expect(copy).toBeDefined();
+        await act(async () => { void invokeTestInstanceHandler(copy!, 'onPress'); });
+        await copyStarted.promise;
+        try {
+            const title = screen.findAll(node => node.props?.titleEditor?.onChangeText !== undefined)[0]!.props.titleEditor;
+            await act(async () => { title.onChangeText('B still typing'); title.onCommit(); });
+        } finally {
+            await act(async () => releaseCopy.resolve());
+        }
+        await vi.waitFor(() => expect(readBodyProps()?.savePending).toBe(false));
+        expect(artifacts.list()).toHaveLength(2);
+        const copyId = artifacts.list().find(row => row.id !== original.definitionId)!.id;
+        expect(readBodyProps()?.currentWorkflowRef).toBe(copyId);
+        expect(readBodyProps()?.draftStore.get()?.name).toBe('B still typing');
+        expect(readBodyProps()?.debugRun).toBeNull();
+
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        await flushHookEffects();
+        expect(readBodyProps()?.debugRun).toBeNull();
+        expect(href).toBe(`/workflows/${copyId}`);
+    });
+
     it('reopens the copied Workflow by its new address after a peer edit, Discard, and Save', async () => {
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         const boundary = await serveMountedDraftActionHome(createCompleteWorkflowDefinitionFixture(), true, undefined, undefined, 'plain',
