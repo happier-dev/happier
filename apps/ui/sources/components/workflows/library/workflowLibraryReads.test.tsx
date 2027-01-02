@@ -1,3 +1,5 @@
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ASSIGNED_ISSUE_INPUT_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import * as React from 'react';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { act } from 'react-test-renderer';
@@ -19,7 +21,7 @@ import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWork
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { WorkflowAttachedTriggerPageV1Schema, WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -109,7 +111,7 @@ async function saved(id = definitionId, title = 'Saved', description?: string) {
     return result;
 }
 
-async function runPage(runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[], nextCursor?: string, destination?: string, title?: string) {
+async function runPage(runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[], nextCursor?: string, destination?: string, title?: string, assignmentInputs?: Record<string, JsonValue>) {
     const displayEnvelopesByRunId: Record<string, string> = {};
     const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
     for (const run of runs) {
@@ -127,7 +129,7 @@ async function runPage(runs: readonly ReturnType<typeof createWorkflowRunSummary
                 } }), ...(title ? { metadata: { title } } : {}), authorization: { principal: { kind: 'host' } } } });
         if (!materialized.ok) throw new Error(`fixture_materialization_failed:${materialized.error.code}`);
         displayEnvelopesByRunId[run.id] = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain',
-            accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: materialized.snapshot }).displayEnvelope;
+            accountId: run.ownerAccountId, runId: run.id, acceptedSnapshot: { ...materialized.snapshot, inputs: { ...materialized.snapshot.inputs, ...assignmentInputs } } }).displayEnvelope;
         keyCensusByRunId[run.id] = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: run.ownerAccountId,
             access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
             ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
@@ -3162,4 +3164,54 @@ it('exposes the saved test step count in workflow reference options', async () =
     expect(hook.getCurrent().options.find(option => option.ref === definitionId)).toMatchObject({
         title: 'Saved test', purpose: 'test', stepCount: 1,
     });
+});
+
+it('opens Work with 200 admissions, four Run list reads, one Task inventory, and no Run details', async () => {
+    const { WorkflowAssignmentToday } = await import('../screens/WorkflowAssignmentToday');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the active Library Home');
+    const route = '/v3/automations/runs/workflow-storage';
+    const triggerId = 'new-issue';
+    const now = new Date().toISOString();
+    const entry = { source: { pluginId: 'happier.scm.forge.github', localId: 'github-issues' }, kindId: 'issue',
+        collisionScope: 'github:123', entryId: '100' };
+    const operations: { operation: string; cursor?: string; includeAssignmentLinks?: boolean }[] = [];
+    home.answer(serverId, '/v1/tasks', { body: { tasks: [] } });
+    home.answer(serverId, '/v1/kv/bulk', { body: { values: [] } });
+    home.answer(serverId, route, { select: async input => {
+        const { operation, request } = input as { operation: string; request?: { cursor?: string; includeAssignmentLinks?: boolean } };
+        operations.push({ operation, ...request });
+        if (operation !== 'list') return { status: 404, body: {} };
+        const offset = Number(request?.cursor ?? 0);
+        const runs = Array.from({ length: 50 }, (_, index) => {
+            const id = String(index + offset);
+            const finished = index % 2 === 0;
+            return createWorkflowRunSummaryFixture({ id, ownerAccountId: accountId, sourceArtifactId: definitionId,
+                createdAt: now, updatedAt: now, origin: { kind: 'automation', automationId: 'factory' },
+                state: finished ? 'succeeded' : 'running',
+                workflowCustodyState: finished ? 'settled' : 'pending', finishedAt: finished ? now : null });
+        });
+        const page = await runPage(runs, offset < 150 ? String(offset + 50) : undefined, undefined, undefined,
+            { [ASSIGNED_ISSUE_INPUT_V1]: { entryRef: entry } });
+        const assignmentResultEnvelopesByRunId = Object.fromEntries(runs.filter(run => run.state === 'succeeded').map(run => [
+            run.id, serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, purpose: 'final_result', accountId, runId: run.id },
+                    finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'json', value: {
+                        v: 1,
+                        handoff: { kind: 'sendResult', session: { serverId, sessionId: `worker-${run.id}` },
+                            result: { status: 'accepted', localId: 'sent' } },
+                    } }, producerInvocation: { recordId: 'handoff' } },
+                })),
+        ]));
+        return { body: { ...page, ...(request?.includeAssignmentLinks ? { assignmentResultEnvelopesByRunId } : {}) } };
+    } });
+    const screen = await renderScreen(<WorkflowAssignmentToday accountLifetime={lifetime} workflowId={definitionId} triggerIds={[triggerId]} />);
+    const headline = () => screen.findByTestId('workflow-assignment-today');
+    await waitForHomeGovernance(() => expect(headline()).not.toBeNull());
+    expect(screen.getTextContent(headline()!)).toBe('200 came in today, 0 are done');
+    expect(operations.map(({ operation }) => operation)).toEqual(['list', 'list', 'list', 'list']);
+    expect(operations.map(({ cursor }) => cursor)).toEqual([undefined, '50', '100', '150']);
+    expect(operations.every(({ includeAssignmentLinks }) => includeAssignmentLinks)).toBe(true);
+    expect(home.requestsFor('/v1/tasks')).toHaveLength(1);
 });

@@ -494,6 +494,14 @@ function createWorkChangeAddress(input: WorkProjectionInput, sessionId: string, 
     };
 }
 
+/** The step of its own list a Session is at, while it works. */
+export function readSessionWorkSteps({ statusFacts }: Pick<WorkReportSessionSource, 'statusFacts'>): WorkItem['steps'] {
+    const { currentWork, taskProgress } = statusFacts.awareness;
+    return !statusFacts.settled && taskProgress && currentWork?.kind
+        && currentWork.status === 'active' && isSessionTaskItemV1({ kind: currentWork.kind })
+        ? { ...taskProgress, now: currentWork.title } : undefined;
+}
+
 function projectSessionWorkItem(
     input: WorkProjectionInput,
     source: WorkReportSessionSource,
@@ -505,10 +513,7 @@ function projectSessionWorkItem(
     const key = readWorkSessionKey(source.sessionId);
     const reportedStatus = resolveWorkStatusTone({ kind: 'session', facts: statusFacts });
     const usageLimit = source.statusFacts.usageLimit;
-    const { currentWork, taskProgress } = source.statusFacts.awareness;
-    const steps = !source.statusFacts.settled && taskProgress && currentWork?.kind
-        && currentWork.status === 'active' && isSessionTaskItemV1({ kind: currentWork.kind })
-        ? { ...taskProgress, now: currentWork.title } : undefined;
+    const steps = readSessionWorkSteps(source);
     const status: WorkStatus = reportedStatus.state !== 'usage_limited' || usageLimit?.state !== 'waiting' ? reportedStatus : {
         state: 'waiting', bucket: 'working', tone: 'neutral', attentionType: null,
         word: t('session.usageLimitRecovery.status.waitingForQuotaReset'),

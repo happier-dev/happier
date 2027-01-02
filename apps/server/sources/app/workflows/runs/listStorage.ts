@@ -19,12 +19,14 @@ export async function listStoredWorkflowRuns(
         || activeOrPendingCustody && (request.projection !== "membership" || !request.machineId || !(request.automationId || request.runId))) {
         throw new WorkflowRunServiceError("invalid_input");
     }
+    const { projection, ...selection } = request;
     const input = {
-        accountId, ...request, subjectIndex, pageByteLimit,
-        includeActiveWaits: includeSubjectActiveWaits ?? request.includeActiveWaits,
+        accountId, ...selection, subjectIndex, pageByteLimit,
+        ...(includeSubjectActiveWaits ? { includeActiveWaits: true as const } : {}),
     };
-    if (request.projection === "machine_control") return await listMachineControlWorkflowRuns(input);
-    return await listWorkflowRuns({ ...input, projection: request.projection, authentication, retainedHistory,
+    if (projection === "machine_control") return await listMachineControlWorkflowRuns(input);
+    return await listWorkflowRuns({ ...input, authentication, retainedHistory,
+        ...(projection === undefined ? {} : { projection }),
         ...(activeOrPendingCustody ? { activeOrPendingCustody } : {}) });
 }
 

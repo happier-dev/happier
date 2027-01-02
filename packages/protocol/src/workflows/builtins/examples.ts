@@ -3,6 +3,7 @@ import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '../triggers/workflowTriggerActionsV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { WorkflowDefinitionV1 } from '../workflowV1.js';
+import { ASSIGNED_ISSUE_INPUT_V1 } from '../workflowDefinitionV1.js';
 import type { WorkflowValueReference } from '../workflowReferenceV1.js';
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '../../plugins/events/machineServiceObservationV1.js';
 import type { AutomationScheduleTriggerInput, AutomationSessionLifecycleAuthoredTriggerInputSchema } from '../../automations/automationTriggerDefinition.js';
@@ -24,7 +25,7 @@ import { morningDigest } from './morningDigest.js';
 import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1, WORK_THROUGH_A_JOB_EXAMPLE_V1 } from './taskWorkExamples.js';
 
 export const ASSIGNMENT_FIX_STARTER_KEY_V1 = 'fix-assigned-issue';
-export const ASSIGNED_ISSUE_INPUT_V1 = 'assignedIssue';
+export { ASSIGNED_ISSUE_INPUT_V1 } from '../workflowDefinitionV1.js';
 export const ASSIGNMENT_RESPONDER_INPUT_V1 = 'assignmentResponder';
 export const ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1 = 'responder';
 

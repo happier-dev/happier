@@ -42,6 +42,8 @@ export function QuestionQuickAnswer(props: Readonly<{
     disabled?: boolean;
     /** On a card of Work: the question and its answers as the card's buttons. What a choice leads to stays its spoken name. */
     inWork?: boolean;
+    /** `inWork` only: the page has its one strong button already, so the first answer is a quiet one. */
+    besidePrimary?: boolean;
     /** Who asks and for how long, where the place around it doesn't say so (Home). */
     byline?: React.ReactNode;
     /** The question's own words open it (Home); in an Inbox row the row above does. */
@@ -98,7 +100,7 @@ export function QuestionQuickAnswer(props: Readonly<{
             {summary.quickChoices && inWork ? (
                 <View role="group" accessibilityLabel={summary.prompt} style={styles.inWorkChoices}>
                     {summary.quickChoices.map(choice => <RoundButton key={choice.optionIndex} testID={`${props.testID}.choice:${choice.optionIndex}`} size={phone ? 'sheet' : 'small'}
-                        display={choice.optionIndex === strong ? 'default' : 'ghost'} title={choice.label} accessibilityLabel={nameOf(choice)} disabled={closed || props.disabled}
+                        display={choice.optionIndex !== strong ? 'ghost' : props.besidePrimary ? 'secondary' : 'default'} title={choice.label} accessibilityLabel={nameOf(choice)} disabled={closed || props.disabled}
                         loading={phase === 'sending' && chosen === choice.optionIndex} onPress={() => choose(choice.optionIndex)} />)}
                 </View>
             ) : summary.quickChoices ? (

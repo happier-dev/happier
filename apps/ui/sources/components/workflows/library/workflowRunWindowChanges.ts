@@ -2,7 +2,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isTriggeredWorkflowRun } from '@/components/sessions/work/workflowRunTriggerScope';
-import { buildWorkflowRunListFilter, listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
+import { buildWorkflowRunListFilter, isWorkflowAssignmentRunWindowId, listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import type { WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { isBeyondWorkflowRunListSpan, isWorkflowRunFailureNews, workflowRunListFrontier, workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey,
     type WorkflowRunListWindowId, type WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
@@ -37,7 +37,8 @@ export async function refreshWorkflowRunWindowChanges(
     const windowRunIdSet = new Set(window.runIds);
     const filter = buildWorkflowRunListFilter(windowId);
     const filterKeys = Object.keys(filter);
-    const dispositionTriggerId = projection === undefined ? filter.triggerId : undefined;
+    const assignment = isWorkflowAssignmentRunWindowId(windowId);
+    const dispositionTriggerId = projection === undefined && windowId.startsWith('trigger:') ? filter.triggerId : undefined;
     let refreshDispositions = false;
     const attentionOnly = filter.attention === 'required' && filterKeys.every(key => key === 'attention');
     const failureNewsRunIds = new Set(window.failureNewsRunIds);
@@ -130,7 +131,8 @@ export async function refreshWorkflowRunWindowChanges(
         return pages;
     }));
     if (!lifetime.isCurrent() || signal.aborted || selectionResults.some(pages => pages === null)) return 'current';
-    const observedRows: WorkflowRunRow[] | null = !change.summaryCurrent && projection === undefined ? [] : null;
+    // The changes feed cannot open the assignment link supplied by this filtered list.
+    const observedRows: WorkflowRunRow[] | null = (assignment || !change.summaryCurrent) && projection === undefined ? [] : null;
     for (const pages of selectionResults) {
         for (const page of pages!) {
             for (const wait of page.activeWaits ?? []) fetchedWaits?.set(wait.index.id, wait);

@@ -1,3 +1,4 @@
+import { ASSIGNED_ISSUE_INPUT_V1 } from '../../workflows/builtins/examples.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../../workflows/workflowStarterOriginV1.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import {
@@ -6192,6 +6193,57 @@ definition:
     expect(WorkflowRunListResultV1Schema.parse({ projection: 'membership', metadataByRunId: {}, runs }).runs).toEqual(runs);
   });
 
+  it('opens the exact assignment link from the authorized page, omitting old or unreadable links', async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { run, keyCensus } = runSnapshot();
+    const workflowId = '11111111-1111-4111-8111-111111111111';
+    const entry = { source: { pluginId: 'happier.scm.forge.github', localId: 'github-issues' }, kindId: 'issue',
+      collisionScope: 'github:123', entryId: '100' };
+    const session = { serverId: runFixtureHomeId, sessionId: 'working-session' };
+    const accepted = { ...acceptedSnapshotResult.snapshot,
+      inputs: { ...acceptedSnapshotResult.snapshot.inputs, [ASSIGNED_ISSUE_INPUT_V1]: { entryRef: entry } } };
+    const { displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId: keyCensus.ownerAccountId, runId, acceptedSnapshot: accepted,
+    });
+    function sealResult(id: string) {
+      return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId: keyCensus.ownerAccountId, runId: id },
+        finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'json',
+          value: { v: 1, handoff: { kind: 'sendResult', session, result: { status: 'accepted', localId: 'sent' } } } },
+        producerInvocation: { recordId: 'handoff-step' } },
+      }));
+    }
+    const oldDisplayEnvelope = sealWorkflowRunAcceptedEnvelopesV1({
+      mode: 'plain', accountId: keyCensus.ownerAccountId, runId, acceptedSnapshot: acceptedSnapshotResult.snapshot,
+    }).displayEnvelope;
+    let displayed = displayEnvelope;
+    let resultEnvelope: string | undefined = sealResult(runId);
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation !== 'list') throw new Error('list_must_not_read_run_detail');
+      return { runs: [{ ...run, sourceArtifactId: workflowId, origin: { kind: 'automation', automationId: 'factory' },
+        state: 'succeeded', finishedAt: run.updatedAt, workflowCustodyState: 'settled' }],
+        ...(operation.request.projection ? { projection: operation.request.projection } : {}),
+        acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayed },
+        keyCensusByRunId: { [runId]: keyCensus }, assignmentResultEnvelopesByRunId: { [runId]: resultEnvelope } };
+    } }));
+    const selection = { sourceArtifactId: workflowId, triggerId: 'new-issue', origin: 'automation' as const };
+    const list = async (input: typeof selection & { includeAssignmentLinks?: true; projection?: 'membership' }) =>
+      WorkflowRunListResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.list', input, context: { surface: 'ui', authority: 'present_user' } })).runs[0];
+    const request = { ...selection, includeAssignmentLinks: true as const };
+    expect(await list(request)).toMatchObject({ id: runId, assignmentLink: { entry, session } });
+    expect(await list(selection)).not.toHaveProperty('assignmentLink');
+    expect(await list({ ...selection, projection: 'membership' })).not.toHaveProperty('assignmentLink');
+    resultEnvelope = sealResult('another-run');
+    expect(await list(request)).toMatchObject({ id: runId });
+    expect(await list(request)).not.toHaveProperty('assignmentLink');
+    resultEnvelope = sealResult(runId);
+    displayed = oldDisplayEnvelope;
+    expect(await list(request)).not.toHaveProperty('assignmentLink');
+    displayed = displayEnvelope;
+    resultEnvelope = undefined;
+    expect(await list(request)).not.toHaveProperty('assignmentLink');
+  });
+
   it('keeps membership private facts unrequested and rejects mismatched storage projection modes', async () => {
     const snapshot = runSnapshot();
     let projection: unknown = 'membership';
@@ -7717,6 +7769,28 @@ definition:
     // A Workflow the guest started reads its own Run, wherever that Run came from.
     expect((await attempt('guest', undefined, 'workflow.run.get', { kind: 'workflowRun', runId,
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } })).refused).toBe(false);
+  });
+
+  it('refuses assignment links before listing for an agent acting for another person', async () => {
+    const requests: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        requests.push(operation.operation);
+        return { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+      } }),
+      sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, ['shared']),
+    });
+
+    await expect(owner.execute({
+      actionId: 'workflow.run.list',
+      input: { sourceArtifactId: '11111111-1111-4111-8111-111111111111', triggerId: 'assigned', origin: 'automation',
+        targetSessionId: 'shared', includeAssignmentLinks: true },
+      context: { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
+        defaultSessionId: 'shared', actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: 'guest' },
+          persona: { serverId: 'home', sessionId: 'shared' }, origin: null } },
+    })).rejects.toMatchObject({ code: 'present_user_required' });
+    expect(requests).toEqual([]);
   });
 
   it.each(['plain', 'e2ee'] as const)('lists %s answered reviews from sealed progress only for the signed-in person’s own app', async mode => {

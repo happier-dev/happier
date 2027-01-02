@@ -1660,7 +1660,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         { name: 'assignment opened by the connection that can read it', assignment: 'accepted', secondConnection: 'unknown' },
         { name: 'assignment without any saved Agent', assignment: 'accepted', fixSetup: 'shipped', savedAgent: 'none' },
     ])('settles an outside issue after $name', async ({
-        release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen, assignment, fixSetup, savedAgent, secondConnection,
+        name, release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen, assignment, fixSetup, savedAgent, secondConnection,
     }) => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
@@ -1684,7 +1684,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const entryRef = testkitEntryRef(assignment ? { ...assigned.entryRef, source: TRIAGE_TESTKIT_SOURCE } : { kindId: 'issue' });
         const issueRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'example/repository' };
         const attempt = { sessionId: 'session-a' };
-        const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
+        const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.transition', input: unknown) =>
             executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'issue-task' });
         if (priorTake) expect(await writer('tasks.internal.create', {
             fields: { title: 'The issue', about: entryRef },
@@ -1824,6 +1824,33 @@ describe('the Session-start Action a mounted header can actually press', () => {
                     expect.objectContaining({ entryRef, sessionId: attempt.sessionId }),
                 ]);
                 expect(invoker.callsFor('session.message.send')).toHaveLength(1);
+                if (name === 'assignment delivered with the shipped Fix') {
+                    const address = { taskId: 'issue-task' };
+                    const started = await writer('tasks.internal.read', address);
+                    expect(started).toMatchObject({ status: 'applied', todo: { about: entryRef, state: 'started', attemptBinding: attempt } });
+                    if (started.status !== 'applied' || !('todo' in started)) throw new Error('Started Task was not readable');
+                    const returned = await executeInternalTaskAction({
+                        actionId: 'tasks.internal.transition', scope, port, requireCurrent() {}, createId: () => 'unused',
+                        claimant: attempt, input: { ...address, expectedVersion: started.todo.version, state: 'ready_for_review',
+                            claim: { kind: 'result', report: 'Fixed the issue.' } },
+                    });
+                    expect(returned).toMatchObject({ status: 'applied', todo: {
+                        about: entryRef, state: 'ready_for_review', done: false, lastReturned: { by: attempt },
+                    } });
+                    if (returned.status !== 'applied' || !('todo' in returned)) throw new Error('Task return was not applied');
+                    const accepted = await writer('tasks.internal.transition', {
+                        ...address, expectedVersion: returned.todo.version,
+                        claim: { kind: 'accept', returnVersion: returned.todo.version },
+                    });
+                    expect(accepted).toMatchObject({ status: 'applied', todo: {
+                        about: entryRef, state: 'completed', done: true, returnAcceptances: [{ attempt }],
+                    } });
+                    if (accepted.status !== 'applied' || !('todo' in accepted)) throw new Error('Task acceptance was not applied');
+                    await writer('tasks.internal.transition', { ...address, expectedVersion: accepted.todo.version, state: 'unstarted' });
+                    expect(await writer('tasks.internal.read', address)).toMatchObject({ status: 'applied', todo: {
+                        about: entryRef, state: 'unstarted', done: false, returnAcceptances: [{ attempt }],
+                    } });
+                }
             } else {
                 await expect(execute).rejects.toMatchObject({ code: failureCause.errorCode, data: { failureCause } });
                 expect(rows.get('todo.issue-task')?.value).toMatchObject({ state: 'unstarted' });

@@ -135,6 +135,9 @@ describe('WorkflowEditorHostScreen hooks order', () => {
             expect(screen.findAllByType(WorkflowEditorBody)).toHaveLength(1);
         });
         expect(screen.findByTestId('workflow-editor-loading')).toBeNull();
+        expect(screen.findByTestId('workflow-work-period:today')).toBeNull();
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage').filter(({ input }) =>
+            (input as { request?: { triggerId?: string } }).request?.triggerId !== undefined)).toHaveLength(0);
         expect(screen.findByType(WorkflowEditorBody).props.draftStore.get()?.name).toBe('Saved hooks-order workflow');
     });
 

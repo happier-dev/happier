@@ -442,8 +442,21 @@ export function parseWorkflowRunStartActionResultReferenceV1(
     : null;
 }
 
+/** A private Workflow's exact Automation trigger, including exact-row refreshes of that selection. */
+export function isWorkflowAssignmentRunListV1(selection: Readonly<{
+  sourceArtifactId?: string; triggerId?: string; origin?: 'automation' | 'direct';
+  projection?: 'membership' | 'activity' | 'machine_control';
+  includeAnsweredReviews?: true;
+  invocationProvenance?: readonly { invocationRecordIds: readonly unknown[] }[];
+}>): boolean {
+  return selection.sourceArtifactId !== undefined && selection.triggerId !== undefined
+    && selection.origin === 'automation' && selection.projection === undefined
+    && !workflowRunListRequiresAcceptedProgramV1(selection);
+}
+
 export const WorkflowRunAttentionFilterV1Schema = lazyZodSchema(() => z.literal('required'));
 const WorkflowRunListSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  includeAssignmentLinks: z.optional(z.literal(true)),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
   /** Membership or the content-free control list for an owned Machine. */
@@ -500,6 +513,9 @@ function checkWorkflowRunListSelectionV1(
   value: z.infer<typeof WorkflowRunListSelectionV1Schema>,
   context: Pick<z.core.$RefinementCtx<unknown>, 'addIssue'>,
 ): void {
+  if (value.includeAssignmentLinks && !isWorkflowAssignmentRunListV1(value)) {
+    context.addIssue({ code: 'custom', path: ['includeAssignmentLinks'], message: 'Assignment links require a private Workflow and Automation trigger selection' });
+  }
   if (value.projection === 'machine_control') {
     if (!value.machineId || Object.keys(value).some(key => key !== 'machineId' && key !== 'projection' && key !== 'cursor' && key !== 'limit')) {
       context.addIssue({ code: 'custom', message: 'Machine control requires an exact Machine and accepts only paging options' });
@@ -557,7 +573,7 @@ export const WorkflowRunCallerAccessV1Schema = lazyZodSchema(() => z.strictObjec
   canEdit: z.boolean(),
   historyOnly: z.optional(z.literal(true)),
 }));
-const workflowRunMembershipPrivateFields = ['where', 'sourceWorkflow', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'answerRecording', 'outsideServiceOrigins', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
+const workflowRunMembershipPrivateFields = ['assignmentLink', 'where', 'sourceWorkflow', 'startedBy', 'heldStep', 'stepProgress', 'stepProgressCurrentness', 'answerRecording', 'outsideServiceOrigins', 'startWaitReason', 'usageSummary'] as const satisfies readonly (keyof WorkflowRunSummaryV1)[];
 
 /** Project a trusted, possibly opened Run row to the public membership contract. */
 export function projectWorkflowRunMembershipV1(run: WorkflowRunSummaryV1): Omit<WorkflowRunSummaryV1, typeof workflowRunMembershipPrivateFields[number]> {
@@ -640,6 +656,11 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
       }
     }
   }
+  for (const [index, run] of value.runs.entries()) {
+    if (run.assignmentLink !== undefined && (value.projection !== undefined || run.state !== 'succeeded' || run.origin.kind !== 'automation')) {
+      context.addIssue({ code: 'custom', path: ['runs', index, 'assignmentLink'], message: 'Assignment links require a successful private Automation Run' });
+    }
+  }
   const pageRunIds = new Set(value.runs.map((run) => run.id));
   for (const [index, wait] of (value.activeWaits ?? []).entries()) {
     if (!pageRunIds.has(wait.index.runId) || wait.index.lifecycle !== 'waiting_for_review' || wait.progress.blockKind !== 'wait') {
@@ -702,7 +723,7 @@ export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummar
 
 export const WorkflowActivityListRequestV1Schema = lazyZodSchema(() => z.extend(z.omit(z.strictObject(WorkflowRunListRequestV1Schema.shape), {
   projection: true, originDiscussionId: true, targetSessionId: true, underSessionId: true, invocationProvenance: true, includeActiveWaits: true, includeAnsweredReviews: true, subject: true,
-  repositoryWorkflowLookupKeys: true, workSessionId: true,
+  repositoryWorkflowLookupKeys: true, workSessionId: true, includeAssignmentLinks: true,
 }), { includeRunDisplay: z.optional(z.boolean()) }));
 export const WorkflowActivityListResultV1Schema: z.ZodMiniObject<{
     retained: typeof WorkflowRunListResultV1Schema;

@@ -59,6 +59,19 @@ export const PIECE_PICTURE_ROW_MIN_PX = 54;
 const EACH_WIDE = { size: 38, gap: 13 } as const;
 const EACH_NARROW = { size: 23, gap: 8 } as const;
 const EACH_LINES = 2;
+/** Beside each other in time: two marks to a line for an hour, five for a day, and more where many came at once. */
+const TIME_MARKS = {
+  hours: { columns: 2, wide: { size: 24, gap: 5 }, narrow: { size: 22, gap: 5 } },
+  days: { columns: 5, wide: { size: 17, gap: 4 }, narrow: { size: 10, gap: 2 } },
+} as const;
+const TIME_HEIGHT = 82;
+const TIME_GROUP_GAP = 22;
+const TIME_GROUP_GAP_NARROW = 10;
+/** On a phone the hours use the line, without drifting apart where there are only a few. */
+const TIME_SPREAD_MAX = 24;
+/** The room a time takes under its marks. Marks smaller than this size no longer wait for it. */
+const TIME_NAME_PX = 36;
+const TIME_NAMED_MARK_MIN = 12;
 const OPEN_COLUMNS = 10;
 const OPEN_GAP = 5;
 /** Beside a group's name. */
@@ -244,6 +257,59 @@ function layOutLines(group: Group, width: number, size: number, gap: number, col
   }));
   const height = Math.max(1, Math.ceil(boxes.length / columns)) * pitch - gap;
   return { width, height, boxes, spans: [{ key: group.key, x: 0, width, y: 0, height }] };
+}
+
+export type PiecePictureTimes = keyof typeof TIME_MARKS;
+
+/** What came in over time: each hour or day on one ground, its marks in the order they came. */
+export function layoutPiecePictureTimes(groups: readonly Group[], width: number, times: PiecePictureTimes, narrow: boolean): PiecePictureLayout {
+  const { columns: beside, [narrow ? 'narrow' : 'wide']: largest } = TIME_MARKS[times];
+  const between = narrow ? TIME_GROUP_GAP_NARROW : TIME_GROUP_GAP;
+  const fit = (size: number, high: number) => {
+    const gap = Math.min(largest.gap, size / 4);
+    const pitch = size + gap;
+    const rows = Math.max(1, Math.floor((high + gap) / pitch));
+    const columns = groups.map(({ marks }) => Math.max(Math.min(beside, marks.length), Math.ceil(marks.length / rows)));
+    const room = size < TIME_NAMED_MARK_MIN && size < largest.size ? 0 : TIME_NAME_PX;
+    const rooms = columns.map(count => Math.max(room, count * pitch - gap));
+    const apart = Math.min(between, size);
+    return { size, gap, pitch, columns, rooms, apart, total: rooms.reduce((sum, own) => sum + own, apart * Math.max(0, groups.length - 1)) };
+  };
+  let high = TIME_HEIGHT;
+  let drawn = fit(largest.size, high);
+  // First smaller, then higher: nothing that came in is left out.
+  while (drawn.total > width && high < width * TIME_HEIGHT) {
+    if (drawn.size > MARK_MIN) drawn = fit(drawn.size - 1, high);
+    else { high *= 2; drawn = fit(MARK_MIN, high); }
+  }
+  const { size, gap, pitch, columns, rooms } = drawn;
+  const apart = drawn.apart + (narrow ? Math.min(TIME_SPREAD_MAX, Math.max(0, width - drawn.total) / Math.max(1, groups.length - 1)) : 0);
+  const lines = groups.map(({ marks }, index) => Math.ceil(marks.length / Math.max(1, columns[index]!)));
+  const height = Math.max(1, Math.max(1, ...lines) * pitch - gap);
+  const boxes: PiecePictureBox[] = [];
+  const spans: PiecePictureSpan[] = [];
+  let x = 0;
+  groups.forEach((group, index) => {
+    const room = rooms[index]!;
+    const count = columns[index]!;
+    const left = x + (room - count * pitch + gap) / 2;
+    const top = height - lines[index]! * pitch + gap;
+    spans.push({ key: group.key, x, width: room, y: 0, height });
+    group.marks.forEach((mark, at) => boxes.push({ key: mark.key, x: left + (at % count) * pitch, y: top + Math.floor(at / count) * pitch, size, mark }));
+    x += room + apart;
+  });
+  return { width: Math.max(1, x - apart), height, boxes, spans };
+}
+
+/** The times that are named under a picture of `layoutPiecePictureTimes`: where the marks stand close, not every one. */
+export function readNamedPiecePictureTimes(spans: readonly PiecePictureSpan[]): readonly PiecePictureSpan[] {
+  let free = -Infinity;
+  return spans.filter(span => {
+    const middle = span.x + span.width / 2;
+    if (middle - TIME_NAME_PX / 2 < free) return false;
+    free = middle + TIME_NAME_PX / 2 + GAP;
+    return true;
+  });
 }
 
 /** Narrow, several groups beside each other: one group's marks, five to a line. */

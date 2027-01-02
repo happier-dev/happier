@@ -687,8 +687,11 @@ export type WorkflowAcceptedSnapshotListingV1 = z.infer<typeof WorkflowAcceptedS
  * accepted snapshot at admission (stored purpose `display_summary`) so a Run
  * list does not ship the frozen program. Destinations are always resolved.
  */
+export const ASSIGNED_ISSUE_INPUT_V1 = 'assignedIssue';
+
 export const WorkflowRunDisplaySummaryV1Schema = lazyZodSchema(() => z.strictObject({
   targetSessionIds: z.array(preservedBoundedNfcString(191, 'Session ids')),
+  entryRef: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   startedBy: WorkflowRunStartedByV1Schema,
   visibleTeamId: workflowRunSealedTeam(),
   authoredDefinition: z.strictObject({

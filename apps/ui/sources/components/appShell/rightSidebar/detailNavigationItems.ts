@@ -104,6 +104,7 @@ type WorkflowNavigationInput = Readonly<({ scope: 'workflowEditor' } | { scope: 
     canvasCompanionAvailable?: boolean;
     /** The Run goes over items, so its page offers all of them at once. */
     runItemsAvailable?: boolean;
+    assignmentWorkAvailable?: boolean;
 }>;
 /**
  * Host companions an Environment page offers beside itself (DEPLOY-COMPOSE R2). The page names the ones it can show
@@ -173,7 +174,11 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
             ...page(id, title, icon), navigation: { kind: 'companion', companion: id }, phonePlacement: 'more',
         });
         const descriptors: DetailPageNavigationItem[] = input.scope === 'workflowEditor'
-            ? [{ ...page('flow', t('workflows.tabs.canvas'), 'graph'),
+            ? [...(input.assignmentWorkAvailable ? [
+                    page('work', t('sessionWork.title'), 'squares-four'),
+                    page('runs', t('workflows.tabs.runs'), 'clock-counter-clockwise'),
+                ] : []),
+                { ...page('flow', t('workflows.tabs.canvas'), 'graph'),
                     ...(input.canvasCompanionAvailable === false ? {} : {
                         navigation: { kind: 'both', page: 'flow', companion: 'flow', desktop: 'tabs' } as const,
                     }) },
@@ -186,7 +191,7 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
             : [...(input.runItemsAvailable ? [page('items', t('workStatus.items.tab'), 'squares-four')] : []),
                 page('flow', t('workflows.tabs.map'), 'graph'), page('steps', t('workflows.tabs.steps'), 'list'),
                 page('activity', t('workflows.tabs.activity'), 'pulse')];
-        const primaryPageId = input.scope === 'workflowEditor' ? 'steps' : 'flow';
+        const primaryPageId = input.scope === 'workflowEditor' ? (input.assignmentWorkAvailable ? 'work' : 'steps') : 'flow';
         return Object.freeze(descriptors.map((item, phoneOrder) => Object.freeze({ ...item, phoneOrder,
             ...(item.id === primaryPageId ? { allowedPlacements: ['pinned'] as const } : {}),
         })));

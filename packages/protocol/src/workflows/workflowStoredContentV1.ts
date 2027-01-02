@@ -12,7 +12,9 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { WorkflowRunRevisionAttributionV1Schema } from './workflowRunStepSettingsV1.js';
 import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowMaterializedLeafV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
+import { ASSIGNED_ISSUE_INPUT_V1, WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowMaterializedLeafV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
+import { readInputPath } from '../inputs/inputPredicates.js';
+import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { readWorkflowRunDisplayMetadataV1 } from './workflowRunDisplayMetadataV1.js';
 import { WorkflowRunRevisionV1Schema, type WorkflowRunRevisionV1 } from './workflowRunRevisionV1.js';
 import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRangeV1 } from './workflowRunStorageV1.js';
@@ -583,7 +585,9 @@ function projectWorkflowRunStepNamesV1(snapshot: WorkflowRunAcceptedContentV1): 
 
 export function projectWorkflowRunDisplaySummaryV1(snapshot: WorkflowRunAcceptedContentV1): WorkflowRunDisplaySummaryV1 {
   const listed = WorkflowAcceptedSnapshotListingV1Schema.parse(snapshot);
+  const entry = TriageEntryRefV1Schema.safeParse(readInputPath(snapshot.inputs[ASSIGNED_ISSUE_INPUT_V1], 'entryRef'));
   return WorkflowRunDisplaySummaryV1Schema.parse({
+    ...(entry.success ? { entryRef: entry.data } : {}),
     stepNames: projectWorkflowRunStepNamesV1(snapshot),
     targetSessionIds: listed.targetSessionIds ?? deriveWorkflowDestinationsV1({ definition: snapshot.definition,
       materializedLeaves: snapshot.materializedLeaves, originSessionId: 'origin' in snapshot ? snapshot.origin?.originSessionId : undefined }).targetSessionIds,

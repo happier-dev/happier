@@ -29,6 +29,12 @@ export function pluralRu(count: number, one: string, few: string, many: string):
 
 export const en = {
     fields: workflowFieldTranslations.en,
+    assignmentToday: ({ admitted, done }: { admitted: number; done: number }) => `${admitted} came in today, ${done} ${done === 1 ? 'is' : 'are'} done`,
+    assignmentWeek: ({ admitted, done }: { admitted: number; done: number }) => `${admitted} came in this week, ${done} ${done === 1 ? 'is' : 'are'} done`,
+    pause: 'Pause',
+    paused: 'Paused',
+    goOn: 'Go on',
+    onWhen: ({ when }: { when: string }) => `On, ${when}`,
     blocks: {
         actionSub: 'Action',
         notSet: 'Not set',

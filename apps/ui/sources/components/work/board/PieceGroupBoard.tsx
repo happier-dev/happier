@@ -93,7 +93,7 @@ function groupByPart<Entry extends PieceGroupBoardEntry>(entries: readonly Entry
 /** One column's rows, part by part. `whole`: the column stands by itself and shows everything. */
 function layOutColumn<Entry extends PieceGroupBoardEntry>(
     group: PieceGroup, entries: readonly Entry[], partOf: ((entry: Entry) => PieceGroupBoardPart | null) | undefined, whole: boolean,
-    countPart: (key: string) => number, readAtMs: ((entry: Entry) => number | null | undefined) | undefined,
+    countPart: (key: string) => number, readAtMs: ((entry: Entry) => number | null | undefined) | undefined, stacksDone: ((entry: Entry) => boolean) | undefined,
 ): Row<Entry>[] {
     const own = entries.filter(entry => entry.aside !== true);
     const aside = entries.filter(entry => entry.aside === true);
@@ -113,8 +113,11 @@ function layOutColumn<Entry extends PieceGroupBoardEntry>(
         });
     };
     const asideParts = groupByPart(aside, partOf);
+    const stacked = whole || group !== 'done' || own.length < DONE_STACK_MIN ? [] : stacksDone === undefined ? own : own.filter(stacksDone);
+    const open = stacked.length === 0 ? own : own.filter(entry => !stacked.includes(entry));
     return [
-        ...lay(own, !whole && group === 'done' && own.length >= DONE_STACK_MIN, !whole && own.length > FULL_COLUMN_MAX),
+        ...lay(open, false, !whole && own.length > FULL_COLUMN_MAX),
+        ...lay(stacked, true, false),
         ...asideParts.flatMap(({ entries: members }) => lay(members, !whole && members.length >= ASIDE_STACK_MIN, false)),
     ];
 }
@@ -139,32 +142,38 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     round?: boolean;
     /** When something last happened with an entry: a stack names the one that came last. */
     readAtMs?: (entry: Entry) => number | null | undefined;
+    /** Which finished ones lie on their part's stack once there are many. Omitted: all of them. */
+    stacksDone?: (entry: Entry) => boolean;
     /** "36 agents", for a stack. */
     describeCount?: (count: number, aside: boolean) => string;
     /** Entries that are shown together at the head of their column. Beside other columns they have no cards of their own. */
     gathered?: readonly Readonly<{ column: PieceGroup; keys: ReadonlySet<string>; content: React.ReactNode; /** What they are in the column's number, where that isn't each of them. */ count?: number }>[];
     /** Nothing here waits for anything else, so "Waiting" has a column only while there is something in it. */
     hidesEmptyWaiting?: boolean;
+    /** On a phone, groups that keep their tab while there is nothing in them. */
+    emptyTabs?: readonly PieceGroup[];
     /** Choosing several to act on them together. */
     choosing?: PieceGroupBoardChoosing<Entry>;
     accessibilityLabel?: string;
     onOpen: (entry: Entry) => void;
     testID: string;
 }>) {
-    const { anatomy, choosing, describeCount, entries, gathered, onOpen, partOf, readAtMs, round = false } = props;
+    const { anatomy, choosing, describeCount, entries, gathered, onOpen, partOf, readAtMs, round = false, stacksDone } = props;
     const layout = props.layout === 'tabs' && entries.length < TABS_MIN ? 'stacked' : props.layout;
     const theme = useWorkTheme();
     const hovers = useHoverCapablePrimaryPointer();
     const windowHeight = useWindowDimensions().height;
     const occupied = PIECE_COLUMNS.filter((group) => entries.some((entry) => columnOf(entry) === group));
     const lasting = PIECE_COLUMNS.filter((group) => (LASTING_GROUPS.has(group) && !(props.hidesEmptyWaiting && group === 'waiting')) || occupied.includes(group));
+    const tabs = PIECE_COLUMNS.filter((group) => occupied.includes(group) || props.emptyTabs?.includes(group));
     const keepsEmpty = layout === 'columns';
     const [chosenTab, setTab] = React.useState<PieceGroup | null>(null);
-    const tab = layout !== 'tabs' ? null : chosenTab !== null && occupied.includes(chosenTab) ? chosenTab : occupied[0] ?? null;
+    const tab = layout !== 'tabs' ? null : chosenTab !== null && tabs.includes(chosenTab) ? chosenTab : occupied[0] ?? null;
     const [chosenColumn, setColumn] = React.useState<PieceGroup | null>(null);
     const column = tab === null && chosenColumn !== null && occupied.includes(chosenColumn) ? chosenColumn : null;
     // On a phone the chosen group is a page of its own already.
     const only = tab ?? column;
+    const nobodyInTab = tab !== null && !occupied.includes(tab);
     const wide = column !== null && layout === 'columns';
     const rows = React.useMemo(() => {
         const byGroup = new Map<PieceGroup, Entry[]>();
@@ -176,8 +185,8 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
             else byGroup.set(columnOf(entry), [entry]);
         }
         const countByPart = new Map(groupByPart(entries.filter(({ aside }) => aside !== true), partOf).map(({ part, entries: all }) => [part?.key ?? '', all.length]));
-        return [...byGroup].flatMap(([group, members]) => only !== null && group !== only ? [] : layOutColumn(group, members, partOf, only !== null, key => countByPart.get(key) ?? 0, readAtMs));
-    }, [entries, gathered, only, partOf, readAtMs]);
+        return [...byGroup].flatMap(([group, members]) => only !== null && group !== only ? [] : layOutColumn(group, members, partOf, only !== null, key => countByPart.get(key) ?? 0, readAtMs, stacksDone));
+    }, [entries, gathered, only, partOf, readAtMs, stacksDone]);
     const gatheredIn = React.useCallback((group: PieceGroup | null) => gathered?.find(({ column }) => column === group), [gathered]);
     const countGathered = React.useCallback((group: PieceGroup, all: number) => {
         const own = gatheredIn(group);
@@ -202,8 +211,8 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
             };
         }),
         groupOf,
-        retainEmpty: only === null && (keepsEmpty || (gathered?.length ?? 0) > 0),
-    }), [countGathered, describeCount, entries, gathered, gatheredIn, keepsEmpty, layout, only, round, shownGroups, theme, wide]);
+        retainEmpty: only !== null ? nobodyInTab : (keepsEmpty || (gathered?.length ?? 0) > 0),
+    }), [countGathered, describeCount, entries, gathered, gatheredIn, keepsEmpty, layout, nobodyInTab, only, round, shownGroups, theme, wide]);
     const canChooseKey = React.useMemo(() => new Set(choosing === undefined ? [] : entries.filter(choosing.canChoose).map(({ key }) => key)), [choosing, entries]);
     /** All of these together; where they are chosen already, none of them. */
     const choosePart = React.useCallback((keys: readonly string[], group: PieceGroup) => {
@@ -283,7 +292,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs} testID={`${props.testID}-tabs`}>
                     <SegmentedTabBar presentation="plain" segmentSizing="content" testIDPrefix={`${props.testID}-tab`}
                         accessibilityLabel={props.accessibilityLabel ?? t('sessionWork.view.board')}
-                        tabs={occupied.map((group) => {
+                        tabs={tabs.map((group) => {
                             const members = entries.filter((entry) => columnOf(entry) === group);
                             const count = String(countGathered(group, members.filter(({ aside }) => aside !== true).length) || members.length);
                             return group === 'needs_you' ? { id: group, label: describePieceGroup(group), count, countTone: 'warning' as const }

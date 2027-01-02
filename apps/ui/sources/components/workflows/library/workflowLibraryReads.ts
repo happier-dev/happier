@@ -34,6 +34,8 @@ import type { AutomationDefinitionRun } from '@/sync/domains/automations/automat
 import { listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefinitionActions';
 import {
     buildWorkflowRunListFilter,
+    isWorkflowAssignmentRunWindowId,
+    workflowAssignmentRunWindowId,
     listWorkflowRuns,
     readWorkflowRunListViewportPageLimit,
     type WorkflowRunListPage,
@@ -906,11 +908,11 @@ export async function readRunWindowPage(windowId: WorkflowRunListWindowId, curso
     // or byte cap. The same owner follows opaque cursors on actual page demand.
     // A complete relation uses the server's existing response-byte budget;
     // membership-only badges keep their existing public projection/frontier.
-    const limit = projection === undefined && readMode !== 'complete'
+    const limit = projection === undefined && readMode !== 'complete' && !isWorkflowAssignmentRunWindowId(windowId)
         ? readWorkflowRunListViewportPageLimit() : undefined;
     const filter = buildWorkflowRunListFilter(windowId);
     const page = await listWorkflowRuns({
-        filter: filter.triggerId !== undefined && cursor === undefined && projection === undefined
+        filter: windowId.startsWith('trigger:') && cursor === undefined && projection === undefined
             ? { ...filter, includeTriggerDispositions: true } : filter,
         cursor, projection, limit, signal, accountLifetime,
     });
@@ -1168,19 +1170,24 @@ function retainRunWindow(windowId: WorkflowRunListWindowId, lifetime: ServerAcco
             stale === false || stale === 'all' || known.status === 'failed' ? undefined : stale,
         );
     }
+    const assignment = isWorkflowAssignmentRunWindowId(windowId) ? buildWorkflowRunListFilter(windowId) : undefined;
     reader.unsubscribe ??= subscribeVisibleWorkflowRunListInvalidation({
         lifetime,
         retainDemand: false,
         ...(windowId !== 'automationAttention' && windowId !== 'automationLatest' && windowId.startsWith('trigger:') ? { triggerId: buildWorkflowRunListFilter(windowId).triggerId } : {}),
         ...(windowId !== 'automationAttention' && windowId !== 'automationLatest' && windowId.startsWith('exact:') ? { runIds: buildWorkflowRunListFilter(windowId).runIds } : {}),
         source: windowId === 'automationAttention' || windowId === 'automationLatest' ? 'automation' : 'workflow',
-        discoverSourceArtifacts: windowId !== 'automationAttention' && windowId !== 'automationLatest',
-        sourceArtifactIds: () => Object.values(getStorage().getState().workflowRunListWindows[storeId]?.sourceArtifactIdsByRunId ?? {}),
+        discoverSourceArtifacts: !assignment && windowId !== 'automationAttention' && windowId !== 'automationLatest',
+        sourceArtifactIds: () => assignment?.sourceArtifactId ? [assignment.sourceArtifactId]
+            : Object.values(getStorage().getState().workflowRunListWindows[storeId]?.sourceArtifactIdsByRunId ?? {}),
         isVisibleWindowLoaded: () => getStorage().getState().workflowRunListWindows[storeId]?.loaded === true
             || readRunWindowStatus(storeId).status === 'failed'
             || (runWindowReaders.get(storeId)?.lifetime === lifetime && runWindowReaders.get(storeId)?.read !== undefined),
         readNotCurrent: () => readRunWindowStatus(storeId).status === 'failed' || readRunWindowStatus(storeId).loadMoreFailed,
         invalidate: change => {
+            if (assignment && !change.sourceArtifactIds?.length && change.summaryTargets?.every(target =>
+                target.sourceArtifactId !== assignment.sourceArtifactId
+                || (target.triggerId !== undefined && target.triggerId !== assignment.triggerId))) return;
             if (reader.fullReaders + reader.membershipReaders > 0) { void refreshRunWindow(windowId, true, lifetime, change); return; }
             reader.stale = reader.stale === false ? change : reader.stale === 'all' ? 'all' : mergeRunListChanges(reader.stale, change) ?? 'all';
         },
@@ -1219,6 +1226,8 @@ export type AddressedWorkflowRunWindow = Readonly<{
     answeredReviews?: readonly NonNullable<RunWindowPage['answeredReviews']>[number][];
     answeredReviewsIncomplete?: true;
     failure?: SessionListFailure;
+    problem?: WorkflowProblemPresentation | null;
+    knownAt?: number | null;
 }>;
 
 /** Observe addressed pages in the same Run store used by the single-Home window. */
@@ -1226,10 +1235,31 @@ export function useAddressedWorkflowRunWindows(
     windowId: WorkflowRunListWindowId,
     lifetimes: readonly ServerAccountScopeLifetime[],
 ) {
-    const targets = React.useMemo(() => lifetimes.map(lifetime => ({
-        lifetime,
-        storeId: workflowRunListWindowStoreKey(windowId, lifetime.scope),
-    })), [lifetimes, windowId]);
+    const windows = React.useMemo(() => lifetimes.map(lifetime => ({ windowId, lifetime })), [lifetimes, windowId]);
+    return useRunWindows(windows);
+}
+
+/** Work demands each trigger's existing cursor only through the requested period. */
+export function useWorkflowAssignmentRunWindows(
+    workflowId: string, triggerIds: readonly string[], lifetime: ServerAccountScopeLifetime, start: number,
+) {
+    const windows = React.useMemo(() => [...new Set(triggerIds)].map(triggerId => ({
+        windowId: workflowAssignmentRunWindowId(workflowId, triggerId), lifetime,
+    })), [lifetime, triggerIds, workflowId]);
+    const read = useRunWindows(windows, start);
+    React.useEffect(() => {
+        if (read.loadMore) void read.loadMore();
+    }, [read.loadMore]);
+    return read;
+}
+
+function useRunWindows(
+    requested: readonly Readonly<{ windowId: WorkflowRunListWindowId; lifetime: ServerAccountScopeLifetime }>[],
+    through?: number,
+) {
+    const targets = React.useMemo(() => requested.map(target => ({
+        ...target, storeId: workflowRunListWindowStoreKey(target.windowId, target.lifetime.scope),
+    })), [requested]);
     const selectStatuses = useShallow((_: null) => targets.map(({ storeId }) => readRunWindowStatus(storeId)));
     const readStatuses = () => selectStatuses(null);
     const statuses = React.useSyncExternalStore(
@@ -1258,53 +1288,63 @@ export function useAddressedWorkflowRunWindows(
             if (status.knownAt === null && status.listFailure?.reason === 'unsupported') {
                 return { lifetime, status: 'unsupported', hasMore: false, loadingMore: false, loadMoreFailed: false, rows: [] };
             }
+            const window = windows[index];
             return {
                 lifetime,
                 status: status.status,
-                hasMore: (windows[index]?.nextCursor ?? null) !== null,
+                hasMore: (window?.nextCursor ?? null) !== null
+                    && (through === undefined || window?.frontier === undefined || window.frontier.createdAt >= through),
                 loadingMore: status.loadingMore,
                 loadMoreFailed: status.loadMoreFailed,
                 rows: status.knownAt === null ? [] : bodies,
                 answeredReviews: status.knownAt === null ? undefined : windows[index]?.answeredReviews,
                 answeredReviewsIncomplete: status.knownAt === null ? undefined : windows[index]?.answeredReviewsIncomplete,
                 failure: status.listFailure,
+                problem: status.failure,
+                knownAt: status.knownAt,
             };
         });
-    }, [rows, runKeysByTarget, statuses, targets, windows]);
+    }, [rows, runKeysByTarget, statuses, targets, through, windows]);
 
-    const retained = React.useRef(new Map<ServerAccountScopeLifetime, () => void>());
+    const retained = React.useRef(new Map<WorkflowRunListWindowStoreId, Readonly<{
+        lifetime: ServerAccountScopeLifetime; release: () => void;
+    }>>());
     React.useEffect(() => {
         const demand = retained.current;
-        return () => { for (const release of demand.values()) release(); demand.clear(); };
-    }, [windowId]);
+        return () => { for (const { release } of demand.values()) release(); demand.clear(); };
+    }, []);
     React.useEffect(() => {
         const demand = retained.current;
-        for (const [lifetime, release] of demand) {
-            if (lifetimes.includes(lifetime) && lifetime.isCurrent()) continue;
+        for (const [storeId, { lifetime, release }] of demand) {
+            if (lifetime.isCurrent() && targets.some(target => target.storeId === storeId && target.lifetime === lifetime)) continue;
             release();
-            demand.delete(lifetime);
+            demand.delete(storeId);
         }
-        for (const lifetime of lifetimes) {
-            if (lifetime.isCurrent() && !demand.has(lifetime)) {
-                demand.set(lifetime, retainRunWindow(windowId, lifetime, { retainWhileClosed: false }));
+        for (const { windowId, lifetime, storeId } of targets) {
+            if (lifetime.isCurrent() && !demand.has(storeId)) {
+                demand.set(storeId, { lifetime, release: retainRunWindow(windowId, lifetime,
+                    { retainWhileClosed: isWorkflowAssignmentRunWindowId(windowId) }) });
             }
         }
-    }, [lifetimes, windowId]);
+    }, [targets]);
 
-    const continuable = React.useMemo(() => addressedWindows.filter(window =>
-        window.status === 'loaded' && window.hasMore && !window.loadingMore && !window.loadMoreFailed), [addressedWindows]);
+    const continuable = React.useMemo(() => targets.filter((_, index) => {
+        const window = addressedWindows[index];
+        return window.status === 'loaded' && window.hasMore && !window.loadingMore && !window.loadMoreFailed;
+    }), [addressedWindows, targets]);
     const loadMore = React.useCallback(async () => {
-        const results = await Promise.all(continuable.map(({ lifetime }) => loadMoreRunWindow(windowId, lifetime)));
+        const results = await Promise.all(continuable.map(({ windowId, lifetime }) => loadMoreRunWindow(windowId, lifetime)));
         return results.find(result => result !== undefined);
-    }, [continuable, windowId]);
+    }, [continuable]);
     const retryFailed = React.useCallback(async () => {
-        const results = await Promise.all(addressedWindows.map(window => {
-            if (window.status === 'failed') return retryRunWindow(windowId, window.lifetime);
-            if (window.loadMoreFailed) return loadMoreRunWindow(windowId, window.lifetime);
+        const results = await Promise.all(targets.map(({ windowId, lifetime }, index) => {
+            const window = addressedWindows[index];
+            if (window.status === 'failed' || window.status === 'unsupported') return retryRunWindow(windowId, lifetime);
+            if (window.loadMoreFailed) return loadMoreRunWindow(windowId, lifetime);
             return undefined;
         }));
         return results.find(result => result !== undefined);
-    }, [addressedWindows, windowId]);
+    }, [addressedWindows, targets]);
     return { addressedWindows, loadMore: continuable.length > 0 ? loadMore : undefined, retryFailed };
 }
 

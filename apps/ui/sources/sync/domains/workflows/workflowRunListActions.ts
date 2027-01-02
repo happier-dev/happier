@@ -2,6 +2,7 @@ import { Dimensions } from 'react-native';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import {
     type WorkflowRunPrivateMetadataV1,
+    isWorkflowAssignmentRunListV1,
     WorkflowRunListRequestV1Schema,
     type WorkflowRunListRequestV1,
     WorkflowRunListResultV1Schema,
@@ -140,7 +141,7 @@ export async function listWorkflowRuns(params: Readonly<{
     });
     const result = await callWorkflowAction({
         actionId: 'workflow.run.list',
-        input: request,
+        input: isWorkflowAssignmentRunListV1(request) ? { ...request, includeAssignmentLinks: true } : request,
         parseResult: (value) => WorkflowRunListResultV1Schema.parse(value),
         fallbackMessage: 'Workflow run list request failed',
         ...(params.signal === undefined ? {} : { signal: params.signal }),
@@ -359,7 +360,15 @@ export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention', 'experiments'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'answered-reviews' | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `session-work:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'answered-reviews' | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `assignment:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `session-work:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+
+export function workflowAssignmentRunWindowId(workflowId: string, triggerId: string): `assignment:${string}` {
+    return `assignment:${JSON.stringify([workflowId, triggerId])}`;
+}
+
+export function isWorkflowAssignmentRunWindowId(id: string): id is `assignment:${string}` {
+    return id.startsWith('assignment:');
+}
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
     return `subject:${JSON.stringify(subject)}`;
@@ -392,6 +401,10 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
     if (id.startsWith('exact:')) return { runIds: WorkflowRunListRequestV1Schema.shape.runIds.parse(JSON.parse(id.slice('exact:'.length))) };
     if (id.startsWith('automation:')) return { automationId: id.slice('automation:'.length) };
     if (id.startsWith('source:')) return { sourceArtifactId: id.slice('source:'.length) };
+    if (isWorkflowAssignmentRunWindowId(id)) {
+        const [sourceArtifactId, triggerId]: [string, string] = JSON.parse(id.slice('assignment:'.length));
+        return { sourceArtifactId, triggerId, origin: 'automation' };
+    }
     if (id.startsWith('trigger:')) return { triggerId: id.slice('trigger:'.length) };
     if (id.startsWith('destination:')) return { targetSessionId: id.slice('destination:'.length), ...buildWorkflowRunListFilter('active') };
     if (id.startsWith('machine-history:')) return { machineId: id.slice('machine-history:'.length) };

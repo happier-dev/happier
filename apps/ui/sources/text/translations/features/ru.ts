@@ -25310,6 +25310,12 @@ const pluralRu = Shared_workflowEditorPageTranslations.pluralRu;
 
 const ru: WorkflowEditorPageTranslations = {
     fields: workflowFieldTranslations.ru,
+    assignmentToday: ({ admitted, done }: { admitted: number; done: number }) => `Сегодня поступило: ${admitted}, завершено: ${done}`,
+    assignmentWeek: ({ admitted, done }: { admitted: number; done: number }) => `За эту неделю поступило: ${admitted}, завершено: ${done}`,
+    pause: 'Приостановить',
+    paused: 'Приостановлено',
+    goOn: 'Продолжить',
+    onWhen: ({ when }: { when: string }) => `Включено, ${when}`,
     blocks: {
         actionSub: 'Действие',
         notSet: 'Не задано',

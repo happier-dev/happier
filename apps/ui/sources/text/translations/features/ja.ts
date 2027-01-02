@@ -25207,6 +25207,12 @@ const pluralRu = Shared_workflowEditorPageTranslations.pluralRu;
 
 const ja: WorkflowEditorPageTranslations = {
     fields: workflowFieldTranslations.ja,
+    assignmentToday: ({ admitted, done }: { admitted: number; done: number }) => `今日の受付 ${admitted} 件、完了 ${done} 件`,
+    assignmentWeek: ({ admitted, done }: { admitted: number; done: number }) => `今週の受付 ${admitted} 件、完了 ${done} 件`,
+    pause: '一時停止',
+    paused: '一時停止中',
+    goOn: '再開',
+    onWhen: ({ when }: { when: string }) => `オン、${when}`,
     blocks: {
         actionSub: 'アクション',
         notSet: '未設定',

@@ -2584,6 +2584,23 @@ describe('Account Workflow Library and settings', () => {
             await screen.unmount();
         });
 
+        it('pauses and goes on from its own page with the same switch', async () => {
+            await serveSavedWorkflow(true);
+            const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');
+            const { useWorkflowSwitch } = await import('./useWorkflowSwitch');
+            const page = await renderHook(() => {
+                const read = useWorkflowTriggerSets({ workflow: definitionId });
+                return useWorkflowSwitch({ set: read.sets[0] ?? null, onRetry: read.retry });
+            });
+            await waitForHomeGovernance(() => expect(page.getCurrent()).toMatchObject({ off: false, pending: false }));
+            await act(async () => page.getCurrent()!.change());
+            await waitForHomeGovernance(() => expect(rows[0]!.enabled).toBe(false));
+            expect(rows[0]!.triggers.map(value => value.enabled)).toEqual([true, true]);
+            await waitForHomeGovernance(() => expect(page.getCurrent()).toMatchObject({ off: true, pending: false }));
+            await act(async () => page.getCurrent()!.change());
+            await waitForHomeGovernance(() => expect(rows[0]!.enabled).toBe(true));
+        });
+
         it.each(['card', 'sentence'] as const)('says so beside its triggers in the editor and goes on from there (%s)', async presentation => {
             await serveSavedWorkflow(false);
             const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');

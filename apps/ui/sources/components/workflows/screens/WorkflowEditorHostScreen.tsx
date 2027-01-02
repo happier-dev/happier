@@ -1,3 +1,7 @@
+import { readBundledAssignmentEventName } from '../triggers/readOfflineTriggerEventName';
+import { useWorkflowSwitch } from '../triggers/useWorkflowSwitch';
+import { WorkflowAssignmentPiecePane, type WorkflowAssignmentPiece } from './WorkflowAssignmentPiecePane';
+import { WorkflowAssignmentToday } from './WorkflowAssignmentToday';
 import { bindWorkflowSessionAttentionResponse } from '../authoring/bindWorkflowSessionAttentionResponse';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
@@ -765,7 +769,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [hydrationFailure, setHydrationFailure] = React.useState<Readonly<{ error: unknown }> | null>(null);
     const hydrationRefreshRef = React.useRef<((checkAcceptedRevision?: boolean, conflictDiscarded?: boolean) => void) | null>(null);
     const isPhone = useDeviceType() === 'phone';
-    const [view, setView] = React.useState<WorkflowEditorView>(definitionDraftSeed?.initialView ?? resolveDefaultWorkflowEditorView(isPhone));
+    const [selectedView, setView] = React.useState<WorkflowEditorView | undefined>(definitionDraftSeed?.initialView);
+    const [defaultView, setDefaultView] = React.useState(() => resolveDefaultWorkflowEditorView(isPhone));
     const [selection, setSelection] = React.useState<WorkflowEditorViewState>(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
     const reviewSeedDefinition = draftStore.get();
     const reviewInputSeed = React.useMemo(() => takeWorkflowReviewDirectory(reviewSeedDefinition,
@@ -963,7 +968,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setSavedRouteId(null);
         setHydrationFailure(null);
         setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
-        setView(withdrawn ? 'steps' : definitionDraftSeed?.initialView ?? resolveDefaultWorkflowEditorView(isPhone));
+        setView(withdrawn ? 'steps' : definitionDraftSeed?.initialView);
+        setDefaultView(resolveDefaultWorkflowEditorView(isPhone));
         const nextReviewInputSeed = takeWorkflowReviewDirectory(next, withdrawn ? {} : nextReviewedRunSeed?.inputs ?? definitionDraftSeed?.inputValues ?? {});
         setInputValues(nextReviewInputSeed.values);
         setInputRawTextValues({});
@@ -1053,6 +1059,17 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
         accountLifetime, initialIncomplete, initialIncompleteEdited: definitionDraftSeed?.draft !== undefined, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
         shareDeployTrigger: definitionDraftSeed?.shareDeployTrigger, onSaved: onTriggerSaved });
+    const assignmentTriggerIds = React.useMemo(() => triggers.set?.triggers.flatMap(trigger =>
+        trigger.kind === 'pluginEvent' && readBundledAssignmentEventName(trigger.eventRef) !== null ? [trigger.id] : [])
+        ?? [], [triggers.set]);
+    const ownSwitch = useWorkflowSwitch({ set: triggers.set, accountLifetime, onRetry: triggers.retry });
+    const [workBeside, setWorkBeside] = React.useState<WorkflowAssignmentPiece | null>(null);
+    const closeWorkBeside = React.useCallback(() => setWorkBeside(null), []);
+    const assignmentWork = saved && accountLifetime && assignmentTriggerIds.length > 0
+        ? <>{presented ? <WorkflowAssignmentToday accountLifetime={accountLifetime} workflowId={saved.definitionId} triggerIds={assignmentTriggerIds} onOpenBeside={setWorkBeside} /> : null}</>
+        : undefined;
+    const view = selectedView === 'work' && assignmentWork === undefined ? defaultView
+        : selectedView ?? (assignmentWork === undefined ? defaultView : 'work');
     React.useEffect(() => {
         // A remembered computer that is gone gives way to the place its triggers were moved to, never to a guess.
         const removedMachineId = projectMachineRemoved && !authoredProjectTargetRef.current ? projectTarget?.machineId : undefined;
@@ -3905,6 +3922,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 saveStatus={saveStatus}
                 resolveActionFieldOptions={resolveActionFieldOptions}
                 currentWorkflowRef={saved?.definitionId ?? null}
+                {...(assignmentWork === undefined ? {} : { assignmentWork })}
+                {...(workBeside === null || !accountLifetime ? {} : { workBeside: { onClose: closeWorkBeside,
+                    pane: <WorkflowAssignmentPiecePane piece={workBeside} serverId={accountLifetime.scope.serverId} onClose={closeWorkBeside} /> } })}
+                {...(saved && ownSwitch ? { ownSwitch } : {})}
                 description={description}
                 {...(canEditDefinition ? { onChangeDescription: (next: string) => {
                     editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { description: next } }, t('workflows.editor.history.description'), false);

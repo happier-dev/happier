@@ -5,7 +5,7 @@ import {
   layoutPiecePictureOpen,
   layoutPiecePictureRows,
   type PiecePictureLayout,
-  type PiecePictureMark, layoutPiecePictureEach } from './piecePictureLayout.js';
+  type PiecePictureMark, layoutPiecePictureEach, layoutPiecePictureTimes, readNamedPiecePictureTimes } from './piecePictureLayout.js';
 
 function expectPlaced(layout: PiecePictureLayout, marks: readonly PiecePictureMark[]) {
   expect(layout.boxes.map(box => box.key).sort()).toEqual(marks.map(mark => mark.key).sort());
@@ -167,4 +167,23 @@ it('keeps marks that stand for themselves in the order given, and makes them sma
   const many = layoutPiecePictureEach({ key: 'folder', marks: marks(60) }, 640, false);
   expect(many.boxes[0]!.size).toBeLessThan(few.boxes[0]!.size);
   for (const { boxes } of [few, many]) expect(Math.max(...boxes.map(({ x, size }) => x + size))).toBeLessThanOrEqual(640);
+});
+
+it.each([[[1, 3, 2, 4, 2], 724, false], [Array.from({ length: 24 }, (_, hour) => hour * 3), 340, true], [[900, 1, 400], 340, true]] as const)('shows all that came in by the hour within its room: %j', (counts, width, narrow) => {
+  const groups = counts.map((count, hour) => ({ key: String(hour), marks: Array.from({ length: count }, (_, index): PiecePictureMark => ({ key: `${hour}:${index}`, state: index % 2 ? 'done' : 'working', step: 0 })) }));
+  const layout = layoutPiecePictureTimes(groups, width, 'hours', narrow);
+  expectPlaced(layout, groups.flatMap(({ marks }) => marks));
+  expect(layout.width).toBeLessThanOrEqual(width + 0.000001);
+  const ground = (hour: number) => Math.max(...layout.boxes.filter(({ key }) => key.startsWith(`${hour}:`)).map(({ y, size }) => y + size));
+  for (const [hour, count] of counts.entries()) if (count > 0) expect(ground(hour)).toBeCloseTo(layout.height);
+  const named = readNamedPiecePictureTimes(layout.spans);
+  for (const [index, span] of named.entries()) if (index > 0) {
+    const before = named[index - 1]!;
+    expect(span.x + span.width / 2 - before.x - before.width / 2).toBeGreaterThanOrEqual(36);
+  }
+});
+
+it('keeps every mark at its place while its state moves on', () => {
+  const picture = (state: PiecePictureMark['state']) => layoutPiecePictureTimes([{ key: '11', marks: [{ key: 'a', state, step: 0 }, { key: 'b', state: 'working', step: 0 }] }], 400, 'hours', false).boxes.map(({ key, x, y }) => ({ key, x, y }));
+  expect(picture('done')).toEqual(picture('needs_you'));
 });

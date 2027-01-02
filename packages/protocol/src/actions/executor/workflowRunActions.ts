@@ -76,6 +76,8 @@ import { listWorkflowAcceptedLeafSelectionsV1, prepareWorkflowAcceptedStepSelect
   workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
+import { readInputPath } from '../../inputs/inputPredicates.js';
+import { SessionInputHandoffSendResultV1Schema } from '../../sessions/messages/sessionInputHandoffV1.js';
 import { isMorningDigestWorkflowV1 } from '../../workflows/builtins/morningDigest.js';
 import { WORKFLOW_INVOCATION_NOT_RECOVERABLE, WORKFLOW_STEP_STOPPED_BY_PERSON, WORKFLOW_STEP_STOPPED_WITH_DAEMON, workflowWaitDateSettlementReasonV1, readWorkflowInvocationDefinitionPinV1 } from '../../workflows/workflowProgressV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
@@ -561,6 +563,19 @@ function readStoredFinalResult(runId: string, accountId: string, enc: WorkflowRu
   });
   if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
   return opened.content;
+}
+
+function readRunAssignmentLink(runId: string, keyCensus: WorkflowRunRecipientCensusResponseV1,
+  enc: WorkflowRunEncryptionV1, entry: TriageEntryRefV1, resultEnvelope: unknown): WorkflowRunSummaryV1['assignmentLink'] {
+  if (typeof resultEnvelope !== 'string') return undefined;
+  try {
+    const outcome = readStoredFinalResult(runId, keyCensus.ownerAccountId, enc, resultEnvelope);
+    const handoff = SessionInputHandoffSendResultV1Schema.safeParse(readInputPath(outcome.result.value, 'handoff'));
+    return handoff.success ? { entry, session: handoff.data.session } : undefined;
+  } catch (error) {
+    if (WorkflowOperationErrorCodeV1Schema.safeParse((error as { code?: unknown })?.code).success) return undefined;
+    throw error;
+  }
 }
 
 /**
@@ -6467,7 +6482,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (args.actionId === 'workflow.run.list') {
       // Listing Runs doesn't include their answers: only the signed-in person's own app asks for those here.
-      if (args.input.includeAnsweredReviews && !canRequestWorkflowRunRetainedHistoryV1(args.context)) {
+      if ((args.input.includeAnsweredReviews || args.input.includeAssignmentLinks) && !canRequestWorkflowRunRetainedHistoryV1(args.context)) {
         throw createActionExecuteFailureError({ ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
       }
       if (target !== undefined && (target.kind !== 'machine'
@@ -6500,7 +6515,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (storagePage.projection !== args.input.projection) throw workflowError('content_unavailable');
           if (args.input.projection === 'machine_control') return WorkflowRunListResultV1Reader.parse(storagePage);
           const page = {
-            runs: answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(storagePage.runs),
+            runs: answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(storagePage.runs)
+              .map(({ assignmentLink: _unopenedLink, ...run }) => run),
             nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor.parse(storagePage.nextCursor),
           };
           if (args.input.projection === 'membership') {
@@ -6537,6 +6553,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const currentEncryption = currentRead?.kind === 'available' ? currentRead.value : undefined;
           const rootProgressByRunId = record(storagePage.rootProgressByRunId ?? {});
           const heldProgressByRunId = record(storagePage.heldProgressByRunId ?? {});
+          const assignmentResultEnvelopesByRunId = args.input.includeAssignmentLinks
+            ? record(storagePage.assignmentResultEnvelopesByRunId ?? {}) : {};
           const metadataByRunId: Record<string, WorkflowRunPrivateMetadataV1> = {};
           const supportsAnotherRoundByRunId: Record<string, boolean> = {};
           const callerAccessByRunId: Record<string, ReturnType<typeof projectRunCallerAccess>> = {};
@@ -6575,6 +6593,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let resultFollowsRun: boolean | undefined;
             let sourceSavedBy: WorkflowRunSummaryV1['sourceSavedBy'];
             let sourceWorkflow: WorkflowRunSummaryV1['sourceWorkflow'];
+            let assignmentLink: WorkflowRunSummaryV1['assignmentLink'];
             let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
             let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
             let answerRecording: WorkflowRunSummaryV1['answerRecording'] = null;
@@ -6644,6 +6663,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 assertRunResourceRestriction(args.context, { machineId: summary.machineId,
                   project: summary.workspaceTarget?.project }, deps.normalizeAbsolutePath);
                 matchesResource = true;
+                if (!historyOnly && summary.entryRef && run.state === 'succeeded' && origin.kind === 'automation'
+                  && Object.hasOwn(assignmentResultEnvelopesByRunId, run.id)) {
+                  assignmentLink = readRunAssignmentLink(run.id, census, resolved.encryption, summary.entryRef,
+                    assignmentResultEnvelopesByRunId[run.id]);
+                }
                 if (hasHeldProjection) {
                   heldStep = projectHeldStep(heldProgressByRunId[run.id], run.id, census.ownerAccountId, resolved.encryption,
                     path => summarizedStepContext(summary.stepNames, path));
@@ -6736,6 +6760,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 ...(resultFollowsRun === undefined ? {} : { resultFollowsRun }),
                 ...(sourceSavedBy ? { sourceSavedBy } : {}),
                 ...(sourceWorkflow === undefined ? {} : { sourceWorkflow }),
+                ...(projected?.kind !== 'unavailable' && assignmentLink !== undefined ? { assignmentLink } : {}),
               }),
             };
           }))

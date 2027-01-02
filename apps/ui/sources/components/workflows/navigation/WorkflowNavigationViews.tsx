@@ -56,14 +56,22 @@ export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation
     inPage?: boolean;
     /**
      * `band`: the editor's tool band carries the views as a compact segmented switch among its actions (lab
-     * workflow-canvas-v2 `wc-eh`); `tabs` (default): the page's own row of tabs.
+     * workflow-canvas-v2 `wc-eh`); `tabs` (default): the page's own row of tabs; `words`: a phone's pages as one
+     * filled bar of words that shows each of them (lab agents-at-work `7-f-day-390`).
      */
-    presentation?: 'tabs' | 'band';
+    presentation?: 'tabs' | 'band' | 'words';
 }>) {
     const { theme } = useUnistyles();
     const { model, placements } = props.navigation;
     const content = useWorkflowPageNavigationContent(props.navigation, props.phone, props.inPage);
     if (content === null) return null;
+    if (props.presentation === 'words' && props.phone) {
+        const words = <SegmentedTabBar segmentSizing="equal-or-label" overflow={{ label: t('common.more') }} testIDPrefix={props.testIDPrefix} accessibilityLabel={t('navigationPlacement.pageTabsTitle')}
+            tabs={(content.kind === 'strip' ? content.topPages : content.pages).map(item => ({ id: item.id, label: item.title,
+                disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined }))}
+            activeTabId={model.activeId} onSelectTab={props.onSelect} />;
+        return content.kind === 'strip' && model.pageKind === 'workflowEditor' ? <WorkflowEditorPhoneViewStrip>{words}</WorkflowEditorPhoneViewStrip> : words;
+    }
     if (content.kind === 'strip') {
         const strip = <PhonePageStripView tabs={content.topPages.map(detailNavigationTab)}
             activeId={model.activeId} onSelect={props.onSelect} testID={props.testIDPrefix} />;

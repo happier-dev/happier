@@ -1,3 +1,4 @@
+import { lowerTriggerSentenceStart } from '../triggers/lowerTriggerSentenceStart';
 import { WorkflowCanvasTriggerChips, WorkflowCanvasTriggerInspectorHost } from '../triggers/WorkflowTriggerSentenceLines';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
@@ -301,6 +302,10 @@ const styles = StyleSheet.create((theme) => ({
         width: '100%',
         paddingBottom: theme.space.s20,
     },
+    /** A Board's columns go down to the page's end. */
+    wholePage: {
+        flexGrow: 1,
+    },
     bodyColumn: {
         alignSelf: 'center',
         width: '100%',
@@ -341,6 +346,8 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
     },
+    /** A phone's bar of words stands closer under the title block (lab agents-at-work `7-f-day-390`). */
+    pageTabsWords: { paddingTop: 0, marginTop: -theme.space.s8 },
     pageTabsNavigation: {
         flexGrow: 1,
         flexShrink: 1,
@@ -444,7 +451,7 @@ const WORKFLOW_EDITOR_MAIN_MIN_WIDTH_PX = DEFAULT_MAIN_MIN_PX;
 const NO_WORKFLOW_IDS: readonly string[] = Object.freeze([]);
 const selectRunsTests = (draft: WorkflowEditorDraft | null) => draft?.purpose === 'suite';
 
-export type WorkflowEditorView = 'steps' | 'flow' | 'sentence';
+export type WorkflowEditorView = 'steps' | 'flow' | 'sentence' | 'work';
 
 /** Desktop opens on the full Canvas; phone stays on List (Plan D UD3 / Design Lab 3). */
 export function resolveDefaultWorkflowEditorView(phone: boolean): WorkflowEditorView {
@@ -498,6 +505,12 @@ export type WorkflowEditorBodyProps = Readonly<{
     onChangeInspectorGroup?: (groupId: string, expanded: boolean) => void;
     /** The phone's Steps | Flow switch. Wide layouts show Flow as a pane instead. */
     view: WorkflowEditorView;
+    /** What came in: only for a Workflow that takes issues as they arrive. */
+    assignmentWork?: React.ReactElement;
+    /** What one card of that work shows beside it. */
+    workBeside?: Pick<AppPaneDestinationDetails, 'pane' | 'onClose'>;
+    /** Whether it starts by itself now, and the change of that. Only for a saved Workflow with a trigger. */
+    ownSwitch?: Readonly<{ off: boolean; pending: boolean; change: () => void }>;
     onChangeView: (view: WorkflowEditorView) => void;
     /** "Each step runs in": the run default and each class's availability. Supply both or neither. */
     executionTarget?: WorkflowRunAsTargetKind;
@@ -648,6 +661,8 @@ function WorkflowEditorPageTabs(props: Readonly<{
     history: WorkflowEditorHistoryControls | undefined;
     /** The save line, where the page draws no header above these views. */
     status?: React.ReactNode;
+    /** On a phone the views are one bar of words close under the name. */
+    words?: boolean;
     testIDPrefix: string;
 }>): React.ReactElement | null {
     const navigationShown = useWorkflowPageNavigationShown(props.navigation, props.phone);
@@ -656,11 +671,11 @@ function WorkflowEditorPageTabs(props: Readonly<{
     const historyShown = !props.phone && props.history !== undefined && (labels.undoLabel !== null || labels.redoLabel !== null);
     if (!navigationShown && !historyShown) return props.status ? <View style={styles.pageTabs}>{props.status}</View> : null;
     return (
-        <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow]}>
+        <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow, props.phone && props.words ? styles.pageTabsWords : null]}>
             {/* The tab bar spans what it is given (its More needs the room), so it takes the row's remainder and the
                 pair keeps the row's end, on the cards' edge, instead of being pushed past it (WF-ACCEPT-1118B item 3). */}
             <View style={styles.pageTabsNavigation}>
-                <WorkflowPageNavigation navigation={props.navigation} phone={props.phone} onSelect={props.onSelect} testIDPrefix={`${props.testIDPrefix}-view`} />
+                <WorkflowPageNavigation {...(props.words ? { presentation: 'words' as const } : {})} navigation={props.navigation} phone={props.phone} onSelect={props.onSelect} testIDPrefix={`${props.testIDPrefix}-view`} />
             </View>
             {props.status ? <View style={styles.pageTabsStatus}>{props.status}</View> : null}
             {props.phone ? null : <WorkflowEditorHistoryIcons testIDPrefix={props.testIDPrefix} history={props.history} />}
@@ -877,6 +892,8 @@ function WorkflowEditorIdentity(props: Readonly<{
     titleEditor: Omit<NonNullable<React.ComponentProps<typeof PageHeader>['titleEditor']>, 'value'> | null;
     /** When it runs, as the summary line's first part; `null` when nothing starts it automatically. */
     summaryTrigger: string | null;
+    /** The header already says when it starts, as its own fact: no sentence of its steps above it. */
+    startsShown: boolean;
     /** A read-only page's facts ("Built-in"), after the summary line. */
     readOnlyFacts: readonly string[] | null;
     /**
@@ -893,7 +910,7 @@ function WorkflowEditorIdentity(props: Readonly<{
     const name = useWorkflowEditorSelector(props.draftStore, readDraftName);
     // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
     const trigger = props.summaryTrigger;
-    const summary = useWorkflowEditorSelector(props.draftStore, (draft) => props.band ? null
+    const summary = useWorkflowEditorSelector(props.draftStore, (draft) => props.band || props.startsShown ? null
         : props.suite ? countSuiteTests(draft) === 0 ? null : joinWorkflowMeta([t('workflowSuites.page.testCount', { count: countSuiteTests(draft) }), trigger ?? undefined])
             : formatWorkflowSummaryLine(draft, { trigger }));
     const description = joinWorkflowMeta([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
@@ -1551,9 +1568,16 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         publishPresentationNotice({ key: 'workflow:block-yaml', severity: copied ? 'info' : 'error',
             message: copied ? t('common.copied') : t('items.failedToCopyToClipboard') });
     });
+    // This Workflow's own Runs, in the Runs list narrowed to it. A draft and a repository's file have no saved id to ask by.
+    const runsOf = props.currentWorkflowRef ?? null;
+    const openRuns = React.useCallback(() => {
+        if (runsOf !== null) router.push(createWorkflowRunsRoute(runsOf));
+    }, [router, runsOf]);
+    const assignmentWorkAvailable = props.assignmentWork !== undefined;
     const selectPage = React.useCallback((id: string) => {
-        if (id === 'steps' || id === 'flow' || id === 'sentence') props.onChangeView(id);
-    }, [props.onChangeView]);
+        if (id === 'runs' && assignmentWorkAvailable) openRuns();
+        if (id === 'steps' || id === 'flow' || id === 'sentence' || (id === 'work' && assignmentWorkAvailable)) props.onChangeView(id);
+    }, [assignmentWorkAvailable, openRuns, props.onChangeView]);
     // Reads the step-options opener declared below at press time, never during render.
     // Below three-column width the newer companion replaces the older (F3): a details companion folds an
     // open Flow to the rail (the pane host's rule), and Flow chosen then closes the details companion.
@@ -1591,7 +1615,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const settingsPageShown = !detailsPaneAvailable && shownCompanion === 'settings' && !settingsPopoverShown;
     const phoneStepOpen = phoneNavigation && settingsPopoverShown;
     const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
-        activeId: props.view,
+        activeId: props.view, assignmentWorkAvailable,
         phone: phoneNavigation, presented: hasPageCommands && !suitePage, phoneStepOpen, canvasCompanionAvailable: detailsPaneAvailable,
         selectPage, companion: { activeId: activeCompanions[0] ?? null, activeIds: activeCompanions, select: selectCompanion, close: closeCompanion } });
     const executeNavigation = useMountedScopeActionCommand(navigationScope);
@@ -2181,18 +2205,19 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // A phone's bar holds one primary: Undo and Redo lead "…", so an edit never pushes Run now out of it (FINAL-1211).
     const phoneHistory = phoneNavigation && hasPageCommands ? props.history : undefined;
     const { canUndo, canRedo } = useWorkflowEditorHistoryAvailability(phoneHistory);
-    // This Workflow's own Runs, in the Runs list narrowed to it. A draft and a repository's file have no saved id to ask by.
-    const runsOf = props.currentWorkflowRef ?? null;
-    const openRuns = React.useCallback(() => {
-        if (runsOf !== null) router.push(createWorkflowRunsRoute(runsOf) as never);
-    }, [router, runsOf]);
+    const { ownSwitch } = props;
+    const switchTitle = t(ownSwitch?.off ? 'workflows.page.goOn' : 'workflows.page.pause');
     const pageMenuActions: readonly PageHeaderMenuAction[] = [
+        ...(ownSwitch === undefined || testRunBeside || (phoneNavigation && assignmentWorkAvailable) ? [] : [{ id: 'switch', title: switchTitle,
+            testID: `${testIDPrefix}-switch`, disabled: ownSwitch.pending, onSelect: ownSwitch.change }]),
+        ...(!phoneNavigation || ownSwitch === undefined || !assignmentWorkAvailable || onRunNow === undefined ? [] : [{ id: 'run-now',
+            title: t('workflows.editor.runNow'), testID: `${testIDPrefix}-run-now`, disabled: runUnavailable, onSelect: submitRun }]),
         ...(phoneHistory === undefined ? [] : [
             { id: 'undo', title: t('workflows.editor.undo'), testID: `${testIDPrefix}-undo`, category: 'history', disabled: !canUndo, onSelect: phoneHistory.undo },
             { id: 'redo', title: t('workflows.editor.redo'), testID: `${testIDPrefix}-redo`, category: 'history', disabled: !canRedo, onSelect: phoneHistory.redo },
         ]),
         // The wide band has Runs beside Edit with an agent; elsewhere `⋯` opens them.
-        ...(runsOf === null || toolBand ? [] : [{ id: 'runs', title: t('workflows.tabs.runs'), testID: `${testIDPrefix}-runs`, onSelect: openRuns }]),
+        ...(runsOf === null || toolBand || assignmentWorkAvailable ? [] : [{ id: 'runs', title: t('workflows.tabs.runs'), testID: `${testIDPrefix}-runs`, onSelect: openRuns }]),
         // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
         // draws it as the bordered secondary beside Run now (lab `wc-eh`).
         ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
@@ -2252,7 +2277,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     // On a phone a suite's Run is the bar at the bottom (lab `qsuite`), so the navigation bar draws none.
     const suiteRunBar = suitePage && phoneNavigation && runNowButton !== null;
-    const phoneRunNowAction = phoneNavigation && !suiteRunBar && hasPageCommands && onRunNow !== undefined && props.runNowAction === undefined ? {
+    // A phone's bar has room for one: where issues start it by themselves that is Pause, and Run now waits in `⋯`.
+    const phoneRunNowAction = phoneNavigation && hasPageCommands && ownSwitch !== undefined && assignmentWorkAvailable ? {
+        title: switchTitle, onPress: ownSwitch.change, disabled: ownSwitch.pending, testID: `${testIDPrefix}-switch`,
+        presentation: 'secondary' as const,
+    } : phoneNavigation && !suiteRunBar && hasPageCommands && onRunNow !== undefined && props.runNowAction === undefined ? {
         title: t('workflows.editor.runNow'), onPress: submitRun, disabled: runUnavailable, testID: `${testIDPrefix}-run-now`,
         preserveFocusOnPress: true,
     } : undefined;
@@ -2277,11 +2306,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const place = useWorkflowPlace({ target: props.projectTarget, machineName: props.machineName });
     const placeProject = place.code === null ? null : place.code.kind === 'directory' ? inferProjectTitleFromPath(place.code.value) : place.code.label;
     // A phone says the same place under the name that the wide band does.
-    const phonePlaceFacts = !phoneNavigation || !hasPageCommands || suitePage ? [] : [
+    // Where issues start it by themselves, that is what its line says; where it runs stands on the List's own card.
+    const startsLine = ownSwitch === undefined || !assignmentWorkAvailable || !props.triggersSummary ? null
+        : ownSwitch.off ? t('workflows.page.paused') : t('workflows.page.onWhen', { when: lowerTriggerSentenceStart(props.triggersSummary) });
+    const phonePlaceFacts = !phoneNavigation || !hasPageCommands || suitePage ? [] : startsLine !== null ? [{ key: 'starts', text: startsLine, testID: `${testIDPrefix}-starts` }] : [
         ...(placeProject === null ? [] : [{ key: 'project', text: placeProject, testID: `${testIDPrefix}-place-project` }]),
         ...(place.machineName === null ? [] : [{ key: 'machine', text: place.machineName, testID: `${testIDPrefix}-place-machine` }]),
     ];
-    const bandFacts: readonly PaneHeaderLineSegment[] = !toolBand ? [] : [
+    const bandFacts: readonly PaneHeaderLineSegment[] = !toolBand ? [] : startsLine !== null ? [startsLine] : [
         ...(placeProject === null ? [] : [placeProject]),
         ...(place.machineName === null ? [] : [{ text: place.machineName, shrink: true as const }]),
         // The band names the computer itself, so a host's own fact doesn't say it again.
@@ -2336,7 +2368,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                         selected={props.agentChatOpen === true} style={props.agentChatOpen === true ? { backgroundColor: theme.colors.surface.selected } : undefined}
                         onPress={props.onEditWithAgent} />
                 )}
-                {runsOf === null ? null : headerCompact ? (
+                {runsOf === null || assignmentWorkAvailable ? null : headerCompact ? (
                     <IconButton testID={`${testIDPrefix}-runs`} accessibilityLabel={t('workflows.tabs.runs')}
                         tooltip={t('workflows.tabs.runs')} iconName="clock-counter-clockwise" variant="plain" onPress={openRuns} />
                 ) : (
@@ -2346,6 +2378,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 {menu}
                 {duplicateButton}
                 {testRunBeside ? testRunButton : null}
+                {testRunBeside && ownSwitch !== undefined ? <RoundButton testID={`${testIDPrefix}-switch`} display="secondary" title={switchTitle}
+                    disabled={ownSwitch.pending} onPress={ownSwitch.change} /> : null}
                 {runNowButton}
                 <PaneMainHideButton />
             </View></RoundButtonSizeScope>
@@ -2427,6 +2461,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             // The line under the title says what the workflow does, generated from it (owner 2026-11-15);
             // the description itself is edited in Workflow settings.
             summaryTrigger={props.triggersSection === undefined || props.triggersSummary === undefined ? null : props.triggersSummary}
+            startsShown={startsLine !== null}
             readOnlyFacts={documentEditable ? null : props.headerMeta?.filter((fact) => !readOnlyLinks?.includes(fact)).map((fact) => fact.text) ?? null}
             band={band}
             chromeOnly={canvasAlone}
@@ -2576,7 +2611,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         </View>
     );
     const pageTabsNode = phoneStepOpen || suitePage ? null : (
-        <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
+        <WorkflowEditorPageTabs words={assignmentWorkAvailable} navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
             history={props.history} status={canvasAlone ? headerStatus : null} testIDPrefix={testIDPrefix} />
     );
     // Canvas takes the remaining height below the editor controls. List and Sentence scroll with
@@ -2612,19 +2647,21 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     onScroll={refreshDropMeasurements}
                     onLayout={refreshDropMeasurements}
                     style={styles.pageScroll}
-                    contentContainerStyle={[styles.pageContent, chromeClearance > 0 ? { paddingBottom: theme.space.s20 + chromeClearance } : null]}
+                    contentContainerStyle={[styles.pageContent, shownView === 'work' ? styles.wholePage : null, chromeClearance > 0 ? { paddingBottom: theme.space.s20 + chromeClearance } : null]}
                     contentInsetAdjustmentBehavior="automatic"
                     automaticallyAdjustKeyboardInsets
                     keyboardShouldPersistTaps="handled"
                 >
                     {toolBand ? null : identity}
                     {/* The header measures the pane for Back's gutter; only the document is column-capped. */}
-                    <View style={[styles.bodyColumn, maxWidthStyle]}>
+                    {/* A Board takes the page's whole width. */}
+                    <View style={[styles.bodyColumn, shownView === 'work' ? styles.wholePage : maxWidthStyle]}>
                         {props.createOwnerField}
                         {testRunBar === null ? null : <View style={styles.runBarOnPage}>{testRunBar}</View>}
                         {pageNotice}
                         {toolBand ? null : pageTabsNode}
                         {suitePageContent ?? stepsPresentation}
+                        {shownView === 'work' ? props.assignmentWork : null}
                         {sentenceContent === null ? null : <View style={[styles.document, phoneNavigation ? null : styles.onTitleEdge]}>{sentenceContent}</View>}
                         <WorkflowStepPaneSpacer />
                     </View>
@@ -2690,7 +2727,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 rightSidebarAdapter={suitePage ? { available: false, render: () => null } : { available: true, render: () => null, renderActionRail: () => <WorkflowCompanionNavigation model={navigation.model} onSelect={id => selectWorkflowNavigationItem(executeNavigation, navigation.model, id, 'side')} /> }}
                 main={<WorkflowSettingsOpenerContext.Provider value={openSettingsDrawer}>{page}</WorkflowSettingsOpenerContext.Provider>}
                 rightPaneBuiltinAdapter={suitePage ? undefined : flowAdapter}
-                destinationDetails={companionDetails}
+                destinationDetails={companionDetails ?? (detailsPaneAvailable && shownView === 'work' && props.workBeside ? { ...props.workBeside, companion: true } : null)}
                 // A companion beside the document, not the files drawer: the Run's narrower default.
                 detailsPreferredWidthPx={DEFAULT_SESSION_WIDTH_PX}
                 mainMinWidthPx={WORKFLOW_EDITOR_MAIN_MIN_WIDTH_PX}

@@ -69,6 +69,8 @@ import { WorkflowRunStartedByV1Schema, WorkflowRunStateV1Schema, type WorkflowRu
 export { WORKFLOW_RUN_STATES_V1, WorkflowRunStateV1Schema, type WorkflowRunStateV1 } from './workflowRunStateV1.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
+import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
+import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationEventSourceDisplayLabelV1Schema, MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '../automations/automationEventJsonBoundsV1.js';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '../execution/runs/startRequest.js';
@@ -325,7 +327,14 @@ export const WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 = 'workflow_machine_time_limit';
 export type WorkflowRunMachineEndCodeV1 = typeof WORKFLOW_RUN_MACHINE_ENDED_V1
   | typeof WORKFLOW_RUN_MACHINE_HOURS_USED_V1 | typeof WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 | 'spend_limit_reached';
 
+export const WorkflowRunAssignmentLinkV1Schema = lazyZodSchema(() => z.strictObject({
+  entry: asProtocolZod(TriageEntryRefV1Schema),
+  session: ActionSessionAddressV1Schema,
+}));
+
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Opened only on a private assignment list; omission means the link could not be established. */
+  assignmentLink: z.optional(WorkflowRunAssignmentLinkV1Schema),
   /** The current assignment in Home's result-delivery record, for the Run owner. */
   resultRecipientSessionId: z.optional(preservedBoundedNfcString(191, 'Session ids')),
   resultOutstanding: z.optional(z.boolean()),

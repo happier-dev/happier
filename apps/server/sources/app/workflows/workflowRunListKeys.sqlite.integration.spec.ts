@@ -1,15 +1,21 @@
+import { fileURLToPath } from "node:url";
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from "@happier-dev/protocol/actions/externalActionLimits";
+import { compilePluginJsonSchema } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
+import { StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValue";
+import { ASSIGNED_ISSUE_INPUT_V1, ASSIGNMENT_FIX_STARTER_KEY_V1, ASSIGNMENT_RESPONDER_INPUT_V1, getWorkflowStarterExamplesV1 } from "@happier-dev/protocol/workflows/builtins/examples";
+import { withIndexedBundledDeclaration } from "../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs";
 import { assertWorkflowRunReviewPage } from "./workflowRunReviewPage.testkit";
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import { WorkflowRunRecipientCensusResponseV1Schema } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { logger } from "@/utils/logging/log";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -242,8 +248,144 @@ it("filters trigger history before paging and binds continuation to that trigger
         expect((await read({})).json().runs.map((run: { id: string }) => run.id)).toEqual([...runIds].reverse());
         expect((await read({ triggerId: siblingTriggerId, cursor: first.nextCursor })).statusCode).toBe(422);
         expect((await read({ cursor: first.nextCursor })).statusCode).toBe(422);
+        const runId = runIds[0]!;
+        const accepted = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: "wait", id: "answer",
+                document: { text: "Answer", references: [], attachments: [] }, result: { kind: "text" } }] },
+            context: { source: { kind: "inline" }, inputs: {}, machineId: machine.id, executionTarget: { kind: "session" },
+                workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
+                origin: { kind: "direct" }, authorization: { principal: { kind: "host" } } },
+        });
+        const binding = { v: 1 as const, accountId: owner.id, runId };
+        const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+            mode: "plain", accountId: owner.id, runId, acceptedSnapshot: accepted,
+        });
+        const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+            mode: "plain", binding: { ...binding, purpose: "final_result" },
+            finalResult: { kind: "happier.workflow-final-result.v1", result: { kind: "text", value: "kept" },
+                producerInvocation: { recordId: "handoff" } },
+        }));
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: "succeeded", workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowDisplaySummaryEnvelope: displayEnvelope, resultEnvelope,
+        } });
+        const selection = { sourceArtifactId: artifact.id, origin: "automation", triggerId };
+        expect((await read(selection)).json()).not.toHaveProperty("assignmentResultEnvelopesByRunId");
+        const selected = { ...selection, includeAssignmentLinks: true };
+        const linked = await read(selected);
+        expect(linked.statusCode, linked.body).toBe(200);
+        const expected = { [runId]: resultEnvelope };
+        expect(linked.json().acceptedEnvelopesByRunId).toEqual({ [runIds[2]!]: null });
+        expect(linked.json().assignmentResultEnvelopesByRunId).toEqual(expected);
+        expect((await read({ ...selected, runIds: [runId] })).json()).toMatchObject({
+            runs: [{ id: runId }], assignmentResultEnvelopesByRunId: expected,
+        });
+        expect((await read(selected, other.id)).json()).toMatchObject({ runs: [] });
+        expect((await read(selected, other.id)).json()).not.toHaveProperty("assignmentResultEnvelopesByRunId");
+        expect((await read({ ...selected, projection: "membership" })).statusCode).toBe(400);
     } finally { await app.close(); }
 });
+
+it("reads only handoff envelopes for 200 finished assignments with the bundled Triage contract", async () => {
+    const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "{}" } });
+    const sourceArtifactId = crypto.randomUUID();
+    const automation = await db.automation.create({ data: {
+        accountId: owner.id, name: "Assignment result cost", targetType: null, templateCiphertext: "{}",
+    } });
+    const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+    const definition = getWorkflowStarterExamplesV1().find(example => example.key === ASSIGNMENT_FIX_STARTER_KEY_V1)!.definition;
+    const manifest = fileURLToPath(new URL("../../../../cli/assets/bundled-plugin-manifests/triage.json", import.meta.url));
+    const { inputSchema, outputSchema } = withIndexedBundledDeclaration(manifest, (_, read) => {
+        const action = "sessions/run-configured-v1";
+        return { inputSchema: StrictJsonValueSchema.parse(read("inputSchema")[action]),
+            outputSchema: StrictJsonValueSchema.parse(read("resultSchema")[action]) };
+    });
+    if (outputSchema === null || typeof outputSchema !== "object") throw new Error("Missing the Triage action result schema");
+    const entryRef = { source: { pluginId: "happier.scm.forge.github", localId: "github-issues" }, kindId: "issue",
+        collisionScope: "github:123", entryId: "100" };
+    const accepted = await materializeWorkflowAcceptedSnapshotFixture({
+        definition,
+        context: { source: { kind: "automation", automationId: automation.id },
+            inputs: { [ASSIGNED_ISSUE_INPUT_V1]: { entryRef }, [ASSIGNMENT_RESPONDER_INPUT_V1]: { kind: "configured" } },
+            machineId: machine.id, executionTarget: { kind: "session" },
+            workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
+            authorization: { principal: { kind: "host" } } },
+        effects: { readActionContract: async () => ({ inputSchema, outputSchema }) },
+    });
+    const runIds = Array.from({ length: 200 }, () => crypto.randomUUID());
+    const sampleRunId = runIds[0]!;
+    const sample = sealWorkflowRunAcceptedEnvelopesV1({
+        mode: "plain", accountId: owner.id, runId: sampleRunId, acceptedSnapshot: accepted,
+    });
+    const validateResult = compilePluginJsonSchema(outputSchema);
+    for (const [index, runId] of runIds.entries()) {
+        const occurredAt = Date.UTC(2026, 10, 1, 0, index);
+        const value = { v: 1, handoff: { kind: "sendResult", session: { serverId: "home", sessionId: runId },
+            result: { status: "accepted", localId: "assignment-input" } } };
+        expect(validateResult(value)).toBe(true);
+        const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+            mode: "plain", binding: { v: 1, purpose: "final_result", accountId: owner.id, runId },
+            finalResult: { kind: "happier.workflow-final-result.v1", result: { kind: "json", value },
+                producerInvocation: { recordId: "handoff" } },
+        }));
+        await db.automationRun.create({ data: {
+            id: runId, accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, originKind: "automation",
+            workflowCustodyState: "settled", state: "succeeded", sourceArtifactId,
+            createdAt: new Date(occurredAt), startedAt: new Date(occurredAt), finishedAt: new Date(occurredAt),
+            scheduledAt: new Date(occurredAt), dueAt: new Date(occurredAt),
+            ...encodeAutomationRunCause({ kind: "trigger", triggerId, triggerKind: "schedule", triggerRevision: 0, occurredAt,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: "schedule", scheduledFor: occurredAt } }),
+                evidence: { scheduledFor: occurredAt } }),
+            // Same admitted program with a different plain-envelope Run binding for each row.
+            workflowAcceptedSnapshotEnvelope: sample.acceptedEnvelope.replace(sampleRunId, runId),
+            workflowDisplaySummaryEnvelope: sample.displayEnvelope.replace(sampleRunId, runId),
+            resultEnvelope,
+        } });
+    }
+
+    let acceptedBytesBefore = 0;
+    let resultBytesBefore = 0;
+    let resultBytesAfter = 0;
+    let programReadsAfter = 0;
+    let resultReadsAfter = 0;
+    let cursor: string | undefined;
+    // The Work client asks for 50 rows. Replay the previous SQL selection for
+    // the same rows to measure bytes returned by SQLite, before page trimming.
+    const pageSize = 50;
+    for (let offset = 0; offset < runIds.length; offset += pageSize) {
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model !== "AutomationRun") return;
+            if (selectsField(request, "workflowAcceptedSnapshotEnvelope")) programReadsAfter++;
+            if (selectsField(request, "resultEnvelope")) resultReadsAfter++;
+        } });
+        const page = await listWorkflowRuns({ accountId: owner.id, sourceArtifactId, triggerId, origin: "automation",
+            includeAssignmentLinks: true, limit: pageSize, cursor, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
+        }).finally(stop);
+        expect(page.runs).toHaveLength(pageSize);
+        expect(page.acceptedEnvelopesByRunId).toEqual({});
+        const handoffs = Object.values(page.assignmentResultEnvelopesByRunId ?? {});
+        expect(handoffs).toHaveLength(pageSize);
+        resultBytesAfter += handoffs.reduce((bytes, value) => bytes + Buffer.byteLength(value), 0);
+        const previous = await db.automationRun.findMany({
+            where: { id: { in: page.runs.map(run => run.id) } },
+            select: { workflowAcceptedSnapshotEnvelope: true, resultEnvelope: true, resultEnvelopeBytes: true },
+        });
+        for (const row of previous) {
+            acceptedBytesBefore += Buffer.byteLength(row.workflowAcceptedSnapshotEnvelope ?? "");
+            resultBytesBefore += Buffer.byteLength(row.resultEnvelope ?? "") + (row.resultEnvelopeBytes?.byteLength ?? 0);
+        }
+        cursor = page.nextCursor;
+    }
+    expect(cursor).toBeUndefined();
+    expect(programReadsAfter).toBe(0);
+    expect(resultReadsAfter).toBe(4);
+    expect(resultBytesAfter).toBe(resultBytesBefore);
+    console.info("Workflow assignment SQLite selected envelope bytes for 200 finished Runs", {
+        acceptedBytesBefore, resultBytesBefore, before: acceptedBytesBefore + resultBytesBefore,
+        acceptedBytesAfter: 0, resultBytesAfter, after: resultBytesAfter,
+    });
+}, 120_000);
+
 
 it('shows all five bodyless trigger outcomes only to the selected Workflow Team and wakes that Team', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });

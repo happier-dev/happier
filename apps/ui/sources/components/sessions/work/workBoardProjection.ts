@@ -4,7 +4,7 @@ import { isWorkStatusFailure, isWorkStatusNeedsYou } from '@/components/work/sta
 import type { WorkItem } from './workProjection';
 
 /** Adapt the Work owner's observed state. Presentation tone is not evidence that an attempt succeeded. */
-export function readWorkItemGroupInput(item: WorkItem): PieceGroupInput {
+export function readWorkItemGroupInput(item: Pick<WorkItem, 'kind' | 'status' | 'cause'>): PieceGroupInput {
     const { state, bucket, hasCurrentRequest } = item.status;
     if (hasCurrentRequest === true) return { questionWaiting: true };
     // Its turn ended, but only the person can end what stopped it: a missing sign-in.

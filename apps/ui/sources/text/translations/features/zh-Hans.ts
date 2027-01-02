@@ -25147,6 +25147,12 @@ const pluralRu = Shared_workflowEditorPageTranslations.pluralRu;
 
 const zhHans: WorkflowEditorPageTranslations = {
     fields: workflowFieldTranslations.zhHans,
+    assignmentToday: ({ admitted, done }: { admitted: number; done: number }) => `今天收到 ${admitted} 项，已完成 ${done} 项`,
+    assignmentWeek: ({ admitted, done }: { admitted: number; done: number }) => `本周收到 ${admitted} 项，已完成 ${done} 项`,
+    pause: '暂停',
+    paused: '已暂停',
+    goOn: '继续',
+    onWhen: ({ when }: { when: string }) => `已开启，${when}`,
     blocks: {
         actionSub: '操作',
         notSet: '未设置',

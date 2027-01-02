@@ -12,9 +12,9 @@ import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { HappierText } from '../../text/Text.js';
 import { useHappierWorkTheme, type HappierWorkTheme } from '../workTheme.js';
 import {
-  findPiecePictureBox, layoutPiecePictureBlock, layoutPiecePictureEach, layoutPiecePictureNarrow, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, movePiecePictureFocus,
+  findPiecePictureBox, layoutPiecePictureBlock, layoutPiecePictureEach, layoutPiecePictureNarrow, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, layoutPiecePictureTimes, movePiecePictureFocus, readNamedPiecePictureTimes,
   PIECE_PICTURE_ROW_LABEL_PX,
-  type PiecePictureBox, type PiecePictureLayout, type PiecePictureMark,
+  type PiecePictureBox, type PiecePictureLayout, type PiecePictureMark, type PiecePictureTimes,
 } from './piecePictureLayout.js';
 
 export type PiecePictureGroup = Readonly<{
@@ -52,6 +52,8 @@ export type PiecePictureProps = Readonly<{
   narrowGroups?: 'rows' | 'blocks';
   /** The marks are no parts of one job (a folder's Sessions): larger, and in the order given. */
   each?: boolean;
+  /** The groups are hours or days: the marks of each in the order they came, and its time under them. */
+  times?: PiecePictureTimes;
   emptyLabel: string;
   theme?: HappierWorkTheme;
   testID?: string;
@@ -217,6 +219,9 @@ function ActiveMark(props: Readonly<{ box: PiecePictureBox; theme: HappierWorkTh
 /** Named groups beside each other on a phone. */
 const BLOCKS_PER_LINE = 3;
 const BLOCK_GAP = 14;
+/** A time under its marks may reach over a narrow hour's own room. */
+const TIME_LINE_PX = 18;
+const TIME_WIDTH_PX = 60;
 /** What a group's note takes above its marks. */
 const NOTE_PX = 46;
 /** The ring of a mark at the rim is drawn whole: the drawing keeps this much room around it. */
@@ -238,16 +243,28 @@ export function PiecePicture(props: PiecePictureProps): ReactElement {
   const agents = props.groups.every(group => group.marks.every(mark => mark.agent === true)) && props.groups.some(group => group.marks.length > 0);
   const rows = narrow && single === undefined;
   const each = props.each === true && untitled;
+  const { times } = props;
   const layout = useMemo(() => width === null || width <= 0 ? null
+    : times !== undefined ? layoutPiecePictureTimes(props.groups, width, times, narrow)
     : each ? layoutPiecePictureEach(props.groups[0]!, width, narrow)
     : single !== undefined ? opened === undefined ? layoutPiecePictureNarrow(single, width) : layoutPiecePictureOpen(single, width)
       : rows ? layoutPiecePictureRows(props.groups, width) : layoutPiecePicture(props.groups, width, opened?.key),
-  [each, narrow, opened, props.groups, rows, single, width]);
+  [each, narrow, opened, props.groups, rows, single, times, width]);
   const blocks = (agents || props.narrowGroups === 'blocks') && rows && width !== null && width > 0;
   const blockWidth = width === null ? 0 : Math.floor((width - BLOCK_GAP * (BLOCKS_PER_LINE - 1)) / BLOCKS_PER_LINE);
   // One or two groups leave room beside them: their names use it, the marks keep their size.
   const perLine = Math.min(BLOCKS_PER_LINE, props.groups.length);
   const nameWidth = width === null || perLine === 0 ? 0 : Math.floor((width - BLOCK_GAP * (perLine - 1)) / perLine);
+  if (times !== undefined) return <View style={{ alignSelf: 'stretch' }} onLayout={onLayout} testID={props.testID}>
+    {layout === null ? null : <>
+      <PiecePictureDrawing {...props} theme={theme} layout={layout} rows={false} named={false} />
+      <View style={{ height: TIME_LINE_PX, marginTop: 6 }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {readNamedPiecePictureTimes(layout.spans).map(span => <View key={span.key} style={{ position: 'absolute', left: span.x + span.width / 2 - TIME_WIDTH_PX / 2, width: TIME_WIDTH_PX, alignItems: 'center' }}>
+          <GroupText role="rowDescription" color={theme.colors.secondaryText}>{props.groups.find(group => group.key === span.key)!.title}</GroupText>
+        </View>)}
+      </View>
+    </>}
+  </View>;
   return <View style={{ alignSelf: 'stretch' }} onLayout={onLayout} testID={props.testID}>
     {blocks && !agents ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: BLOCK_GAP, rowGap: 11 }}>{props.groups.map(group => <View key={group.key} style={{ width: nameWidth }}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, marginBottom: 4 }}>

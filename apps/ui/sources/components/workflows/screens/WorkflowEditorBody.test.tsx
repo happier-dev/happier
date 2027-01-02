@@ -1734,6 +1734,41 @@ describe('workflow editor body', () => {
         expect(actions).toContain('customize-views');
     });
 
+    it.each([
+        { off: false, label: 'workflows.page.pause', line: 'workflows.page.onWhen' },
+        { off: true, label: 'workflows.page.goOn', line: 'workflows.page.paused' },
+    ])('has the switch of a Workflow that issues start beside Run now, and on a phone in its place (off: $off)', async ({ off, label, line }) => {
+        const harness = await loadHarness();
+        const change = vi.fn();
+        const run = vi.fn();
+        const shown = { onRunNow: run, onSave: () => {}, view: 'work' as const, saveStatus: { kind: 'saved' as const },
+            triggersSection: <></>, triggersSummary: 'For every new issue', assignmentWork: <></>,
+            ownSwitch: { off, pending: false, change } };
+        const wide = await renderBody(harness, shown);
+        expect(wide.findAll(node => node.props?.testID === 'workflow-editor-switch')[0]?.props.title).toBe(label);
+        expect(wide.findByTestId('workflow-editor-run-now')).not.toBeNull();
+        expect(wide.findByTestId('workflow-editor-header.subtitle')?.props.accessibilityLabel).toContain(line);
+        await wide.pressByTestIdAsync('workflow-editor-switch');
+        expect(change).toHaveBeenCalledTimes(1);
+        await wide.unmount();
+
+        viewport.window = { width: 390, height: 844 };
+        const phone = await renderBody(harness, shown);
+        const header = phone.findAll(node => node.props?.testID === 'workflow-editor-header' && node.props.primaryAction !== undefined)[0]!;
+        expect(header.props.primaryAction).toMatchObject({ title: label, presentation: 'secondary' });
+        await act(async () => header.props.primaryAction.onPress());
+        expect(change).toHaveBeenCalledTimes(2);
+        expect(phone.getTextContent()).toContain(line);
+        // Every view is a word in one bar; none waits behind an icon or a scroll.
+        const views = phone.findAll(node => node.props?.testIDPrefix === 'workflow-editor-view' && Array.isArray(node.props?.tabs))[0]!;
+        expect(views.props.presentation).toBeUndefined();
+        expect((views.props.tabs as readonly { id: string; icon?: unknown }[]).map(({ id, icon }) => [id, icon])).toContainEqual(['sentence', undefined]);
+        const menu = phone.findAll(node => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!;
+        const runNow = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>).find(action => action.id === 'run-now');
+        await act(async () => runNow!.onSelect());
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+
     it('wc-eh: in a pane narrower than a page toolbar row the band keeps Edit with an agent as its icon and Test run in ⋯', async () => {
         const harness = await loadHarness();
         const screen = await renderBody(harness, {
@@ -5412,7 +5447,7 @@ describe('the Sentence view (round 1116c)', () => {
         onSelect?: (blockId: string | null) => void; view?: 'steps' | 'flow' | 'sentence' }>) {
         const [draft, setDraft] = React.useState(props.initial);
         const [selected, select] = React.useState<string | null>(null);
-        const [view, setView] = React.useState<'steps' | 'flow' | 'sentence'>(props.view ?? 'sentence');
+        const [view, setView] = React.useState<React.ComponentProps<Harness['WorkflowEditorBody']>['view']>(props.view ?? 'sentence');
         return <props.harness.WorkflowEditorBody draft={draft} onChange={(next) => { props.onDraft?.(next); setDraft(next); }}
             machineName="Mac Studio" composerScope={MACHINE_COMPOSER_SCOPE} selectedBlockId={selected}
             onSelectBlock={(id) => { props.onSelect?.(id); select(id); }} onCustomizeBlock={() => {}}

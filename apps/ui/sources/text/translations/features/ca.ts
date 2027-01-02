@@ -25286,6 +25286,12 @@ const pluralRu = Shared_workflowEditorPageTranslations.pluralRu;
 
 const ca: WorkflowEditorPageTranslations = {
     fields: workflowFieldTranslations.ca,
+    assignmentToday: ({ admitted, done }: { admitted: number; done: number }) => `Avui ${admitted === 1 ? 'n’ha arribat 1' : `n’han arribat ${admitted}`}, ${done} ${done === 1 ? 'de resolt' : 'de resolts'}`,
+    assignmentWeek: ({ admitted, done }: { admitted: number; done: number }) => `Aquesta setmana ${admitted === 1 ? 'n’ha arribat 1' : `n’han arribat ${admitted}`}, ${done} ${done === 1 ? 'de resolt' : 'de resolts'}`,
+    pause: 'Pausa',
+    paused: 'En pausa',
+    goOn: 'Continua',
+    onWhen: ({ when }: { when: string }) => `Activat, ${when}`,
     blocks: {
         actionSub: 'Acció',
         notSet: 'Sense definir',
