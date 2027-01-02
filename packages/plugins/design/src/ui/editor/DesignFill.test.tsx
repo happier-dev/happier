@@ -13,6 +13,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { designActions, openDesignWorkRevision } from '../../actions/designActions.js';
 import { designExportActions } from '../../actions/designExportActions.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
+import { serializeDesignMarkup } from '../../artifacts/designCode.js';
 import { importDesignHtml } from '../../artifacts/designMarkup.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../../actions/designRenderActions.js';
@@ -192,9 +193,12 @@ describe('Design Fill', () => {
       { kind: 'text', key: 'note', label: 'Note', defaultValue: 'Fallback note' },
     ];
     source.frames.og!.layerTree = importDesignHtml(
-      '<h1 data-design-param="headline">First headline</h1>'
+      (peer ? '<h1 data-design-param="headline">First headline</h1>'
+        : '<h1 data-design-param="headline"><em>First headline</em></h1>')
       + '<p data-design-param="caption">Current caption</p>'
-      + '<p data-design-param="caption">Second caption <em>emphasis</em></p><p data-design-param="note"></p>',
+      + '<p data-design-param="caption">Second caption <em>emphasis</em></p><p data-design-param="note"></p>'
+      + '<h2 data-design-param="headline"><strong>Other headline</strong><em> continues</em>'
+      + '<span data-design-lock="full"> Terms</span><span data-design-param="caption"> Nested caption</span></h2>',
     );
     source.frames.portrait!.layerTree = importDesignHtml(
       '<h1 data-design-param="headline">Portrait headline</h1><p data-design-param="caption">Portrait caption</p>',
@@ -308,12 +312,25 @@ describe('Design Fill', () => {
     const code = () => kit.host.querySelector('pre.dce-code')?.textContent ?? '';
     await vi.waitFor(() => expect(code()).toContain('Declared headline'));
     for (const word of content) expect.soft(code()).toContain(word);
+    expect.soft(kit.drawn().join()).not.toContain('Other headline');
+    expect.soft(code()).not.toContain('Other headline');
     await kit.press('Export / Code');
     await kit.press(kind === 'Single' ? 'Create design' : 'Create 1 slide');
     await vi.waitFor(() => expect(bodies.has('saved')).toBe(true));
     const saved = await openDesignWorkRevision(context, { serverId: 'home', artifactId: 'saved' }, revision);
     const savedFrame = Object.values(saved.work.frames).find(frame => frame.viewportId === 'og');
     for (const word of content) expect.soft(JSON.stringify(savedFrame)).toContain(word);
+    const expectedHeadline = peer ? 'Declared headline' : '<em>Declared headline</em>';
+    for (const frame of [Object.values(DesignWorkV1Schema.parse(JSON.parse(bodies.get('saved')!)).frames)
+      .find(candidate => candidate.viewportId === 'og')!, savedFrame!]) {
+      const markup = serializeDesignMarkup(frame.layerTree);
+      expect.soft(markup).toContain(`<h1 data-design-param="headline">${expectedHeadline}</h1>`);
+      expect.soft(markup).toContain('<strong>Declared headline</strong><em></em><span data-design-lock="full"> Terms</span>'
+        + '<span data-design-param="caption"> Nested caption</span>');
+    }
+    const reopened = await mountKit('studio', work => Object.assign(work, saved.work));
+    await reopened.press('Fill');
+    expect(reopened.host.querySelector<HTMLInputElement>('input[aria-label="Headline"]')?.value).toBe('Declared headline');
     expect(bodies.get('kit')).toBe(beforeFill);
   });
 

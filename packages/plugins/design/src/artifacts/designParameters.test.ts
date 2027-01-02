@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { placeDesignBlock } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
+import { serializeDesignMarkup } from './designCode.js';
 import { createDesignPackageAssetV1 } from './designPackageV1.js';
 import { applyDesignParameters, designFillParameters, projectDesignFill, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
@@ -264,6 +265,19 @@ describe('placed Design parameters', () => {
             const text = Object.values(frame.layerTree.nodes).find(node => node.kind === 'text');
             expect(text).toMatchObject({ text: String(canFill ? value : field.defaultValue) });
         }
+    });
+
+    it.each([
+        { kind: 'enum' as const, options: ['compact', 'wide'], initial: 'compact', answer: 'wide' },
+        { kind: 'range' as const, min: 0, max: 10, initial: 2, answer: 5 },
+    ])('fills the formatted canvas value for a tokenless $kind', ({ initial, answer, ...parameter }) => {
+        const work = template();
+        work.parameters = [{ key: 'badge', label: 'Badge', ...parameter }];
+        work.frames.og!.layerTree = importDesignHtml(`<h2 data-design-param="badge"><em>${initial}</em></h2>`);
+        expect(projectDesignFill(work, ['og']).values.get('badge')).toBe(initial);
+        const [filled] = applyDesignParameters(work, media, { frameIds: ['og'], rows: [{ values: { badge: answer } }] });
+        const frame = filled!.work.frames[filled!.frames[0]!.frameId]!;
+        expect(serializeDesignMarkup(frame.layerTree)).toBe(`<h2 data-design-param="badge"><em>${answer}</em></h2>`);
     });
 
     it.each(['flex', 'grid', undefined])('restores the placed display %s after toggling visibility', display => {

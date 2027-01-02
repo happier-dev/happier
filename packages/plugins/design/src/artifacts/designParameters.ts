@@ -369,11 +369,16 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
     return { operations };
 }
 
-function readPlacementValue(tree: DesignLayerTreeV1, layer: DesignElement, parameter: PlacementParameter, includeRichText = false) {
+function fillParameterTextIds(tree: DesignLayerTreeV1, layer: DesignElement, locks: ReturnType<typeof designLayerLocks>) {
+    const direct = directParameterTextIds(tree, layer);
+    return direct.length ? direct : slotTextNodes(tree, layer).filter(id => !isDesignLayerEditLocked(locks.get(id), true));
+}
+
+function readPlacementValue(tree: DesignLayerTreeV1, layer: DesignElement, parameter: PlacementParameter,
+    fillLocks?: ReturnType<typeof designLayerLocks>) {
     const readText = () => {
-        const direct = directParameterTextIds(tree, layer);
-        const ids = includeRichText && !direct.length ? slotTextNodes(tree, layer) : direct;
-        if (includeRichText && !ids.length) return undefined;
+        const ids = fillLocks ? fillParameterTextIds(tree, layer, fillLocks) : directParameterTextIds(tree, layer);
+        if (fillLocks && !ids.length) return undefined;
         return ids.map(id => {
             const node = tree.nodes[id];
             return node?.kind === 'text' ? node.text : '';
@@ -384,7 +389,7 @@ function readPlacementValue(tree: DesignLayerTreeV1, layer: DesignElement, param
     if (parameter.kind === 'boolean') return layer.styles.display !== 'none';
     const raw = layer.styles[parameter.token ?? `--param-${parameter.key}`]
         ?? (parameter.kind === 'color' ? undefined : readText());
-    return readParameterStyle(parameter, raw, includeRichText);
+    return readParameterStyle(parameter, raw, fillLocks !== undefined);
 }
 
 function readParameterStyle(parameter: Extract<PlacementParameter, { kind: 'range' | 'color' | 'enum' }>,
@@ -608,7 +613,7 @@ function planFrameFill(work: DesignWorkV1, frame: TemplateFramePlan, selection: 
             if (target.frame !== frame) continue;
             const { nodeId } = target;
             const node = source.layerTree.nodes[nodeId] as DesignElement;
-            const canvas = readPlacementValue(source.layerTree, node, parameter, true) ?? fromStyle;
+            const canvas = readPlacementValue(source.layerTree, node, parameter, frame.locks) ?? fromStyle;
             const authored = baselines.get(nodeId);
             // Library Fill has an existing restore path for credited derivatives of its original picture.
             const restored = parameter.kind === 'image' && node.assetId !== undefined && authored?.kind === 'element'
@@ -687,19 +692,21 @@ function includeDesignParameterControllers(parameters: readonly DesignParameterV
     return parameters.filter(parameter => selected.has(parameter.key));
 }
 
-function replaceText(tree: DesignLayerTreeV1, layer: DesignElement, text: string) {
-    const existing = directParameterTextIds(tree, layer);
-    const first = existing[0];
+function replaceText(tree: DesignLayerTreeV1, layer: DesignElement, text: string, existing: readonly string[]) {
+    const [first, ...others] = existing;
     if (first === undefined) {
         const id = globalThis.crypto.randomUUID();
         tree.nodes[id] = { kind: 'text', text };
         layer.children.unshift(id);
     } else {
         tree.nodes[first] = { kind: 'text', text };
-        if (existing.length > 1) {
-            const extra = new Set(existing.slice(1));
+        if (others.length && layer.children.includes(first)) {
+            const extra = new Set(others);
             for (const id of extra) delete tree.nodes[id];
             layer.children = layer.children.filter(id => !extra.has(id));
+        } else {
+            // Keep the formatting elements and their children in place.
+            for (const id of others) tree.nodes[id] = { kind: 'text', text: '' };
         }
     }
 }
@@ -761,13 +768,14 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
         const binding = row.bindings.get(key);
         if (binding === undefined) continue;
         const fallback = row.fallbackKeys.has(key);
-        const text = binding.kind === 'style' && !binding.placementScoped && binding.replaceText
-            && (directParameterTextIds(tree, original).length > 0 || fallback);
+        const textStyle = binding.kind === 'style' && !binding.placementScoped && binding.replaceText;
+        const textIds = binding.kind === 'text' || textStyle ? fillParameterTextIds(tree, original, locks) : [];
+        const text = textStyle && (textIds.length > 0 || fallback);
         if (text) textBindings.add(key);
         if (fallback && start.presentNodes.has(id)) continue;
-        const localBinding = text && fallback ? { kind: 'text' as const, text: binding.value } : binding;
+        const localBinding = text ? { kind: 'text' as const, text: binding.value } : binding;
         const effect = layerBindingEffect(tree, original, localBinding, lock, key, rowIndex, start.baselines.get(id));
-        if (effect?.kind === 'text') replaceText(tree, mutable(), effect.text);
+        if (effect?.kind === 'text') replaceText(tree, mutable(), effect.text, textIds);
         else if (effect?.kind === 'image') {
             const nextLayer = mutable();
             if (effect.assetId !== original.assetId) {
