@@ -15,6 +15,9 @@ const DESIGN_FULL_USE_ACTIONS: ReadonlySet<string> = new Set([
   DESIGN_REPO_LIST_LOCAL_IDS_V1.onCheckout,
   'lint',
   'sources/extract',
+  'repo/save',
+  'repo/create',
+  'assets/import',
 ]);
 
 export function isOwnSessionReviewCountActionV1(action: PluginContributionIdentityV1): boolean {

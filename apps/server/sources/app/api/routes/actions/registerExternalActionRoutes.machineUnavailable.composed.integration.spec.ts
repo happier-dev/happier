@@ -328,6 +328,9 @@ it('lets the App draw a repository Design again when the same Full Use share is 
 
 it.each([
     { localId: 'repo/read', actionInput: {} },
+    { localId: 'repo/save', actionInput: {
+        repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} }, pages: { roots: [], nodes: {} },
+    } },
 ])('admits Design $localId for Full Use and refuses Restricted Use at Home', async ({ localId, actionInput }) => {
     await withActionRelayFixture({ active: true }, async ({ account, app, machine, connectDaemon }) => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
