@@ -1063,6 +1063,7 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             { kind: 'viewFocused', eventId: 'event_focus', browserSessionId, viewId, occurredAt: 1_002 },
         ]);
         let closeRefusal: 'permission_denied' | 'tab_still_open' | null = 'permission_denied';
+        let openFails = false;
         const machineId = 'machine-kept';
         let closeAttempts = 0;
         const boundaries = await Promise.all((['browser.view.open', 'browser.view.close'] as const).map(async actionId => ({ actionId,
@@ -1071,8 +1072,13 @@ describe('BrowserSurfaceHost runtime control registration', () => {
                 requesterInvocation: 'none', execute: input => {
                     const command = BrowserCommandV1Schema.parse(input);
                     const reply = { v: 1, commandId: command.commandId, adapterKind: 'userBrowserExtension' };
-                    if (command.kind === 'openView') return { ...reply, status: 'dispatched', events: [], cleanupFailure: {
-                        viewId: 'view_old_tab', error: { code: 'tab_still_open', message: 'raw browser refusal' } } };
+                    if (command.kind === 'openView') {
+                        const cleanupFailure = { viewId: 'view_kept_after_open',
+                            error: { code: 'tab_still_open', message: 'raw browser refusal' } };
+                        return openFails
+                            ? { ...reply, status: 'failed', error: { code: 'bridge_command_failed', message: 'navigation failed' }, cleanupFailure }
+                            : { ...reply, status: 'dispatched', events: [], cleanupFailure };
+                    }
                     closeAttempts += 1;
                     return closeRefusal
                         ? { ...reply, status: 'failed', completion: 'known', error: { code: closeRefusal, message: 'raw browser refusal' } }
@@ -1111,6 +1117,14 @@ describe('BrowserSurfaceHost runtime control registration', () => {
                 url: 'https://browser.example.test/next' }, { platform: 'desktop', engineOverride: 'userBrowser' });
         });
         expect(messages()).toEqual(['browserPresence.replacedTabKept']);
+        retirePresentationNotice();
+
+        openFails = true;
+        await act(async () => {
+            await screen.findByType(BrowserShell).props.onNavigateInPlace?.({ kind: 'externalUrl', targetId: 'external_failed',
+                url: 'https://browser.example.test/failed' }, { platform: 'desktop', engineOverride: 'userBrowser' });
+        });
+        expect(messages()).toContain('browserPresence.closeRefused');
         retirePresentationNotice();
 
         // Another refusal keeps the page and says nothing here.

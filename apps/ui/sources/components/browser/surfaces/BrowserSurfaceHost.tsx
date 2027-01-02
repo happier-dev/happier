@@ -879,7 +879,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         defaultSessionId: props.pluginBrowserActionContext?.sessionId ?? undefined,
         externalActionTarget: browserActionTarget,
         });
-        const dispatched = result.ok ? BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.result) : null;
+        const dispatched = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result.ok ? result.result : result.details);
         if (browserActionAccountLifetime
             && (command.kind === 'openView' || command.kind === 'setTarget' || command.kind === 'navigate')) {
             const openedTarget = surfaceStateRef.current.browserState.viewsById[command.viewId]?.target;
@@ -906,9 +906,11 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 publishPresentationNotice({ key, severity: 'info', message: t('browserPresence.closeRefused') });
             } else retirePresentationNotice(key);
         }
-        if (dispatched?.success && dispatched.data.status === 'dispatched' && dispatched.data.cleanupFailure) {
-            publishPresentationNotice({ key: `browser-replaced-tab-kept:${dispatched.data.cleanupFailure.viewId}`, severity: 'info',
-                message: t('browserPresence.replacedTabKept') });
+        if (dispatched?.success && dispatched.data.cleanupFailure) {
+            const { status, cleanupFailure } = dispatched.data;
+            const key = status === 'failed' ? 'browser-close-refused' : 'browser-replaced-tab-kept';
+            publishPresentationNotice({ key: `${key}:${cleanupFailure.viewId}`, severity: 'info',
+                message: t(status === 'failed' ? 'browserPresence.closeRefused' : 'browserPresence.replacedTabKept') });
         }
         return result;
     }, [executeBrowserAction, applyDaemonEvents, browserActionAccountLifetime, props.pluginBrowserActionContext?.sessionId, browserActionTarget]);

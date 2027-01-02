@@ -391,14 +391,33 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       failAt = 'navigation';
       steps.length = 0;
       if (cleanup === 'left open') mock.chrome.tabs.remove.mockRejectedValueOnce(new Error('Chrome refused to close the tab'));
-      await expect(open('unreachable', true)).resolves.toMatchObject({ status: 'failed' });
+      const execute = createBrowserDaemonRuntimeActionExecutor({
+        control: createBrowserDaemonControlRoutes({ broker }),
+        featureGate: { isEnabled: () => true, refresh: async () => {} },
+      });
+      const output = await execute({
+        actionId: 'browser.view.open',
+        input: { kind: 'openView', commandId: 'unreachable', browserSessionId: 'browser-session',
+          viewId: 'unreachable', platform: 'web', focus: true, engineOverride: 'userBrowser',
+          target: { kind: 'externalUrl', targetId: 'unreachable', url }, emulation: { kind: 'preset', presetId: 'phone' } },
+        context: { authenticatedLocalRootCustody: {
+          accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+        } },
+      });
+      const { BrowserCommandDispatchResultV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
+      const result = BrowserCommandDispatchResultV1Schema.parse(output);
+      expect(result).toMatchObject({ status: 'failed', commandId: 'unreachable',
+        error: { code: 'bridge_command_failed', message: expect.stringContaining('net::ERR_NAME_NOT_RESOLVED') } });
       expect(steps.filter(step => step.startsWith('navigate:'))).toEqual(['navigate:' + url]);
       if (cleanup === 'left open') {
         expect(Array.from(mock.tabs.keys())).toHaveLength(currentTabs.length + 1);
         const survivor = broker.listViews('browser-session', { requester }).find(view => !['plain', 'phone'].includes(view.viewId));
         expect(survivor).toBeDefined();
+        expect(result).toMatchObject({ cleanupFailure: { viewId: survivor!.viewId, error: { code: 'tab_still_open' } } });
         await expect(broker.dispatchCommand({ kind: 'closeView', commandId: 'close-survivor',
           browserSessionId: 'browser-session', viewId: survivor!.viewId }, { requester })).resolves.toMatchObject({ status: 'dispatched' });
+      } else {
+        expect(result.cleanupFailure).toBeUndefined();
       }
       expect(Array.from(mock.tabs.keys())).toEqual(currentTabs);
       expect(broker.listViews('browser-session', { requester })).toMatchObject([

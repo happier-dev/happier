@@ -220,6 +220,22 @@ describe('BrowserActionResultReference', () => {
         expect(screen.findByTestId(`transcript-browser-action-${actionId}-watch`)).toBeNull();
     });
 
+    it('shows that the browser kept the tab after a failed Open', async () => {
+        const actionId = 'browser.view.open';
+        const result = {
+            v: 1, commandId: 'open-command', status: 'failed',
+            error: { code: 'bridge_command_failed', message: 'navigation failed' },
+            cleanupFailure: { viewId: 'retained-tab',
+                error: { code: 'tab_still_open', message: 'Chrome refused to close the tab' } },
+        };
+        const screen = await renderScreen(<BrowserActionResultReference sessionId="session_1" tool={tool({
+            input: { actionId, input: { ...view, target: { kind: 'externalUrl', targetId: 'target', url: 'https://example.com' } } },
+            result: { content: [{ type: 'text', text: JSON.stringify(result) }] },
+        })} />);
+        expect(screen.getTextContent()).toContain('browserPresence.closeRefused');
+        expect(screen.findByTestId(`transcript-browser-action-${actionId}-watch`)).toBeNull();
+    });
+
     it('offers nothing to watch while the open still waits for an answer', async () => {
         const screen = await renderScreen(<BrowserActionResultReference sessionId="session_1" serverId="server_1" tool={tool({
             input: { actionId: 'browser.view.open', input: { ...view,

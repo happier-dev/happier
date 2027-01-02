@@ -162,6 +162,11 @@ export const BrowserCommandDispatchErrorV1Schema = lazyZodSchema(() => z.strictO
   }));
 export type BrowserCommandDispatchErrorV1 = z.infer<typeof BrowserCommandDispatchErrorV1Schema>;
 
+const BrowserCommandCleanupFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  viewId: z.string().check(z.trim(), z.minLength(1)),
+  error: BrowserCommandDispatchErrorV1Schema,
+}));
+
 export const BrowserCommandDispatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
       v: z.literal(1),
@@ -169,10 +174,7 @@ export const BrowserCommandDispatchResultV1Schema = lazyZodSchema(() => z.discri
       status: z.literal('dispatched'),
       adapterKind: BrowserSemanticAdapterKindV1Schema,
       events: z._default(z.array(BrowserEventV1Schema), []),
-      cleanupFailure: z.optional(z.strictObject({
-        viewId: z.string().check(z.trim(), z.minLength(1)),
-        error: BrowserCommandDispatchErrorV1Schema,
-      })),
+      cleanupFailure: z.optional(BrowserCommandCleanupFailureV1Schema),
     }),
   z.strictObject({
       v: z.literal(1),
@@ -182,6 +184,7 @@ export const BrowserCommandDispatchResultV1Schema = lazyZodSchema(() => z.discri
       /** Physical-effect settlement supplied by the executing adapter, not caller authority. */
       completion: z.optional(z.enum(['known', 'unknown'])),
       error: BrowserCommandDispatchErrorV1Schema,
+      cleanupFailure: z.optional(BrowserCommandCleanupFailureV1Schema),
     }),
 ]));
 export const BrowserCommandDispatchResultV1AnswerSchema: typeof BrowserCommandDispatchResultV1Schema =

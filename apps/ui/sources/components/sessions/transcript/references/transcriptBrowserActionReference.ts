@@ -63,7 +63,8 @@ export type TranscriptBrowserScreenshot = Readonly<{
     sizeBytes: number;
 }>;
 
-type DispatchedBrowserCommand = Extract<BrowserCommandDispatchResultV1, { status: 'dispatched' }>;
+type BrowserCommandCleanupFailure = NonNullable<BrowserCommandDispatchResultV1['cleanupFailure']>
+    & Readonly<{ commandStatus: BrowserCommandDispatchResultV1['status'] }>;
 
 export type TranscriptBrowserActionReference = Readonly<{
     actionId: string;
@@ -77,7 +78,7 @@ export type TranscriptBrowserActionReference = Readonly<{
     /** The page, as `host/path` with no query or fragment. */
     pageLabel: string | null;
     screenshot: TranscriptBrowserScreenshot | null;
-    cleanupFailure?: DispatchedBrowserCommand['cleanupFailure'];
+    cleanupFailure?: BrowserCommandCleanupFailure;
     view: Readonly<{ browserSessionId: string; viewId: string }> | null;
     /** The exact view to resolve through its current owner; an input URL is not daemon identity. */
     watch: Readonly<{ browserSessionId: string; viewId: string; target?: BrowserViewTargetV1 }> | null;
@@ -217,10 +218,10 @@ function readView(input: Readonly<Record<string, unknown>> | null): TranscriptBr
     return browserSessionId && viewId ? { browserSessionId, viewId } : null;
 }
 
-function readDispatchedCommand(value: unknown): DispatchedBrowserCommand | null {
+function readBrowserCommandResult(value: unknown): BrowserCommandDispatchResultV1 | null {
     const result = isRecord(value) && value.ok === true ? value.result : value;
     const parsed = BrowserCommandDispatchResultV1AnswerSchema.safeParse(result);
-    return parsed.success && parsed.data.status === 'dispatched' ? parsed.data : null;
+    return parsed.success ? parsed.data : null;
 }
 
 function findSessionScreenshot(value: unknown): TranscriptBrowserScreenshot | null {
@@ -281,13 +282,13 @@ export function resolveTranscriptBrowserActionReference(input: Readonly<{
     let view = readView(actionInput);
 
     let screenshot: TranscriptBrowserScreenshot | null = null;
-    let cleanupFailure: DispatchedBrowserCommand['cleanupFailure'];
+    let cleanupFailure: BrowserCommandCleanupFailure | undefined;
     if (input.state === 'completed') {
         for (const candidate of readHappierActionToolResultCandidates(input.result)) {
-            const dispatched = readDispatchedCommand(candidate);
-            const opened = dispatched?.events.find(event => event.kind === 'viewOpened');
+            const command = readBrowserCommandResult(candidate);
+            const opened = command?.status === 'dispatched' ? command.events.find(event => event.kind === 'viewOpened') : null;
             if (opened) view = { browserSessionId: opened.browserSessionId, viewId: opened.viewId };
-            cleanupFailure ??= dispatched?.cleanupFailure;
+            if (command?.cleanupFailure) cleanupFailure ??= { ...command.cleanupFailure, commandStatus: command.status };
             screenshot ??= findSessionScreenshot(candidate);
         }
     }

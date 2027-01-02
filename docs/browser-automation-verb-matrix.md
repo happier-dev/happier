@@ -797,6 +797,8 @@ closed. Linux sandbox setup and recovery are described in
 A connected Chromium Open with emulation attaches to a blank tab and sets the viewport
 before the first navigation to the destination. If that Open fails or is cancelled during
 navigation, Happier can close its new tab while the destination is still unresponsive.
+If Chrome keeps that tab open, the Open result carries the original error and a
+`tab_still_open` cleanup warning with the retained view ID.
 
 For an unattended screenshot in 0.3 development source, use
 `browser.view.open` with a fresh view ID and `focus: false`, then

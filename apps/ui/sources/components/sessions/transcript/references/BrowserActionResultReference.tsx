@@ -164,7 +164,7 @@ function MountedBrowserActionReference(props: Readonly<{
                 {showPage ? <Text style={stylesheet.page} numberOfLines={1}>{`· ${reference.pageLabel}`}</Text> : null}
             </View> : null}
             {reference.cleanupFailure ? <Text style={stylesheet.action}>
-                {t('browserPresence.replacedTabKept')}
+                {t(reference.cleanupFailure.commandStatus === 'failed' ? 'browserPresence.closeRefused' : 'browserPresence.replacedTabKept')}
             </Text> : null}
             {screenshot || (watch && props.sessionId) ? (
                 <View style={stylesheet.shot}>
