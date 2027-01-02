@@ -1717,6 +1717,7 @@ export const ca: TranslationStructure = {
         upgradeToPlan: ({ plan }: { plan: string }) => `Passa a ${plan}`,
         choosePlan: ({ plan }: { plan: string }) => `Tria ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Canvia a ${plan}`,
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `Conserves ${from} fins al ${date}. Després comença ${to}, amb els seus propis límits.`,
         setUpTeam: "Crea un equip",
         compareAll: "Compara totes les funcions",
         custodyLine: "La veu allotjada i les connexions Always-On processen l’àudio o els secrets delegats que acceptes; la resta continua xifrada d’extrem a extrem.",

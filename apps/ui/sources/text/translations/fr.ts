@@ -1695,6 +1695,7 @@ export const fr: TranslationStructure = {
         upgradeToPlan: ({ plan }: { plan: string }) => `Passer à ${plan}`,
         choosePlan: ({ plan }: { plan: string }) => `Choisir ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Revenir à ${plan}`,
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `Vous gardez ${from} jusqu’au ${date}. ${to} commence ensuite, avec ses propres limites.`,
         setUpTeam: "Créer une équipe",
         compareAll: "Comparer toutes les fonctionnalités",
         custodyLine: "La voix hébergée et les connexions Always-On traitent l’audio ou les secrets délégués que vous autorisez ; tout le reste reste chiffré de bout en bout.",

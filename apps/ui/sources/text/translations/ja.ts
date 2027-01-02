@@ -1735,6 +1735,7 @@ export const ja: TranslationStructure = {
         upgradeToPlan: ({ plan }: { plan: string }) => `${plan}にアップグレード`,
         choosePlan: ({ plan }: { plan: string }) => `${plan}を選ぶ`,
         moveToPlan: ({ plan }: { plan: string }) => `${plan}に変更`,
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `${date} までは ${from} のままです。その後 ${to} に切り替わり、上限も ${to} のものになります。`,
         setUpTeam: "チームを作成",
         compareAll: "すべての機能を比較",
         custodyLine: "ホスト型の音声と Always-On 接続は、あなたが許可した音声や委任シークレットを処理します。それ以外はすべてエンドツーエンドで暗号化されたままです。",

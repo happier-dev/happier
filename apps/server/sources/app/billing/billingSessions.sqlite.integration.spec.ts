@@ -445,7 +445,11 @@ describe("authenticated billing sessions", () => {
             }
             return new Response("{}", { status: 404 });
         });
-        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: switchEnv, fetchImpl }), async (app) => {
+        harness.resetEnv({ ...switchEnv, HAPPIER_FEATURE_PLANS__ENABLED: "true" });
+        await withAuthenticatedTestApp(app => {
+            billingRoutes(app, { env: switchEnv, fetchImpl });
+            registerHomeBillingRoutes(app);
+        }, async app => {
             const result = await app.inject({
                 method: "POST", url: "/v1/billing/checkout", headers: memberHeaders,
                 payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" },
@@ -531,18 +535,30 @@ describe("authenticated billing sessions", () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus", planSource: "polar" });
             // Polar reports the amount after a referral credit; the smaller plan is still the smaller one.
             currentAmount = 199;
-            const smaller = await app.inject({
-                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders,
-                payload: { offerId: "entry", reviewedSource: { ...shownSource, planId: "plus" } },
-            });
-            expect(smaller.statusCode, smaller.body).toBe(200);
+            const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
+            vi.stubGlobal("fetch", fetchImpl);
+            try {
+                const smaller = await app.inject({
+                    method: "POST", url: homeDomainActionPathForMethod("home.billing.plan.set", "POST"),
+                    headers: { "x-test-user-id": owner.id },
+                    payload: { accountId: member.id, planId: "entry", effectiveAt: "now",
+                        reviewedSource: { ...shownSource, planId: "plus" } },
+                });
+                expect(smaller.statusCode, smaller.body).toBe(200);
+                expect(HomeBillingPlanSetResultV1Schema.parse(smaller.json())).toEqual({
+                    kind: "polar", subscriptionId: "sub-live-entry", providerRecoveryNeeded: false,
+                });
+            } finally {
+                vi.unstubAllGlobals();
+            }
             const [, last] = fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").at(-1) ?? [];
             expect(JSON.parse(String(last?.body))).toEqual({ product_id: entryProductId, proration_behavior: "prorate" });
         });
     });
 
     it.each([
-        { scenario: "Plans change now", useHome: false, storeEndOrder: null, effectiveAt: "now" },
+        { scenario: "Home Set plan now without a Store term", useHome: true, storeEndOrder: null, effectiveAt: "now" },
+        { scenario: "Plans change at renewal", useHome: false, storeEndOrder: null, effectiveAt: "renewal" },
         { scenario: "Home Set plan now with a longer Store term", useHome: true, storeEndOrder: "later", effectiveAt: "now" },
         { scenario: "Home Set plan now with a shorter Store term", useHome: true, storeEndOrder: "earlier", effectiveAt: "now" },
         { scenario: "Home Set plan at renewal", useHome: true, storeEndOrder: null, effectiveAt: "renewal" },
@@ -669,10 +685,12 @@ describe("authenticated billing sessions", () => {
                 expect(orderReadFailed).toBe(true);
                 const after = await subscriberRows();
                 if (effectiveAt === "renewal") {
+                    expect(currentProductId).toBe(productId);
                     expect(pendingProductId).toBe(entryProductId);
                     expect.soft(after).toEqual(before);
                 } else {
                     expect(currentProductId).toBe(entryProductId);
+                    expect(pendingProductId).toBeNull();
                     expect.soft(after.occupancy).toEqual([
                         { planId: "entry", endsAt: periodEnd }, ...(hasStoreTerm ? [{ planId: upperPlanId, endsAt: storedStoreEnd }] : []),
                     ]);
@@ -725,6 +743,13 @@ describe("authenticated billing sessions", () => {
                     expect(recovered.periods).toEqual(before.periods);
                 } else {
                     expect.soft(recovered).toEqual(after);
+                }
+                if (!useHome) {
+                    const plan = await app.inject({ url: "/v1/account/plan", headers: memberHeaders });
+                    expect(plan.statusCode, plan.body).toBe(200);
+                    expect(plan.json().plan).toMatchObject({
+                        id: upperPlanId, endsAt: periodEnd.getTime(), nextPlan: { planId: "entry", interval: "month" },
+                    });
                 }
             });
         } finally {

@@ -496,6 +496,115 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
+    it.each(["month", "year"] as const)("moves monthly Pro to %s Plus at renewal", async (interval) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const fake = createFakePolar();
+        const monthly = { ...PLUS.prices[0], polarProductId: randomUUID() };
+        const yearly = { ...monthly, interval: "year", amountMinor: 6900, polarProductId: randomUUID() };
+        const plus = { ...PLUS, maxActiveSubscribers: 0, prices: [monthly, yearly] };
+        const proPrice = { interval: "month", currency: "usd", amountMinor: 1900, polarProductId: randomUUID() };
+        const pro = { ...PLUS, id: "pro", name: "Pro", limits: { ...PLUS.limits, pinnedSessions: 12 }, prices: [proPrice] };
+        const target = interval === "year" ? yearly : monthly;
+        const startsAt = "2026-03-01T00:00:00.000Z";
+        const endsAt = "2026-04-01T00:00:00.000Z";
+        const nextEnd = interval === "year" ? "2027-04-01T00:00:00.000Z" : "2026-05-01T00:00:00.000Z";
+        const sub = subscription(account.id, "pro", {
+            product_id: proPrice.polarProductId, currency: "usd", amount: proPrice.amountMinor,
+            recurring_interval_count: 1, current_period_start: startsAt, current_period_end: endsAt,
+        });
+        fake.state.subscriptions.push(sub);
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, plans: [plus, pro], teams: null, supporter: null,
+        }) }, async (input, init) => {
+            if (new URL(String(input)).pathname === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
+                const change = JSON.parse(String(init.body));
+                if (change.product_id || change.pending_update === null) {
+                    expect(new Headers(init.headers).get("Polar-Version")).toBe("2026-10");
+                    expect(sub.cancel_at_period_end).toBe(false);
+                    fake.state.unitMutations.push({ method: "PATCH", id: String(sub.id), body: change });
+                    sub.pending_update = change.proration_behavior === "next_period" ? { product_id: change.product_id } : null;
+                    return Response.json(sub);
+                }
+            }
+            return fake.fetchImpl(input, init);
+        });
+        const headers = { "x-test-user-id": account.id };
+        const get = (url: string) => app.inject({ method: "GET", url, headers });
+        const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+        const read = async () => {
+            const response = await get("/v1/account/plan");
+            expect(response.statusCode, response.body).toBe(200);
+            return AccountPlanResponseV1Schema.parse(response.json());
+        };
+        const refresh = async () => {
+            const response = await post("/v1/billing/refresh", {});
+            expect(response.statusCode, response.body).toBe(200);
+            return read();
+        };
+        const occupancy = () => db.planSubscriberOccupancy.findMany({
+            where: { subjectKind: "account", subjectId: account.id },
+            select: { planId: true, endsAt: true },
+        });
+        const changes = () => fake.state.unitMutations.map(({ body }) => body);
+        const requestChange = async (offerId: string, options: object = {}) => {
+            const { plan } = await read();
+            expect(plan).not.toBeNull();
+            return post("/v1/billing/plan-switch", {
+                offerId, ...options,
+                reviewedSource: { subscriptionId: plan?.subscriptionId, planId: plan?.id,
+                    interval: plan?.interval ?? "month", endsAt: plan?.endsAt, renews: plan?.renews },
+            });
+        };
+        const switchToPlus = (options: object = {}) => requestChange("plus", { interval, ...options });
+        const keepPro = () => requestChange("pro", { intervalChange: "keep" });
+        const schedule = { product_id: target.polarProductId, proration_behavior: "next_period" };
+        const estimate = () => get(`/v1/billing/plan-switch/estimate?product=plan:plus:${interval}`);
+        try {
+            vi.setSystemTime(new Date("2026-03-15T00:00:00Z"));
+            const before = await refresh();
+            expect(before.plan).toMatchObject({ id: "pro", subscriptionId: sub.id, endsAt: Date.parse(endsAt), renews: true });
+            expect(before.limits).toMatchObject(pro.limits);
+            expect(await occupancy()).toEqual([{ planId: "pro", endsAt: new Date(endsAt) }]);
+            expect((await estimate()).json()).toEqual({ estimate: { amountMinor: 0, currency: "usd", startsAt: endsAt } });
+            expect((await switchToPlus()).json()).toMatchObject({ status: "changed" });
+            expect((await switchToPlus()).json()).toMatchObject({ status: "unchanged" });
+            expect(changes()).toEqual([schedule]);
+            const waiting = await refresh();
+            expect(waiting.plan).toMatchObject({ ...before.plan, nextPlan: { planId: "plus", interval } });
+            expect(waiting.limits).toEqual(before.limits);
+            expect(await occupancy()).toEqual([{ planId: "pro", endsAt: new Date(endsAt) }]);
+            expect((await keepPro()).json()).toMatchObject({ status: "changed" });
+            expect((await keepPro()).json()).toMatchObject({ status: "unchanged" });
+            expect((await read()).plan?.nextPlan).toBeUndefined();
+            expect((await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: sub.id })).json()).toEqual({ status: "scheduled" });
+            expect((await read()).plan?.renews).toBe(false);
+            expect((await estimate()).json()).toEqual({ estimate: { amountMinor: 0, currency: "usd", startsAt: endsAt } });
+            const declined = await switchToPlus();
+            expect(declined.statusCode).toBe(409);
+            expect(declined.json()).toEqual({ error: "plan_ending" });
+            expect(changes()).toEqual([schedule, { pending_update: null }, { cancel_at_period_end: true }]);
+            expect((await switchToPlus({ renewalShown: true })).json()).toMatchObject({ status: "changed" });
+            expect(changes().slice(-2)).toEqual([{ cancel_at_period_end: false }, schedule]);
+            expect((await read()).plan).toMatchObject({ id: "pro", renews: true, nextPlan: { planId: "plus", interval } });
+
+            vi.setSystemTime(new Date(endsAt));
+            Object.assign(sub, {
+                product_id: target.polarProductId, recurring_interval: interval, amount: target.amountMinor,
+                pending_update: null, current_period_start: endsAt, current_period_end: nextEnd,
+                product: { metadata: { happier_kind: "plus", happier_interval: interval } },
+            });
+            const renewed = await refresh();
+            expect(renewed.plan).toMatchObject({ id: "plus", endsAt: Date.parse(nextEnd), renews: true });
+            expect(renewed.plan?.interval ?? "month").toBe(interval);
+            expect(renewed.plan?.nextPlan).toBeUndefined();
+            expect(renewed.limits).toMatchObject(plus.limits);
+            expect(await occupancy()).toEqual([{ planId: "plus", endsAt: new Date(nextEnd) }]);
+        } finally {
+            vi.useRealTimers();
+            await app.close();
+        }
+    });
+
     it("buys yearly Plus, resets allowances monthly, switches in both directions and keeps the paid term with the offer removed", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const fake = createFakePolar();
@@ -2869,20 +2978,22 @@ describe("Polar billing end to end on a real database", () => {
         const competing = await app.inject({ method: "PUT", url: "/v1/account/supporter", headers, payload: { code: competingCode } });
         expect(competing.statusCode).toBe(409);
         expect(competing.json()).toEqual({ error: "supporter_record_conflict" });
+        const { _max } = await db.supporterRecord.aggregate({ _max: { number: true } });
+        const supporterNumber = (_max.number ?? 0) + 1;
         const settled = await app.inject({
             method: "PUT", url: "/v1/account/supporter", headers,
-            payload: { code, facts: { number: 42, kind: "supporter_once", grantedAt: Date.now(), recurringActive: false, revokedAt: null } },
+            payload: { code, facts: { number: supporterNumber, kind: "supporter_once", grantedAt: Date.now(), recurringActive: false, revokedAt: null } },
         });
-        expect(settled.statusCode).toBe(200);
+        expect(settled.statusCode, settled.body).toBe(200);
         const replacement = await app.inject({ method: "PUT", url: "/v1/account/supporter", headers,
-            payload: { code: competingCode, facts: { number: 43, kind: "supporter_once", grantedAt: Date.now(), recurringActive: false, revokedAt: null } },
+            payload: { code: competingCode, facts: { number: supporterNumber + 1, kind: "supporter_once", grantedAt: Date.now(), recurringActive: false, revokedAt: null } },
         });
         expect(replacement.statusCode).toBe(409);
         expect(replacement.json()).toEqual({ error: "supporter_record_conflict" });
         expect(AccountSupporterResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/supporter", headers })).json()).record)
-            .toMatchObject({ code, number: 42 });
+            .toMatchObject({ code, number: supporterNumber });
         const plan = AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json());
-        expect(plan.supporter).toMatchObject({ active: true, number: 42 });
+        expect(plan.supporter).toMatchObject({ active: true, number: supporterNumber });
         expect(JSON.stringify(plan)).not.toContain(code);
         expect(polar.state.calls).toBe(0);
         await app.close();

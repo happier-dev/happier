@@ -2160,7 +2160,7 @@ describe('PlanSupporterScreen', () => {
         checkoutId: string;
         refresh: (input: unknown) => object;
         status?: () => number;
-    }, checkoutRequests: unknown[] = [], options: { ringRequests?: unknown[]; onPlanRead?: () => void; checkoutPrice?: (url: URL) => object; change?: () => { body: object; status?: number } } = {}) {
+    }, checkoutRequests: unknown[] = [], options: { ringRequests?: unknown[]; portalRequests?: unknown[]; onPlanRead?: () => void; checkoutPrice?: (url: URL) => object; change?: () => { body: object; status?: number } } = {}) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -2190,6 +2190,12 @@ describe('PlanSupporterScreen', () => {
             homes.answer(serverId, 'GET /v1/billing/plan-switch/estimate', {
                 select: (_input, request) => ({ body: options.checkoutPrice?.(new URL(request.url)) }),
             });
+        }
+        if (options.portalRequests) {
+            homes.answer(serverId, 'POST /v1/billing/portal', { select: input => {
+                options.portalRequests?.push(input);
+                return { body: { url: 'https://billing.example.test/personal-portal' } };
+            } });
         }
         homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: input => {
             changeRequests.push(input);
@@ -2277,6 +2283,99 @@ describe('PlanSupporterScreen', () => {
     const yearlyPlus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699), { ...price(6_900), interval: 'year' as const }] };
     const sheetSince = (before: number) => modal.show!.mock.calls.slice(before).map(([config]) => config.props)
         .find(props => typeof props?.onConfirm === 'function')!;
+
+    it.each(['month', 'year'] as const)('reviews a move from ending Pro to %s Plus and can keep Pro after scheduling', async (interval) => {
+        const requests: unknown[] = [];
+        const portalRequests: unknown[] = [];
+        const pro = { ...yearlyPlus, id: 'pro', name: 'Pro', prices: [price(1900)] };
+        const ending = {
+            id: 'pro', name: 'Pro', via: 'account', source: 'polar', subscriptionId: 'sub-pro',
+            endsAt: Date.UTC(2027, 11, 12), renews: false, graceEndsAt: null, overdue: false, interval: 'month',
+        } satisfies NonNullable<AccountPlanResponseV1['plan']>;
+        let current: NonNullable<AccountPlanResponseV1['plan']> = ending;
+        const date = formatPlanDate(ending.endsAt);
+        const cleanup = await bindPlanCheckout(() => ({ ...freeOnCloud([yearlyPlus, pro]), plan: current }),
+            requests, undefined, [], {
+                portalRequests,
+                checkoutPrice: (url) => {
+                    expect(url.searchParams.get('product')).toBe(`plan:plus:${interval}`);
+                    return { estimate: { amountMinor: 0, currency: 'usd', startsAt: new Date(ending.endsAt).toISOString() } };
+                },
+                change: () => {
+                    current = requests.length === 1
+                        ? { ...ending, renews: true, nextPlan: { planId: 'plus', interval } }
+                        : { ...ending, renews: true };
+                    return { body: { status: 'changed' } };
+                },
+            });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        const onClose = vi.fn();
+        let review: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-move-plus')).not.toBeNull());
+            if (interval === 'year') await screen.pressByTestIdAsync('plan-interval:year');
+            const before = modal.show!.mock.calls.length;
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync('plan-ladder-move-plus');
+            const sheet = sheetSince(before);
+            expect(sheet).toMatchObject({ intent: 'change', target: { id: 'plus' }, interval });
+            const { PlanUpgradeSheet } = await import('@/components/plans/offer/PlanUpgradeSheet');
+            review = await renderScreen(
+                <ModalChromeHost>{setChrome => <PlanUpgradeSheet {...sheet as React.ComponentProps<typeof PlanUpgradeSheet>} setChrome={setChrome} onClose={onClose} />}</ModalChromeHost>,
+            );
+            await vi.waitFor(() => expect(review?.findHostByTestId('plan-upgrade-due-today')).not.toBeNull());
+            expect(review.getTextContent()).toContain('$0');
+            expect(review.getTextContent()).toContain(t('planSurface.moveToPlanLead', { from: 'Pro', to: 'Plus', date }));
+            expect(review.getTextContent()).toContain(date);
+            expect(review.getTextContent()).toContain(interval === 'year' ? '$69' : '$6.99');
+            expect(review.getTextContent()).toContain(t('planSurface.renewsAgain'));
+            expect(review.getTextContent()).not.toContain(t('planInterval.yearlyUntil', { date }));
+            expect(review.getTextContent()).not.toContain(t('planSurface.replacesFromToday', { plan: 'Pro', price: '$19' }));
+            await review.pressByTestIdAsync('plan-upgrade-confirm');
+            expect(requests).toEqual([expect.objectContaining({ offerId: 'plus', renewalShown: true, ...(interval === 'year' && { interval }) })]);
+            expect(openBrowser).not.toHaveBeenCalled();
+            expect(portalRequests).toEqual([]);
+            await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+            await act(async () => { await refreshAccountPlan(); });
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-keep-plan')).not.toBeNull());
+            const status = texts(screen.findHostByTestId('plan-status-line')!);
+            expect(status).toContain(interval === 'year' ? '$69' : '$6.99');
+            expect(status).toContain(date);
+            await screen.pressByTestIdAsync('plan-ladder-keep-plan');
+            expect(requests[1]).toMatchObject({ offerId: 'pro', intervalChange: 'keep' });
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-keep-plan')).toBeNull());
+        } finally {
+            await review?.unmount();
+            await screen.unmount();
+            await cleanup();
+        }
+    });
+
+    it.each([
+        ['app_store', 'https://apps.apple.com/account/subscriptions'],
+        ['play', 'https://play.google.com/store/account/subscriptions'],
+    ] as const)('opens the %s subscription manager when moving to Plus', async (source, url) => {
+        const requests: unknown[] = [];
+        const pro = { ...yearlyPlus, id: 'pro', name: 'Pro', prices: [price(1900)] };
+        const cleanup = await bindPlanCheckout(() => ({
+            ...freeOnCloud([yearlyPlus, pro]),
+            plan: { id: 'pro', name: 'Pro', via: 'account', source, endsAt: Date.now() + 86_400_000,
+                renews: true, graceEndsAt: null, overdue: false, interval: 'month' },
+        }), requests);
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-move-plus')).not.toBeNull());
+            const before = modal.show!.mock.calls.length;
+            openBrowser.mockClear();
+            await screen.pressByTestIdAsync('plan-ladder-move-plus');
+            await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith(url));
+            expect(sheetSince(before)).toBeUndefined();
+            expect(requests).toEqual([]);
+        } finally {
+            await screen.unmount();
+            await cleanup();
+        }
+    });
 
     it.each(['web', 'desktop', 'ios', 'android'] as const)('offers a newly mapped yearly price only in a browser on %s', async (os) => {
         if (os === 'desktop') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => {} });

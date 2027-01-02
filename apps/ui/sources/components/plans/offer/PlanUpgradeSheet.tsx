@@ -78,6 +78,7 @@ type PlanUpgradeInput = Readonly<{
     loadSwitchEstimate?: LoadSwitchEstimate;
     loadCheckoutPrice?: LoadCheckoutPrice;
     requireSwitchEstimate?: boolean;
+    moveToLowerPlan?: boolean;
     loadStorePrice?: (interval: PlanInterval, signal: AbortSignal) => Promise<string | null>;
     estimateScope?: ServerAccountScopeLifetime;
     reviewedChange?: Readonly<{ scope: ServerAccountScopeLifetime; subscriptionId: string }>;
@@ -130,7 +131,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const { current, target, setChrome, onClose, onConfirm } = props;
-  const { checkout, reviewedChange } = props;
+  const { checkout, moveToLowerPlan, reviewedChange } = props;
   const [pending, setPending] = React.useState<'browser' | 'store' | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | { interval: PlanInterval; renews: boolean } | null>(null);
@@ -147,7 +148,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   // A new period moves the date and the amount, so it waits until the person has seen both.
   const { loadSwitchEstimate, loadCheckoutPrice, estimateScope } = props;
   const reviewingSwitch = props.intent === 'change';
-  const needsEstimate = reviewingSwitch && (props.requireSwitchEstimate || interval !== billedInterval);
+  const needsEstimate = reviewingSwitch && (props.requireSwitchEstimate || moveToLowerPlan || interval !== billedInterval);
   const loadPrice = loadStorePrice ? undefined : reviewingSwitch ? loadSwitchEstimate : interval === 'month' ? loadCheckoutPrice : undefined;
   const [quote, setQuote] = React.useState<{ load: LoadSwitchEstimate | LoadCheckoutPrice; interval: PlanInterval; amount: SwitchEstimate | CheckoutPrice } | null>(null);
   const [attempt, setAttempt] = React.useState(0);
@@ -194,15 +195,16 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const storeQuoteUnavailable = Boolean(loadStorePrice) && quotedStorePrice === null;
   const startsOn = estimate?.startsAt ? formatPlanDate(Date.parse(estimate.startsAt)) : null;
   const replacedPrice = current ? planColumnPrice(current, billedInterval) : null;
-  const replacementDescription = !current || !reviewingSwitch ? undefined : startsOn
-    ? t('planInterval.yearlyUntil', { date: startsOn })
+  const replacementDescription = !current || !reviewingSwitch || moveToLowerPlan ? undefined : startsOn
+    ? samePlan ? t('planInterval.yearlyUntil', { date: startsOn }) : undefined
     : replacedPrice
       ? t(billedInterval === 'year' ? 'planInterval.replacesYearly' : 'planSurface.replacesFromToday', {
         plan: current.name, price: formatPrice(replacedPrice),
       })
       : undefined;
-  const thenLine = price ? startsOn ? t('planInterval.thenMonthlyFrom', { date: startsOn, price })
-    : interval === 'year' ? t('planInterval.thenEveryYear', { price }) : t('planSurface.thenEveryMonth', { price }) : undefined;
+  const thenLine = !price ? undefined : interval === 'year'
+    ? [startsOn && t('planInterval.startsOn', { date: startsOn }), t('planInterval.thenEveryYear', { price })].filter(Boolean).join(' · ')
+    : startsOn ? t('planInterval.thenMonthlyFrom', { date: startsOn, price }) : t('planSurface.thenEveryMonth', { price });
   const credit = estimate?.creditMinor ? t('planInterval.creditLeft', { amount: formatMinorAmount(estimate.creditMinor, estimate.currency) }) : null;
   const total = !firstPrice || loadStorePrice ? null : !reviewingSwitch ? {
     label: t('planSurface.dueToday'),
@@ -305,11 +307,14 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
 
   const saving = yearlySaving(target);
   const title = samePlan ? interval === 'year' ? t('planInterval.switchToYearly') : t('planInterval.switchToMonthly')
-    : t('planSurface.upgradeToPlan', { plan: planShortName(target.name) });
-  const lead = !samePlan ? planUpgradeLead(target)
+    : t(moveToLowerPlan ? 'planSurface.moveToPlan' : 'planSurface.upgradeToPlan', { plan: planShortName(target.name) });
+  const keptUntil = startsOn ?? props.periodEnds;
+  const lead = moveToLowerPlan ? current && keptUntil
+    ? t('planSurface.moveToPlanLead', { from: planShortName(current.name), to: planShortName(target.name), date: keptUntil }) : null
+    : !samePlan ? planUpgradeLead(target)
     : interval === 'month' ? t('planInterval.monthlyLead')
       : saving ? t('planInterval.yearlyLead', { saving }) : t('planInterval.yearlyLeadPlain');
-  const cta = samePlan || !price || (!reviewingSwitch && estimatePending) ? title
+  const cta = moveToLowerPlan || samePlan || !price || (!reviewingSwitch && estimatePending) ? title
     : firstPrice && firstPrice !== price ? `${title} · ${firstPrice}`
       : interval === 'year' ? t('planInterval.upgradeCta', { price }) : t('planSurface.upgradeCta', { price });
   React.useEffect(() => {

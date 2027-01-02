@@ -1751,6 +1751,7 @@ export const zhHans: TranslationStructure = {
         upgradeToPlan: ({ plan }: { plan: string }) => `升级到 ${plan}`,
         choosePlan: ({ plan }: { plan: string }) => `选择 ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `改为 ${plan}`,
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `${from} 会保留到 ${date}，之后改用 ${to} 及其限额。`,
         setUpTeam: "创建团队",
         compareAll: "比较全部功能",
         custodyLine: "托管语音和 Always-On 连接会处理你选择开启的音频或委托密钥；其他一切保持端到端加密。",

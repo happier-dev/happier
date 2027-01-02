@@ -1859,6 +1859,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         cancelPlanTitle: ({ plan }: { plan: string }) => `取消 Happier ${plan}？`,
         cancelPlanBody: "在已付費的週期結束前仍可使用，之後不會續訂。此處無法查看發票。",
         cancelPlan: "取消方案",
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `${from} 會保留到 ${date}，之後改用 ${to} 及其限額。`,
         keepPlan: "保留方案",
         keepPlanTitle: ({ plan }: { plan: string }) => `保留 Happier ${plan}？`,
         keepPlanBody: "方案將繼續，不會到期結束，今天不會扣款。此處無法查看發票。",

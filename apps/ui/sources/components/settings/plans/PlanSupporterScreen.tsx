@@ -10,7 +10,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { BackupVaultCheckoutIdV1Schema, BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, billingPlanChangeSourceV1, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1, type BillingPlanChangeInputV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutError, formatPlanDate, formatPlanKeepActionError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutError, formatPlanDate, formatPlanKeepActionError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planColumnPrice, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { CoveredGauge } from '@/components/plans/CoveredGauge';
 import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
@@ -112,7 +112,8 @@ function hasAppliedPlanChange(
         return effectiveWebPlan?.subscriptionId === change.source.subscriptionId
             && effectiveWebPlan.id === change.source.planId
             && (effectiveWebPlan.interval ?? 'month') === change.source.interval
-            && effectiveWebPlan.nextInterval === undefined;
+            && effectiveWebPlan.nextInterval === undefined
+            && effectiveWebPlan.nextPlan === undefined;
     }
     const hasRequestedRenewal = (plan: Pick<NonNullable<ProjectedPlan>, 'subscriptionId' | 'renews'>) =>
         plan.subscriptionId === change.subscriptionId && plan.renews === (change.kind === 'resume');
@@ -343,6 +344,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const startCheckout = React.useCallback(async (
         chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false, expectedStorePrice?: string, renewalShown?: true,
         intervalChange?: BillingPlanChangeInputV1['intervalChange'], reviewedSource?: BillingPlanChangeInputV1['reviewedSource'],
+        moveToLowerPlan = false,
     ): Promise<PlanUpgradeConfirmation> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
@@ -358,8 +360,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 }, context);
                 if (!scope.isCurrent()) return 'unavailable';
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
-                // Paying the same plan by the other period is a setting, not a purchase to celebrate.
-                if (BillingPlanChangeResultV1Schema.parse(result.result).status === 'changed' && chosenId !== planId) {
+                if (BillingPlanChangeResultV1Schema.parse(result.result).status === 'changed' && chosenId !== planId && !moveToLowerPlan) {
                     showSupporterThanks({ editionLabel, profileName: firstName ?? null, scope });
                 }
                 return 'changed';
@@ -744,7 +745,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         ? billingPlanChangeSourceV1({ ...data.plan, planId: data.plan.id })
         : undefined;
     // The store sheet quotes the selected plan even if the Home offers no comparison column.
-    const choosePlan = (chosenId: string, chosenPeriod: PlanInterval) => {
+    const choosePlan = (chosenId: string, chosenPeriod: PlanInterval, moveToLowerPlan = false) => {
         const target = ladder.find((column) => column.id === chosenId);
         const loadCheckoutPrice = hostedCheckout && accountBilling && !changeSubscription && data.customerReferralsAvailable
             ? props.loadCheckoutPrice : undefined;
@@ -756,6 +757,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         const checkoutScope = captureActiveServerAccountScopeLifetime();
         upgradeSheet.current = showPlanUpgradeSheet({
             intent: changeSubscription ? 'change' : 'purchase',
+            moveToLowerPlan,
             current: currentColumn,
             target,
             interval: chosenPeriod,
@@ -781,14 +783,14 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             onConfirm: (period, expectedStorePrice, renewalShown) => startCheckout(
                 chosenId, period, checkoutScope, changeSubscription, expectedStorePrice, renewalShown,
                 changeSubscription && chosenId === planId && period !== billedInterval ? 'reviewed' : undefined,
-                reviewedSource,
+                reviewedSource, moveToLowerPlan,
             ),
             checkout: sheetCheckout,
         });
     };
     const switchInterval = (period: PlanInterval) => {
         if (!planId) return;
-        // Keeping the period they already pay only drops the change that was waiting: nothing to weigh up first.
+        // Keeping the billed plan and period clears the waiting change.
         if (period === billedInterval) {
             const scope = captureActiveServerAccountScopeLifetime();
             const change: RequestedPlanChange | undefined = scope && reviewedSource
@@ -802,6 +804,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     };
     const planBilling = {
         interval: billedInterval,
+        hasPendingPlan: data.plan?.renews === true && data.plan.nextPlan !== undefined,
         ...(data.plan?.renews && data.plan.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
             ? { next: { interval: data.plan.nextInterval, date: formatPlanDate(data.plan.endsAt) } } : {}),
     };
@@ -921,7 +924,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         billing={planBilling}
                         onSwitchInterval={changeSubscription ? switchInterval : null}
                         onChoosePlan={choosePlan}
-                        onMovePlan={managesEffectivePlan ? () => void manage() : null}
+                        onMovePlan={managesEffectivePlan ? (column, period) => {
+                            if (changeSubscription && planColumnPrice(column, period)) choosePlan(column.id, period, true);
+                            else void manage();
+                        } : null}
                         resubscribe={endedColumn ? {
                             planId: endedColumn.id,
                             onPress: (period) => hostedCheckout

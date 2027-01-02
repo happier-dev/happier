@@ -1765,6 +1765,7 @@ export const ru: TranslationStructure = {
         upgradeToPlan: ({ plan }: { plan: string }) => `Перейти на ${plan}`,
         choosePlan: ({ plan }: { plan: string }) => `Выбрать ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Сменить на ${plan}`,
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `${from} останется у вас до ${date}. Затем начнётся ${to} со своими лимитами.`,
         setUpTeam: "Создать команду",
         compareAll: "Сравнить все возможности",
         custodyLine: "Облачный голос и подключения Always-On обрабатывают звук или делегированные секреты, на которые вы согласились; всё остальное остаётся со сквозным шифрованием.",

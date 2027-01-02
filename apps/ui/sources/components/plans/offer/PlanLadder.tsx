@@ -50,7 +50,7 @@ export type PlanLadderProps = Readonly<{
   /** The preferred period. Columns with one offer keep that period. */
   interval?: PlanInterval;
   /** How the person's own plan bills, and the change already waiting for its next date ("12 Dec 2027"). */
-  billing?: Readonly<{ interval: PlanInterval; next?: Readonly<{ interval: PlanInterval; date: string }> }>;
+  billing?: Readonly<{ interval: PlanInterval; hasPendingPlan?: boolean; next?: Readonly<{ interval: PlanInterval; date: string }> }>;
   /** Bills the person's own plan the other way, or keeps it as it is while a change waits; null where it can't be changed here. */
   onSwitchInterval?: ((interval: PlanInterval) => void) | null;
   /** False where plans cannot be bought on this platform; the comparison still shows. */
@@ -59,8 +59,8 @@ export type PlanLadderProps = Readonly<{
   busyPlanId: string | null;
   /** A plan above the person's: opens its upgrade sheet. */
   onChoosePlan: (planId: string, interval: PlanInterval) => void;
-  /** A plan below a paid one: the billing portal owns cancelling and downgrades. */
-  onMovePlan: (() => void) | null;
+  /** A plan below the person's paid plan, shown with its applicable billing period. */
+  onMovePlan: ((column: PlanLadderColumn, interval: PlanInterval) => void) | null;
   /** The person's own plan that ended: its column opens that plan's checkout again. */
   resubscribe?: Readonly<{ planId: string; onPress: (interval: PlanInterval) => void }> | null;
   onSetUpTeam: (() => void) | null;
@@ -127,7 +127,7 @@ export const PlanLadder = React.memo(function PlanLadder(
       );
     }
     if (column.current && price && props.billing && props.onSwitchInterval) {
-      const { interval: billed, next } = props.billing;
+      const { interval: billed, hasPendingPlan, next } = props.billing;
       const onSwitchInterval = props.onSwitchInterval;
       if (shown !== billed && next?.interval === shown) {
         return (
@@ -137,15 +137,17 @@ export const PlanLadder = React.memo(function PlanLadder(
           </View>
         );
       }
-      if (shown !== billed || next) {
+      const keepsPlan = shown === billed && hasPendingPlan;
+      if (shown !== billed || next || keepsPlan) {
         return (
           <RoundButton
-            testID="plan-ladder-switch-interval"
+            testID={keepsPlan ? 'plan-ladder-keep-plan' : 'plan-ladder-switch-interval'}
             size="small"
             display="secondary"
             style={styles.actionFull}
-            title={shown === billed ? t(billed === 'year' ? 'planInterval.keepYearly' : 'planInterval.keepMonthly')
-              : shown === 'year' ? t('planInterval.switchToYearly') : t('planInterval.switchToMonthly')}
+            title={keepsPlan ? t('planSurface.keepPlan')
+              : shown === billed ? t(billed === 'year' ? 'planInterval.keepYearly' : 'planInterval.keepMonthly')
+                : shown === 'year' ? t('planInterval.switchToYearly') : t('planInterval.switchToMonthly')}
             loading={props.busyPlanId === column.id}
             disabled={props.busyPlanId !== null && props.busyPlanId !== column.id}
             onPress={() => onSwitchInterval(shown)}
@@ -166,14 +168,14 @@ export const PlanLadder = React.memo(function PlanLadder(
     }
     if (!props.purchasable) return null;
     if (currentIndex >= 0 && index < currentIndex) {
-      // Below a paid plan: moving down happens where billing lives.
-      return current && (current.price || current.yearlyPrice) && props.onMovePlan ? (
+      const { onMovePlan } = props;
+      return current && (current.price || current.yearlyPrice) && onMovePlan ? (
         <View style={styles.centerAction}>
           <TextLinkButton
             testID={`plan-ladder-move-${column.id}`}
             tone="strong"
             label={t('planSurface.moveToPlan', { plan: column.name })}
-            onPress={props.onMovePlan}
+            onPress={() => onMovePlan(column, shown)}
           />
         </View>
       ) : null;

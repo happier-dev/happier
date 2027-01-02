@@ -1511,6 +1511,7 @@ export const de: TranslationStructure = {
         upgradeToPlan: ({ plan }: { plan: string }) => `Auf ${plan} upgraden`,
         choosePlan: ({ plan }: { plan: string }) => `${plan} wählen`,
         moveToPlan: ({ plan }: { plan: string }) => `Zu ${plan} wechseln`,
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `Du behältst ${from} bis ${date}. Danach beginnt ${to} mit eigenen Limits.`,
         setUpTeam: "Team einrichten",
         compareAll: "Alle Funktionen vergleichen",
         custodyLine: "Gehostete Sprache und Always-On-Verbindungen verarbeiten das Audio oder die delegierten Secrets, die du freigibst; alles andere bleibt Ende-zu-Ende-verschlüsselt.",

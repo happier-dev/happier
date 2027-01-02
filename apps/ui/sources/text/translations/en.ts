@@ -27679,6 +27679,7 @@ const enPlanSurface = {
         upgradeToPlan: ({ plan }: { plan: string }) => `Upgrade to ${plan}`,
         choosePlan: ({ plan }: { plan: string }) => `Choose ${plan}`,
         moveToPlan: ({ plan }: { plan: string }) => `Move to ${plan}`,
+        moveToPlanLead: ({ from, to, date }: { from: string; to: string; date: string }) => `You keep ${from} until ${date}. ${to} starts then, with its own limits.`,
         setUpTeam: "Set up a Team",
         compareAll: "Compare all features",
         custodyLine: "When you opt into Hosted Voice or Always-On webhooks and channels, the server processes those inbound payloads, audio, or delegated secrets in transit; your session transcripts and ordinary relay data stay end-to-end encrypted.",

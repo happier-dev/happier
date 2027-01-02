@@ -7,11 +7,20 @@ import { LIVE_SUBSCRIPTION_STATUSES, readPolarPlanSubscriptionState } from './bi
 import { PolarChangeUnconfirmedError, PolarRequestError, type PolarAccountSessionClient, type PolarClient, type PolarSubscription, type PolarTeamClient } from './polarClient';
 import { writeConfirmedPolarAccountPlanChange } from './reconcileBilling';
 import { readPolarAccountPlanFacts, readRemainingPolarPeriodShare, selectPolarAccountPlanSubscription, type PolarPlanRefusal } from './polarProductFacts';
+import { isNewAccountSubscriberIntake } from './subscriberIntake';
 
 type PlanPrice = PlansConfigV1['plans'][number]['prices'][number];
 
-function effectivePlanSwitchTime(current: Readonly<{ planId: string; interval: string }>, targetPlanId: string, target: PlanPrice) {
-    return current.interval === 'year' && target.interval === 'month' && current.planId === targetPlanId ? 'renewal' : 'now';
+function effectivePlanSwitchTime(
+    plans: PlansConfigV1['plans'],
+    current: Readonly<{ planId: string; interval: PlanPrice['interval'] }>,
+    targetPlanId: string,
+    target: PlanPrice,
+) {
+    if (current.planId === targetPlanId) {
+        return current.interval === 'year' && target.interval === 'month' ? 'renewal' : 'now';
+    }
+    return isNewAccountSubscriberIntake(plans, targetPlanId, current.planId) ? 'now' : 'renewal';
 }
 
 /** Match a person's live Polar plan obligation, regardless of its billing period. */
@@ -24,7 +33,7 @@ export async function readPolarAccountPlanSubscription(
     return selectPolarAccountPlanSubscription(await polar.listSubscriptionsForRef(accountId), config, env, readVoicePacksConfig(env));
 }
 
-/** Estimate the remaining-period upgrade from verified Polar facts and the selected catalog price. */
+/** Estimate a change from verified Polar facts and the selected catalog price. */
 export async function estimatePolarAccountPlanSwitch(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
     accountId: string,
@@ -46,7 +55,7 @@ export async function estimatePolarAccountPlanSwitch(
     const startsAt = Number.isFinite(end) && end > at ? new Date(end).toISOString() : undefined;
     const targetCurrency = target.currency.toLowerCase();
     if (subscription.product_id === target.polarProductId) return { estimate: null };
-    if (effectivePlanSwitchTime(current, targetPlanId, target) === 'renewal') {
+    if (effectivePlanSwitchTime(config.plans, current, targetPlanId, target) === 'renewal') {
         if (!startsAt) return { estimate: null };
         return {
             estimate: { amountMinor: 0, currency: targetCurrency, startsAt },
@@ -173,17 +182,19 @@ export async function changePolarAccountPlanSubscription(
     const holdsProduct = subscription.product_id === productId;
     const targetPlan = config.plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
     const targetPrice = targetPlan?.prices.find(price => price.polarProductId === productId);
-    const timing = effectiveAt ?? (targetPlan && targetPrice ? effectivePlanSwitchTime(current, targetPlan.id, targetPrice) : 'now');
+    const timing = effectiveAt ?? (targetPlan && targetPrice
+        ? effectivePlanSwitchTime(config.plans, current, targetPlan.id, targetPrice) : 'now');
     const alreadyPending = timing === 'renewal' && subscription.pending_update?.product_id === productId;
     // A reviewed Keep refers to the live term, even if the offer now sells a different Polar product.
-    const keepsInterval = effectiveAt === undefined && current.nextInterval !== undefined
+    const keepsPendingChange = effectiveAt === undefined
+        && (current.nextInterval !== undefined || (intervalChange === 'keep' && current.nextPlan !== undefined))
         && (holdsProduct || (intervalChange === 'keep' && reviewedSource !== undefined
             && targetPlan?.id === current.planId && targetPrice?.interval === current.interval));
     const changesInterval = !holdsProduct && targetPlan?.id === current.planId && targetPrice?.interval !== current.interval;
     const { renews } = readPolarPlanSubscriptionState(subscription);
     if (reviewedSource && reviewedSource.subscriptionId !== subscription.id) return { status: 'plan_changed' };
     // A reviewed Keep on the same subscription is unchanged once there is no switch left to clear.
-    if (reviewedSource && (intervalChange !== 'keep' || keepsInterval)) {
+    if (reviewedSource && (intervalChange !== 'keep' || keepsPendingChange)) {
         const periodEnd = Date.parse(subscription.current_period_end ?? '');
         if (reviewedSource.planId !== current.planId
             || reviewedSource.interval !== current.interval
@@ -197,8 +208,8 @@ export async function changePolarAccountPlanSubscription(
     if (reviewedNextPlan && (renews || intervalChange !== undefined
         || targetPlan?.id !== current.planId || targetPrice?.interval !== current.interval)) return { status: 'plan_changed' };
     if (intervalChange === 'keep') {
-        if (keepsInterval) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
-        return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
+        if (keepsPendingChange) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
+        return { status: keepsPendingChange ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (intervalChange === 'reviewed' && targetPlan?.id !== current.planId) return { status: 'plan_changed' };
     // Older Apps send the same request for Keep and for a confirmed interval switch.
@@ -220,8 +231,8 @@ export async function changePolarAccountPlanSubscription(
         return { status: 'changed', subscriptionId: subscription.id };
     }
     if (holdsProduct || alreadyPending) {
-        if (keepsInterval) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
-        return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
+        if (keepsPendingChange) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
+        return { status: keepsPendingChange ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (admitIntake && !await admitIntake(current.planId)) return { status: 'capacity_reached' };
     // A dearer plan is paid for when it starts; otherwise ending it before the next bill would leave it unpaid.
