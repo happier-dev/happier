@@ -11,7 +11,7 @@ import {
   HostedAnalyticsExportInputV1Schema, HostedAnalyticsExportResultV1Schema, HostedAnalyticsQueryInputV1Schema,
   HostedAnalyticsQueryResultV1Schema,
 } from '../../deployments/hostedAnalyticsQueryV1.js';
-import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1 } from '../../deployments/deploymentTelemetryV1.js';
+import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, isDeploymentEnvironmentContentTelemetryV1 } from '../../deployments/deploymentTelemetryV1.js';
 import { homeDomainActionRow, type HomeDomainActionRow } from './homeDomainRow.js';
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
 import { summarizeDeploymentDomainAddReviewV1 } from '../../deployments/deploymentDomainAddReviewV1.js';
@@ -472,7 +472,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     ...(telemetrySet ? {
       executionPlacements: ['account', 'machine'],
       executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
-        typeof readRecord(input).hostedEvents === 'boolean' ? 'account' : 'machine',
+        isDeploymentEnvironmentContentTelemetryV1(input) ? 'account' : 'machine',
     } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? {
       executionPlacements: ['account', 'machine'],

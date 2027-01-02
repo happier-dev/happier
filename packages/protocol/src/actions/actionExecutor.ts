@@ -347,6 +347,7 @@ import { writeInputPath } from '../inputs/inputFieldRuntime.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
 import { SecretFillSettlementV1Schema } from '../computer/v1.js';
 import { executeWaitActionV1 } from './executor/waitAction.js';
+import { isDeploymentEnvironmentContentTelemetryV1 } from '../deployments/deploymentTelemetryV1.js';
 import { projectDeploymentTelemetryReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
@@ -10742,7 +10743,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1) {
           if (!ctx.serverId || !ctx.runtimeAccountId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
           const input = data as z.infer<(typeof DeploymentActionInputSchemasV1)[typeof actionId]>;
-          const result = input.hostedEvents !== undefined
+          const result = isDeploymentEnvironmentContentTelemetryV1(input)
             ? await deps.deploymentAction?.(actionId, input, ctx)
             : await deps.deploymentTelemetrySet?.(input, ctx);
           if (!result) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

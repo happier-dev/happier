@@ -2197,6 +2197,20 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('lets somebody who may only look open the settings where a PostHog project stands', async () => {
+    const base = setUpDetail('reader');
+    const detail = { ...base, content: { ...base.content, posthogProject: { origin: 'https://us.posthog.com' as const, projectId: '7', name: 'Shop', chooserAccountId: 'somebody-else',
+      account: { service: { pluginId: 'posthog', localId: 'posthog' }, accountId: 'nora' } } } };
+    const { invoke } = collector(answers);
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: true }));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu');
+      await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('project-deployments.telemetry.menu.settings')).not.toBeNull(); });
+      expect(screen.findByTestId('project-deployments.telemetry.choose-collector')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('only warns an Environment manager with an unlisted collector while the capture read fails', async () => {
     const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-manager-capture-home' } };
     await publishMachineInventoryForTest(home.scope, []);

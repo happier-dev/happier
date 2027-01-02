@@ -14,6 +14,7 @@
 
 import { TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
 import { POSTHOG_METRIC_ACTION_IDS } from '@happier-dev/triage-protocol/v1';
+import { POSTHOG_CONNECTED_RELEASE_ACTION_IDS } from './source/connectedReleasesContract.js';
 export { POSTHOG_PLUGIN_ID, POSTHOG_CONNECTED_ACCOUNT_PURPOSE } from '@happier-dev/triage-protocol/v1';
 
 /** The Triage source contribution id inside the target's `sources` point. */
@@ -68,8 +69,7 @@ export const POSTHOG_ACTION_IDS = {
     setupIssueEvent: TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1,
     resetIssueEvent: 'automation/reset-issue-transition-v1',
     ...POSTHOG_METRIC_ACTION_IDS,
-    listConnectedReleases: 'posthog/list-connected-releases',
-    setConnectedFlagEnabled: 'posthog/set-connected-flag-enabled',
+    ...POSTHOG_CONNECTED_RELEASE_ACTION_IDS,
     listInstances: 'posthog/list-instances',
     listScopeUnits: 'posthog/list-scope-units',
     scan: 'posthog/scan',

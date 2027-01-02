@@ -13,6 +13,7 @@ import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { ConnectedFlags, type ConnectedFlagsView } from './ConnectedFlags';
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import { FLAG_PLACES, flagPlaceEffect, flagPosition, hasChosen } from './flagPlaces';
 import { flagKeptEnvironments, flagPublishedAt, flagTidy } from './flagTidy';
@@ -103,7 +104,7 @@ const DraftRow = React.memo(function DraftRow({ draft, phone, onOpen }: Readonly
 });
 
 /** All flags of one app, with who gets each in every Environment. */
-export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ changes, drafts = NO_DRAFTS, nowMs, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, visible, onOpen, onOpenDraft, onNew, onRemoveFromCode, onAskAgent, onSetUpGroups }: Readonly<{
+export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ changes, drafts = NO_DRAFTS, nowMs, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, visible, onOpen, onOpenDraft, onNew, onRemoveFromCode, onAskAgent, onSetUpGroups, connected = null }: Readonly<{
     changes: readonly DeploymentChangeView[];
     /** Changes with private words only. */
     drafts?: readonly DeploymentVersionDraftView[];
@@ -120,6 +121,8 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     onAskAgent?: (keys: readonly string[]) => void;
     /** Lets the app tell the Home who is signed in and which groups they are in. */
     onSetUpGroups?: () => void;
+    /** The flags of the PostHog project chosen for one Environment. */
+    connected?: ConnectedFlagsView | null;
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
@@ -131,8 +134,9 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
         for (const closed of closedEnvironments) {
             found.set(closed.environmentId, { id: closed.environmentId, name: closed.environmentName, production: closed.production });
         }
+        if (connected && !found.has(connected.environment.id)) found.set(connected.environment.id, connected.environment);
         return [...found.values()].sort((a, b) => Number(a.production) - Number(b.production));
-    }, [changes, closedEnvironments]);
+    }, [changes, closedEnvironments, connected]);
     const [query, setQuery] = React.useState('');
     const [state, setState] = React.useState<string | null>(null);
     const [person, setPerson] = React.useState<string | null>(null);
@@ -157,7 +161,7 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     // Nobody gets a draft yet, so it leaves with every other choice about who sees it.
     const foundDrafts = !onOpenDraft || person !== null || app !== null || (state !== null && state !== 'nobody') ? NO_DRAFTS
         : drafts.filter((draft) => [changeTitle(draft), draft.key, draft.sentence, ...draft.choices.map((choice) => choice.name)].filter(Boolean).join(' ').toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-    if (changes.length === 0 && drafts.length === 0) {
+    if (changes.length === 0 && drafts.length === 0 && !connected) {
         return <VersionsEmpty kind="flags" visible={visible} />;
     }
     const many = changes.length >= MANY_VERSIONS;
@@ -209,6 +213,11 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
     const waiting = inSection('waits');
     const narrowed = query.trim() !== '' || state !== null || person !== null || app !== null;
     const piled = many && !narrowed;
+    // The filters ask for what only one's own flags know; the words find a flag of PostHog by its name too.
+    const wanted = query.trim().toLocaleLowerCase();
+    const named = connected && wanted ? connected.read.rows.filter((row) => row.title.toLocaleLowerCase().includes(wanted)) : null;
+    const listed = !connected || state !== null || person !== null || app !== null || named?.length === 0 ? null
+        : named ? { ...connected, read: { ...connected.read, rows: named } } : connected;
     const removable = piled ? inSection('removable') : [], unchanged = piled ? inSection('unchanged') : [];
     const sections: readonly Readonly<{ id: FlagSection | 'all'; rows: readonly DeploymentChangeView[] }>[] = many
         ? SECTIONS.filter((section) => section !== 'waits' && (narrowed || (section !== 'removable' && section !== 'unchanged'))).map((id) => ({ id, rows: inSection(id) }))
@@ -237,9 +246,9 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
                         { id: 'app', title: t('visitorVersions.filterApp'), value: app, onChange: setApp, choices: apps.map((id) => ({ id, title: flagAppName(id) })) },
                         { id: 'person', title: t('visitorVersions.filterPerson'), value: person, onChange: setPerson, choices: people.map((name) => ({ id: name, title: name })) },
                     ]} /> : null}
-                    {found.length + foundDrafts.length === 0 ? <EmptyState testID="visitor-flags.none" layout="centered" title={t('visitorVersions.noFlagFound')}
+                    {changes.length + drafts.length > 0 && found.length + foundDrafts.length === 0 && !(narrowed && listed?.read.rows.length) ? <EmptyState testID="visitor-flags.none" layout="centered" title={t('visitorVersions.noFlagFound')}
                         primaryAction={{ label: t('visitorVersions.showAllFlags'), onPress: () => { setQuery(''); setState(null); setPerson(null); setApp(null); } }} /> : null}
-                    {phone || many || found.length === 0 ? null : (
+                    {phone || many || (found.length === 0 && !connected?.read.rows.length) ? null : (
                         <View style={styles.heads}>
                             {environments.map((environment) => <Text key={environment.id} variant="body" style={[styles.head, styles.column]} numberOfLines={1}>{environment.name === environment.id ? '' : environment.name}</Text>)}
                         </View>
@@ -266,6 +275,7 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
                             {cut ? <View style={styles.all}><TextLinkButton testID={`visitor-flags.all.${id}`} label={t('visitorVersions.showAllCount', { count: rows.length })} onPress={() => setWhole((was) => new Set(was).add(id))} /></View> : null}
                         </View>;
                     })}
+                    {listed ? <ConnectedFlags connected={listed} environments={environments} phone={phone} mayChange={onNew !== undefined} columnPx={COLUMN_PX} appPx={many ? APP_PX : null} actionPx={ACTION_PX} /> : null}
                     <View style={styles.notes}><VersionNotes notes={[
                         { id: 'protects', icon: 'info', text: t('visitorVersions.flagsProtect') },
                         ...(onSetUpGroups ? [{ id: 'groups', icon: 'users' as const, text: t('visitorVersions.appGroupsLine'), action: { label: t('visitorVersions.appGroupsSetUp'), onPress: onSetUpGroups } }] : []),

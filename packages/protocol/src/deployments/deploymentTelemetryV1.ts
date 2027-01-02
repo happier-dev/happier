@@ -1,3 +1,6 @@
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentConfiguredTelemetryDestinationsV1Schema } from '../plugins/contributions/deploymentTargetVariablesV1.js';
@@ -103,6 +106,37 @@ export function withDeploymentHostedEventsV1<T extends { telemetry?: DeploymentT
         ...(publicKey === undefined ? {} : { eventsPublicKey: publicKey }) };
 }
 
+const DeploymentPosthogProjectSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+    origin: z.string().check(z.refine(value => {
+        try {
+            const url = new URL(value);
+            return url.protocol === 'https:' && url.origin === value;
+        } catch {
+            return false;
+        }
+    })),
+    projectId: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
+    name: z.string().check(z.minLength(1)),
+    account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+}));
+export type DeploymentPosthogProjectSelectionV1 = z.infer<typeof DeploymentPosthogProjectSelectionV1Schema>;
+export const DeploymentPosthogProjectV1Schema = lazyZodSchema(() => z.extend(DeploymentPosthogProjectSelectionV1Schema, {
+    chooserAccountId: DeploymentIdentifierV1Schema,
+}));
+export type DeploymentPosthogProjectV1 = z.infer<typeof DeploymentPosthogProjectV1Schema>;
+
+export function withDeploymentPosthogProjectV1<T extends { posthogProject?: DeploymentPosthogProjectV1 }>(
+    content: T, selection: DeploymentPosthogProjectSelectionV1 | null, chooserAccountId: string,
+) {
+    const { posthogProject: _previous, ...unchanged } = content;
+    return { ...unchanged, ...(selection === null ? {} : { posthogProject: { ...selection, chooserAccountId } }) };
+}
+
+export function isDeploymentEnvironmentContentTelemetryV1(input: unknown): boolean {
+    const { hostedEvents, posthogProject } = readRecord(input);
+    return typeof hostedEvents === 'boolean' || posthogProject !== undefined;
+}
+
 export const DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/telemetry';
 const telemetryAddress = {
     serverId: DeploymentIdentifierV1Schema,
@@ -123,19 +157,26 @@ export const DeploymentMachineTelemetrySetInputV1Schema = lazyZodSchema(() => z.
 export const DeploymentEnvironmentTelemetrySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...DeploymentMachineTelemetrySetInputV1Schema.shape,
     hostedEvents: z.optional(z.boolean()),
-}).check(z.refine(input => input.hostedEvents === undefined || (input.collector === undefined
+    posthogProject: z.optional(z.nullable(DeploymentPosthogProjectSelectionV1Schema)),
+}).check(z.refine(input => (input.hostedEvents === undefined || input.posthogProject === undefined)
+    && (input.hostedEvents === undefined && input.posthogProject === undefined || (input.collector === undefined
     && input.publicCollectorDomain === undefined && input.capabilities === undefined && input.rotate === undefined
-    && input.confirmDelete === undefined))));
+    && input.confirmDelete === undefined)))));
 export type DeploymentEnvironmentTelemetrySetInputV1 = z.infer<typeof DeploymentEnvironmentTelemetrySetInputV1Schema>;
 /** An opaque Environment body is prepared by its requester and committed with the Environment revision. */
 export const DeploymentHostedTelemetrySetStorageInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...telemetryAddress,
-    hostedEvents: z.boolean(),
+    hostedEvents: z.optional(z.boolean()),
+    posthogProject: z.optional(z.union([DeploymentPosthogProjectSelectionV1Schema, z.null(), z.literal('sealed')])),
     sealedContent: z.optional(z.strictObject({
         body: z.string().check(z.minLength(1)),
         eventsPublicKeyHash: z.optional(DeploymentTelemetryTokenHashV1Schema),
     })),
-}));
+}).check(z.refine(input => input.posthogProject === undefined
+    ? input.hostedEvents !== undefined
+    : input.hostedEvents === undefined && (input.posthogProject === 'sealed'
+        ? !!input.sealedContent && input.sealedContent.eventsPublicKeyHash === undefined
+        : input.sealedContent === undefined))));
 export type DeploymentHostedTelemetrySetStorageInputV1 = z.infer<typeof DeploymentHostedTelemetrySetStorageInputV1Schema>;
 const telemetrySetSuccess = {
     ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema,

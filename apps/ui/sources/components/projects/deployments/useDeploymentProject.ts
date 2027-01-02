@@ -11,6 +11,8 @@ import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange, type 
 import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
+import type { DeploymentPosthogProjectV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import type { ConnectedReleaseKind, ConnectedReleaseRead } from './versions/connectedReleaseRead';
 import { readDeploymentHomeWake } from './deploymentHomeWake';
 import { createDeploymentActions, type DeploymentActions } from './deploymentActions';
 import { createDeploymentReadTransport } from './deploymentReadTransport';
@@ -19,11 +21,14 @@ import { projectDeploymentEnvironmentTabResult, useDeploymentActivity, useDeploy
 export interface DeploymentProjectOwner {
     readonly controller: DeploymentReadControllerV1;
     readonly actions: DeploymentActions | null;
+    connectedReleaseRead(environmentId: string, kind: ConnectedReleaseKind, choice: DeploymentPosthogProjectV1 | null,
+        create: () => ConnectedReleaseRead): ConnectedReleaseRead;
     start(): void;
     acquireDemand(): () => void;
     subscribeActivityWake(listener: () => void): () => void;
 }
 export interface DeploymentProjectHandle {
+    readonly connectedReleaseRead: DeploymentProjectOwner['connectedReleaseRead'] | null;
     readonly controller: DeploymentReadControllerV1 | null;
     readonly actions: DeploymentActions | null;
 }
@@ -101,16 +106,30 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
     let stopChanges: (() => void) | undefined;
     let presentedBorrowers = 0;
     const activityObservers = new Set<() => void>();
+    const connectedReleases = new Map<string, { choiceKey: string; read: ConnectedReleaseRead }>();
     function retire() {
         if (retired) return;
         retired = true;
         stopChanges?.();
         controller.retire();
+        for (const { read } of connectedReleases.values()) read.retire();
+        connectedReleases.clear();
         activityObservers.clear();
         if (sources?.get(projectSourceId) === owner) sources.delete(projectSourceId);
     }
     const owner: DeploymentProjectOwner = {
         controller, actions: projectSourceId === undefined ? null : createDeploymentActions(lifetime, projectSourceId),
+        connectedReleaseRead(environmentId, kind, choice, create) {
+            const key = JSON.stringify([environmentId, kind]);
+            const choiceKey = JSON.stringify(choice);
+            const previous = connectedReleases.get(key);
+            if (previous?.choiceKey === choiceKey) return previous.read;
+            previous?.read.retire();
+            const read = create();
+            if (choice && !retired) connectedReleases.set(key, { choiceKey, read });
+            else connectedReleases.delete(key);
+            return read;
+        },
         start() {
             if (retired || stopChanges || !lifetime.isCurrent()) return;
             stopChanges = subscribeHomeAccountChange(onChange);
@@ -174,7 +193,8 @@ function useDeploymentOwner(lifetime: ServerAccountScopeLifetime | null, project
         owner?.start();
         if (presented) return owner?.acquireDemand();
     }, [owner, presented]);
-    return { controller: owner?.controller ?? null, actions: owner?.actions ?? null };
+    return { controller: owner?.controller ?? null, actions: owner?.actions ?? null,
+        connectedReleaseRead: owner?.connectedReleaseRead ?? null };
 }
 
 const DISCOVERY_DEMAND = { mounted: true, visible: true, focused: true };

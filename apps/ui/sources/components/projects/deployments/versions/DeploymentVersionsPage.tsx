@@ -12,12 +12,16 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { deploymentFlagEnvironmentId, deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { deploymentPosthogService } from '../deploymentPosthogProjects';
 import { useDeploymentLiveAddress } from '../useDeploymentLiveAddress';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
+import { useFirstConnection } from '../useFirstConnection';
 import { openAppServerKey } from './AppServerKey';
 import { ClosedChange } from './ClosedChange';
 import { ClosedEnvironment } from './ClosedEnvironment';
+import { ConnectedFlagPage } from './ConnectedFlagPage';
+import type { ConnectedFlagsView } from './ConnectedFlags';
 import { DeploymentDraftView } from './DeploymentDraftView';
 import { DeploymentFlagsView } from './DeploymentFlagsView';
 import { DeploymentFlagPage } from './DeploymentFlagPage';
@@ -34,6 +38,7 @@ import { openTestStart } from './openTestStart';
 import { TestMaking } from './TestMaking';
 import { presentPageEditorOpening } from './presentPageEditorOpening';
 import { useAddEvent } from './useAddEvent';
+import { useConnectedReleases } from './useConnectedReleases';
 import { useChangeOnPage } from './useChangeOnPage';
 import { useDeploymentTestReading } from './useDeploymentTestReading';
 import { useVersionPictureChoices } from './useDeploymentVersionPicture';
@@ -41,6 +46,9 @@ import type { DeploymentVersionView } from './deploymentVersionViews';
 import { choiceByResults, versionNow } from './testNow';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
 import { changeTitle } from './versionWords';
+
+/** A flag that stands in PostHog has its own place in the address, apart from the keys of one's own flags. */
+const POSTHOG_KEY = 'posthog:';
 
 type Props = Readonly<{
     lifetime: ServerAccountScopeLifetime;
@@ -118,6 +126,25 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
     const showLive = detailLens === 'tests' && round === undefined && Boolean(version);
     const latest = useDeploymentTestReading(showLive ? lifetime : null, readingAddress, showLive ? version ?? null : null, demand);
 
+    const posthogId = lens === 'flags' && changeKey?.startsWith(POSTHOG_KEY) ? changeKey.slice(POSTHOG_KEY.length) : null;
+    const environmentContent = environment.snapshot.value?.content;
+    const environmentName = environmentContent?.name;
+    // Nothing is asked from PostHog for an Environment without a project, or while neither the list nor one of its flags is open.
+    const followsPosthog = Boolean(environmentContent?.posthogProject) && lens === 'flags' && (changeKey === undefined || posthogId !== null);
+    const posthogDemand = React.useMemo(() => followsPosthog ? demand : { ...demand, visible: false }, [demand, followsPosthog]);
+    const posthog = useConnectedReleases(lifetime, { projectSourceId, environmentId }, 'flags', posthogDemand);
+    const connection = useFirstConnection(followsPosthog ? lifetime : null, followsPosthog ? deploymentPosthogService : null, () => { void posthog.refresh(); });
+    const posthogFlag = posthogId === null ? undefined : posthog.rows.find((row) => row.id === posthogId);
+    const readsOn = posthogId !== null && !posthogFlag && posthog.status === 'ready' && posthog.hasMore && !posthog.readingMore;
+    const { more: morePosthog } = posthog;
+    // An address of a flag further down the list reads on until it is there.
+    React.useEffect(() => { if (readsOn) void morePosthog(); }, [morePosthog, readsOn]);
+    const connected: ConnectedFlagsView | null = followsPosthog && environmentName ? {
+        environment: { id: environmentId, name: environmentName, production: environment.snapshot.value?.environment.protection === 'production' },
+        read: posthog, onMore: () => void posthog.more(), onRetry: () => void posthog.retry(), onConnect: () => void connection.connect(),
+        onOpen: (row) => open(deploymentInsightsPath(address, 'flags', `${POSTHOG_KEY}${row.id}`)),
+    } : null;
+
     const askAgent = async (kind: 'removePrompt' | 'askPrompt', keys: readonly string[]) => {
         const flags = items.filter((change) => keys.includes(change.key)).map((change) => `${changeTitle(change)} (${change.key})`).join(', ');
         const opened = await openFlagAgentSession(lifetime, { projectSourceId, prompt: t(`visitorVersions.${kind}`, { flags }) });
@@ -127,6 +154,14 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
         flags: items.filter((change) => keys.includes(change.key)).map((change) => ({ change, version: change.environments.find((candidate) => candidate.production) ?? change.environments.at(-1)! })),
         loadLines: (wanted) => loadFlagCodeLines(lifetime, { projectSourceId, keys: wanted }), onRemove: (wanted) => askAgent('removePrompt', wanted) });
 
+    if (posthogId !== null) {
+        if (posthogFlag) return <ConnectedFlagPage flag={posthogFlag} environmentName={environmentName ?? ''} onBack={back} />;
+        const loading = posthog.status === 'loading' || (posthog.status === 'ready' && posthog.hasMore);
+        return <SurfaceStateCard kind={loading ? 'loading' : posthog.status === 'unavailable' ? 'unavailable' : 'empty'}
+            title={loading ? t('common.loading') : posthog.status === 'unavailable' ? t('visitorVersions.posthogSilent') : t('visitorVersions.missing')}
+            diagnosticCode={posthog.status === 'unavailable' ? posthog.failure.code : undefined}
+            action={loading ? undefined : posthog.status === 'unavailable' ? { label: t('visitorVersions.tryAgain'), onPress: () => void posthog.retry() } : { label: t('visitorVersions.flags'), onPress: back }} />;
+    }
     if (items.length === 0 && drafts.length === 0 && read.status !== 'ready') {
         const loading = read.status === 'loading';
         return <SurfaceStateCard kind={loading ? 'loading' : read.status === 'denied' ? 'denied' : 'unavailable'}
@@ -142,12 +177,12 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
         const here = closed ? undefined : items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId === environmentId);
         if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} openName={openName} />;
         // The empty page of flags asks the question of New flag.
-        if (lens === 'flags' && mayDeploy && items.length + drafts.length === 0) return <DeploymentNewChangePage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} kind="flag" first open={open} />;
+        if (lens === 'flags' && mayDeploy && !connected && items.length + drafts.length === 0) return <DeploymentNewChangePage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} kind="flag" first open={open} />;
         return <>
             <RouteBarTitle title={t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags')} subtitle={environment.snapshot.value?.content?.name} />
             {lens === 'tests'
             ? <DeploymentTestsView entries={entries} readingSource={{ lifetime, address: readingAddress, demand }} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onChangePage={changePage} onTakeOut={(key) => removeFlags([key])} removable={removable} />
-            : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
+            : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} connected={connected}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
                 {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />}

@@ -12,7 +12,7 @@ import type { DeploymentEnvironmentCreateAdmissionInputV1, DeploymentHostedEnvir
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1, withDeploymentHostedEventsV1,
+import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1, withDeploymentHostedEventsV1, withDeploymentPosthogProjectV1,
     type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
@@ -1127,7 +1127,7 @@ async function persistPreparedEnvironmentContentInTx(tx: Tx, actorAccountId: str
     return { reference: updated.reference, replacedCandidate: updated.reference };
 }
 
-/** Host the Events-only capability with the existing Environment and Artifact revision owners. */
+/** Save Hosted Events or a connected project with the same Environment and Artifact revisions. */
 export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: string,
     input: DeploymentHostedTelemetrySetStorageInputV1, authentication: DeploymentAuthentication = {},
 ) {
@@ -1137,25 +1137,28 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
     const { row, admission } = loaded;
     const refusal = refuseDeploymentEnvironmentChange(admission, row);
     if (refusal) return refusal;
-    if (row.revision !== input.expectedRevision || row.telemetryMachineId !== null) return deploymentFailure('deployment_conflict');
+    const { hostedEvents, posthogProject, sealedContent: sealed } = input;
+    if (row.revision !== input.expectedRevision || (hostedEvents !== undefined && row.telemetryMachineId !== null))
+        return deploymentFailure('deployment_conflict');
     const saved = { ok: true as const, state: 'saved' as const, environmentId: row.id };
-    if (input.hostedEvents === row.telemetryEventsEnabled) return { ...saved, revision: row.revision };
-    if (input.hostedEvents) {
+    if (hostedEvents === row.telemetryEventsEnabled) return { ...saved, revision: row.revision };
+    if (hostedEvents === true) {
         const activation = await admitHostedAnalyticsActivationInTx(tx, admission.owner, process.env);
         if (!activation.ok) return activation;
     }
     const content = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, admission.owner, row, undefined, authentication);
     if (!content.ok) return content;
-    const sealed = input.sealedContent;
-    if (content.content === null && (!sealed || input.hostedEvents !== (sealed.eventsPublicKeyHash !== undefined))) {
+    if (content.content === null && (!sealed || (hostedEvents !== undefined && hostedEvents !== (sealed.eventsPublicKeyHash !== undefined)))) {
         return deploymentFailure('deployment_content_unavailable');
     }
     if (content.content !== null && sealed) return deploymentFailure('deployment_conflict');
-    const eventsPublicKey = content.content && input.hostedEvents ? `pub_${randomBytes(32).toString('base64url')}` : undefined;
+    const eventsPublicKey = content.content && hostedEvents ? `pub_${randomBytes(32).toString('base64url')}` : undefined;
     const eventsPublicKeyHash = eventsPublicKey ? createHash('sha256').update(eventsPublicKey).digest('hex')
         : sealed?.eventsPublicKeyHash ?? null;
     const body = content.content ? encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(
-        JSON.stringify(withDeploymentHostedEventsV1(content.content, eventsPublicKey))
+        JSON.stringify(posthogProject === undefined || posthogProject === 'sealed'
+            ? withDeploymentHostedEventsV1(content.content, eventsPublicKey)
+            : withDeploymentPosthogProjectV1(content.content, posthogProject, actorAccountId))
     )) : sealed!.body;
     const update = await updateDeploymentStoredContentInTx(tx, actorAccountId, admission, row, {
         // The admitted Environment revision identifies the Artifact reference used by the hosted Events preparer.
@@ -1164,10 +1167,11 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
     content.content ? true : undefined, undefined, content.content ? authentication : undefined);
     if (!update.ok) return update;
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: row.id, revision: row.revision }, data: {
-        ...update.reference, revision: { increment: 1 }, telemetryEventsEnabled: input.hostedEvents, analyticsPublicKeyHash: eventsPublicKeyHash,
+        ...update.reference, revision: { increment: 1 },
+        ...(hostedEvents === undefined ? {} : { telemetryEventsEnabled: hostedEvents, analyticsPublicKeyHash: eventsPublicKeyHash }),
     } });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during telemetry CAS');
-    if (!input.hostedEvents) {
+    if (hostedEvents === false) {
         const { recordHostedVersionEvidenceGapInTx } = await import('./deploymentVersionService');
         await recordHostedVersionEvidenceGapInTx(tx, row.id, { reason: 'collector-away', since: Date.now() });
     }

@@ -19,7 +19,7 @@ export function FlagPanel({ sides, children }: Readonly<{
     const phone = useNarrowPage();
     return (
         <View style={[styles.panel, phone ? styles.panelPhone : null]}>
-            <View style={[styles.sides, phone ? styles.sidesPhone : null]}>
+            {sides.length === 0 ? null : <View style={[styles.sides, phone ? styles.sidesPhone : null]}>
                 {sides.map(({ choice, name, who, whoWraps, control, below }) => (
                     <View key={choice.id} style={styles.side} accessibilityLabel={who ? `${name}. ${who}` : name}>
                         <VersionPicture version={choice} />
@@ -32,7 +32,7 @@ export function FlagPanel({ sides, children }: Readonly<{
                         {below}
                     </View>
                 ))}
-            </View>
+            </View>}
             {children}
         </View>
     );

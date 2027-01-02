@@ -140,6 +140,8 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
   }> | null>(null);
   const collectorId = environment.telemetryMachineId ?? null;
   const canManage = environment.capabilities.manageBindings;
+  // Who may only look has one thing to see there: the PostHog project somebody chose.
+  const opensSettings = canManage || Boolean(detail.content?.posthogProject);
   const appCollectorLabel = props.appCollectorServices?.length
     ? t('deploymentTelemetry.recording.appCollector', { name: props.appCollectorServices.join(', ') })
     : undefined;
@@ -186,7 +188,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
           detail={detail}
           lifetime={lifetime}
           onChanged={props.onChanged}
-          onOpenSettings={canManage ? open : null}
+          onOpenSettings={opensSettings ? open : null}
           active={props.active ?? true}
           environmentName={props.environmentName}
           servingDeploymentId={props.servingDeploymentId}
@@ -238,7 +240,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       servicesWithoutOtlp={props.servicesWithoutOtlp}
       environmentName={props.environmentName}
       eventsEndpoint={eventsEndpoint}
-      onOpenSettings={canManage && lifetime ? open : null}
+      onOpenSettings={opensSettings && lifetime ? open : null}
     />
   </>);
 });
@@ -860,7 +862,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
               testID="project-deployments.telemetry.collector-missing"
               tone="warning"
               reason={t('deploymentTelemetry.recording.collectorMissing')}
-              action={onOpenSettingsMenu ? {
+              action={canManage && onOpenSettingsMenu ? {
                 label: t('sessionHandoff.failure.chooseAnotherMachine'),
                 testID: 'project-deployments.telemetry.choose-collector',
                 onPress: onOpenSettingsMenu,

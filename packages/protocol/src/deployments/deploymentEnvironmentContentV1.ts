@@ -18,7 +18,7 @@ import { DeploymentEnvironmentTemplateProvenanceV1Schema } from './deploymentEnv
 import { DeploymentPreviewProvenanceV1Schema } from './deploymentPreviewProvenanceV1.js';
 import { DeploymentPreviewTemplateV1Schema } from './deploymentPreviewTemplateV1.js';
 import { DeploymentEventsPublicKeyV1Schema, DeploymentSavedHealthWatcherPinV1Schema, DeploymentTelemetryCapabilitiesV1Schema,
-    DeploymentTelemetryCollectorPinV1Schema, DeploymentTelemetryFunnelV1Schema } from './deploymentTelemetryV1.js';
+    DeploymentPosthogProjectV1Schema, DeploymentTelemetryCollectorPinV1Schema, DeploymentTelemetryFunnelV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentEnvironmentIntendedPlatformV1Schema, DeploymentFolderDefinitionV1Schema, DeploymentIngressV1Schema, DeploymentPendingDeployV1Schema,
     DeploymentRepositoryDefinitionV1Schema, DeploymentStoredDefinitionV1Schema, DeploymentTextV1Schema as text,
     EnvironmentSecretBindingStoredReadV1Schema, EnvironmentSecretBindingV1Schema, environmentSecretBindingIdentityV1,
@@ -53,6 +53,7 @@ const environmentContentShape = () => ({
     cloudflareTunnels: z.optional(z.array(z.strictObject({ accountId: text, tunnelId: text }))),
     backup: z.optional(DeploymentEnvironmentBackupV1Schema),
     telemetry: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
+    posthogProject: z.optional(DeploymentPosthogProjectV1Schema),
     telemetryFunnel: z.optional(DeploymentTelemetryFunnelV1Schema),
     eventsPublicKey: z.optional(DeploymentEventsPublicKeyV1Schema),
     /** The selected collector's installation key, pinned by the telemetry writer so readers need not trust Home for it. */

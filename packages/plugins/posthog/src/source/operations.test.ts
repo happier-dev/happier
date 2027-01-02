@@ -2296,6 +2296,20 @@ describe('connected releases through the PostHog Account Actions', () => {
         });
     });
 
+    it('refuses a connection for a different origin before using its credential', async () => {
+        const host = context([]);
+        const wrongOrigin = { ...target, scope: { ...target.scope, origin: 'https://us.posthog.com' } };
+        await withActions(host, async (kit) => {
+            const failure = { code: 'posthog/connected-release-origin-mismatch' };
+            expect(await kit.invokeAction(list, { ...wrongOrigin, kind: 'flags' }, access))
+                .toMatchObject({ kind: 'unavailable', failure });
+            expect(await kit.invokeAction(toggle, { ...wrongOrigin, flagId: '53', flagVersion: '3', enabled: false }, access))
+                .toMatchObject({ kind: 'refused', failure });
+            expect(host.request).not.toHaveBeenCalled();
+            expect(host.materializeListedAccount).not.toHaveBeenCalled();
+        });
+    });
+
     it('reports an unavailable list and refuses a toggle with a read-only key', async () => {
         const host = context([{ detail: 'Unauthorized' }, { detail: 'Missing scope' }], [401, 403]);
         await withActions(host, async (kit) => {
@@ -2319,10 +2333,10 @@ describe('connected releases through the PostHog Account Actions', () => {
     });
 
     it('confirms only the returned flag identity and state, and never replays an unknown write', async () => {
-        const host = context([{ ...flag, active: false }, { ...flag, id: 54 }]);
+        const host = context([{ ...flag, active: false, version: 4 }, { ...flag, id: 54 }]);
         await withActions(host, async (kit) => {
             expect(await kit.invokeAction(toggle, { ...target, flagId: '53', flagVersion: '3', enabled: false }, access))
-                .toEqual({ kind: 'confirmed', flagId: '53', enabled: false });
+                .toEqual({ kind: 'confirmed', flagId: '53', flagVersion: '4', enabled: false });
             expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: true }, access))
                 .toMatchObject({ kind: 'notKnown' });
             expect(host.request.mock.calls.map(([request]) => [request.method, new URL(request.url).pathname]))

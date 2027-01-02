@@ -138,7 +138,7 @@ import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../cli/
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { recordAdmittedBrokerHostedPush } from '@/app/deployments/deploymentService';
-import { createHostedDeploymentStoredContentInTx } from '@/app/deployments/deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, readPlainDeploymentEnvironmentContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
@@ -924,6 +924,7 @@ describe('hosted deployment admission', () => {
         ['deploys, reads and detaches a Team Vercel Environment using the manager’s Home-held key', 'open'],
         ['deploys, reads and rolls back a restricted Team Vercel Environment with qualified sign-in', 'restricted'],
         ['turns off hosted Events for a readable restricted Team with qualified sign-in', 'restricted telemetry'],
+        ['keeps the connected project behind the Team Environment telemetry CAS', 'connected telemetry'],
         ['checks status on a restricted Team hosted receipt', 'observe'],
         ['refuses a Team member deleting a hosted Environment even with detach', 'member delete'],
         ['lets a Team manager delete a never-deployed hosted Environment', 'manager delete'],
@@ -991,6 +992,34 @@ describe('hosted deployment admission', () => {
                 expect(saved.statusCode, saved.body).toBe(200);
                 expect(saved.json()).toMatchObject({ ok: true, state: 'saved', revision: revision + 1 });
                 expect((await readEnvironment()).telemetryEventsEnabled).toBe(false);
+                return;
+            }
+            if (scenario === 'connected telemetry') {
+                const project = { origin: 'https://eu.posthog.com', projectId: '4821', name: 'Production app',
+                    account: { service: { pluginId: 'happier.posthog', localId: 'posthog-api' }, accountId: 'manager-posthog' } };
+                const input = { serverId, environmentId, expectedRevision: revision, posthogProject: project };
+                const endpoint = `${path}/telemetry`;
+                const before = await readEnvironment();
+                const refused = await post(endpoint, input, memberWithAccess);
+                expect(refused.statusCode, refused.body).toBe(403);
+                const saved = await post(endpoint, input);
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ ok: true, revision: revision + 1 });
+                const stale = await post(endpoint, { ...input, posthogProject: null });
+                expect(stale.statusCode, stale.body).toBe(409);
+                const reopen = async () => {
+                    const row = await readEnvironment();
+                    expect(row).toMatchObject({ contentArtifactId: before.contentArtifactId,
+                        telemetryEventsEnabled: before.telemetryEventsEnabled });
+                    const reopened = await inTx(tx => readPlainDeploymentEnvironmentContentInTx(tx, account.id,
+                        { kind: 'team', teamId: team.id }, row));
+                    if (!reopened.ok || !reopened.content) throw new Error('Expected the Team Environment content');
+                    return reopened.content;
+                };
+                expect((await reopen()).posthogProject).toEqual({ ...project, chooserAccountId: account.id });
+                const removed = await post(endpoint, { ...input, expectedRevision: revision + 1, posthogProject: null });
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect((await reopen()).posthogProject).toBeUndefined();
                 return;
             }
             if (scenario === 'manager delete' || scenario === 'member delete') {

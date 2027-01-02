@@ -42,7 +42,7 @@ import { DeploymentHostedBindingsSetStorageInputV1Schema, DeploymentHostedBroker
 import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentHostedTelemetrySetStorageInputV1Schema,
-    withDeploymentHostedEventsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+    isDeploymentEnvironmentContentTelemetryV1, withDeploymentHostedEventsV1, withDeploymentPosthogProjectV1, type DeploymentEnvironmentTelemetrySetInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -1161,10 +1161,10 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         });
         return brokerJob ? send({ broker: true, brokerJob }) : failure('broker_signer_unavailable');
     }
-    async function saveHostedTelemetry(input: Readonly<{ serverId: string; environmentId: string; expectedRevision: number; hostedEvents: boolean }>,
+    async function saveEnvironmentTelemetryContent(input: DeploymentEnvironmentTelemetrySetInputV1,
         context: ActionExecutorContext) {
         const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
-        const { environmentId, expectedRevision, hostedEvents } = input;
+        const { environmentId, expectedRevision, hostedEvents, posthogProject } = input;
         const read = await storage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId: input.serverId, environmentId }, context);
         if (isDeploymentActionFailure(read)) return read;
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
@@ -1180,15 +1180,19 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             const opened = readDeploymentEnvironmentArtifactV1(current.environment, artifact);
             if (!opened.ok) return failure(opened.error);
             if (!artifact.sealArtifactJsonBody) return failure('deployment_content_unavailable');
+            const content = posthogProject === undefined
+                ? withDeploymentHostedEventsV1(opened.content, eventsPublicKey)
+                : withDeploymentPosthogProjectV1(opened.content, posthogProject, account.accountId);
             sealedContent = {
-                body: await artifact.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey))),
+                body: await artifact.sealArtifactJsonBody(JSON.stringify(content)),
                 ...(eventsPublicKey ? { eventsPublicKeyHash: bytesToHex(sha256(utf8ToBytes(eventsPublicKey))) } : {}),
             };
         }
         const transport = getActionSpec(actionId).serverTransport;
         if (!transport) return failure('unsupported_action');
         const bound = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentHostedTelemetrySetStorageInputV1Schema,
-            input: { serverId: account.serverIdentityId ?? input.serverId, environmentId, expectedRevision, hostedEvents,
+            input: { serverId: account.serverIdentityId ?? input.serverId, environmentId, expectedRevision,
+                ...(posthogProject === undefined ? { hostedEvents } : { posthogProject: sealedContent ? 'sealed' : posthogProject }),
                 ...(sealedContent ? { sealedContent } : {}) } });
         const response = await requestHomeDomain({ scope: account.accountLifetime.scope, path: bound.path, method: bound.method,
             input: bound.body, schema: DeploymentActionOutputSchemasV1[actionId], errorSchema: ActionExecuteFailureSchema.shape.errorCode,
@@ -1397,8 +1401,8 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         deploymentAction: deliverEnvironmentRecipients(async (actionId, input, context) => {
         account.assertCurrent();
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
-        if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 && 'hostedEvents' in input
-            && input.hostedEvents !== undefined) return saveHostedTelemetry({ ...input, hostedEvents: input.hostedEvents }, context);
+        if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 && isDeploymentEnvironmentContentTelemetryV1(input))
+            return saveEnvironmentTelemetryContent(DeploymentActionInputSchemasV1[actionId].parse(input), context);
         if (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && 'includeTelemetryFunnel' in input && input.includeTelemetryFunnel) {
             const { includeTelemetryFunnel: _includeTelemetryFunnel, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
             const read = await storage(actionId, address, context);

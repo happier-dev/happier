@@ -7,7 +7,7 @@ import { readArray, readBoolean, readObject, readSafeInteger, readString, readTi
 import { MAX_POSTHOG_DIRECTORY_ROWS_PER_PAGE_V1 } from '../connect/configurationContract.js';
 import { POSTHOG_PLUGIN_ID } from '../posthogContracts.js';
 import {
-    ConnectedReleaseRowSchema, ListConnectedReleasesInputSchema, ListConnectedReleasesResultSchema,
+    ConnectedReleaseRowSchema, POSTHOG_CONNECTED_RELEASE_ORIGIN_MISMATCH, ListConnectedReleasesInputSchema, ListConnectedReleasesResultSchema,
     SetConnectedFlagEnabledInputSchema, SetConnectedFlagEnabledResultSchema,
 } from './connectedReleasesContract.js';
 import { resolvePosthogAccountClient, toTriageSourceFailure } from './operations.js';
@@ -29,6 +29,11 @@ function readId(value: unknown): number | null {
     const id = readSafeInteger(value);
     return id !== null && id > 0 ? id : null;
 }
+
+const originMismatch = {
+    class: 'unsupportedContract',
+    code: POSTHOG_CONNECTED_RELEASE_ORIGIN_MISMATCH,
+} satisfies TriageSourceFailureV1;
 
 function unavailable(failure: TriageSourceFailureV1): ListResult {
     return { kind: 'unavailable', failure };
@@ -104,6 +109,7 @@ export async function listPosthogConnectedReleases(value: unknown, context: Post
     }
     const connection = await resolvePosthogAccountClient(context, input.binding, context.signal);
     if (!connection.ok) return unavailable(connection.failure);
+    if (input.scope.origin !== undefined && input.scope.origin !== connection.origin) return unavailable(originMismatch);
 
     const path = posthogReleasesPath(route.teamRouteId, input.kind);
     const query = { limit: String(MAX_POSTHOG_DIRECTORY_ROWS_PER_PAGE_V1), offset: String(offset) };
@@ -148,6 +154,8 @@ export async function setPosthogConnectedFlagEnabled(value: unknown, context: Po
     }
     const connection = await resolvePosthogAccountClient(context, input.binding, context.signal);
     if (!connection.ok) return { kind: 'refused', failure: connection.failure };
+    if (input.scope.origin !== undefined && input.scope.origin !== connection.origin)
+        return { kind: 'refused', failure: originMismatch };
 
     const result = await connection.client.requestJson(
         {
@@ -156,9 +164,12 @@ export async function setPosthogConnectedFlagEnabled(value: unknown, context: Po
         },
         (body) => {
             const flag = readObject(body);
-            return flag?.id === id && flag.active === input.enabled
-                ? { kind: 'confirmed' as const, flagId: input.flagId, enabled: input.enabled }
-                : null;
+            if (flag?.id !== id || flag.active !== input.enabled) return null;
+            const confirmedVersion = readSafeInteger(flag.version);
+            return {
+                kind: 'confirmed' as const, flagId: input.flagId, enabled: input.enabled,
+                ...(confirmedVersion === null ? {} : { flagVersion: String(confirmedVersion) }),
+            };
         },
         { signal: context.signal },
     );

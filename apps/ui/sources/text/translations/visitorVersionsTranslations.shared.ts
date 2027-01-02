@@ -39,6 +39,33 @@ export type VisitorVersionsCopy = Readonly<{
     flagsEmptyBody: string;
     flagsPurpose: string;
     flagsProtect: string;
+    posthogTitle: string;
+    posthogNotChosen: string;
+    posthogChosen: string;
+    posthogNoAccount: string;
+    posthogConnect: string;
+    posthogConnectAnother: string;
+    posthogAccount: string;
+    posthogChooseProject: string;
+    posthogLoading: string;
+    posthogSilent: string;
+    posthogAccountsAway: string;
+    posthogNoProjects: string;
+    posthogSomeMissing: string;
+    posthogNone: string;
+    posthogChosenBy: string;
+    posthogNotSaved: string;
+    posthogNotSavedRest: string;
+    connectedTitle: string;
+    connectedChange: string;
+    connectedLook: string;
+    connectedNotConnected: string;
+    connectedNoAccess: string;
+    connectedEmpty: string;
+    connectedRules: string;
+    connectedDecidedThere: string;
+    connectedFoot: string;
+    connectedOpen: string;
     test: string;
     production: string;
     waitsForStart: string;
@@ -818,6 +845,9 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             ...copy,
             share: fillTranslation<{ percent: string }>(copy.share),
             shareTakingPart: fillTranslation<{ percent: string }>(copy.shareTakingPart),
+            posthogNotChosen: fillTranslation<{ environment: string }>(copy.posthogNotChosen),
+            posthogChosenBy: fillTranslation<{ name: string }>(copy.posthogChosenBy),
+            connectedNoAccess: fillTranslation<{ project: string }>(copy.connectedNoAccess),
             ofHundred: fillTranslation<{ count: number | string }>(copy.ofHundred),
             startedAt: fillTranslation<{ when: string }>(copy.startedAt),
             runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),

@@ -305,6 +305,88 @@ it('uses the Environment Artifact key for collectorless setup on an encrypted En
     });
 });
 
+it.each(['plain', 'e2ee'] as const)('saves and removes the private connected project through telemetry on %s', async mode => {
+    account?.dispose();
+    const secret = mode === 'e2ee' ? new Uint8Array(32).fill(27) : undefined;
+    serverId = await homes.addHome({ name: 'Connected project', serverUrl: 'https://connected-project.test',
+        serverIdentityId: 'srv_connected_project', accountId: 'owner', currentAccount: true, active: false, accountEncryptionMode: mode,
+        ...(secret ? { credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url') } } : {}) });
+    if (secret) homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+        body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: 'srv_connected_project', accountId: 'owner' }),
+    });
+    account = await captureLazyActionAccountContext(serverId);
+    const writer = requireAccount();
+    const environmentId = 'production';
+    const project = { origin: 'https://us.posthog.com', projectId: '7', name: 'Production app',
+        account: { service: { pluginId: 'happier.posthog', localId: 'posthog-api' }, accountId: 'my-posthog' } };
+    const original = { name: 'Production', retainPreviousDeployments: 1,
+        definition: { kind: 'repository' as const, ref: 'private-ref' }, bindings: [],
+        telemetry: { events: true }, eventsPublicKey: 'pub_existing' };
+    const { readDeploymentEnvironmentArtifactV1 } = await import('@happier-dev/protocol/deployments/deploymentEnvironmentContentV1');
+    const { withDeploymentHostedEventsV1, withDeploymentPosthogProjectV1 } = await import('@happier-dev/protocol/deployments/deploymentTelemetryV1');
+    const actionId = 'deployments.environments.telemetry.set' as const;
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    let record = await writer.createArtifactDocument({ header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: original.name },
+        body: JSON.stringify(original) });
+    let revision = 1;
+    const header = () => createDeploymentEnvironmentHeaderV1({ id: environmentId, contentArtifactId: record.artifactId,
+        revision, contentHeaderVersion: record.revision.headerVersion, contentBodyVersion: record.revision.bodyVersion });
+    const path = `/v1/deployments/environments/${environmentId}`;
+    homes.answer(serverId, `GET ${path}`, { select: () => ({ body: { ok: true, environment: header(), targetLinks: [] } }) });
+    const artifacts = homes.artifacts(serverId);
+    homes.answer(serverId, `POST ${path}/telemetry`, { select: async payload => {
+        const input = DeploymentHostedTelemetrySetStorageInputV1Schema.parse(payload);
+        expect(input.expectedRevision).toBe(revision);
+        if (secret) {
+            expect(JSON.stringify(payload)).not.toContain('Production app');
+            const sealed = input.sealedContent;
+            if (!sealed) throw new Error('Expected sealed choice');
+            const committed = await artifacts.handle(`/v1/artifacts/${record.artifactId}`, {
+                method: 'POST',
+                body: JSON.stringify({ body: sealed.body, expectedBodyVersion: record.revision.bodyVersion }),
+            });
+            if (!committed?.ok) throw new Error('Expected the Environment Artifact CAS to commit');
+            record = { ...record, revision: { ...record.revision, bodyVersion: record.revision.bodyVersion + 1 } };
+        } else {
+            const current = readDeploymentEnvironmentArtifactV1(header(), await writer.readArtifactContent(record.artifactId, { fresh: true }));
+            if (!current.ok || input.posthogProject === 'sealed') throw new Error('Expected plain choice');
+            const next = input.posthogProject === undefined
+                ? withDeploymentHostedEventsV1(current.content, undefined)
+                : withDeploymentPosthogProjectV1(current.content, input.posthogProject, 'owner');
+            const saved = await writer.updateArtifactDocument({ artifactId: record.artifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: original.name },
+                expectedRevision: record.revision, body: JSON.stringify(next) });
+            if (!saved.ok) throw new Error('Expected the plain Environment Artifact CAS to commit');
+            record = { ...record, revision: saved.revision };
+        }
+        revision++;
+        return { body: { ok: true, state: 'saved', environmentId, revision } };
+    } });
+    const replacement = { ...project, projectId: '8', name: 'Replacement' };
+    let choice: typeof project | null = null;
+    let events = true;
+    for (const intent of [{ posthogProject: project }, { hostedEvents: false as const },
+        { posthogProject: replacement }, { posthogProject: null }]) {
+        const result = await createDefaultActionExecutor().executeConfirmed(actionId, {
+            serverId, environmentId, expectedRevision: revision, ...intent,
+        }, { ...uiHost, serverId, expectedAccountId: 'owner', actionRequestId: `choice-${revision}` });
+        if (intent.posthogProject !== undefined) choice = intent.posthogProject;
+        if (intent.hostedEvents !== undefined) events = intent.hostedEvents;
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { revision } });
+        const reader = await captureLazyActionAccountContext(serverId);
+        try {
+            const reopened = readDeploymentEnvironmentArtifactV1(header(), await reader.readArtifactContent(record.artifactId, { fresh: true }));
+            expect(reopened).toMatchObject({ ok: true, content: { name: original.name, telemetry: { events } } });
+            if (!reopened.ok) throw new Error('Expected the reopened Environment content');
+            expect(reopened.content.eventsPublicKey).toBe(events ? 'pub_existing' : undefined);
+            expect(reopened.content.posthogProject).toEqual(choice === null ? undefined : { ...choice, chooserAccountId: 'owner' });
+        } finally {
+            reader.dispose();
+        }
+    }
+});
+
 it.each(['deploy', 'rollback'] as const)('preserves the broker refusal for a legacy zero-Machine %s', async operation => {
     const writer = requireAccount();
     const input = { serverId, environmentId: 'hosted-env', targetLinkId: 'hosted-link',

@@ -51,6 +51,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { readDeploymentFailureRecovery } from './deploymentPresentation';
+import { DeploymentPosthogProjectCard, type DeploymentPosthogProjectDraft, type DeploymentPosthogReads } from './DeploymentPosthogProjectCard';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { createDeploymentReadTransport, type PublicCollectorDomainPage } from './deploymentReadTransport';
@@ -75,11 +76,13 @@ export type DeploymentTelemetrySheetInput = Readonly<{
   onRevisionChanged?: () => void;
   onApproval?: (artifactId: string) => void;
   eventsEndpoint?: ProductEventsEndpoint;
+  /** Where the person's PostHog accounts and their projects are read; the Home's own reads when left out. */
+  posthogReads?: DeploymentPosthogReads;
 }>;
 
 const NO_MACHINES: readonly never[] = Object.freeze([]);
 type SaveResult = DeploymentUiTelemetryResult | DeploymentBindingsSetResultV1;
-type Refusal = Readonly<{ error: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }>;
+type Refusal = Readonly<{ /** What was sent: the PostHog project alone, or after everything else was saved. */ part?: 'posthog' | 'posthogAfterRest'; error: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }>;
 
 function readSavedRevision(details: unknown): number | null {
   if (!details || typeof details !== 'object' || Array.isArray(details) || !('revision' in details)) return null;
@@ -210,6 +213,12 @@ export function DeploymentTelemetrySheet(
     if (at === undefined) return description;
     return [description, formatTelemetryCapabilityStatus(at)].join('\n');
   };
+  const [posthog, setPosthog] = React.useState<DeploymentPosthogProjectDraft>(undefined);
+  // What the last save of this sheet already carries, so a refused PostHog project is sent again alone.
+  const measured = JSON.stringify([requests, collectorId, exceptions, appLlmCost, metrics, events]);
+  const [savedMeasured, setSavedMeasured] = React.useState(measured);
+  const savedRest = React.useRef<Extract<SaveResult, { ok: true }> | null>(null);
+  const posthogAlone = posthog !== undefined && measured === savedMeasured;
   const [saving, setSaving] = React.useState(false);
   const [refusal, setRefusal] = React.useState<Refusal | null>(null);
   const [savedRevision, setSavedRevision] = React.useState<number | null>(null);
@@ -263,9 +272,9 @@ export function DeploymentTelemetrySheet(
     }
     setRefusal(next);
   };
-  const invokeSetTelemetry = (input: DeploymentUiTelemetryInput) =>
-    savedRevision === null ? props.setTelemetry(input) : props.setTelemetry(input, savedRevision);
-  const submit = async (press: () => Promise<SaveResult | null>, briefCollectorId = collectorId) => {
+  const invokeSetTelemetry = (input: DeploymentUiTelemetryInput, revision = savedRevision) =>
+    revision === null ? props.setTelemetry(input) : props.setTelemetry(input, revision);
+  const submit = async (press: () => Promise<SaveResult | null>, briefCollectorId = collectorId, part?: () => Refusal['part']) => {
     if (saving || !canManage) return;
     setSaving(true);
     setRefusal(null);
@@ -288,32 +297,55 @@ export function DeploymentTelemetrySheet(
         setConfirmingDelete(true);
       } else if (result.error === 'collector_public_domain_required' && collectorId) {
         setPublicDomainChoice({ machineId: collectorId });
-      } else recordRefusal(result);
+      } else recordRefusal({ ...result, part: part?.() });
     } catch (error) {
       const outcome = readDeploymentActionError(error);
       if (outcome.kind === 'approval') {
-        props.onClose();
+        // The PostHog project was never sent: it stays here, to be saved by itself.
+        if (part && part() === undefined) {
+          setSavedMeasured(measured);
+          setRefusal({ part: 'posthog', error: 'approval_pending' });
+        } else props.onClose();
         props.onApproval?.(outcome.artifactId);
       } else if (outcome.kind === 'refused') {
-        recordRefusal({ error: outcome.code, details: outcome.failure?.details, failureCause: outcome.failure?.failureCause });
+        recordRefusal({ part: part?.(), error: outcome.code, details: outcome.failure?.details, failureCause: outcome.failure?.failureCause });
       }
     } finally {
       setSaving(false);
     }
   };
+  const measuredInput = (): DeploymentUiTelemetryInput => !requests && !setUp ? { hostedEvents: events } : {
+    collector: requests && collectorId ? { machineId: collectorId } : null,
+    ...(requests ? { capabilities: { metrics, appLlmCost, exceptions, events } }
+      : events || initial.events ? { capabilities: { events } } : {}),
+    ...(requests && publicCollectorDomain ? { publicCollectorDomain } : {}),
+    ...(confirmingDelete ? { confirmDelete: true as const } : {}),
+  };
   const save = () => {
-    if (!ready) return;
-    if (!requests && !setUp) {
-      void submit(() => invokeSetTelemetry({ hostedEvents: events }));
+    if (posthog === 'incomplete' || (!ready && !posthogAlone)) return;
+    if (posthog === undefined) {
+      void submit(() => invokeSetTelemetry(measuredInput()));
       return;
     }
-    void submit(() => invokeSetTelemetry({
-      collector: requests && collectorId ? { machineId: collectorId } : null,
-      ...(requests ? { capabilities: { metrics, appLlmCost, exceptions, events } }
-        : events || initial.events ? { capabilities: { events } } : {}),
-      ...(requests && publicCollectorDomain ? { publicCollectorDomain } : {}),
-      ...(confirmingDelete ? { confirmDelete: true as const } : {}),
-    }));
+    // The Home takes the PostHog project in a request of its own, after what is measured.
+    let part: Refusal['part'] = savedRest.current ? 'posthogAfterRest' : 'posthog';
+    void submit(async () => {
+      let revision = savedRevision;
+      if (!posthogAlone) {
+        part = undefined;
+        const rest = await invokeSetTelemetry(measuredInput());
+        if (!rest.ok) return rest;
+        part = 'posthogAfterRest';
+        savedRest.current = rest;
+        revision = rest.revision;
+        setSavedRevision(rest.revision);
+        setSavedMeasured(measured);
+        setConfirmingDelete(false);
+        props.onRevisionChanged?.();
+      }
+      const chosen = await invokeSetTelemetry({ posthogProject: posthog }, revision);
+      return chosen.ok && savedRest.current ? { ...savedRest.current, revision: chosen.revision } : chosen;
+    }, collectorId, () => part);
   };
   const sampleVariable = (key: string) => (detail.content?.bindings ?? []).find(binding =>
     binding.purpose === 'variable' && binding.phase === 'runtime' && binding.name === key);
@@ -359,14 +391,16 @@ export function DeploymentTelemetrySheet(
   const saveTitle = confirmingDelete
     ? t('deploymentTelemetry.sheet.deleteAndSave')
     : t('deploymentTelemetry.sheet.save');
-  const saveDisabled = saving || !ready || !canManage;
+  const saveDisabled = saving || posthog === 'incomplete' || (!ready && !posthogAlone) || !canManage;
   // D30: raw telemetry stays on the collector; native issue metadata is Account data, said by Account mode.
   const keptNote = requests && exceptions && collectorName
     ? (accountMode === 'plain'
       ? t('deploymentTelemetry.sheet.keptPlain', { machine: collectorName })
       : t('deploymentTelemetry.sheet.keptEncrypted', { machine: collectorName }))
     : null;
-  const footer = React.useMemo(() => (
+  const footer = React.useMemo(() => !canManage ? (
+    <ModalCardFooterActions phoneCancel cancel={{ onPress: props.onClose, title: t('common.close'), display: 'secondary', testID: 'project-deployments.telemetry.cancel' }} />
+  ) : (
     <ModalCardFooterActions
       cancel={{
         onPress: props.onClose,
@@ -385,11 +419,12 @@ export function DeploymentTelemetrySheet(
         onPress={onSave}
       />
     </ModalCardFooterActions>
-  ), [props.onClose, saving, saveTitle, saveDisabled, onSave, keptNote]);
+  ), [canManage, props.onClose, saving, saveTitle, saveDisabled, onSave, keptNote]);
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
   useModalCardChrome(props.setChrome, chrome);
   React.useEffect(() => () => props.setChrome?.(null), [props.setChrome]);
-  const refused = refusalText(refusal?.error ?? null);
+  const refused = refusal?.part ? t(refusal.part === 'posthog' ? 'visitorVersions.posthogNotSaved' : 'visitorVersions.posthogNotSavedRest')
+    : refusalText(refusal?.error ?? null);
   const rejectedMachineId = refusal?.error === 'telemetry_role_inactive'
     && refusal.details && typeof refusal.details === 'object' && 'machineId' in refusal.details
     ? refusal.details.machineId : null;
@@ -585,6 +620,8 @@ export function DeploymentTelemetrySheet(
             />
           </ItemGroup>
         ) : null}
+        <DeploymentPosthogProjectCard lifetime={lifetime} environmentName={props.environmentName} saved={detail.content?.posthogProject ?? null} draft={posthog}
+          onChange={(next) => { setPosthog(next); setRefusal(null); }} canManage={canManage} disabled={saving} reads={props.posthogReads} />
         {confirmingDelete ? (
           <SurfaceStateCard
             testID="project-deployments.telemetry.confirm-delete"
@@ -605,7 +642,7 @@ export function DeploymentTelemetrySheet(
             kind="unavailable"
             title={refused}
             diagnosticCode={refusal?.error}
-            reason={refusal && refused === t('deploymentTelemetry.sheet.refused.other')
+            reason={refusal && (refusal.part || refused === t('deploymentTelemetry.sheet.refused.other'))
               ? readDeploymentRefusalRecovery(refusal.error, refusal.details, undefined, refusal.failureCause?.errorCode,
                 { failureCause: refusal.failureCause })?.remedy
                 ?? readDeploymentFailureRecovery(refusal.error, refusal.details).remedy : undefined}

@@ -1,3 +1,4 @@
+import { POSTHOG_RESOURCE_NOT_FOUND } from './connectedReleasesContract.js';
 import { scanSortedPosthogPage } from './scan/sorted.js';
 /**
  * The three bound Triage source operations.
@@ -160,7 +161,7 @@ export const POSTHOG_FAILURE_CODES = {
     throttled: 'posthog/rate-limited',
     unauthorized: 'posthog/account-unauthorized',
     forbidden: 'posthog/permission-denied',
-    notFound: 'posthog/not-found',
+    notFound: POSTHOG_RESOURCE_NOT_FOUND,
     redirected: 'posthog/unexpected-redirect',
 } as const;
 

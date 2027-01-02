@@ -90,7 +90,7 @@ type DeploymentUiDomainHealthInput = Pick<DeploymentDomainAttachedVerifyInputV1,
     preferCertificate: boolean;
 }>;
 export type DeploymentUiDomainInput = Omit<DeploymentDomainRemoveInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>;
-export type DeploymentUiTelemetryInput = Pick<DeploymentEnvironmentTelemetrySetInputV1, 'collector' | 'capabilities' | 'confirmDelete' | 'rotate' | 'publicCollectorDomain' | 'hostedEvents'>;
+export type DeploymentUiTelemetryInput = Pick<DeploymentEnvironmentTelemetrySetInputV1, 'collector' | 'capabilities' | 'confirmDelete' | 'rotate' | 'publicCollectorDomain' | 'hostedEvents' | 'posthogProject'>;
 /** The host Action's typed pre-write refusals, kept with their details so the sheet recovers in place. */
 export type DeploymentUiTelemetryResult = DeploymentEnvironmentTelemetrySetSuccessV1
     | Readonly<{ ok: false; error: DeploymentTelemetrySetRefusalV1; details?: unknown; failureCause?: HappyError['failureCause'] }>
