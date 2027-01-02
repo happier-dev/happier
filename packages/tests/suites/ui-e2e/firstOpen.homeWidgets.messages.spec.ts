@@ -50,7 +50,6 @@ async function openArtifactStore(page: Page, app: URL, home: string, token: stri
         await gotoCommittedWithRetries(page, settings.href);
         const control = page.getByTestId('settings-account-recovery-key-reveal');
         await control.and(page.getByRole('button', { name: 'Show recovery key' })).click({ timeout: 60_000 });
-        await page.getByTestId('web-modal-confirm').click();
         const hide = control.and(page.getByRole('button', { name: 'Hide recovery key' }));
         await hide.waitFor({ state: 'visible' });
         const recovery = parseUnrotatedRecoveryKey(await page.getByTestId('settings-account-recovery-key-value').innerText());
