@@ -31,9 +31,11 @@ const provisionalHostedStopCounts = new WeakMap<TrackedSession, number>();
 export async function requestHostedStop(
   tracked: TrackedSession,
   request: () => Promise<LocalSessionHostEndResult>,
+  reason?: 'daemon_shutting_down',
 ): Promise<LocalSessionHostEndResult> {
   if (tracked.stopRequestedAtMs === undefined) {
     tracked.stopRequestedAtMs = Date.now();
+    if (reason) tracked.stopRequestedReason ??= reason;
     provisionalHostedStopCounts.set(tracked, 0);
     invalidateProcessLaunchDiscovery();
   }
@@ -49,11 +51,12 @@ export async function requestHostedStop(
     const pending = provisionalHostedStopCounts.get(tracked);
     if (pending !== undefined) {
       const definitivelyRefused = disposition === 'termination_unavailable' || disposition === 'peer_refused';
-      if (!definitivelyRefused || tracked.stopRequestedReason || tracked.hostedSession?.hasReportedCommandEnd()) {
+      if (!definitivelyRefused || tracked.stopRequestedReason === 'user_process_kill' || tracked.hostedSession?.hasReportedCommandEnd()) {
         provisionalHostedStopCounts.delete(tracked);
       } else if (pending === 1) {
         provisionalHostedStopCounts.delete(tracked);
         delete tracked.stopRequestedAtMs;
+        delete tracked.stopRequestedReason;
         invalidateProcessLaunchDiscovery();
       } else {
         provisionalHostedStopCounts.set(tracked, pending - 1);

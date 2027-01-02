@@ -1,3 +1,4 @@
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
@@ -436,7 +437,7 @@ describe('Session startup operation custody', () => {
         await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
           const response = await operations.observeExecution({ actionId: 'session.fork', input: { requestId: 'refused-fork' },
             execute: async operation => {
-              const result = await runRequesterSessionLifecycle({ sessionId: 'parent',
+              const result = await runRequesterSessionLifecycle<Awaited<ReturnType<typeof attemptNativeForkOpen>>>({ sessionId: 'parent',
                 context: { signal: operation.signal, localActionContext: operation }, stopSession,
                 spawnSession: async options => {
                   expect(options.projectSetupOperation?.operationAcceptance?.operationId).toBe('refused-fork-startup');
@@ -526,7 +527,7 @@ describe('Session startup operation custody', () => {
       await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
         const response = await operations.observeExecution({ actionId: 'session.fork', input: { requestId: 'native-fork-original' },
           execute: async operation => {
-            const result = await runRequesterSessionLifecycle({ sessionId: 'parent',
+            const result = await runRequesterSessionLifecycle<Awaited<ReturnType<typeof attemptNativeForkOpen>>>({ sessionId: 'parent',
               context: { signal: operation.signal, localActionContext: operation },
               spawnSession: async options => {
                 expect(options.nativeForkSource).toMatchObject({ sessionId: 'parent', providerSessionId: 'provider-parent' });
@@ -592,7 +593,7 @@ describe('Session startup operation custody', () => {
       expect(await response).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'fork-child' } });
     } finally { operations.runner.cancel({ accountId: 'account', machineId: 'machine' }, 'fork-startup'); await response.catch(() => undefined); }
   });
-  it.each(['open', 'cancel', 'exit'] as const)('retains the original operation after webhook acknowledgement until native startup can %s', async outcome => {
+  it.each(['open', 'cancel', 'exit', 'restart with surviving runner'] as const)('retains the original operation after webhook acknowledgement until native startup can %s', async outcome => {
     vi.useFakeTimers();
     const scope = { accountId: 'account', machineId: 'machine' };
     const operations = createHostActionOperationRuntime({ serverId: 'home', machineId: scope.machineId,
@@ -601,6 +602,7 @@ describe('Session startup operation custody', () => {
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(100), pid: 100, startedBy: 'daemon', happySessionId: 'session-child',
       agentRuntimeDaemonServiceAuthorityFilePath: '/private/authority.json' };
     const trackedSessions = [tracked];
+    const drain = createDaemonAdmissionDrain();
     const startupInput = createPreparedSessionStart('same-creation');
     let captured: SpawnSessionOptions | undefined;
     const stops: string[] = [];
@@ -655,6 +657,14 @@ describe('Session startup operation custody', () => {
         expect(successors).toEqual([]);
         expect(recovery.hasPendingIntendedRestarts('session-child')).toBe(false);
       } else {
+        if (outcome === 'restart with surviving runner') {
+          drain.beginShutdown();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(operations.store.get(scope, 'original-startup')).toMatchObject({ state: 'running' });
+          const restarted = createHostActionOperationRuntime({ serverId: 'home', machineId: scope.machineId,
+            resolveAccountId: async () => scope.accountId, supportsCoreCancellation: () => true });
+          expect(await restarted.handlers.getV2({ operationId: 'original-startup' })).toEqual({ kind: 'not_found' });
+        }
         tracked.agentRuntimeDaemonServiceSessionOpenAttestation = {
           request: { kind: 'create', sessionId: 'session-child', cwd: '/project' }, providerSessionId: 'native-child',
         };
@@ -666,7 +676,7 @@ describe('Session startup operation custody', () => {
       }));
       const settled = await response;
       expect(await rejoined).toEqual(settled);
-      if (outcome === 'open') {
+      if (outcome === 'open' || outcome === 'restart with surviving runner') {
         expect(settled).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'session-child' } });
       } else if (outcome === 'cancel') {
         // The Session creator projects this answer onto the operation.

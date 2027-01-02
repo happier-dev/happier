@@ -313,7 +313,10 @@ export function createStopSession(params: Readonly<{
       if (await options?.beforeSignalExactTrackedRunner?.(current, continuesAdmittedStop) === false
         || !isCapturedTrackedRunnerCurrent(pid)) return false;
       // A fresh explicit Stop takes over this runner. An End already reported by a host still belongs to its observer.
-      if (stoppedByPerson && !current.hostedSession?.hasReportedCommandEnd()) current.guardStopReceipt?.withdrawStopAdmission();
+      if (stoppedByPerson && !current.hostedSession?.hasReportedCommandEnd()) {
+        current.guardStopReceipt?.withdrawStopAdmission();
+        if (current.stopRequestedReason === 'daemon_shutting_down') delete current.stopRequestedReason;
+      }
       return true;
     };
     // The host's observer settles the exact launch key.
@@ -840,6 +843,7 @@ export function createStopSession(params: Readonly<{
           ...(endOpenRuns ? { endOpenRuns } : {}),
           ...(hostStopping ? { hostStopping } : {}),
         };
+        const reason = hostStopping && !stoppedByPerson ? 'daemon_shutting_down' : undefined;
         const hosted = session.hostedSession;
         if (hosted) {
           // The session host ends this Session; a signal to its pid would end every hosted Session.
@@ -850,7 +854,7 @@ export function createStopSession(params: Readonly<{
           }
           const signal = AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs);
           const end = await observeStopPhase('signal_request', () =>
-            requestHostedStop(session, () => hosted.end(stop, signal)));
+            requestHostedStop(session, () => hosted.end(stop, signal), reason));
           if (end.status !== 'termination_requested') {
             if ((end.status === 'host_unavailable' || end.status === 'not_hosted')
               && await hosted.waitForCommandEnd(signal)) {
@@ -918,13 +922,18 @@ export function createStopSession(params: Readonly<{
           if (!taken) logger.debug(`[DAEMON RUN] Session ${normalizedSessionId} runner did not take its stop reason`);
           if (!isSignalAuthorityCurrent()) continue;
         }
+        const recordHostStop = reason && session.stopRequestedAtMs === undefined && session.stopRequestedReason === undefined;
         session.stopRequestedAtMs ??= Date.now();
+        if (recordHostStop) session.stopRequestedReason = reason;
         // The runner lifecycle owns its established exit wait; one terminator owns every signal.
         const result = await observeStopPhase('signal_request', () => terminateTargets({
           targets: [{ pid: runner.pid, ...(runner.processStartTimeMs === undefined ? {} : { start: { startTimeMs: runner.processStartTimeMs } }) }],
           tree: false, waitForExit: false,
         }));
-        if (result.outcomes.some(outcome => outcome.outcome === 'refused')) continue;
+        if (result.outcomes.some(outcome => outcome.outcome === 'refused')) {
+          if (recordHostStop && session.stopRequestedReason === reason) delete session.stopRequestedReason;
+          continue;
+        }
         stoppedAny = true;
         signaledPids.push(pid);
       } catch (error) {

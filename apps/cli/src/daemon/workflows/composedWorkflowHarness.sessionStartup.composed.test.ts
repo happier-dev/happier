@@ -7,12 +7,16 @@ import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/p
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { createDaemonAdmissionDrain, projectSessionSpawnAdmissionRefusal, waitForSessionSpawnAdmission } from '@/daemon/lifecycle/admissionDrain';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createStopSession } from '@/daemon/sessions/stopSession';
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { WORKFLOW_STEP_STOPPED_WITH_DAEMON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createStartingMachinePoolWorkers } from '@/daemon/lifecycle/startingMachinePoolWorkers';
 import { readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -1022,13 +1026,16 @@ it.each([
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', receiverAlreadyBack: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true, recoverShutdown: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true, committedStop: 'daemon' },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true, committedStop: 'person' },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true, committedStop: 'restart with surviving runner' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true, copyProjectFiles: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', shutdownOutcomeUnproven: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'Home offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
   { count: 1, mode: 'plain', restart: false, stop: true, startupFault: 'reply lost before discovery' },
-] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, copy=$copyProjectFiles, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven, recover shutdown=$recoverShutdown)', async ({ count, mode, restart, stop, ...scenario }) => {
+] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, copy=$copyProjectFiles, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven, recover shutdown=$recoverShutdown, committed stop=$committedStop)', async ({ count, mode, restart, stop, ...scenario }) => {
   await installPoolPublisherFixture();
   const directory = await projectDirectory();
   const runId = randomUUID();
@@ -1040,6 +1047,7 @@ it.each([
   const starter = 'starter' in scenario ? scenario.starter : undefined;
   const localReceiver = localRefusal || selectLeadAfterWait || starter !== undefined;
   const recoverShutdown = 'recoverShutdown' in scenario;
+  const committedStop = 'committedStop' in scenario ? scenario.committedStop : undefined;
   const exerciseReceiver = 'startupFault' in scenario && scenario.startupFault === 'worker shutting down'
     && 'freePeer' in scenario && !copyProjectFiles;
   const receiver = localReceiver ? machineId : exerciseReceiver ? 'machine' : 'pool-worker';
@@ -1051,8 +1059,8 @@ it.each([
     encryption: mode === 'e2ee' ? { type: 'legacy', secret: accountSecret } : null,
   };
   const editWaiting = 'editWaiting' in scenario;
-  const launch = step('launch', { ...(editWaiting ? {} : { inputMode: 'none' }), execution: { conversation: { kind: 'fresh' } },
-    document: { text: editWaiting ? 'old-settings' : '', references: [], attachments: [] } });
+  const launch = step('launch', { ...(editWaiting || committedStop ? {} : { inputMode: 'none' }), execution: { conversation: { kind: 'fresh' } },
+    document: { text: committedStop ? 'Write a short report' : editWaiting ? 'old-settings' : '', references: [], attachments: [] } });
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
     blocks: starter ? [launch] : [{ kind: 'loop', id: 'batch', repetition: { kind: 'items', execution: editWaiting ? 'sequential' : 'parallel', failurePolicy: 'fail_stop',
       items: { kind: 'literal', value: Array.from({ length: count }, (_, index) => index) } },
@@ -1102,7 +1110,13 @@ it.each([
   let workerFull = localRefusal || starter !== undefined;
   const workers = createStartingMachinePoolWorkers({ machineId: () => receiver, readPressure: () => workerFull ? 'full' : 'room' });
   const receiverDrain = createDaemonAdmissionDrain();
-  const receivingDaemon = exerciseReceiver ? await (async () => {
+  const opening = Promise.withResolvers<void>();
+  const receiverDisconnected = Promise.withResolvers<{ kind: 'not_found' }>();
+  const committedSessionId = 'opening-pool-step';
+  const trackedOpening: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(101), pid: 101, startedBy: 'daemon',
+    happySessionId: committedSessionId, agentRuntimeDaemonServiceAuthorityFilePath: '/private/authority.json' };
+  const openingSessions = new Map([[trackedOpening.trackingKey, trackedOpening]]);
+  const receivingDaemon = exerciseReceiver && !committedStop ? await (async () => {
     const controlServer = await import('@/daemon/controlServer');
     let control: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
     const listen = vi.spyOn(controlServer, 'startDaemonControlServer').mockImplementation(async options => {
@@ -1254,7 +1268,9 @@ it.each([
   };
   const refusals = new Map<string, ReturnType<typeof ActionOperationSnapshotV1Schema.parse>>();
 
-  const shutdownOperations = createHostActionOperationRuntime({ machineId: receiver, resolveAccountId: async () => requester });
+  const shutdownOperations = createHostActionOperationRuntime({ machineId: receiver, resolveAccountId: async () => requester,
+    supportsCoreCancellation: () => Boolean(committedStop) });
+  const stopOpening = vi.fn(async () => ({ status: 'stopped' as const }));
   let retainBeforeRecovery = recoverShutdown;
   let receiverAvailable = true;
   let shutdownOperationId: string | undefined;
@@ -1265,9 +1281,18 @@ it.each([
     resolveEncryption: async () => ({ kind: 'available', witness: currentness }) });
   let shutdownSnapshot: ReturnType<typeof ActionOperationSnapshotV1Schema.parse> | undefined;
   const observeNativeStartup = async (request: Parameters<NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']>>[0]) => {
-    if (!receivingDaemon) throw new Error('Missing receiving daemon');
     const receive = createMachineSessionSpawnRpcHandler({ handlers: {
-      spawnSession: options => {
+      spawnSession: async options => {
+        if (committedStop) {
+          if (!options.sessionCreationTag) throw new Error('Missing creation tag');
+          freshSessionCreationTags.set(options.sessionCreationTag, committedSessionId);
+          freshSessionRecords.set(committedSessionId, createSessionRecordFixture({ id: committedSessionId, encryptionMode: 'plain',
+            metadata: JSON.stringify(buildCommittedLaunchMetadata({ options, directory, accountSettings: {} })) }));
+          return { type: 'success', sessionId: committedSessionId, sessionCreationOutcome: {
+            disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+          } };
+        }
+        if (!receivingDaemon) throw new Error('Missing receiving daemon');
         if (!recoverShutdown) receiverDrain.beginShutdown();
         // When the stop is reversible, this request is already in admission
         // when the daemon makes its final decision.
@@ -1279,7 +1304,14 @@ it.each([
         }
         return result;
       },
-    } });
+      ...(committedStop ? { stopSession: stopOpening } : {}),
+    }, ...(committedStop ? { awaitAgentSessionOpen: input => {
+      const observed = awaitTrackedRunnerAgentSessionOpen({ ...input,
+        subscribeChanges: listener => sessionChanges.subscribe(listener), getTrackedSessions: () => [...openingSessions.values()],
+      });
+      opening.resolve();
+      return observed;
+    } } : {}) });
     const direct = createMachineSessionDirectTargetTransport({
       machineId: receiver,
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
@@ -1327,6 +1359,8 @@ it.each([
       execute: async operation => stages.execution = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, input, {
         ...request.context, ...start.context, actionRequestId: creationKey,
         signal: operation.signal, operationAcceptance: operation.operationAcceptance,
+        ...(committedStop ? { operationProgress: operation.operationProgress, operationReview: operation.operationReview,
+          operationOwnerUpdate: operation.operationOwnerUpdate, operationCancellation: operation.operationCancellation } : {}),
       }),
     });
   };
@@ -1399,9 +1433,10 @@ it.each([
     observe: async ({ operationId }, mode, signal) => {
       if (operationId === shutdownOperationId) {
         if (!receiverAvailable) return { kind: 'not_found' };
-        return await shutdownOperations.handlers.getV2({ operationId,
+        const observation = shutdownOperations.handlers.getV2({ operationId,
           ...(mode !== 'get' ? { waitForTerminal: true } : {}),
         }, { signal });
+        return await Promise.race([observation, receiverDisconnected.promise]);
       }
       const operation = [...refusals.values()].find(record => record.operationId === operationId);
       if (!operation) throw new Error('unknown_fixture_operation');
@@ -1573,6 +1608,116 @@ it.each([
     room = true;
     workerFull = false;
     roomAvailable.resolve();
+    if (committedStop) {
+      await Promise.race([opening.promise, active.settled.then(outcome => {
+        throw new Error(`Run settled before the receiver awaited native open: ${JSON.stringify({ outcome, stages, receivingError })}`);
+      })]);
+      expect(freshSessionRecords.get(committedSessionId)?.id).toBe(committedSessionId);
+      expect(shutdownOperationId).toBeDefined();
+      const requestHostStop = async (stopSessions: boolean) => {
+        const stop = createStopSession({ trackedSessionsByKey: openingSessions,
+          waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must observe its Session end'); },
+          readHostAttachmentInfo: async () => null, readTerminalAttachmentInfo: async () => null });
+        const app = createDaemonControlApp({
+          getChildren: () => [...openingSessions.values()], machineId: receiver,
+          admissionDrain: receiverDrain, controlToken: 'receiver-control',
+          onHappySessionWebhook: async () => { throw new Error('Unexpected webhook during Stop'); },
+          spawnSession: async () => { throw new Error('Unexpected spawn during Stop'); },
+          stopSession: (id, stopIntent, _signal, options) => stop(id, { ...options, stopIntent }),
+          requestShutdown: () => {},
+        });
+        try {
+          const response = await app.inject({ method: 'POST', url: '/stop',
+            headers: { 'x-happier-daemon-token': 'receiver-control' }, payload: { stopSessions } });
+          expect(response.statusCode).toBe(200);
+          expect(response.json()).toMatchObject({ status: 'stopping' });
+        } finally { await app.close(); }
+      };
+      if (committedStop === 'restart with surviving runner') {
+        await requestHostStop(false);
+        expect(openingSessions.get(trackedOpening.trackingKey)).toBe(trackedOpening);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(shutdownOperations.store.get({ accountId: requester, machineId: receiver }, shutdownOperationId!))
+          .toMatchObject({ state: 'running' });
+        trackedOpening.agentRuntimeDaemonServiceSessionOpenAttestation = {
+          request: { kind: 'create', sessionId: committedSessionId, cwd: directory }, providerSessionId: 'resumed-native-session',
+        };
+        const beforeOpen = freshSessionRecords.get(committedSessionId)!;
+        freshSessionRecords.set(committedSessionId, { ...beforeOpen, active: true,
+          metadata: JSON.stringify({ ...JSON.parse(beforeOpen.metadata), machineId: receiver, claudeSessionId: 'resumed-native-session',
+            runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) });
+        receiverAvailable = false;
+        receiverDisconnected.resolve({ kind: 'not_found' });
+        sessionChanges.notifyChanged();
+        await expect(active.settled).resolves.toMatchObject({ value: { state: 'succeeded' } });
+        expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+        expect(sessionInput.enqueue.mock.calls[0]?.[0]).toMatchObject({ sessionId: committedSessionId });
+        expect(startKeys).toHaveLength(1);
+        expect(dispatches.size).toBe(0);
+        expect(stopOpening).not.toHaveBeenCalled();
+        return;
+      }
+      if (committedStop === 'daemon') {
+        const ending = Promise.withResolvers<void>();
+        const exited = Promise.withResolvers<void>();
+        trackedOpening.hostedSession = hostedSessionFixture({
+          hasReportedCommandEnd: () => !openingSessions.has(trackedOpening.trackingKey),
+          observed: exited.promise,
+          end: async options => {
+            expect(options).toMatchObject({ hostStopping: true });
+            ending.resolve();
+            await exited.promise;
+            return { status: 'termination_requested' };
+          },
+        });
+        const shutdown = requestHostStop(true);
+        await Promise.race([ending.promise, shutdown]);
+        expect(shutdownOperations.store.get({ accountId: requester, machineId: receiver }, shutdownOperationId!))
+          .toMatchObject({ state: 'running' });
+        openingSessions.delete(trackedOpening.trackingKey);
+        sessionChanges.notifyChanged();
+        exited.resolve();
+        await shutdown;
+      } else {
+        shutdownOperations.runner.cancel({ accountId: requester, machineId: receiver }, shutdownOperationId!);
+      }
+      const terminal = await active.settled;
+      expect(leaves()[0]?.progress.reason).toMatchObject({
+        code: committedStop === 'daemon' ? WORKFLOW_STEP_STOPPED_WITH_DAEMON : 'cancelled',
+      });
+      if (committedStop === 'daemon') {
+        expect(terminal).toMatchObject({ value: { state: 'interrupted', reason: WORKFLOW_STEP_STOPPED_WITH_DAEMON } });
+        expect(stopOpening).not.toHaveBeenCalled();
+        const leaf = leaves()[0]!;
+        expect(leaf.progress.execution).toMatchObject({ output: { operation: { state: 'failed',
+          result: { type: 'error', sessionId: committedSessionId, launchError: { code: 'daemon_shutting_down' } },
+        } } });
+        const owner = createWorkflowRunActionOwner({
+          resolveAccountId: async () => requester, storage: kit, definitions: unexpectedWorkflowDefinitions(),
+          resolveEncryption: async () => encryption,
+          observeRecovery: ({ index, progress }) => observeWorkflowInvocationRecoveryEvidence({
+            runId, invocationRecordId: index.id, machineId, credentials, progress,
+            getRun: async () => { throw new Error('No execution Run was created'); },
+            getOperation: async () => ({ kind: 'not_found' }),
+          }),
+        });
+        const detail = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+          actionId: 'workflow.run.invocations.get', input: { runId, invocationId: leaf.index.id },
+          context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' },
+        }));
+        expect(detail.invocation.recoveryAvailability).toMatchObject({
+          reattach: { kind: 'unavailable' }, retry: { kind: 'available' },
+          continueSameConversation: { kind: 'unavailable' }, continueFreshAgent: { kind: 'available' },
+        });
+      } else {
+        expect(stopOpening).toHaveBeenCalledOnce();
+      }
+      expect(leaves()[0]?.progress.workspace?.descriptor?.machineId).toBe(receiver);
+      expect(startKeys).toHaveLength(1);
+      expect(dispatches.size).toBe(0);
+      expect(sessionInput.enqueue).not.toHaveBeenCalled();
+      return;
+    }
     if (startupFault === 'reply lost before discovery') {
       if (stop) {
         await vi.waitFor(() => expect(deliveryAttempts).toBe(1));

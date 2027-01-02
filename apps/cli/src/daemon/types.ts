@@ -358,8 +358,8 @@ export interface TrackedSession {
    * of racing the in-flight stop.
    */
   stopRequestedAtMs?: number;
-  /** Person-requested process Kill; uses the same stopping fact, never a restart intent. */
-  stopRequestedReason?: 'user_process_kill';
+  /** Cause of a Stop admitted for this runner. */
+  stopRequestedReason?: 'user_process_kill' | 'daemon_shutting_down';
   /** Result already produced by the final runner-exit owner for Stop to reuse. */
   ownerRemainderResult?: OwnerRemainderResult;
   /**

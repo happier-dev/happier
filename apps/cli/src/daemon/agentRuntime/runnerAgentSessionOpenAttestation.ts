@@ -190,7 +190,7 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       : DEFAULT_OPEN_ATTESTATION_TIMEOUT_MS;
   const deadlineMs = timeoutMs === null ? null : Date.now() + timeoutMs;
   let observedTrackedSession: TrackedSession | null = null;
-  const exited = async (): Promise<RunnerExitedBeforeOpen> => {
+  const exited = async (exitObserved: boolean): Promise<RunnerExitedBeforeOpen> => {
     const tracked = observedTrackedSession;
     const detail = tracked?.happySessionId === sessionId ? tracked.spawnStartupReadinessFailure?.errorDetail : undefined;
     const failureCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
@@ -199,7 +199,9 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       ? { childExit: { code: exit.code, signal: exit.signal } } : {};
     // Somebody stopped this runner while it was starting: its end is no failure of the Agent.
     if (tracked?.happySessionId === sessionId && tracked.stopRequestedAtMs !== undefined) {
-      return Object.freeze({ status: 'runner_exited' as const, code: 'intent_changed', ...observedExit });
+      const code = exitObserved && tracked.stopRequestedReason === 'daemon_shutting_down'
+        ? 'daemon_shutting_down' : 'intent_changed';
+      return Object.freeze({ status: 'runner_exited' as const, code, ...observedExit });
     }
     // The exit owner already correlated and validated this runner's stderr.
     // Consume its typed result even if the same outage prevents Home reads.
@@ -276,7 +278,9 @@ export async function awaitTrackedRunnerAgentSessionOpen(
             processStartTimeMs: tracked.processStartTimeMs,
             processCommandHash: tracked.processCommandHash,
           });
-          if (attestation.failure && tracked.stopRequestedAtMs !== undefined) return await exited();
+          if (attestation.failure && tracked.stopRequestedAtMs !== undefined) {
+            return await exited(hasObservedRunnerExited(tracked));
+          }
           if (attestation.failure) return Object.freeze({
             status: 'construction_failed' as const, request: attestation.request,
             failure: attestation.failure, expectedTrackedRunner,
@@ -290,7 +294,7 @@ export async function awaitTrackedRunnerAgentSessionOpen(
           });
         }
         if (hasObservedRunnerExited(tracked)) {
-          return await exited();
+          return await exited(true);
         }
       } else if (
         observedTrackedSession
@@ -298,7 +302,7 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       ) {
         // The daemon removes a tracked runner only after its child-exit owner has
         // observed a terminal exit. This is terminal evidence, not a clock.
-        return await exited();
+        return await exited(true);
       }
       const remainingMs = deadlineMs === null ? null : deadlineMs - Date.now();
       if (remainingMs !== null && remainingMs <= 0) break;

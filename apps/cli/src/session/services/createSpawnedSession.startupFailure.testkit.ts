@@ -1,4 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -55,6 +57,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     publishFailure?: (persist: (mutation: SessionTurnMutationV1) => Promise<void>) => Promise<void>;
     /** Somebody stops the start while its runner still opens the Agent, as during a Project's setup. */
     stopWhileOpening?: boolean;
+    restartWhileOpening?: boolean;
 }>) {
     const { preparationCode, settlementKind } = input;
     const agent = input.agent ?? { id: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
@@ -63,9 +66,11 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     const machineId = 'machine-native-startup-failure';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'fixture-account' })).toString('base64url')}.signature`, encryption: null } as const;
     let operationSequence = 0;
-    const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'fixture-account',
+    const newOperationRuntime = () => createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'fixture-account',
         supportsCoreCancellation: () => true,
         generateOperationId: () => `native-startup-${++operationSequence}` });
+    const operations = newOperationRuntime();
+    const drain = createDaemonAdmissionDrain();
     let row: ReturnType<typeof createCurrentSessionProjectionRecordFixture> | null = null;
     const runners: ReturnType<typeof spawn>[] = [];
     const tracked = new Map<SessionTrackingKey, TrackedSession>();
@@ -258,13 +263,13 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     const actionInput = { creationKey: 'native-exit', executionTarget: { serverId: 'fixture-home', machineId },
         directory: { kind: 'managed' as const },
         agentTarget: { kind: 'agent' as const, identity: agent.identity },
-        initialInput: { text: 'Must wait for a native runner' }, initialTriggers: [],
+        ...(input.restartWhileOpening ? {} : { initialInput: { text: 'Must wait for a native runner' } }), initialTriggers: [],
         connectedServices: { v: 2 as const, bindingsByServiceId: {} }, memoryEnabled: false };
-    const invoke = (observeSessionCommit = false) => {
+    const invoke = (observeSessionCommit = false, runtime = operations) => {
       const observedInput = { ...actionInput, ...(observeSessionCommit ? { observeSessionCommit: true } : {}) };
-      return operations.observeExecution({ actionId: 'session.spawn_new', input: observedInput,
+      return runtime.observeExecution({ actionId: 'session.spawn_new', input: observedInput,
         actionRequestId: actionInput.creationKey, execute: context => runWithServerHttpBaseUrl('https://fixture.example.test', () => executor.execute('session.spawn_new', observedInput,
-            { ...context, surface: observeSessionCommit ? 'ui' : 'cli', authority: 'present_user', serverId: 'fixture-home',
+            { ...context, surface: observeSessionCommit || input.restartWhileOpening ? 'ui' : 'cli', authority: 'present_user', serverId: 'fixture-home',
                 presentUserConfirmation: { actionId: 'session.spawn_new' } })) });
     };
     try {
@@ -286,6 +291,41 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
                 const terminal = invoke();
                 const runner = [...tracked.values()][0];
                 if (!runner || !creationTag) throw new Error('Missing committed runner identity');
+                if (input.restartWhileOpening) {
+                    const app = createDaemonControlApp({ machineId, admissionDrain: drain, controlToken: 'receiver-control',
+                        getChildren: () => [...tracked.values()],
+                        onHappySessionWebhook: async () => { throw new Error('Unexpected webhook during Restart'); },
+                        spawnSession: async () => { throw new Error('Unexpected launch during Restart'); },
+                        stopSession: async () => { throw new Error('Plain Restart must preserve the runner'); },
+                        requestShutdown: () => {},
+                    });
+                    try {
+                        const reply = await app.inject({ method: 'POST', url: '/stop',
+                            headers: { 'x-happier-daemon-token': 'receiver-control' }, payload: { stopSessions: false } });
+                        expect(reply.json()).toMatchObject({ status: 'stopping' });
+                    } finally { await app.close(); }
+                    expect(await operations.handlers.getV2({ operationId: 'native-startup-1' }))
+                        .toMatchObject({ kind: 'found', operation: { state: 'running' } });
+                    // Lose the terminal reply at the transport boundary; the original process has no durable Action receipt.
+                    const disconnected = Promise.withResolvers<'disconnected'>();
+                    const reply = Promise.race([terminal, disconnected.promise]);
+                    disconnected.resolve('disconnected');
+                    expect(await reply).toBe('disconnected');
+                    const restarted = newOperationRuntime();
+                    expect(await restarted.handlers.getV2({ operationId: 'native-startup-1' })).toEqual({ kind: 'not_found' });
+                    expect(runner.childProcess).toMatchObject({ exitCode: null, signalCode: null });
+                    runner.agentRuntimeDaemonServiceSessionOpenAttestation = {
+                        request: { kind: 'create', sessionId, cwd: home }, providerSessionId: 'native-session',
+                    };
+                    sessionChanges.notifySessionChanged(sessionId);
+                    expect(await terminal).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+                    expect(await invoke(false, restarted)).toMatchObject({ ok: true, result: { type: 'success',
+                        sessionId, disposition: 'rejoined' } });
+                    expect(launches).toBe(1);
+                    expect(admittedInputs).toBe(0);
+                    expect(unknownRequests).toEqual([]);
+                    return;
+                }
                 if (input.stopWhileOpening) {
                     expect(await operations.handlers.cancel({ operationId: 'native-startup-1' })).toEqual({ kind: 'requested' });
                     expect(await terminal).toMatchObject({ ok: false, errorCode: 'cancelled' });

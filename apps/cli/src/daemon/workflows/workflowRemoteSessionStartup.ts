@@ -14,7 +14,7 @@ import { stopsWorkflowOwnedWork } from './coordinator';
 import type { WorkflowRemoteSessionStartup } from './sessionStepExecutor';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import {
-  readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError,
+  readRetainedWorkflowSessionStartupFailure, readWorkflowCommittedStartupShutdown, readWorkflowSessionStartupError,
   readWorkflowSessionPlacementRefusal, readWorkflowSessionTargetUnavailable, retryWorkflowSessionStartupForCapacity,
 } from './workflowSessionStartupFailure';
 
@@ -45,18 +45,18 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
       }
     };
     const poolMachineId = request.poolMachineId;
-    const throwPlacementRefusal = (result: unknown) => {
+    const throwStartupInterruption = (result: unknown) => {
       const parsed = SessionSpawnNewActionResultV1Schema.safeParse(result);
       if (parsed.success && parsed.data.type === 'error') {
-        const refusal = readWorkflowSessionPlacementRefusal(parsed.data, poolMachineId);
-        if (refusal) throw refusal;
+        const interruption = readWorkflowCommittedStartupShutdown(parsed.data)
+          ?? readWorkflowSessionPlacementRefusal(parsed.data, poolMachineId);
+        if (interruption) throw interruption;
       }
     };
     const effectResult = (result: unknown) => {
       const session = SessionSpawnNewActionResultV1Schema.safeParse(result);
       if (session.success && session.data.type === 'error') {
-        const placementRefusal = readWorkflowSessionPlacementRefusal(session.data, poolMachineId);
-        if (placementRefusal) throw placementRefusal;
+        throwStartupInterruption(session.data);
         const refusal = projectSessionSpawnNewRefusalFailureV1(session.data);
         throw new WorkflowSessionCompositionError(refusal.errorCode, refusal.error,
           undefined, undefined, undefined, refusal.failureCause);
@@ -79,7 +79,7 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
       if (!result.ok && !isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
         const unavailable = poolMachineId && readWorkflowSessionTargetUnavailable(poolMachineId, result.errorCode, result.effectAttempted);
         if (unavailable) throw unavailable;
-        throwPlacementRefusal(result.details);
+        throwStartupInterruption(result.details);
         throw new WorkflowSessionCompositionError(result.errorCode, result.error, undefined, undefined, undefined, result.failureCause);
       }
       if (result.ok) {
@@ -142,7 +142,7 @@ export function createWorkflowRemoteSessionStartup(deps: Readonly<{
         if (settled && !settled.ok && !isActionOutcomeUnknownErrorCodeV1(settled.errorCode)) {
           const unavailable = poolMachineId && readWorkflowSessionTargetUnavailable(poolMachineId, settled.errorCode, settled.effectAttempted);
           if (unavailable) throw unavailable;
-          throwPlacementRefusal(settled.details);
+          throwStartupInterruption(settled.details);
           throw new WorkflowSessionCompositionError(settled.errorCode, settled.error, undefined, undefined, undefined, settled.failureCause);
         }
         const result = effectResult(settled?.ok ? settled.result : operation.result);

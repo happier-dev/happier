@@ -6,7 +6,7 @@ import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/pro
 import { logger } from '@/ui/logger';
 import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSession';
 import { NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE } from '@happier-dev/agent-session-host/nativeSessionBoundaryError';
-import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionStartupFailurePreview, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { isSessionSpawnBrokerUnavailable } from '@happier-dev/protocol/spawnSession';
 import { isSharedModelRefusedByItsComputerV1, SHARED_MODEL_REFUSED_BY_ITS_COMPUTER_TEXT_V1 } from '@happier-dev/protocol/providers/refusalTextV1';
@@ -157,7 +157,12 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             const code = opened.status === 'construction_failed' ? opened.failure.code : opened.code;
             const creation = operation?.operationAcceptance?.actionId === 'session.spawn_new';
             // The same answer as for a Stop that came before the process: what waits for this Session keeps waiting.
-            if (code === 'intent_changed') {
+            if (opened.status === 'runner_exited' && code === 'daemon_shutting_down' && creation) {
+                const message = SESSION_PREPARATION_FAILURE_PREVIEWS[code];
+                return { type: 'error', sessionId, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: message,
+                    errorDetail: { kind: 'launch_error', code, message } };
+            }
+            if (code === 'intent_changed' || (opened.status === 'runner_exited' && code === 'daemon_shutting_down')) {
                 return creation ? { type: 'error', sessionId, errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' }
                     : projectDaemonSpawnUnavailable('intent_changed', 'The Session was stopped while it was starting');
             }

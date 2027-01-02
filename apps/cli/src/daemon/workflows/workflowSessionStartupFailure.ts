@@ -1,7 +1,7 @@
 import { POOL_WITHOUT_ACCOUNT } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_STEP_STOPPED_WITH_DAEMON, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -83,10 +83,20 @@ export function readWorkflowSessionPlacementRefusal(
     'effectAttempted' in refusal ? refusal.effectAttempted : undefined);
 }
 
+export function readWorkflowCommittedStartupShutdown(
+  refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>,
+): WorkflowSessionCompositionError | undefined {
+  return 'sessionId' in refusal && refusal.sessionId
+    && 'launchError' in refusal && refusal.launchError?.code === 'daemon_shutting_down'
+    ? new WorkflowSessionCompositionError(WORKFLOW_STEP_STOPPED_WITH_DAEMON) : undefined;
+}
+
 /** Decode the creator’s refusal for both live and recovered Workflow steps. */
 function workflowSessionStartupRefusalError(
   refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, occurredAt: number, machineId?: string,
 ): WorkflowSessionCompositionError {
+  const shutdown = readWorkflowCommittedStartupShutdown(refusal);
+  if (shutdown) return shutdown;
   const placementRefusal = readWorkflowSessionPlacementRefusal(refusal, machineId);
   if (placementRefusal) return placementRefusal;
   const launch = 'launchError' in refusal ? refusal.launchError : undefined;

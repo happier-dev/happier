@@ -1493,6 +1493,9 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       return new WorkflowLeafFailure(recoverable ? 'interrupted' : 'outcome_uncertain', code);
     }
     case 'failed': {
+      if (record.blockKind === 'step' && code === WORKFLOW_STEP_STOPPED_WITH_DAEMON) {
+        return new WorkflowLeafFailure('interrupted', code);
+      }
       if (record.blockKind === 'group' || record.blockKind === 'if' || record.blockKind === 'loop'
         || record.blockKind === 'parallel' || record.blockKind === 'workflow') {
         // Structural frames already settle the authored failure policy. A

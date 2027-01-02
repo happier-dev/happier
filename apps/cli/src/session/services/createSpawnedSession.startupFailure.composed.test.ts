@@ -49,14 +49,19 @@ describe('durable creation after daemon startup refusal', () => {
         ['cursor_workspace_trust_required', 'returned'],
         ['broker_unavailable', 'returned'],
     ] as const)('retains the typed startup cause after the webhook (%s, %s)', async (code, settlementKind) => {
+        const failureReason = code === 'agent_cli_not_runnable' ? 'permission_denied' : 'unclassified_provider_error';
+        const clientFailureCause = {
+            code: code === 'agent_cli_not_runnable' ? 'EACCES' : code,
+            phase: 'client_start',
+            failureReason,
+        } as const;
         const failureCause = code === 'broker_unavailable'
             ? { code, phase: 'authentication', failureReason: 'unknown', actionCause: {
                 phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: code, httpStatus: null } } as const
-            : { code: code === 'agent_cli_not_runnable' ? 'EACCES' : code, phase: 'client_start',
-            failureReason: code === 'agent_cli_not_runnable' ? 'permission_denied' : 'unclassified_provider_error' } as const;
+            : clientFailureCause;
         const error = code === 'broker_unavailable' ? new SessionTeamCredentialLaunchUnavailableError(code)
             : new PluginError({ code, message: 'PRIVATE_NATIVE_STARTUP_BODY',
-            details: { failureCause, path: '/PRIVATE_NATIVE_HOME', token: 'PRIVATE_NATIVE_TOKEN' } });
+            details: { failureCause: clientFailureCause, path: '/PRIVATE_NATIVE_HOME', token: 'PRIVATE_NATIVE_TOKEN' } });
         await assertStartupFailureThroughCli({ preparationCode: code, settlementKind,
             expectedFailureCause: failureCause, publishFailure: async persist => {
                 // Match the real construction catch: classify the native error,
@@ -96,6 +101,9 @@ describe('durable creation after daemon startup refusal', () => {
         ['opened', 'returned'],
     ] as const)('preserves the exact native startup outcome (%s, %s) independently of committed progress', async (preparationCode, settlementKind) => {
         await assertStartupFailureThroughCli({ preparationCode, settlementKind });
+    });
+    it('rejoins a person’s New Session after a restart with surviving runner and a lost reply', async () => {
+        await assertStartupFailureThroughCli({ preparationCode: 'opened', settlementKind: 'returned', restartWhileOpening: true });
     });
     it('ends as cancelled when somebody stops it while the Agent opens', async () => {
         await assertStartupFailureThroughCli({ preparationCode: 'opened', settlementKind: 'returned', stopWhileOpening: true });
