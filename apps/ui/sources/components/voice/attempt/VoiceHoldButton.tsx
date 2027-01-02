@@ -84,10 +84,18 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
         onPressIn: () => { secondaryGesture.current = false; moved.current = false; },
         onPressOut: (event) => {
             const native = event?.nativeEvent;
+            // Native Pressability deactivates outside its region while the same finger is still down.
+            if (Platform.OS !== 'web' && native && typeof native === 'object'
+                && 'identifier' in native && 'touches' in native && Array.isArray(native.touches)) {
+                const touches: readonly unknown[] = native.touches;
+                if (touches.some(touch => touch !== null && typeof touch === 'object'
+                    && 'identifier' in touch && touch.identifier === native.identifier)) {
+                    cancel();
+                    return;
+                }
+            }
             const type = event && 'type' in event && typeof event.type === 'string' ? event.type
                 : native && typeof native === 'object' && 'type' in native && typeof native.type === 'string' ? native.type : null;
-            // Native Pressability owns the press rectangle. Its move/cancel
-            // deactivation cancels; ordinary release is handled below.
             if (type && ['touchmove', 'mousemove', 'pointermove', 'touchcancel', 'pointercancel', 'responderterminate'].includes(type.toLowerCase())) cancel();
         },
         onFocusChange: (focused) => { if (!focused) cancel(); },

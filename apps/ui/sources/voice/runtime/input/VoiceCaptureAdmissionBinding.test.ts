@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 const nativeAudio = createNativeVoicePcmCaptureHarness();
@@ -129,6 +130,34 @@ describe('createVoiceCaptureAdmissionBinding', () => {
         }
 
         expect(admission.acquire('conversation').status).toBe('acquired');
+    });
+
+    it('keeps the replacement microphone admission when an older permission request refuses the same field', async () => {
+        const admission = createVoiceCaptureAdmissionController();
+        const captureOwner = createCaptureOwner();
+        const permission = createDeferred<{ granted: boolean; canAskAgain: boolean }>();
+        const requested = createDeferred<void>();
+        captureOwner.requestPermission.mockImplementationOnce(() => {
+            requested.resolve();
+            return permission.promise;
+        });
+        const binding = createVoiceCaptureAdmissionBinding({ admission, captureOwner, productOwner: 'dictation' });
+        const args = { sessionId: 'same-field', provider: 'recorded_audio', handsFree: false } as const;
+
+        const old = binding.startCapture(args).catch((error: unknown) => error);
+        await requested.promise;
+        await binding.stopSession(args.sessionId);
+        await binding.startCapture(args);
+        permission.resolve({ granted: false, canAskAgain: false });
+        expect(await old).toBeInstanceOf(Error);
+
+        const competing = admission.acquire('conversation');
+        if (competing.status === 'acquired') competing.lease.release();
+        expect(competing).toEqual({ status: 'busy', activeOwner: 'dictation' });
+        await binding.stopSession(args.sessionId);
+        const afterStop = admission.acquire('conversation');
+        expect(afterStop.status).toBe('acquired');
+        if (afterStop.status === 'acquired') afterStop.lease.release();
     });
 
     it('releases after permission or acquisition failure and preserves the typed cause', async () => {

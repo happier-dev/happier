@@ -472,11 +472,17 @@ describe('mounted field Dictation Actions', () => {
         const { router } = await import('expo-router');
         const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
         let setInSetup!: React.Dispatch<React.SetStateAction<boolean>>;
+        let setEditable!: React.Dispatch<React.SetStateAction<boolean>>;
+        let setDictationEnabled!: React.Dispatch<React.SetStateAction<boolean>>;
         let setDraft!: React.Dispatch<React.SetStateAction<'grove' | 'orchard' | 'birch'>>;
         const drafts = { grove: 'Maple Grove', orchard: 'Maple Orchard', birch: 'Birch' };
         function SessionDictation({ draft }: { draft: keyof typeof drafts }) {
-            const dictation = useTextInputDictation({ controlId: draft, enabled: true,
-                presented: true, editable: true, transcriptionSessionId: null,
+            const [editable, changeEditable] = React.useState(true);
+            const [enabled, changeEnabled] = React.useState(true);
+            setEditable = changeEditable;
+            setDictationEnabled = changeEnabled;
+            const dictation = useTextInputDictation({ controlId: draft, enabled,
+                presented: true, editable, transcriptionSessionId: null,
                 onTranscription: text => { drafts[draft] += ` ${text}`; } });
             return <>
                 <AgentInputDictationButton status={dictation.status} onPress={dictation.onPress}
@@ -561,6 +567,25 @@ describe('mounted field Dictation Actions', () => {
         await screen.pressByTestIdAsync('agent-input-dictation');
         expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
         expect(screen.findByTestId('web-modal-button-0')).toBeNull();
+        const originalActions = storage.getState().settings.actionsSettingsV1;
+        try {
+            await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                actions: {
+                    'ui.voice_global.dictation.retry': { disabledSurfaces: ['ui'] },
+                    'ui.voice_global.dictation.cancel': { disabledSurfaces: ['ui'] },
+                },
+            }) }); });
+            for (const operation of ['retry', 'discard']) {
+                await screen.pressByTestIdAsync(`agent-input-dictation-recovery-${operation}`);
+                const notice = screen.findByTestId('web-modal-button-0');
+                expect.soft(notice, `${operation} refusal must be visible`).toBeTruthy();
+                if (notice) await screen.pressByTestIdAsync('web-modal-button-0');
+                expect.soft(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
+                expect.soft(drafts.grove).toBe(groveBeforeRetry);
+            }
+        } finally {
+            await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: originalActions }); });
+        }
         const startsBeforeSetup = recording.starts;
         await openSetup();
         transcriptionFails = false;
@@ -571,6 +596,44 @@ describe('mounted field Dictation Actions', () => {
         const groveAfterRetry = drafts.grove;
         expect(recording.starts).toBe(startsBeforeSetup);
         expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeNull();
+
+        const requestsBeforeLock = countTranscriptions();
+        await screen.pressByTestIdAsync('agent-input-dictation');
+        expect(voiceDictationController.getSnapshot().status).toBe('listening');
+        await act(async () => { setEditable(false); });
+        expect(voiceDictationController.getSnapshot().status).toBe('idle');
+        expect(countTranscriptions()).toBe(requestsBeforeLock);
+        await act(async () => { setEditable(true); });
+
+        const keepRecording = async () => {
+            await screen.pressByTestIdAsync('agent-input-dictation');
+            await screen.pressByTestIdAsync('agent-input-dictation');
+            expect(screen.findByTestId('agent-input-dictation-recovery-retry')).toBeTruthy();
+        };
+        transcriptionFails = true;
+        await keepRecording();
+        await act(async () => { setEditable(false); });
+        await act(async () => { setEditable(true); });
+        const keptAfterUnlock = screen.findByTestId('agent-input-dictation-recovery-retry');
+        expect.soft(keptAfterUnlock, 'a brief input lock must preserve the recording').toBeTruthy();
+        if (!keptAfterUnlock) await keepRecording();
+        await screen.pressByTestIdAsync('agent-input-dictation-recovery-discard');
+        expectNoRecovery();
+
+        await keepRecording();
+        await act(async () => { setDictationEnabled(false); });
+        expectNoRecovery();
+        await act(async () => { setDictationEnabled(true); });
+        await keepRecording();
+        const featureToggles = storage.getState().settings.featureToggles;
+        try {
+            await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { ...featureToggles, voice: false } }); });
+            expectNoRecovery();
+        } finally {
+            await act(async () => { storage.getState().applySettingsLocal({ featureToggles }); });
+        }
+        expect(drafts.grove).toBe(groveAfterRetry);
+        transcriptionFails = false;
 
         const actionsBeforeCancel = storage.getState().settings.actionsSettingsV1;
         await screen.pressByTestIdAsync('agent-input-dictation');
@@ -613,6 +676,37 @@ describe('mounted field Dictation Actions', () => {
         } finally {
             revoke.mockRestore();
             await screen.unmount();
+        }
+        // A plugin mount's generated id cannot reopen the old mount's recording.
+        await restoredConnection?.dispose();
+        restoredConnection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', credentials,
+            request: (url, init) => home.request(url, init) });
+        const { PluginDictationButton } = await import('@/components/plugins/surfaces/PluginDictationButton');
+        const insertPluginWords = vi.fn();
+        const plugin = (key: string) => <PluginDictationButton key={key} testID="plugin-words" onTranscription={insertPluginWords} />;
+        const pluginScreen = await renderScreen(plugin('old'), { wrapper });
+        try {
+            await pluginScreen.pressByTestIdAsync('plugin-words');
+            expect(voiceDictationController.getSnapshot().status).toBe('listening');
+            await pluginScreen.pressByTestIdAsync('plugin-words');
+            expect(pluginScreen.findByTestId('plugin-words-retry')).toBeTruthy();
+            await pluginScreen.update(plugin('new'));
+            transcriptionFails = false;
+            await pluginScreen.pressByTestIdAsync('plugin-words');
+            expect(voiceDictationController.getSnapshot().status).toBe('listening');
+
+            const startsBeforeReplacement = recording.starts;
+            const stopsBeforeReplacement = recording.stops;
+            const requestsBeforeReplacement = countTranscriptions();
+            await pluginScreen.update(plugin('replacement'));
+            await pluginScreen.pressByTestIdAsync('plugin-words');
+            expect(voiceDictationController.getSnapshot().status).toBe('listening');
+            expect(recording.starts).toBe(startsBeforeReplacement + 1);
+            expect(recording.stops).toBe(stopsBeforeReplacement + 1);
+            expect(countTranscriptions()).toBe(requestsBeforeReplacement);
+            expect(insertPluginWords).not.toHaveBeenCalled();
+        } finally {
+            await pluginScreen.unmount();
         }
     });
 });

@@ -158,6 +158,7 @@ export function createLocalVoiceTtsController(options?: Readonly<{
           readAloudChunkChars: readLocalConversationVoiceSettings(settings.voice).streaming.ttsChunkChars,
           networkTimeoutMs: config.networkTimeoutMs,
           registerPlaybackStopper: playback.registerStopper.captureAttempt!(),
+          onPlaybackCancelled: abort,
           onSpeaking: () => { if (current()) { publish('speaking'); ctx.onSpeaking(); } },
         });
         return { status: current() ? 'completed' : 'cancelled' };

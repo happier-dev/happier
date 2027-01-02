@@ -1,11 +1,11 @@
 /** @vitest-environment jsdom */
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
 import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
-import { VoiceHoldControl } from './VoiceHoldButton';
+import { VoiceHoldButton, VoiceHoldControl } from './VoiceHoldButton';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -101,6 +101,50 @@ describe('VoiceHoldControl under a mouse', () => {
             expect(beginHoldToTalk).toHaveBeenCalledTimes(2);
         } finally {
             await act(async () => { reactNativeWebAppState.emit('active'); });
+            await screen.unmount();
+        }
+    });
+});
+
+describe('VoiceHoldButton on native touch', () => {
+    it.each([
+        { platform: 'android', place: 'outside', secondFinger: false },
+        { platform: 'ios', place: 'outside', secondFinger: false },
+        { platform: 'android', place: 'inside', secondFinger: false },
+        { platform: 'ios', place: 'inside', secondFinger: false },
+        { platform: 'android', place: 'inside', secondFinger: true },
+        { platform: 'ios', place: 'inside', secondFinger: true },
+    ] as const)('settles once on $platform, $place with second finger $secondFinger', async ({ platform, place, secondFinger }) => {
+        const previousPlatform = Platform.OS;
+        Platform.OS = platform;
+        const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+        const tap = vi.fn();
+        const screen = await renderScreen(
+            <VoiceHoldButton testID="native-hold" accessibilityLabel="Hold to talk" icon={null} onPress={tap} beginHoldToTalk={() => held} />,
+        );
+        try {
+            const gesture = screen.findHostByTestId('native-hold-gesture')!.props;
+            const button = screen.findHostByTestId('native-hold')!.props;
+            const finger = { identifier: 7, pageX: 16, pageY: 16 };
+            const resting = secondFinger ? [{ identifier: 8, pageX: 70, pageY: 60 }] : [];
+            const active = { nativeEvent: { ...finger, touches: [finger, ...resting], changedTouches: [finger] } };
+            const released = { nativeEvent: { ...finger, touches: resting, changedTouches: [finger] } };
+            await act(async () => { button.onPressIn(active); button.onLongPress(active); });
+            // The native responder reports deactivation via Pressable. Its synthetic
+            // event has touch lists and no DOM event type.
+            if (place === 'outside') {
+                const moved = { ...finger, pageX: 160 };
+                await act(async () => button.onPressOut({ nativeEvent: { ...moved, touches: [moved], changedTouches: [moved] } }));
+            }
+            await act(async () => {
+                if (place === 'inside') button.onPressOut(released);
+                gesture.onTouchEnd(released);
+            });
+            expect(held.cancel).toHaveBeenCalledTimes(place === 'outside' ? 1 : 0);
+            expect(held.release).toHaveBeenCalledTimes(place === 'inside' ? 1 : 0);
+            expect(tap).not.toHaveBeenCalled();
+        } finally {
+            Platform.OS = previousPlatform;
             await screen.unmount();
         }
     });

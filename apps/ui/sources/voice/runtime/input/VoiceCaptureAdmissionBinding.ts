@@ -35,16 +35,16 @@ export function createVoiceCaptureAdmissionBinding<Start extends { sessionId: st
         lease: VoiceCaptureAdmissionLease;
     }> | null = null;
 
-    const releaseAdmission = (sessionId?: string | null): void => {
-        const admission = active;
-        if (!admission) return;
-        if (sessionId && admission.sessionId !== sessionId) return;
+    const admissionForSession = (sessionId?: string | null) =>
+        !sessionId || active?.sessionId === sessionId ? active : null;
+    const release = (lease: VoiceCaptureAdmissionLease | undefined): void => {
+        if (!active || active.lease !== lease) return;
         active = null;
-        admission.lease.release();
+        lease.release();
     };
 
     return {
-        releaseAdmission,
+        releaseAdmission: (sessionId?: string | null) => release(admissionForSession(sessionId)?.lease),
         startCapture: async (args: Start) => {
             if (active) {
                 throw new VoiceCaptureBusyError(active.lease.owner);
@@ -60,16 +60,17 @@ export function createVoiceCaptureAdmissionBinding<Start extends { sessionId: st
             try {
                 await input.captureOwner.startCapture(args);
             } catch (error) {
-                releaseAdmission(args.sessionId);
+                release(admission.lease);
                 throw error;
             }
         },
         stopCapture: (args: Stop) => input.captureOwner.stopCapture(args),
         stopSession: async (sessionId?: string | null, options?: CaptureStopOptions) => {
+            const lease = admissionForSession(sessionId)?.lease;
             try {
                 await input.captureOwner.stopSession(sessionId, ...(options ? [options] : []));
             } finally {
-                releaseAdmission(sessionId);
+                release(lease);
             }
         },
     };

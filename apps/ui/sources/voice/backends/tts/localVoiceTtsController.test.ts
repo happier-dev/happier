@@ -452,6 +452,25 @@ describe('localVoiceTtsController', () => {
         }
     });
 
+    it.each(['onStopped', 'onDone'] as const)('reports the device Read Aloud outcome after %s', async terminal => {
+        const settings = storage.getState().settings;
+        const local = readLocalConversationVoiceSettings(settings.voice);
+        storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeLocalConversationVoiceSettings({
+            ...settings.voice, providerId: 'local_conversation',
+        }, { ...local, tts: { ...local.tts, provider: 'device' } }) }, settings));
+        account.replaceAccountSettings('voice', { settings: storage.getState().settings, version: 1 });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        expoSpeechSpeak.mockImplementationOnce((_text, options) => {
+            options.onStart?.();
+            options[terminal]?.();
+        });
+        const executor = createDefaultActionExecutor();
+        await expect(executor.execute('ui.voice_global.say.start', { text: 'Chosen readout.' }, { surface: 'ui' }))
+            .resolves.toMatchObject({ ok: true, result: { status: terminal === 'onStopped' ? 'cancelled' : 'completed' } });
+        await expect(executor.execute('ui.voice_global.say.start', { text: 'Next readout.' }, { surface: 'ui' }))
+            .resolves.toMatchObject({ ok: true, result: { status: 'completed' } });
+    });
+
     it('retires an Action readout when its Account disconnects', async () => {
         const settings = storage.getState().settings;
         const local = readLocalConversationVoiceSettings(settings.voice);

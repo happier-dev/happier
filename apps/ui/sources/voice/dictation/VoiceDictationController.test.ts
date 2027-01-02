@@ -1282,7 +1282,7 @@ describe('createVoiceDictationController', () => {
         }
     });
 
-    it('waits for cross-session teardown to release admission before starting the next session', async () => {
+    it.each(['switch', 'cancel then switch', 'cancel then withdraw switch'] as const)('handles the next field during cross-session teardown after %s', async transition => {
         const teardownSettled = createDeferred<void>();
         let restoreEntered = false;
         const rawCaptureOwner = createRealCaptureBoundary({
@@ -1319,8 +1319,10 @@ describe('createVoiceDictationController', () => {
             await expect(controller.toggle('session-a')).resolves.toEqual({ kind: 'started' });
             expect(physicalRecognition.start).toHaveBeenCalledOnce();
 
+            const cancelling = transition === 'switch' ? null : controller.cancel('session-a');
             let switchSettled = false;
-            const switching = controller.toggle('session-b').then(
+            let replacementMounted = true;
+            const switching = controller.toggle('session-b', undefined, () => replacementMounted).then(
                 (result) => ({ status: 'resolved' as const, result }),
                 (error: unknown) => ({ status: 'rejected' as const, error }),
             ).then((outcome) => {
@@ -1339,8 +1341,18 @@ describe('createVoiceDictationController', () => {
                 activeOwner: 'dictation',
             });
 
+            if (transition === 'cancel then withdraw switch') replacementMounted = false;
             teardownSettled.resolve();
+            await cancelling;
 
+            if (!replacementMounted) {
+                await expect(switching).resolves.toEqual({ status: 'resolved', result: { kind: 'cancelled' } });
+                expect(physicalRecognition.start).toHaveBeenCalledOnce();
+                const competing = admission.acquire('conversation');
+                expect(competing.status).toBe('acquired');
+                if (competing.status === 'acquired') competing.lease.release();
+                return;
+            }
             await expect(switching).resolves.toEqual({
                 status: 'resolved',
                 result: { kind: 'started' },

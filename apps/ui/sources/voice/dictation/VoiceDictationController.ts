@@ -228,6 +228,7 @@ export type VoiceDictationController = Readonly<{
     cancel: (sessionId?: string | null) => Promise<void>;
     attachComposer: (sessionId: string, deliver: VoiceDictationDelivery) => () => void;
     releaseComposer: (sessionId: string) => Promise<void>;
+    suspendComposer: (sessionId: string) => Promise<void>;
     discard: (sessionId: string) => Promise<void>;
     retry: (sessionId: string, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
     dismissFailure: (failureId: number) => void;
@@ -240,7 +241,7 @@ export type VoiceDictationController = Readonly<{
     toggle: (
         target: string | VoiceDictationTarget,
         invocation?: ActionExecutorContext,
-        canStartAfterFinish?: () => boolean,
+        canStartAfterHandoff?: () => boolean,
     ) => Promise<VoiceDictationToggleResult>;
 }>;
 
@@ -830,6 +831,10 @@ export function createVoiceDictationController(deps: Readonly<{
                 await finish(attempt).catch(() => {});
             }
         },
+        suspendComposer: async (sessionId) => {
+            if (active?.sessionId === sessionId.trim() && active.retryableRecording) return;
+            await cancel(sessionId);
+        },
         discard: (sessionId) => cancel(sessionId, { awaitTeardown: true }),
         retry: async (sessionId, invocation) => {
             const attempt = active;
@@ -910,7 +915,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 listeners.delete(listener);
             };
         },
-        toggle: async (requestedTarget, invocation, canStartAfterFinish) => {
+        toggle: async (requestedTarget, invocation, canStartAfterHandoff) => {
             const sessionId = (typeof requestedTarget === 'string'
                 ? requestedTarget
                 : requestedTarget.controlId).trim();
@@ -934,7 +939,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 // this one resumes. The active attempt remains the one
                 // currentness fact for Dictation, so do not overwrite or
                 // retire that winner with a second start.
-                if (active !== null) {
+                if (active !== null || canStartAfterHandoff?.() === false) {
                     return { kind: 'cancelled' };
                 }
                 return await start(sessionId, transcriptionSessionId);
@@ -942,7 +947,7 @@ export function createVoiceDictationController(deps: Readonly<{
             if (attempt.sessionId !== sessionId && (attempt.finishPromise || attempt.phase === 'transcribing')) {
                 // Finish hands back the microphone and the words before a new field starts.
                 await attempt.finishPromise?.catch(() => {});
-                if (attempt.cancelled || canStartAfterFinish?.() === false) return { kind: 'cancelled' };
+                if (attempt.cancelled || canStartAfterHandoff?.() === false) return { kind: 'cancelled' };
                 if (active === null) return await start(sessionId, transcriptionSessionId);
                 if (active !== attempt) return { kind: 'cancelled' };
                 throw new VoiceCaptureBusyError('dictation');

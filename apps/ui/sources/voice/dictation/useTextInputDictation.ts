@@ -5,7 +5,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { useVoiceDictation } from './useVoiceDictation';
-import type { VoiceDictationDelivery } from './VoiceDictationController';
+import type { VoiceDictationController, VoiceDictationDelivery } from './VoiceDictationController';
 import { presentVoiceDictationFailure, resolveVoiceDictationStartErrorTranslationKey,
     voiceDictationFailureNeedsSetup } from './voiceDictationErrorCopy';
 import { useCurrentUiContextFocusedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -13,6 +13,7 @@ import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/a
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
@@ -58,6 +59,7 @@ export function useTextInputDictation(input: Readonly<{
     editable: boolean;
     transcriptionSessionId: string | null;
     onTranscription(text: string): void;
+    releaseOnUnmount?: VoiceDictationController['releaseComposer'];
 }>): TextInputDictation {
     const authorityRef = React.useRef(input);
     React.useLayoutEffect(() => {
@@ -78,9 +80,11 @@ export function useTextInputDictation(input: Readonly<{
         }
         return true;
     }, [input.controlId, showMessage]);
-    const dictation = useVoiceDictation(
-        input.controlId || undefined, input.presented, input.enabled && input.editable, input.transcriptionSessionId, deliver,
-    );
+    const dictation = useVoiceDictation(input.controlId || undefined, input.presented, input.editable, input.transcriptionSessionId, {
+        deliver,
+        enabled: input.enabled,
+        releaseOnUnmount: input.releaseOnUnmount,
+    });
     const cancelsListening = useSettingsSelector(settings => {
         const available = (operation: 'finish' | 'cancel') => resolveActionSurfaceAvailability({
             actionId: `ui.voice_global.dictation.${operation}`, surface: 'ui', settings: settings.actionsSettingsV1,
@@ -210,8 +214,19 @@ export function useTextInputDictation(input: Readonly<{
         return await executeField(actionId, { commandId: key }, { surface: 'ui', authority: 'present_user',
             serverId: account.scope.serverId, expectedAccountId: account.scope.accountId });
     }, [invokeField]);
-    const onRetry = React.useCallback(() => invokeAction('retry'), [invokeAction]);
-    const onDiscard = React.useCallback(() => invokeAction('cancel'), [invokeAction]);
+    const invokeRecovery = React.useCallback(async (operation: 'retry' | 'cancel') => {
+        const key = authorityRef.current.controlId;
+        const account = captureActiveServerAccountScopeLifetime();
+        const outcome = await invokeAction(operation, key, account);
+        if (!outcome.ok && account?.isCurrent() && authorityRef.current.controlId === key
+            && authorityRef.current.presented && !isActionApprovalDeclinedErrorCode(outcome.errorCode)
+            && !presentActionTurnedOffNoticeIfOff(outcome, `ui.voice_global.dictation.${operation}`)) {
+            alertActionExecutionFailure(outcome);
+        }
+        return outcome;
+    }, [invokeAction]);
+    const onRetry = React.useCallback(() => invokeRecovery('retry'), [invokeRecovery]);
+    const onDiscard = React.useCallback(() => invokeRecovery('cancel'), [invokeRecovery]);
 
     React.useEffect(() => {
         if (!dictation.failure) return;

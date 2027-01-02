@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type {
+    VoiceDictationController,
     VoiceDictationDelivery,
     VoiceDictationFailure,
     VoiceDictationSnapshot,
@@ -22,7 +23,15 @@ export function useVoiceDictation(
     isPresented = true,
     isEditable = true,
     transcriptionSessionId?: string | null,
-    deliver?: VoiceDictationDelivery,
+    {
+        deliver,
+        enabled = true,
+        releaseOnUnmount = voiceDictationController.releaseComposer,
+    }: Readonly<{
+        deliver?: VoiceDictationDelivery;
+        enabled?: boolean;
+        releaseOnUnmount?: VoiceDictationController['releaseComposer'];
+    }> = {},
 ): Readonly<{
     cancel: () => Promise<void>;
     discard: () => Promise<void>;
@@ -31,14 +40,14 @@ export function useVoiceDictation(
     dismissFailure: (failureId: number) => void;
     failure: VoiceDictationFailure | null;
     status: VoiceDictationSnapshot['status'];
-    toggle: (invocation?: ActionExecutorContext, canStartAfterFinish?: () => boolean) => Promise<VoiceDictationToggleResult>;
+    toggle: (invocation?: ActionExecutorContext, canStartAfterHandoff?: () => boolean) => Promise<VoiceDictationToggleResult>;
 }> {
     // The capture runtime retains its historical `sessionId` field name, but
     // Dictation only needs one exact live Composer correlation identity. It may
     // therefore be a real Session id or an origin-neutral Composer reference key.
     const normalizedSessionId = composerControlId?.trim() ?? '';
     const presentedSessionId = isPresented ? normalizedSessionId : '';
-    const voiceEnabled = useFeatureEnabled('voice');
+    const voiceEnabled = useFeatureEnabled('voice') && enabled;
     const getSnapshot = React.useCallback(() => {
         const current = voiceDictationController.getSnapshot();
         return current.sessionId === normalizedSessionId || current.failure?.sessionId === normalizedSessionId
@@ -53,8 +62,12 @@ export function useVoiceDictation(
 
     React.useLayoutEffect(() => {
         if (!normalizedSessionId) return;
-        if (!voiceEnabled || !isEditable) {
+        if (!voiceEnabled) {
             void voiceDictationController.cancel(normalizedSessionId);
+            return;
+        }
+        if (!isEditable) {
+            void voiceDictationController.suspendComposer(normalizedSessionId);
             return;
         }
         if (deliver) return voiceDictationController.attachComposer(normalizedSessionId, deliver);
@@ -63,9 +76,9 @@ export function useVoiceDictation(
     React.useEffect(() => {
         if (!normalizedSessionId) return;
         return () => {
-            void voiceDictationController.releaseComposer(normalizedSessionId);
+            void releaseOnUnmount(normalizedSessionId);
         };
-    }, [normalizedSessionId]);
+    }, [normalizedSessionId, releaseOnUnmount]);
 
     React.useEffect(() => {
         if (normalizedSessionId && !isPresented) {
@@ -73,7 +86,7 @@ export function useVoiceDictation(
         }
     }, [isPresented, normalizedSessionId]);
 
-    const toggle = React.useCallback(async (invocation?: ActionExecutorContext, canStartAfterFinish?: () => boolean) => {
+    const toggle = React.useCallback(async (invocation?: ActionExecutorContext, canStartAfterHandoff?: () => boolean) => {
         if (!normalizedSessionId || !voiceEnabled || !isPresented || !isEditable) {
             return { kind: 'cancelled' } as const;
         }
@@ -84,7 +97,7 @@ export function useVoiceDictation(
             transcriptionSessionId: transcriptionSessionId === undefined
                 ? normalizedSessionId
                 : transcriptionSessionId?.trim() || null,
-        }, invocation, canStartAfterFinish);
+        }, invocation, canStartAfterHandoff);
     }, [isEditable, isPresented, normalizedSessionId, transcriptionSessionId, voiceEnabled]);
 
     const dismissFailure = React.useCallback((failureId: number) => {

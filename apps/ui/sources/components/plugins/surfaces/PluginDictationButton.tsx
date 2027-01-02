@@ -9,6 +9,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
+import { voiceDictationController } from '@/voice/dictation/voiceDictationRuntime';
 import { useTextInputDictation } from '@/voice/dictation/useTextInputDictation';
 
 /** The drawn size of the field accessory, the same as the dictation microphone it replaces. */
@@ -27,6 +28,8 @@ export function PluginDictationButton(props: Omit<DictationButtonProps, 'fallbac
         editable: props.disabled !== true,
         transcriptionSessionId: null,
         onTranscription: props.onTranscription,
+        // A replacement field has a different React id and cannot recover this recording.
+        releaseOnUnmount: voiceDictationController.cancel,
     });
     const failure = useDictationRecoveryFailure(dictation.failure, dictation.status);
     const { notice } = dictation;
