@@ -238,6 +238,7 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
       vi.stubEnv('HAPPIER_STACK_REPO_DIR', '/workspace/happier');
       vi.stubEnv('HAPPIER_STACK_STACK', 'test-stack');
       vi.stubEnv('HAPPIER_SESSION_ID', 'session-123');
+      vi.stubEnv('GITHUB_WORKSPACE', '/workspace/checkout');
       vi.stubEnv('GITHUB_SHA', '');
       vi.stubEnv('CI_COMMIT_SHA', '');
 
@@ -301,6 +302,7 @@ describe('runPlaywrightWithHeartbeat helpers', () => {
         identity: {
           executionCwd: expectedExecutionCwd,
           stackRepoDir: '/workspace/happier',
+          checkout: '/workspace/checkout',
           stack: 'test-stack',
           session: 'session-123',
         },
