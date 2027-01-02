@@ -6155,12 +6155,13 @@ describe("external Action execution authorization", () => {
             };
             const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true;
                 signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true; movesSessionId?: string; requestId?: string;
+                requesterSessionBirthLead?: { sessionId: string; workDepth?: number }; bearer?: string;
                 workflowRequesterConfirmation?: unknown; target?: 'own Machine' }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
                 const targetMachineId = options.target === 'own Machine' ? requesterFixture.machine.id : machineId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
                 const signIn = options.signIn ?? 'app';
-                const bearer = await signInFor(accountId, signIn);
+                const bearer = options.bearer ?? await signInFor(accountId, signIn);
                 const requestId = options.requestId ?? crypto.randomUUID();
                 const envelope = sealExternalActionRequestV2({
                     writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -6176,6 +6177,7 @@ describe("external Action execution authorization", () => {
                         ...(actionId === spawnAction && !options.agent ? { restrictedSpawnBeforeActionSelection: [] } : {}),
                         ...(options.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
                         ...(options.movesSessionId ? { movesSessionId: options.movesSessionId } : {}),
+                        ...(options.requesterSessionBirthLead ? { requesterSessionBirthLead: options.requesterSessionBirthLead } : {}),
                         ...(options.workflowRequesterConfirmation ? { workflowRequesterConfirmation: options.workflowRequesterConfirmation } : {}),
                         ...(options.agent ? { sessionActionOrigin: origin, sessionActionSource: source,
                             installationProof: signMachineInstallationProof({ privateKey: agentHost.keyPair.secretKey,
@@ -6655,6 +6657,94 @@ describe("external Action execution authorization", () => {
                     await rm(machineHome, { recursive: true, force: true });
                 }
             }
+        }, 120_000);
+
+        it('signs the chosen lead on another computer and preserves the approved turn depth for a Restricted guest start', async () => {
+            const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+            const { admitAgentStartV1 } = await import('@happier-dev/protocol/account/settings/admitAgentStartV1');
+            const { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } = await import('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1');
+            const { deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+            const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+            const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+            const shared = await sharedFullMachine('post-quantum E2EE');
+            const { app, fixture, requesterFixture, requester, machineId, installationId, homeId } = shared;
+            try {
+                await shared.registerInstallationKey();
+                await shared.bindInstallation();
+                await db.machineGrant.updateMany({ where: { machineId, accountId: requester.accountId }, data: { accessClass: 'restricted' } });
+                const createLead = async (accountId: string, workDepth: number, at = {
+                    machineId: requesterFixture.machine.id, installationId: requesterFixture.machine.installationId!,
+                }) => {
+                    const id = crypto.randomUUID();
+                    await db.session.create({ data: { id, accountId, tag: crypto.randomUUID(), encryptionMode: 'e2ee', metadata: 'sealed',
+                        workDepth, runtimeMachineTarget: { homeId, accountId, sessionId: id, ...at } } });
+                    return id;
+                };
+                const leadId = await createLead(requester.accountId, 0);
+                const otherAccountLead = await createLead(fixture.account.id, 0, { machineId, installationId });
+                const start = (sessionId: string, workDepth?: number, bearer?: string) =>
+                    shared.mint(spawnAction, { ...shared.spawnInput, manager: { sessionId } }, { startsWithoutSignIn: true, bearer,
+                        requesterSessionBirthLead: { sessionId, ...(workDepth === undefined ? {} : { workDepth }) } });
+                const context = {
+                    caller: { kind: 'session' as const, sessionId: leadId, starterDepth: 0, turnDepth: 1 },
+                    baseline: { machineId, directory: '/workspace' }, ledSubtreeSessionIds: [],
+                    workDepthLimit: 2, roles: {}, callerPermissionCeiling: 'default' as const,
+                };
+                const ask = { kind: 'spawn_new' as const, facts: { agentTarget: { ...shared.spawnInput.agentTarget, kind: 'agent' as const } } };
+                const admitted = admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ask, context);
+                expect(admitted).toMatchObject({ ok: true, stamped: { workDepth: 2 } });
+                if (!admitted.ok) throw new Error('Agent start admission failed');
+                const { response } = await start(leadId, admitted.stamped.workDepth);
+                expect(response.statusCode, response.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                expect(authorization.binding.sessionBirthLead).toEqual({ sessionId: leadId, workDepth: 2 });
+                authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId, requestId: authorization.binding.requestId });
+                const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+                await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+                const installedBearer = await auth.createToken(fixture.account.id, undefined,
+                    { signIn: { existing: signIn.id }, kind: 'terminal', authority: 'account_automation' });
+                const preparedFinalSessionId = crypto.randomUUID();
+                const dataKey = randomBytes(32);
+                const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
+                    preparedFinalSessionId, manager: { sessionId: leadId },
+                    sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
+                    ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: shared.currentPolicyAt.getTime() }),
+                        material: { type: 'contentRoot', contentRoot: requester.rotatedRoot } }),
+                    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
+                        dataKey, contentRoot: requester.rotatedRoot, randomBytes })), encryptionMode: 'e2ee' };
+                const created = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
+                    headers: { authorization: `Bearer ${installedBearer}`,
+                        [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }),
+                        ...machineHeaders({ authorizationToken: authorization.token, effectActionId: spawnAction, method: 'POST',
+                            path: '/v1/sessions', body: birth, privateKey: fixture.keyPair.secretKey }) } });
+                expect(created.statusCode, created.body).toBe(200);
+                const child = await db.session.findUniqueOrThrow({ where: { id: preparedFinalSessionId }, select: { workDepth: true } });
+                expect(child.workDepth).toBe(2);
+                expect(await db.sessionFollowEdge.findFirst({ where: { relation: 'manager', sourceSessionId: preparedFinalSessionId,
+                    destinationSessionId: leadId } })).not.toBeNull();
+                expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ask, { ...context,
+                    caller: { kind: 'session', sessionId: preparedFinalSessionId, starterDepth: child.workDepth, turnDepth: child.workDepth },
+                })).toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
+
+                const deeperLead = await createLead(requester.accountId, 2);
+                for (const requestedDepth of [undefined, 1]) {
+                    const { response } = await start(deeperLead, requestedDepth);
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json().binding.sessionBirthLead).toEqual({ sessionId: deeperLead, workDepth: 2 });
+                }
+                const accountMachineSignIn = await db.accountSignIn.create({ data: { accountId: requester.accountId, kind: 'account' } });
+                await db.machine.update({ where: { id: requesterFixture.machine.id }, data: { signInId: accountMachineSignIn.id } });
+                const ownMachineBearer = await auth.createToken(requester.accountId, undefined,
+                    { signIn: { existing: accountMachineSignIn.id }, kind: 'account', authority: 'present_user' });
+                for (const { response } of [await start(otherAccountLead), await start(leadId, 2, ownMachineBearer)]) {
+                    expect(response.statusCode, response.body).toBe(403);
+                    expect(response.json()).toMatchObject({ error: 'credential_scope_denied' });
+                }
+                const { response: unled } = await shared.mint(spawnAction, shared.spawnInput);
+                expect(unled.statusCode, unled.body).toBe(200);
+                expect(unled.json().binding).not.toHaveProperty('sessionBirthLead');
+            } finally { await app.close(); }
         }, 120_000);
 
         async function movableSession(configure?: (routes: Parameters<typeof artifactsRoutes>[0]) => void, level: 'view' | 'admin' = 'view') {

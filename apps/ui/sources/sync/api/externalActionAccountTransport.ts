@@ -179,7 +179,11 @@ import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions
 import { mergeSessionBirthMemoryV1, readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartPromptsV1';
-import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
+import { createUiStartPromptPorts, readUiCrewLeadMemory } from '@/sync/ops/actions/readUiStartPrompts';
+import { readAccountSessionControlTarget } from '@/sync/ops/sessionMachineTarget';
+import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { prepareRetainedCrewRunStartsV1, type RetainedCrewRunStartsV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
@@ -2402,6 +2406,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let spawnInput = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
         ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewMachineActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
+    const chosenBirthLead = encryptedRestrictedSpawn && foreignGuest && account.credentialAuthorityKind === 'account'
+        && params.authority === 'present_user' && !params.pluginInvocation ? spawnInput?.manager : undefined;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
     let scopedSessionMessageCollect: SessionMessageCollectBirthV1 | undefined;
     let requesterRawSettings: Awaited<ReturnType<typeof readExternalActionRequesterSettingsSnapshot>>['raw'] | undefined;
@@ -2467,6 +2473,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (foreignGuest && params.readCrewLeadMemory) {
             const inherited = await params.readCrewLeadMemory(params.signal);
             crewBirthMemory = mergeSessionBirthMemoryV1(inherited, spawnInput);
+        } else if (chosenBirthLead) {
+            // The person's device can read their lead even when the receiving computer can't.
+            const opened = await readAccountSessionControlTarget(account, chosenBirthLead.sessionId, params.signal).catch(error => {
+                if (!(error instanceof SessionSnapshotReadError)) throw error;
+                if (error.httpStatus === 403 || error.httpStatus === 404) return failure('credential_scope_denied');
+                return parseActionExecuteFailure(error) ?? failure(error.errorCode);
+            });
+            if ('ok' in opened) return opened;
+            const { session } = opened;
+            if (!isSessionAccessOwner(session.access, session.accessLevel)) return failure('credential_scope_denied');
+            const metadata = readSessionOwnerMetadataView(session);
+            if (!metadata) return failure('context_source_unavailable');
+            crewBirthMemory = mergeSessionBirthMemoryV1(await readUiCrewLeadMemory(account, metadata, params.signal), spawnInput);
         }
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { ...spawnInput, ...crewBirthMemory },
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
@@ -3074,6 +3093,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
             ...(runTeamSelection ? { requesterRunTeamCredential: runTeamSelection } : {}),
             ...(encryptedRestrictedSpawn ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
+            ...(chosenBirthLead ? { requesterSessionBirthLead: { sessionId: chosenBirthLead.sessionId,
+                ...(params.restrictedStartWorkDepth === undefined ? {} : { workDepth: params.restrictedStartWorkDepth }),
+            } } : {}),
             ...(params.movesSession ? { movesSessionId: params.movesSession.sessionId } : {}),
             ...(params.movesSession?.handoff ? { handoffContinuation: params.movesSession.handoff } : {}),
             ...(params.startsWithoutSignIn || plainRecapMove || plainScopedReview ? { startsWithoutSignIn: true as const } : {}),

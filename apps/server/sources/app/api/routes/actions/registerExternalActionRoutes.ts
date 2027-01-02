@@ -1453,6 +1453,14 @@ export function registerExternalActionRoutes(
                 && requesterMode?.mode === 'e2ee' && (signIn === 'account' || signIn === 'terminal') && body.data.envelope.v === 2
                 && body.data.startsWithoutSignIn === true && body.data.restrictedSpawnBeforeActionSelection !== undefined;
             const freshPersonStart = personRootStart && startSignIn === 'account';
+            const freshPresentAccountSessionStart = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && freshPersonStart
+                && signIn === 'account' && principal.authority === 'present_user'
+                && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request);
+            const requestedBirthLead = body.data.requesterSessionBirthLead;
+            if (requestedBirthLead && (!freshPresentAccountSessionStart || isMachineCliSignIn(request)
+                || body.data.sessionActionSource || body.data.envelope.v !== 2 || body.data.envelope.pluginInvocation)) {
+                return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+            }
             const workflowConfirmation = body.data.workflowRequesterConfirmation;
             const workflowDisclosure = workflowConfirmation?.requesterDisclosure;
             const requestId = body.data.envelope.requestId;
@@ -1752,13 +1760,22 @@ export function registerExternalActionRoutes(
                 if (scopedSessionOriginStart && (!restrictedSessionSpawnCodec || principal.accountId === admission.custodianAccountId)) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
-                const pressesMove = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && freshPersonStart
-                    && signIn === 'account' && principal.authority === 'present_user'
-                    && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request);
+                let personSessionBirthLead: ExternalActionExecutionAuthorizationBindingV1['sessionBirthLead'];
+                if (requestedBirthLead) {
+                    const lead = restrictedSessionSpawnCodec && principal.accountId !== admission.custodianAccountId
+                        && await db.session.findFirst({
+                            where: { id: requestedBirthLead.sessionId, accountId: principal.accountId },
+                            select: { id: true, workDepth: true },
+                        });
+                    if (!lead) {
+                        return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+                    }
+                    personSessionBirthLead = { sessionId: lead.id, workDepth: Math.max(lead.workDepth, requestedBirthLead.workDepth ?? lead.workDepth) };
+                }
                 const plainScopedMove = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
                     && admission.requesterStart?.placement === 'scoped';
                 const movedSession = body.data.movesSessionId === undefined ? undefined
-                    : pressesMove && installationRecipient && (restrictedSessionSpawnCodec || plainScopedMove)
+                    : freshPresentAccountSessionStart && installationRecipient && (restrictedSessionSpawnCodec || plainScopedMove)
                         ? await readMovedSession(principal.accountId, body.data.movesSessionId,
                             { machineId: receivingMachineId, installationId: installationRecipient.installationId }, plainScopedMove ? 'plain' : 'e2ee')
                         : null;
@@ -1810,7 +1827,7 @@ export function registerExternalActionRoutes(
                         sessionActionOrigin: undefined,
                         sessionBirthLead: admittedSource && 'sessionActionOrigin' in principal && principal.sessionActionOrigin
                             ? projectAdmittedSessionBirthLead(admittedSource, principal.sessionActionOrigin) : undefined,
-                    } : {}),
+                    } : personSessionBirthLead ? { sessionBirthLead: personSessionBirthLead } : {}),
                     machineId: receivingMachineId,
                     ...(requesterOperationRead ? { requesterOperationRead }
                         : 'role' in admission ? { admittedMachineRole: admission.role } : {}),

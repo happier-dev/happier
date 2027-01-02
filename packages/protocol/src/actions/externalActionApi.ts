@@ -3109,6 +3109,10 @@ export function bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionI
   return `${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}/verify`;
 }
 const ArmedActionKeyV1Schema = z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u));
+const RequesterSessionBirthLeadV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: ExternalActionTargetIdV1Schema,
+  workDepth: z.optional(SessionWorkDepthV1Schema),
+}));
 type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   v: z.ZodMiniLiteral<1>;
   machineId: typeof ExternalActionTargetIdV1Schema;
@@ -3117,6 +3121,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
   requesterRunTeamCredential: z.ZodMiniOptional<typeof RequesterRunTeamCredentialSelectionV1Schema>;
+  requesterSessionBirthLead: z.ZodMiniOptional<typeof RequesterSessionBirthLeadV1Schema>;
   movesSessionId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   enrolledWorkflowRunStep: z.ZodMiniOptional<typeof EnrolledWorkflowRunStepV1Schema>;
   armedActionKey: z.ZodMiniOptional<typeof ArmedActionKeyV1Schema>;
@@ -3153,6 +3158,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
   requesterRunTeamCredential: z.optional(RequesterRunTeamCredentialSelectionV1Schema),
+  /** The lead chosen by the person and the admitted depth of an approved start, if any. */
+  requesterSessionBirthLead: z.optional(RequesterSessionBirthLeadV1Schema),
   /** The person's own Session this encrypted start moves to that Machine. */
   movesSessionId: z.optional(ExternalActionTargetIdV1Schema),
   enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),

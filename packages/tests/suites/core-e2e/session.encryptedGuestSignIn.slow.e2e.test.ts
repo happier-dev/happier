@@ -1896,6 +1896,91 @@ it('starts a Session under the lead a plain guest names on a Full computer', asy
   });
 }, 300_000);
 
+it('starts an encrypted Crew member under the lead the guest chose in the App', async () => {
+  const shared = await shareComputer('echo-user-text', undefined, { mode: 'e2ee' });
+  const { fixture, guest, machine, connectedServices } = shared;
+  const accountId = connectedServices.bindingsByServiceId[buildQualifiedPluginContributionKey(SERVICE)]?.profileId;
+  if (!accountId) throw new Error('The guest has no personal sign-in');
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { act, start } = guestCalls(execute, shared);
+    const { crewId } = CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(await act(CREW_CREATE_ACTION_ID_V1, {
+      crew: {
+        name: 'Check the release',
+        lead: { rowId: 'lead', as: 'session', roleId: 'builder', label: 'Lead', job: 'Coordinate the checks.',
+          setup: { kind: 'custom', setup: { preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget) } } },
+        members: [{ rowId: 'helper', as: 'session', roleId: 'assistant', job: 'Run the check.',
+          setup: { kind: 'custom', setup: {
+            preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget),
+            connectedAccounts: [{ purpose: { consumer: agentTarget.identity, purpose: 'model_upstream_api_key' },
+              choice: { account: 'personal', target: { kind: 'account', account: { service: SERVICE, accountId } } } }],
+          } } }],
+      },
+    }));
+    const leadId = await start({ crewId });
+    await openSession(leadId);
+    const creationKey = randomUUID();
+    const result = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
+      await execute('session.spawn_new', { creationKey, crewRowId: 'helper', manager: { sessionId: leadId } },
+        { actionRequestId: creationKey }));
+    if (!result.ok) throw new Error(`Start Crew member: ${JSON.stringify(result)}`);
+    const created = SessionSpawnNewActionResultV1Schema.parse(result.result);
+    if (created.type !== 'success') throw new Error(`Start Crew member: ${JSON.stringify(created)}`);
+    expect(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, created.sessionId))
+      .toMatchObject({ encryptionMode: 'e2ee', manager: { sessionId: leadId } });
+  });
+}, 300_000);
+
+it('starts an encrypted guest member on a Restricted computer and reports back to the lead on the guest’s computer', async () => {
+  const { selectHomeQualifiedSession } = await import('../../../../apps/ui/sources/sync/domains/session/selectHomeQualifiedSession');
+  const { storage } = await import('../../../../apps/ui/sources/sync/domains/state/storage');
+  const shared = await shareComputer('echo-user-text', undefined, { mode: 'e2ee' });
+  const { fixture, owner, guest, agent, machine, testDir } = shared;
+  const { baseUrl } = fixture.server;
+  const { serverId } = machine.target;
+  const leadAgent = await createIsolatedFakeClaudeControlShim({
+    testDir: join(testDir, 'lead'), scenario: 'echo-user-text', captureEnvironmentKeys: [], logFullStdin: true,
+  });
+  const leadMachine = await fixture.enrollDaemon(guest, { env: { HAPPIER_CLAUDE_PATH: leadAgent.executablePath } });
+  expect(leadMachine.target.machineId).not.toBe(machine.target.machineId);
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted', principal: { kind: 'account', accountId: accountIdOf(guest) },
+  })).toMatchObject({ kind: 'saved' });
+
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { start: startLead } = guestCalls(execute, { ...shared, machine: leadMachine });
+    const { start, act } = guestCalls(execute, shared);
+    const read = (sessionId: string) => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+    const leadId = await startLead();
+    const ready = 'Confirm the lead is ready.';
+    await act('session.message.send', { sessionId: leadId, message: ready, reply: 'none' });
+    await waitForFakeClaudeUserText(leadAgent.logPath, text => text.includes(ready));
+    await waitForApi(async () => (await read(leadId)).latestTurnStatus === 'completed',
+      { context: 'the lead finishes its first turn', timeoutMs: 65_000 });
+    const lead = await read(leadId);
+    expect(lead.workDepth).toBe(0);
+    const leadPage = await openSession(leadId);
+    try {
+      const memberId = await start({ manager: { sessionId: leadId, policy: { preset: 'everything' } } });
+      expect(await read(memberId)).toMatchObject({
+        encryptionMode: 'e2ee', manager: { sessionId: leadId }, workDepth: lead.workDepth,
+      });
+      const memberPage = await openSession(memberId);
+      try {
+        expect(selectHomeQualifiedSession(storage.getState(), memberId, serverId, serverId)?.manager?.sessionId).toBe(leadId);
+        const task = 'Report this member result ' + randomUUID();
+        await act('session.message.send', { sessionId: memberId, message: task, reply: 'none' });
+        const memberInput = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(task));
+        const answer = fakeClaudeEchoResponseText(memberInput);
+        await waitForFakeClaudeUserText(leadAgent.logPath, text => text.includes(answer), { timeoutMs: 90_000 });
+      } finally {
+        memberPage.close();
+      }
+    } finally {
+      leadPage.close();
+    }
+  });
+}, 300_000);
+
 it('shows a plain guest the exact ordinary Send refusal after Full returns', async () => {
   const shared = await shareComputer('echo-user-text', undefined, { mode: 'plain' });
   const { fixture, owner, guest, agent, machine } = shared;
