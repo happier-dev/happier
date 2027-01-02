@@ -67,6 +67,7 @@ export function useCommunityReportListing(
   reportId: string,
   readAt: number | null,
 ) {
+  const ordinaryRead = React.useRef<AbortController | null>(null);
   const [attempt, readAgain] = React.useReducer((count: number) => count + 1, 0);
   const [result, setResult] = React.useState<HomeGovernanceQueryOutcome<CommunityIndexReportedListingV1> | null>(null);
 
@@ -79,6 +80,7 @@ export function useCommunityReportListing(
     const previous = result?.kind === 'succeeded' ? result.value : undefined;
     const previousKeys = previous?.preview?.listingDetails?.galleryKeys;
     const nextKeys = listing.preview?.listingDetails?.galleryKeys;
+    ordinaryRead.current?.abort();
     setResult({ kind: 'succeeded', value: { ...listing, gallery: previous?.gallery } });
     if (JSON.stringify(previousKeys ?? []) !== JSON.stringify(nextKeys ?? [])) readAgain();
   });
@@ -87,6 +89,7 @@ export function useCommunityReportListing(
   React.useEffect(() => {
     if (!lifetime) return;
     const controller = new AbortController();
+    ordinaryRead.current = controller;
     const isCurrent = () => !controller.signal.aborted && lifetime.isCurrent();
     function settle(outcome: HomeGovernanceQueryOutcome<CommunityIndexReportedListingV1>) {
       if (isCurrent()) setResult(outcome);
@@ -95,7 +98,10 @@ export function useCommunityReportListing(
       settle,
       () => settle({ kind: 'failed', failure: { kind: 'unknown', code: null, retryable: true } }),
     );
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      ordinaryRead.current = null;
+    };
   }, [lifetime, reportId, attempt, readAt]);
   return { result, retry, applyComparisonRead };
 }

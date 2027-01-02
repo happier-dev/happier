@@ -818,6 +818,43 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads);
   });
 
+  it.each([200, 503])('keeps facts applied by Compare when an older background read settles with %i', async status => {
+    const home = await addHome();
+    const { listing } = reportedListingFixture();
+    const listingRequest = `GET ${REPORT_LISTING_PATH}`;
+    harness.answer(home, listingRequest, { body: { reports: [], listing } });
+    const screen = await openReportedListing(home);
+    const olderRow = 'home-community-report-version:1.0.0';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(olderRow)).not.toBeNull());
+
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { flushHookEffects } = await import('@/dev/testkit/hooks/flushHookEffects');
+    const refresh = () => act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+    const readCount = harness.requestsFor(REPORT_LISTING_PATH).length;
+    const response = createDeferred<void>();
+    harness.answer(home, listingRequest, { status, respondAfter: response.promise,
+      body: status === 200 ? { reports: [], listing } : { error: 'unavailable' } });
+    const revised = { ...listing, comparison: null, versions: listing.versions.filter(row => row.version !== '1.0.0') };
+    try {
+      await refresh();
+      await waitForHomeGovernance(() => expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(readCount + 1));
+      harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, { body: { reports: [], listing: revised } });
+      await screen.pressByTestIdAsync(olderRow);
+      await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+      expect(screen.findByTestId(olderRow)).toBeNull();
+    } finally {
+      await act(async () => response.resolve());
+    }
+    await flushHookEffects();
+    expect(screen.findByTestId(olderRow)).toBeNull();
+    expect(screen.findByTestId('home-community-report-version:2.0.0.current')).not.toBeNull();
+    harness.answer(home, listingRequest, { body: { reports: [], listing: {
+      ...revised, versions: revised.versions.map(row => ({ ...row, changelog: 'Later refresh' })),
+    } } });
+    await refresh();
+    await waitForHomeGovernance(() => expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Later refresh'));
+  });
+
   it('alerts on a failed Compare and keeps the listing, versions, and activity available', async () => {
     const home = await addHome();
     const { listing, olderVersion } = reportedListingFixture();
