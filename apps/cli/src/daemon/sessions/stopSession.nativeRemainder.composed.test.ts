@@ -1,4 +1,9 @@
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { reconcileAgentRuntimeRestartDisposition } from './reconcileAgentRuntimeRestartDisposition';
 
 // Procfs and signal delivery are the only substituted boundaries. No native
 // process is launched or signalled by this composition.
@@ -141,7 +146,11 @@ it.skipIf(process.platform !== 'linux').each(['alive', 'gone'] as const)(
     expect(await stop(sessionId)).toEqual({ status: 'not_found' });
   });
 
-it.skipIf(process.platform !== 'linux').each([true, false])('force Stop preserves late native admission without losing ordinary cleanup (remainder=%s)', async withRemainder => {
+it.skipIf(process.platform !== 'linux').each([
+  { withRemainder: true, ordinaryEndOnly: false },
+  { withRemainder: false, ordinaryEndOnly: false },
+  { withRemainder: true, ordinaryEndOnly: true },
+])('settles the native remainder after runner exit (remainder=$withRemainder, ordinary=$ordinaryEndOnly)', async ({ withRemainder, ordinaryEndOnly }) => {
   const runner = 42000001;
   const ordinary = 42000002;
   const detached = 42000003;
@@ -167,13 +176,19 @@ it.skipIf(process.platform !== 'linux').each([true, false])('force Stop preserve
         serviceId: 'production/web', containerId, composeProject: 'production', composeService: 'web', environmentId: 'environment' } }] : [] }) });
   const remainder = createEndOwnerRemainder({ processOwnershipRuntime: runtime, daemonScopeKey: '123456789abc', firstPass() {} });
   const signals: number[] = [];
+  const runnerSignals: Parameters<typeof process.kill>[1][] = [];
   vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
     if (signal === 0) {
       if (!native.rows.has(pid)) throw Object.assign(new Error('Native generation exited'), { code: 'ESRCH' });
       return true;
     }
     signals.push(pid);
-    if (pid === runner && signal !== 'SIGKILL') return true;
+    if (pid === runner) {
+      runnerSignals.push(signal);
+      if (!ordinaryEndOnly && signal !== 'SIGKILL') return true;
+    } else if (ordinaryEndOnly) {
+      expect(native.rows.has(runner)).toBe(false);
+    }
     native.rows.delete(pid);
     for (const row of native.rows.values()) if (row.parent === pid) row.parent = 1;
     return true;
@@ -185,8 +200,7 @@ it.skipIf(process.platform !== 'linux').each([true, false])('force Stop preserve
     areTrackedRunnersExited: observeExit,
     waitForTrackedRunnersExit: async input => {
       if (withRemainder && !nativeAdmitted) {
-        // Engine admission can settle while the ordinary runner ignores its first
-        // signal. Its current cgroup is now native service authority, not Session custody.
+        // Engine admission can settle while the service observes runner exit. Its current cgroup is now native service authority, not Session custody.
         nativeAdmitted = true;
         native.rows.get(container)!.unit = `/system.slice/docker-${containerId}.scope`;
         native.rows.get(containerChild)!.unit = `/system.slice/docker-${containerId}.scope`;
@@ -194,9 +208,34 @@ it.skipIf(process.platform !== 'linux').each([true, false])('force Stop preserve
       }
       return await observeExit(input);
     } });
-  expect(await stop(owner.sessionId)).toEqual({ status: 'stopped' });
+  if (ordinaryEndOnly) {
+    await withTempDir('happier-legacy-terminal-native-', async home => {
+      const versionDir = join(home, 'versions', '0.2.30');
+      await mkdir(versionDir, { recursive: true });
+      const executablePath = join(await realpath(versionDir), 'happier');
+      await writeFile(executablePath, '', { mode: 0o755 });
+      tracked.reattachedFromDiskMarker = true;
+      tracked.agentRuntimeRunnerRestartDisposition = 'runner_authority_unavailable';
+      const retired = await reconcileAgentRuntimeRestartDisposition({
+        trackedSessions: [tracked],
+        legacyTerminals: {
+          channel: 'stable',
+          readProcessIdentity: async () => ({ pid: runner, processStartTimeMs: 1000, processOwnership: 'self', executablePath, command: executablePath }),
+          ownsSession: async () => true,
+        },
+        retireSession: (id, legacy) => {
+          expect(legacy).toBe(tracked);
+          return stop(id, { ordinaryEndOnly: true, expectedTrackedRunner: { tracked, processStartTimeMs: 1000 } });
+        },
+      });
+      expect(retired).toEqual([{ sessionId: owner.sessionId, result: { status: 'stopped' } }]);
+    });
+  } else {
+    expect(await stop(owner.sessionId)).toEqual({ status: 'stopped' });
+  }
   expect([runner, ordinary, detached].filter(pid => native.rows.has(pid))).toEqual([]);
   expect(signals).toEqual(expect.arrayContaining([runner, ordinary, detached]));
+  if (ordinaryEndOnly) expect(runnerSignals).toEqual(['SIGTERM']);
   if (withRemainder) {
     expect(signals.filter(pid => pid === container || pid === containerChild)).toEqual([]);
     expect([container, containerChild].every(pid => native.rows.has(pid))).toBe(true);

@@ -987,6 +987,29 @@ describe('createStopSession', () => {
     expect(order).toEqual(['SIGTERM']);
   });
 
+  it('leaves a retiring 0.2 terminal fenced when its ordinary end times out', async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const tracked: import('../types').TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(551), startedBy: 'terminal', pid: 551,
+      happySessionId: 'legacy-terminal', processStartTimeMs: 1_000,
+      processCommandHash: 'runner-command', agentRuntimeRunnerRestartDisposition: 'runner_authority_unavailable',
+    };
+    const stop = createStopSession({
+      censusProcessPresent: pid => pid === 551,
+      trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+      readHostAttachmentState: async () => ({ status: 'absent' }),
+      waitForTrackedRunnersExit: async () => false,
+    });
+
+    await expect(stop('legacy-terminal', {
+      expectedTrackedRunner: { tracked, processStartTimeMs: 1_000, processCommandHash: 'runner-command' },
+      ordinaryEndOnly: true,
+    })).resolves.toMatchObject({ status: 'incomplete', reason: 'runner_exit_timeout' });
+    expect(kill.mock.calls.filter(([, signal]) => signal)).toEqual([[551, 'SIGTERM']]);
+    expect(tracked.stopRequestedAtMs).toBeDefined();
+    expect(tracked.agentRuntimeRunnerRestartDisposition).toBe('runner_authority_unavailable');
+  });
+
   it('force-terminates a verified runner that ignores SIGTERM before destroying its exact host', async () => {
     const attachmentId = 'attachment-timeout' as NonNullable<import('@happier-dev/agents').TerminalHostHandle['attachmentId']>;
     const dispose = vi.fn(async () => undefined);

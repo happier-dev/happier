@@ -1,3 +1,5 @@
+import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
@@ -13,7 +15,7 @@ import { admitCliReportedAccountMode, readCliInstalledActiveAccountKeys } from '
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { readStorageStoppedSessions } from './resources/readStorageStoppedSession';
-import { fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
 import { createManagedCheckoutOccupancyQuery, readManagedCheckoutAccountUse, type ManagedCheckoutAccountUsePass } from './sessions/readManagedCheckoutAccountUse';
 import { readManagedTargetWorkspaceUse } from './sessions/sessionTargetWorkspaces';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -136,7 +138,7 @@ import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { createSkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { readSkillLibraryDigests } from '@/prompts/skills/library/readSkillLibraryContent';
-import { listSessionMarkers } from './sessionRegistry';
+import { listSessionMarkers, readSessionMarker } from './sessionRegistry';
 import { equalProcessStart, processOwnerKey } from './processes/ownership/types';
 import { resolveProcessOwnerRequester } from './processes/ownership/resolveProcessOwnerRequester';
 import { createProcessActionExecutor } from './processes/actions/processActionExecutor';
@@ -5653,9 +5655,38 @@ export async function startDaemon(
           const restartRetirementResults =
             await reconcileAgentRuntimeRestartDisposition({
               trackedSessions: trackedSessionsByKey.values(),
-              retireSession: async sessionId => {
-                const tracked = findTrackedSessionByHappySessionId(trackedSessionsByKey.values(), sessionId);
-                return tracked ? await stopRestartedSession(sessionId, tracked) : { status: 'not_found' };
+              ...(startupSource === 'background-service' ? {
+                legacyTerminals: {
+                  channel: publicReleaseChannel,
+                  ownsSession: async tracked => {
+                    const sessionId = tracked.happySessionId;
+                    const marker = await readSessionMarker(tracked.trackingKey);
+                    if (!sessionId || !marker || marker.happySessionId !== sessionId || marker.pid !== tracked.pid
+                      || marker.startedBy !== 'terminal' || marker.metadata?.machineId !== machineId
+                      || marker.requesterWorkAttributionV1 || marker.scopedSessionRequester) return false;
+                    // The marker reader is confined to this data folder. Its legacy
+                    // fingerprint still needs to name the process we just inspected.
+                    if (marker.processStartTimeMs !== undefined) {
+                      if (marker.processStartTimeMs !== tracked.processStartTimeMs) return false;
+                    } else if (!marker.processInstanceFingerprint || readProcessInstanceFingerprintSync(tracked.pid, {
+                      expectedFingerprint: marker.processInstanceFingerprint,
+                    }) !== marker.processInstanceFingerprint) return false;
+                    const session = await runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(),
+                      () => fetchSessionById({ token: credentials.token, sessionId, reason: 'session-control' }))
+                      .catch(() => null);
+                    return session !== null && readSessionAccessProjectionRoleV1(session) === 'owner';
+                  },
+                },
+              } : {}),
+              retireSession: async (sessionId, legacyTerminal) => {
+                const tracked = legacyTerminal ?? findTrackedSessionByHappySessionId(trackedSessionsByKey.values(), sessionId);
+                return tracked ? await stopRestartedSession(sessionId, tracked, legacyTerminal ? {
+                  expectedTrackedRunner: {
+                    tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+                    processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash,
+                  },
+                  ordinaryEndOnly: true,
+                } : undefined) : { status: 'not_found' };
               },
               isShuttingDown: admissionDrain.isPublicationQuiescing,
             });

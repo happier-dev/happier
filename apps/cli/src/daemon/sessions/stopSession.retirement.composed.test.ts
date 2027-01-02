@@ -21,6 +21,8 @@ import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredCont
 import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { once } from 'node:events';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
@@ -36,9 +38,11 @@ import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FIN
 import { createSessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { z } from 'zod/mini';
 import { SessionMetadataTuplePatchV1Schema, createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1,
-    projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+    accountSettingsParse, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { db } from '../../../../server/sources/storage/db';
+import { inTx } from '../../../../server/sources/storage/inTx';
+import { createSessionMachineAccessKeyInTx } from '../../../../server/sources/app/accessKeys/sessionMachineAccessKeyMutations';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { applySessionTurnMutation } from '../../../../server/sources/app/session/sessionWriteService';
 import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
@@ -49,6 +53,7 @@ import { enableAuthentication } from '../../../../server/sources/app/api/utils/e
 import { enableSchemaValidation } from '../../../../server/sources/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '../../../../server/sources/app/api/utils/enableErrorHandlers';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
+import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
 import { createSessionPublisherPresence } from '../../../../server/sources/app/presence/sessionPublisherPresence';
 import { buildRpcMethodRoom } from '../../../../server/sources/app/api/socket/rpc/rpcMethodRoom';
@@ -60,11 +65,16 @@ import { insertTranscriptMarkers, projectTranscriptTurnEnds } from '../../../../
 import { createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { commitSessionStoredMessage, fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { commitSessionStoredMessage, fetchSessionById, fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { insertCutOffAnswerItems } from '@/session/services/transcript/cutOffAnswerItems';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { createComputerSessionStop } from '../guard/actuators/sessionRunnerStop';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { enqueuePendingMessage, materializeNextPendingMessage, resolveAcceptedPendingDelivery } from '../../../../server/sources/app/session/pending/pendingMessageService';
+import { readOwnedWaitingActivation } from './pendingSessionActivationRecovery';
+import { reconcileAgentRuntimeRestartDisposition } from './reconcileAgentRuntimeRestartDisposition';
 import { createGuardSessionAccess } from '../guard/sessionAccess';
 import { buildTrackedSessionFromMarker } from './trackedSessionFromMarker';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -99,8 +109,13 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
     }, 0);
     afterAll(async () => { if (database) await database.close(); });
 
-    it.each(['answering', 'completed', 'idle'] as const)(
-        'settles a reattached %s runner before the old runner can complete on shutdown', async state => {
+    it.each([
+        { state: 'answering', terminal: true },
+        { state: 'answering', terminal: false },
+        { state: 'completed', terminal: false },
+        { state: 'idle', terminal: false },
+    ] as const)(
+        'settles a reattached $state runner (terminal=$terminal) before it can complete on shutdown', async ({ state, terminal }) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const appToken = await auth.createToken(account.id, undefined, {
             kind: 'account', authority: 'present_user', signIn: 'new',
@@ -134,6 +149,7 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app); enableErrorHandlers(app); enableAuthentication(app);
         sessionRoutes(app); accountRoutes(app);
+        if (terminal) sessionPendingRoutes(app);
         const serverUrl = new URL(resolveServerHttpBaseUrl()).origin;
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
         const serverId = configuration.activeServerId;
@@ -162,18 +178,43 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
             });
             if (state !== 'idle') await publishPrompt('The first question');
             const reply = state === 'answering' ? await publishReply('A partial answer') : null;
+            const pendingLocalId = randomUUID();
+            if (terminal) {
+                await db.machine.create({ data: {
+                    id: machineId, accountId: account.id, installationId: randomUUID(), active: true, lastActiveAt: new Date(),
+                    metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux',
+                        happyCliVersion: '0.3.4', homeDir: database.baseDir, happyHomeDir: database.baseDir }),
+                    dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+                    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+                    operationProtocolCapabilitiesRevision: 1,
+                } });
+                expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+                    accountId: account.id, sessionId: session.id, machineId, data: MACHINE_PLAIN_DATA_KEY_MARKER,
+                }))).toMatchObject({ ok: true });
+                expect(await enqueuePendingMessage({
+                    actorUserId: account.id, authentication, sessionId: session.id, localId: pendingLocalId,
+                    requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'The next question' } } },
+                })).toMatchObject({ ok: true, didWrite: true });
+                const initial = await fetchSessionById({ reason: 'session-control', token: appToken, sessionId: session.id });
+                expect(initial && readOwnedWaitingActivation(initial)).toBeNull();
+                setActiveAccountSettingsSnapshot({ source: 'network', settingsVersion: 1, loadedAtMs: Date.now(),
+                    scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [],
+                    settings: accountSettingsParse({ sessionInactiveResumePolicy: 'when_available' }) });
+            }
             const pid = child.pid!;
             const identity = await readProcessIdentityByPid(pid);
             if (identity?.processStartTimeMs === undefined) throw new Error('Owned fixture process identity unavailable');
             const trackingKey = legacyPidSessionTrackingKey(pid);
             const tracked = buildTrackedSessionFromMarker({
                 marker: { trackingKey, pid, happySessionId: session.id, happyHomeDir: database.baseDir,
-                    startedBy: 'daemon', createdAt: startedAt, updatedAt: startedAt,
+                    startedBy: terminal ? 'terminal' : 'daemon', createdAt: startedAt, updatedAt: startedAt,
                     ...(state !== 'idle' ? { activeTurnId: turnId } : {}) },
                 startedByFallback: 'reattached', reattachedFromDiskMarker: true,
                 processStartTimeMs: identity.processStartTimeMs,
             });
-            tracked.agentRuntimeRunnerRestartDisposition = 'runner_authority_unavailable';
+            if (terminal) tracked.agentRuntimeDaemonServiceAuthorityFilePath = '/fixture-unresolved-authority';
+            else tracked.agentRuntimeRunnerRestartDisposition = 'runner_authority_unavailable';
             const shutdown = once(child, 'message').then(async ([message]) => {
                 if (message !== 'shutdown') throw new Error('Unexpected fixture event');
                 // Claude 0.2 translates task_complete from graceful cleanup into this exact completion.
@@ -200,7 +241,30 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
                 stopSession, withAccess,
                 settleRestartedTurn: end => machine.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
             });
-            expect(await retire(session.id, tracked)).toEqual({ status: 'stopped' });
+            if (terminal) {
+                const versionDir = join(database.baseDir, 'versions', '0.2.30');
+                await mkdir(versionDir, { recursive: true });
+                const executablePath = join(await realpath(versionDir), 'happier');
+                await writeFile(executablePath, '', { mode: 0o755 });
+                // The fixture uses Node. Substitute the release executable in
+                // the OS observation while keeping its real PID, birth and user.
+                const retired = await reconcileAgentRuntimeRestartDisposition({
+                    trackedSessions: [tracked],
+                    deferRunnerAuthorityReattach: true,
+                    legacyTerminals: { channel: 'stable', readProcessIdentity: async () => ({ ...identity, executablePath }),
+                        ownsSession: async () => true },
+                    retireSession: (id, legacy) => {
+                        expect(legacy).toBe(tracked);
+                        return retire(id, tracked, { ordinaryEndOnly: true, expectedTrackedRunner: {
+                            tracked, processStartTimeMs: identity.processStartTimeMs,
+                        } });
+                    },
+                });
+                expect(retired).toEqual([{ sessionId: session.id, result: { status: 'stopped' } }]);
+                expect(child.exitCode).toBe(0);
+            } else {
+                expect(await retire(session.id, tracked)).toEqual({ status: 'stopped' });
+            }
             const completion = await shutdown;
             const projection = await fetchSessionTurnsProjection({ token: appToken, sessionId: session.id });
             if (state === 'answering') {
@@ -213,7 +277,27 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
             } else {
                 expect(projection?.turns).toEqual([]);
             }
-            const nextPrompt = await publishPrompt('The next question');
+            const nextPrompt = terminal ? await (async () => {
+                const next = await fetchSessionById({ reason: 'session-control', token: appToken, sessionId: session.id });
+                const waiting = next && readOwnedWaitingActivation(next);
+                expect(waiting?.requestId).toBe(pendingLocalId);
+                const binding = { accountId: account.id, sessionId: session.id, machineId };
+                const publisher = await createSessionPublisherPresence().registerPublisher({
+                    socket: createFakeSocket(), binding,
+                    completeActivitySnapshot: { state: 'idle', activeCount: 0 },
+                });
+                if (publisher.status !== 'registered') throw new Error('Expected the successor to open the Session');
+                const publisherAuthority = { ...binding, committedFence: publisher.committedFence };
+                const claim = () => materializeNextPendingMessage({ actorUserId: account.id, sessionId: session.id,
+                    deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+                const input = await claim();
+                expect(input).toMatchObject({ ok: true, didMaterialize: true, message: { localId: pendingLocalId,
+                    content: { t: 'plain', v: { content: { text: 'The next question' } } } } });
+                expect(await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId: session.id,
+                    localId: pendingLocalId, publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+                return db.sessionMessage.findFirstOrThrow({ where: { sessionId: session.id, localId: pendingLocalId }, select: { seq: true } });
+            })() : await publishPrompt('The next question');
             const nextTurnId = randomUUID();
             expect(await publishTurn('begin', nextTurnId, Date.now())).toMatchObject({ ok: true, didApply: true });
             const nextReply = await publishReply('A complete answer to the next question');
@@ -252,6 +336,7 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
         } finally {
             if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
             await exited;
+            if (terminal) resetActiveAccountSettingsSnapshotForTests();
             await machine.shutdown();
             await removeStoredCredentialsForServerId(serverId);
             restoreHttp();

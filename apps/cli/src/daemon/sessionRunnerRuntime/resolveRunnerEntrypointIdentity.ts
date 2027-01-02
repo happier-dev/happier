@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import { resolveInstalledCliRuntimeRootPath } from '@happier-dev/cli-common/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot';
 
@@ -93,6 +93,23 @@ function resolveVersion(pathLike: string): string | null {
   const match = /(?:^|\/)versions\/([^/]+)(?:\/|$)/i.exec(normalized);
   const version = match?.[1]?.trim() ?? '';
   return version || null;
+}
+
+/**
+ * The native census names the binary that is running. An argv token, a shim
+ * or a link resolved today cannot identify the release loaded by that PID.
+ */
+export function readLiveVersionedRunnerExecutableRelease(executablePath: string): string | null {
+  if (!isAbsolute(executablePath) || !isCliBinaryPath(executablePath) || isMutableEntrypointPointer(executablePath)) return null;
+  const versionRoot = dirname(executablePath);
+  if (basename(dirname(versionRoot)) !== 'versions') return null;
+  try {
+    if (normalizeComparablePath(realpathSync(executablePath)) !== normalizeComparablePath(executablePath)
+      || !lstatSync(executablePath).isFile()) return null;
+    return basename(versionRoot);
+  } catch {
+    return null;
+  }
 }
 
 function resolveSnapshotFingerprint(pathLike: string): string | null {

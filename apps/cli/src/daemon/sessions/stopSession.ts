@@ -84,6 +84,8 @@ export type StopSessionOptions = SessionStopRequestDiagnostics & SessionHostStop
   /** The bound Home reported physical deletion. Other Stops still consult its Session metadata. */
   deletedFromBoundHome?: true;
   expectedTrackedRunner?: ExactTrackedRunnerStopWitness;
+  /** A retiring 0.2 terminal has its own shutdown budget. Its process may only end ordinarily. */
+  ordinaryEndOnly?: true;
   beforeSignalExactTrackedRunner?: (
     tracked: TrackedSession,
     continuesAdmittedStop?: boolean,
@@ -972,6 +974,9 @@ export function createStopSession(params: Readonly<{
     let runnersExited = await waitForStoppedRunnersExit();
     if (!runnersExited && confirmedExitedPids.length === pidsToStop.length) {
       logWarning(`[DAEMON RUN] Dead runner exit settlement was incomplete for session ${normalizedSessionId}`);
+      return incompleteStopSession('runner_exit_timeout');
+    }
+    if (!runnersExited && options?.ordinaryEndOnly) {
       return incompleteStopSession('runner_exit_timeout');
     }
     if (!runnersExited) {

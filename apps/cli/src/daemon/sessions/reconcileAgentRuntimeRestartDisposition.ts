@@ -1,8 +1,12 @@
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
+
 import { resolveEngineRuntimeContribution } from '@/agent/runtime/registry/engineRegistry/contributions';
 import {
   acquireAuthoritativePluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/runtimeLease';
 
+import { readProcessIdentityByPid } from '../processIdentity';
+import { readLiveVersionedRunnerExecutableRelease } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import { usesConnectedAccountModel } from '../processSupervision/sparedHeldAgents';
 import type { TrackedSession } from '../types';
 import { resolveTrackedSessionCatalogAgentId } from './resolveTrackedSessionCatalogAgentId';
@@ -45,7 +49,12 @@ function hasAttachedRunnerAuthority(
 export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
   trackedSessions: Iterable<TrackedSession>;
   acquireRegistryLease?: AcquireRegistryLease;
-  retireSession?: (sessionId: string) => Promise<StopSessionResult>;
+  retireSession?: (sessionId: string, legacyTerminal?: TrackedSession) => Promise<StopSessionResult>;
+  legacyTerminals?: Readonly<{
+    channel: string | null | undefined;
+    readProcessIdentity?: typeof readProcessIdentityByPid;
+    ownsSession: (tracked: TrackedSession) => Promise<boolean>;
+  }>;
   isShuttingDown?: () => boolean;
   /**
    * Startup-only ordering fence. A runner carrying the stable V2 authority
@@ -68,7 +77,7 @@ export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
     tracked.agentRuntimeRunnerRestartDisposition =
       'runner_authority_unavailable';
     const sessionId = tracked.happySessionId?.trim() ?? '';
-    // A terminal Session keeps running in its own terminal; only its person ends it.
+    // Terminal retirement is admitted separately and names the exact old process.
     if (sessionId && tracked.startedBy !== 'terminal') restartUnavailableSessionIds.add(sessionId);
   };
   for (const tracked of survivors) {
@@ -136,6 +145,28 @@ export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
       sessionId,
       result: await params.retireSession(sessionId),
     });
+  }
+  if (params.legacyTerminals?.channel !== 'stable') return retirementResults;
+  const readIdentity = params.legacyTerminals.readProcessIdentity ?? readProcessIdentityByPid;
+  for (const tracked of survivors) {
+    if (params.isShuttingDown?.() === true) break;
+    const sessionId = tracked.happySessionId;
+    if (tracked.startedBy !== 'terminal' || !sessionId || tracked.hostedSession
+      || tracked.stopRequestedAtMs !== undefined) continue;
+    const runner = resolveTrackedSessionRunnerIdentity(tracked);
+    if (!runner || runner.pid !== tracked.pid || runner.processStartTimeMs === undefined) continue;
+    const live = await readIdentity(runner.pid, { fields: ['executablePath'] });
+    if (!live || live.pid !== runner.pid || live.processOwnership !== 'self'
+      || live.processStartTimeMs !== runner.processStartTimeMs || !live.executablePath) continue;
+    const version = readLiveVersionedRunnerExecutableRelease(live.executablePath);
+    if (!version || compareSemVer(version, '0.3.0-0') !== -1) continue;
+    if (!await params.legacyTerminals.ownsSession(tracked)) continue;
+    if (params.isShuttingDown?.() === true) break;
+    if (tracked.stopRequestedAtMs !== undefined || tracked.happySessionId !== sessionId
+      || tracked.processStartTimeMs !== runner.processStartTimeMs) continue;
+
+    rememberRestartUnavailableSession(tracked);
+    retirementResults.push({ sessionId, result: await params.retireSession(sessionId, tracked) });
   }
   return retirementResults;
 }

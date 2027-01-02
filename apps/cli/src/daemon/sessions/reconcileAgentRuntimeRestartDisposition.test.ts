@@ -1,7 +1,11 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 import type { Metadata } from '@/api/types';
+import type { readProcessIdentityByPid } from '../processIdentity';
 import type { TrackedSession } from '../types';
 import { reconcileAgentRuntimeRestartDisposition } from './reconcileAgentRuntimeRestartDisposition';
 
@@ -25,6 +29,58 @@ function tracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
 }
 
 describe('reconcileAgentRuntimeRestartDisposition', () => {
+  it.each<{
+    label: string;
+    release?: string;
+    retire?: boolean;
+    mutable?: boolean;
+    node?: boolean;
+    ownFolder?: boolean;
+    channel?: 'alpha';
+    principal?: 'other';
+    observedStart?: number;
+    ownSession?: boolean;
+  }>([
+    { label: 'a proven 0.2 terminal', release: '0.2.30', retire: true },
+    { label: 'an unknown executable version' },
+    { label: 'a mutable executable link', release: '0.2.30', mutable: true },
+    { label: 'a Node script advertised as 0.2', release: '0.2.30', node: true },
+    { label: 'a marker outside the service data folder', release: '0.2.30', ownFolder: false },
+    { label: 'an alpha beside 0.2', release: '0.2.30', channel: 'alpha' as const },
+    { label: 'a 0.3 prerelease terminal', release: '0.3.0-alpha.1' },
+    { label: 'a terminal owned by another OS user', release: '0.2.30', principal: 'other' as const },
+    { label: 'a reused PID', release: '0.2.30', observedStart: 2_000 },
+    { label: 'a terminal from another Home or Account', release: '0.2.30', ownSession: false },
+  ])('retires only a verified stable service survivor ($label)', async (example) => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), 'happier-legacy-terminal-'));
+    try {
+      const current = tracked({
+        startedBy: 'terminal', reattachedFromDiskMarker: example.ownFolder !== false,
+        processStartTimeMs: 1_000, agentRuntimeDaemonServiceAuthorityFilePath: '/runner-authority.json',
+      });
+      const executable = join(dir, 'versions', example.release ?? 'unknown', process.platform === 'win32' ? 'happier.exe' : 'happier');
+      await mkdir(dirname(executable), { recursive: true });
+      await writeFile(executable, '', { mode: 0o755 });
+      const pointer = join(dir, 'current');
+      if (example.mutable) await symlink(dirname(executable), pointer, 'junction');
+      const readProcessIdentity: typeof readProcessIdentityByPid = async pid => ({
+        pid, command: executable, processOwnership: example.principal ?? 'self',
+        processStartTimeMs: example.observedStart ?? 1_000,
+        executablePath: example.node ? process.execPath : example.mutable ? join(pointer, process.platform === 'win32' ? 'happier.exe' : 'happier') : executable,
+      });
+      const retireSession = vi.fn(async (_sessionId: string, _legacyTerminal?: TrackedSession) => ({ status: 'stopped' as const }));
+      await reconcileAgentRuntimeRestartDisposition({
+        trackedSessions: [current], deferRunnerAuthorityReattach: true, retireSession,
+        legacyTerminals: { channel: example.channel ?? 'stable',
+          readProcessIdentity, ownsSession: async () => example.ownSession !== false },
+      });
+      expect(retireSession.mock.calls).toEqual(example.retire ? [[current.happySessionId, current]] : []);
+      expect(current.agentRuntimeRunnerRestartDisposition).toBe(example.retire ? 'runner_authority_unavailable' : undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps an exact V2 runner attach-pending until the session-control owner refreshes its authority', async () => {
     const current = tracked({
       agentRuntimeDaemonServiceAuthorityFilePath:
