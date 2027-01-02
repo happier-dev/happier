@@ -98,13 +98,15 @@ type OrderState = Readonly<{
     failedReceipts: EntryTree<DecryptedArtifact>;
     unreadReceipts: EntryTree<DecryptedArtifact>;
     notices: InboxTree<string, NoticeItems>;
-    incomplete: number;
+    incompleteApprovals: number;
+    incompleteNoticesWithoutOwner: number;
     indexedApprovals: number;
 }>;
 
 const EMPTY_NOTICES: NoticeItems = { all: null, open: null, usage: null, unread: 0, needsYou: 0,
     reminders: null, needsYouReminders: null, unreadSignIns: null, incomplete: 0, indexed: 0 };
-const EMPTY_ORDER: OrderState = { entries: null, approvals: null, failedReceipts: null, unreadReceipts: null, notices: null, incomplete: 0, indexedApprovals: 0 };
+const EMPTY_ORDER: OrderState = { entries: null, approvals: null, failedReceipts: null, unreadReceipts: null, notices: null,
+    incompleteApprovals: 0, incompleteNoticesWithoutOwner: 0, indexedApprovals: 0 };
 const ORDER_STATE = Symbol('Inbox admitted order');
 // A weak admission key preserves equal-time position across body revisions without scanning ties.
 // Keys belong to admitted entries; the immutable trees retain their own key for each old snapshot.
@@ -140,8 +142,11 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
     const unreadReceipts = entry.failedReceipt === 'unread' ? patch(state.unreadReceipts, entry.artifact) : state.unreadReceipts;
     const owner = entry.artifact.ownerAccountId;
     const ownerIncomplete = entry.noticeFamily && owner !== undefined && !entry.complete;
-    // An indexed open approval is counted from its header; only a presenting consumer awaits its body.
-    const incomplete = state.incomplete + (!entry.complete && !ownerIncomplete && !entry.indexedOpenApproval ? (adding ? 1 : -1) : 0);
+    const delta = adding ? 1 : -1;
+    // An opaque row might be an approval. A classified notice cannot be one.
+    // An indexed open approval already has enough header facts for list membership.
+    const incompleteApprovals = state.incompleteApprovals + (!entry.noticeFamily && !entry.complete && !entry.indexedOpenApproval ? delta : 0);
+    const incompleteNoticesWithoutOwner = state.incompleteNoticesWithoutOwner + (entry.noticeFamily && !entry.complete && owner === undefined ? delta : 0);
     const indexedApprovals = state.indexedApprovals + (entry.indexedOpenApproval ? (adding ? 1 : -1) : 0);
     let notices = state.notices;
     const noticeHeader = entry.noticeCountHeader;
@@ -175,7 +180,7 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
         notices = !next.all && next.incomplete === 0 ? deleteInboxTree(notices, owner, compareOwners)
             : setInboxTree(notices, owner, next, compareOwners);
     }
-    return { entries, approvals, failedReceipts, unreadReceipts, notices, incomplete, indexedApprovals };
+    return { entries, approvals, failedReceipts, unreadReceipts, notices, incompleteApprovals, incompleteNoticesWithoutOwner, indexedApprovals };
 }
 
 /**
@@ -241,6 +246,8 @@ export type InboxArtifactItems = Readonly<{
     nextBoundaryMs: number | null;
     /** The count is certified by an admitted header or body. */
     complete: boolean;
+    /** Every potentially missing approval in the retained rows is accounted for. */
+    approvalsComplete: boolean;
     unreadNoticeBodies: number;
     /** Open approval headers whose body is not read yet: counted, not yet presentable. */
     unreadApprovalBodies: number;
@@ -279,6 +286,7 @@ export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], 
             ? retainShallow(published, receipts.filter(artifact => dismissedReceipts[artifact.id] === undefined)) : receipts;
     };
     const failedReceipts = withoutDismissed(state.failedReceipts, previous?.failedReceipts);
+    const approvalsComplete = state.incompleteApprovals === 0;
     const next: InboxArtifactItems = { artifacts: inboxTreeArray(state.entries, artifactOf),
         openApprovals: inboxTreeArray(state.approvals), failedReceipts,
         unreadReceipts: withoutDismissed(state.unreadReceipts, previous?.unreadReceipts), accountNotices: inboxTreeArray(notices.all),
@@ -286,7 +294,8 @@ export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], 
         count: inboxTreeSize(state.approvals) + failedReceipts.length + notices.unread - reminder.scheduledUnread - ownSignInCounted,
         needsYouCount: inboxTreeSize(state.approvals) + noticeNeedsYou - expectedDowntime,
         nextBoundaryMs: reminder.nextBoundaryMs,
-        complete: state.incomplete === 0 && owner.incomplete === owner.indexed,
+        complete: approvalsComplete && state.incompleteNoticesWithoutOwner === 0 && owner.incomplete === owner.indexed,
+        approvalsComplete,
         unreadNoticeBodies: owner.indexed, unreadApprovalBodies: state.indexedApprovals };
     return previous && (Object.keys(next) as (keyof InboxArtifactItems)[]).every(key => previous[key] === next[key]) ? previous : next;
 }

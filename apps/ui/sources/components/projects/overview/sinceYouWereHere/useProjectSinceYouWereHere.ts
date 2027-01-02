@@ -157,12 +157,12 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
 
     const failed = React.useMemo(() => ({
         sessions: projection?.retrySessionList,
-        approvals: projection?.artifactSource.phase === 'failed' || projection?.artifactSource.phase === 'partial'
-            ? projection.artifactSource.retry : undefined,
+        approvals: projection?.artifactSource.retryApprovals,
         workflowRuns: projection?.workflowAttention.refreshFailed ? projection.workflowAttention.retry : undefined,
         automationRuns: projection?.automationAttention.refreshFailed ? projection.automationAttention.retry : undefined,
         executionRuns: projection?.executionRuns.failed ? projection.executionRuns.retry : undefined,
-    }), [projection?.retrySessionList, projection?.artifactSource, projection?.workflowAttention, projection?.automationAttention, projection?.executionRuns]);
+    }), [projection?.retrySessionList, projection?.artifactSource.retryApprovals, projection?.workflowAttention,
+        projection?.automationAttention, projection?.executionRuns]);
     const failedSources = React.useMemo(() => Object.entries(failed).flatMap(([source, retry]) => retry ? [source] : []), [failed]);
     const retry = React.useCallback(() => {
         for (const readAgain of Object.values(failed)) readAgain?.();

@@ -22,6 +22,8 @@ export type InboxArtifactSource = Readonly<{
     scope: ServerAccountScope | null;
     phase: 'loading' | 'current' | 'partial' | 'failed';
     retry: () => void;
+    /** Recovery for consumers that show approvals but exclude Account notices. */
+    retryApprovals?: () => void;
     hasOtherHomeApprovals?: boolean;
     otherHomeApprovalFailures?: readonly InboxOtherHomeApprovalRead[];
 }>;
@@ -126,8 +128,8 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     // Only its body says whether a Run's own row tells a failed step, so the badge asks for these few too.
     const receiptBodies = useInboxArtifactBodyHydration(readsAdmitted ? items.unreadReceipts : NO_ARTIFACTS,
         scope?.serverId, scope?.accountId);
-    const bodiesComplete = (!bodiesDue || items.unreadNoticeBodies === 0)
-        && (!presentingApprovals || items.unreadApprovalBodies === 0);
+    const approvalBodiesComplete = !presentingApprovals || items.unreadApprovalBodies === 0;
+    const bodiesComplete = (!bodiesDue || items.unreadNoticeBodies === 0) && approvalBodiesComplete;
     const phase: InboxArtifactSource['phase'] = inventory.failed || bodies.failed || receiptBodies.failed ? 'failed'
         // The badge's count is certified past its 99+ limit by the leading census window.
         : windowSatisfied && !bodies.pending && bodiesComplete ? 'current'
@@ -135,6 +137,11 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         : loaded && items.complete && bodiesComplete ? 'current' : 'partial';
     const retry = React.useCallback(() => { inventory.retry(); bodies.retry(); receiptBodies.retry(); },
         [inventory.retry, bodies.retry, receiptBodies.retry]);
+    // A failed list can conceal an approval. In an exhausted list, use the admitted rows
+    // to tell whether a gap concerns approvals or only Account notices.
+    const approvalsMayBeMissing = inventory.failed || receiptBodies.failed
+        || (exhausted && !items.approvalsComplete) || (!bodies.pending && !approvalBodiesComplete);
+    const retryApprovals = approvalsMayBeMissing ? retry : undefined;
     const [otherHomeDemand, setOtherHomeDemand] = React.useState(0);
     const demandOtherHomes = React.useCallback(() => {
         setOtherHomeDemand(value => value + 1);
@@ -160,8 +167,8 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         ...items, openApprovals: [...items.openApprovals, ...approvals.map(row => row.artifact)],
     }, [items, approvals]);
     const hasOtherHomeApprovals = approvals.length > 0;
-    const source = React.useMemo(() => ({ scope, phase, retry, hasOtherHomeApprovals, otherHomeApprovalFailures: failures }),
-        [scope, phase, retry, hasOtherHomeApprovals, failures]);
+    const source = React.useMemo(() => ({ scope, phase, retry, retryApprovals, hasOtherHomeApprovals, otherHomeApprovalFailures: failures }),
+        [scope, phase, retry, retryApprovals, hasOtherHomeApprovals, failures]);
     return <SourceContext.Provider value={source}><OpenCountContext.Provider value={items.count + approvals.length}>
         <NeedsYouCountContext.Provider value={items.needsYouCount + approvals.length}>
         {readOtherHomes && scope ? <InboxOtherHomeApprovalReaders key={scope.serverId} activeServerId={scope.serverId}

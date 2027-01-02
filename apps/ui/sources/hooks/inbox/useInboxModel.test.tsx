@@ -148,6 +148,7 @@ const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), fo
 let externalActionRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let noticeReadRefusalId: string | undefined;
+let readArtifactListPage: ((url: URL) => Response | undefined) | undefined;
 type FailureSeenRequest = Readonly<{ runId: string; revision: number; failedAt: string }>;
 let writeWorkflowFailureState: ((input: FailureSeenRequest) => Response | Promise<Response>) | undefined;
 let attentionConflict = false;
@@ -1951,6 +1952,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         reviewReadBoundary.request.mockReset().mockResolvedValue(null);
         artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         noticeReadRefusalId = undefined;
+        readArtifactListPage = undefined;
         writeWorkflowFailureState = undefined;
         executionRunBoundary.list.mockReset().mockResolvedValue({ runs: [] });
         executionRunBoundary.get.mockReset();
@@ -2124,6 +2126,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (noticeReadRefusalId && artifactUrl.pathname === `/v1/artifacts/${noticeReadRefusalId}` && init?.method === 'POST') {
                 return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
             }
+            if (artifactUrl.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
+                const response = readArtifactListPage?.(artifactUrl);
+                if (response) return response;
+            }
             const artifactResponse = artifactStore.handle(`${artifactUrl.pathname}${artifactUrl.search}`, init);
             if (artifactResponse) return artifactResponse;
             return null;
@@ -2212,6 +2218,101 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect(readCount(false)).toBe(1));
         } finally { await screen.unmount(); }
     });
+
+    it.each(['deferred bodies', 'unreadable notice', 'unreadable notice header', 'failed notice read',
+        'unreadable approval', 'unreadable approval header', 'unfinished approval list'] as const)(
+        'reports Project approval coverage with %s', async scenario => {
+            const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+            const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+            const serverId = appliedSnapshot().serverId;
+            const checkout = { id: 'empty-project', serverId, machineId: 'machine-1', rootPath: '/empty', projectKey: 'empty', createdAtMs: 1 };
+            applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout] });
+            listRuns.mockResolvedValue(page([]));
+
+            const incompleteNotice = scenario === 'unreadable notice' || scenario === 'unreadable notice header' || scenario === 'failed notice read';
+            const unreadableApproval = scenario === 'unreadable approval' || scenario === 'unreadable approval header';
+            const unfinishedList = scenario === 'unfinished approval list';
+            const approvalCount = unfinishedList ? 501 : unreadableApproval ? 1 : 1621;
+            const storeApproval = (index: number, version: number) => {
+                const id = `old-approval-${index}`;
+                const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: index + 1, updatedAtMs: index + version,
+                    createdBy: { surface: 'cli', sessionId: 'elsewhere' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' },
+                    summary: 'Change name', executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                        sessionId: 'elsewhere', serverId, actionId: 'account.name.set', requestId: id } });
+                const header = buildApprovalRequestArtifactHeaderV1(request);
+                const row = createPlainArtifactHttpFixture({ id, header, title: header.title,
+                    body: version === 1 && scenario === 'unreadable approval' ? '{}' : JSON.stringify(request),
+                    headerVersion: version, bodyVersion: version, seq: index + version,
+                    createdAt: index + 1, updatedAt: index + version, isDecrypted: true, draft: false }, 'account-a');
+                artifactStore.replaceStoredRow(version === 1 && scenario === 'unreadable approval header'
+                    ? { ...row, header: 'unreadable' } : row);
+            };
+            for (let index = 0; index < approvalCount; index++) storeApproval(index, 1);
+            if (incompleteNotice) {
+                const notice = createUsageNoticeArtifactFixture({ id: 'account-only-unreadable-notice',
+                    ...(scenario === 'unreadable notice' ? { body: '{}' } : {}) });
+                if (!notice.isDecrypted) throw new Error('Expected a plain Account notice fixture');
+                const row = createPlainArtifactHttpFixture(notice, 'account-a');
+                artifactStore.replaceStoredRow(scenario === 'unreadable notice header' ? { ...row, header: 'unreadable' } : row);
+                if (scenario === 'failed notice read') artifactReadBoundary.request.mockImplementation(async (_path: string, init?: RequestInit) =>
+                    createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => ({
+                        artifactId, ok: false, error: 'artifact_content_unavailable', retryable: false, status: 409,
+                    })));
+            }
+            let refuseContinuation = unfinishedList;
+            const continuation = vi.fn(() => refuseContinuation ? Response.json({ error: 'artifact_access_forbidden' }, { status: 403 }) : undefined);
+            readArtifactListPage = url => url.searchParams.has('approvalStates') && url.searchParams.has('cursor') ? continuation() : undefined;
+
+            const screen = await renderScreen(<InboxModelProvider><Probe />
+                <ProjectSinceYouWereHereWidgetBody testID="empty-project.attention" serverId={serverId}
+                    target={{ kind: 'project', projectKey: checkout.projectKey, checkout }} />
+                <MountedInboxContent view={unreadableApproval ? 'needs_you' : 'updates'} />
+            </InboxModelProvider>);
+            const failed = 'empty-project.attention.failed';
+            try {
+                const approvalWarning = unreadableApproval || unfinishedList;
+                const inboxWarning = incompleteNotice || approvalWarning;
+                const inboxPhase = unfinishedList || scenario === 'failed notice read' ? 'failed' : inboxWarning ? 'partial' : 'current';
+                await vi.waitFor(() => {
+                    expect(model!.artifactSource.phase).toBe(inboxPhase);
+                    expect(model!.isLoading).toBe(false);
+                });
+                if (incompleteNotice || scenario === 'deferred bodies') {
+                    expect(model!.openApprovals).toHaveLength(approvalCount);
+                    expect(model!.openApprovals.every(row => row.body === undefined)).toBe(true);
+                    expect(artifactReadBoundary.request.mock.calls.some(([, init]) => String(init?.body).includes('old-approval-'))).toBe(false);
+                    expect(await readInbox()).toMatchObject({ ok: true, result: {
+                        status: incompleteNotice ? 'partial' : 'ready', refreshFailed: incompleteNotice,
+                        coverage: { sources: [incompleteNotice
+                            ? { source: 'notices', status: 'partial', reason: 'content_unavailable' }
+                            : { source: 'notices', status: 'complete' }] },
+                    } });
+                }
+                expect(screen.findByTestId('inbox.artifacts_retry') !== null).toBe(inboxWarning);
+                expect(screen.findByTestId(failed) !== null).toBe(approvalWarning);
+                expect(screen.findByTestId(`${failed}-action`) !== null).toBe(approvalWarning);
+                if (approvalWarning) {
+                    const previousContinuationReads = continuation.mock.calls.length;
+                    const previousBodyReads = artifactReadBoundary.request.mock.calls.length;
+                    if (unreadableApproval) storeApproval(0, 2);
+                    if (unfinishedList) {
+                        expect(previousContinuationReads).toBeGreaterThan(0);
+                        expect(model!.openApprovals.length).toBeLessThan(approvalCount);
+                        refuseContinuation = false;
+                    }
+                    await screen.pressByTestIdAsync(`${failed}-action`);
+                    await vi.waitFor(() => {
+                        expect(screen.findByTestId(failed)).toBeNull();
+                        expect(model!.openApprovals).toHaveLength(approvalCount);
+                        if (unfinishedList) expect(continuation.mock.calls.length).toBeGreaterThan(previousContinuationReads);
+                        if (scenario === 'unreadable approval') {
+                            expect(artifactReadBoundary.request.mock.calls.length).toBeGreaterThan(previousBodyReads);
+                        }
+                    });
+                }
+            } finally { await screen.unmount(); }
+        },
+    );
 
     it('reads Project Overview attention once while shown, keeps questions on a Run failure, and retries that source', async () => {
         const { useProjectSinceYouWereHere } = await import('@/components/projects/overview/sinceYouWereHere/useProjectSinceYouWereHere');
