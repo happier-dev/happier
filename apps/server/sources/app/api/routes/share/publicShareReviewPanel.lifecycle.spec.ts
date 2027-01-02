@@ -2340,6 +2340,38 @@ it("keeps a confirmed edit when paging restarts the newest read under a changed 
   }
 });
 
+it("asks for a valid optional email before sending a guest comment", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const review = { ...openReview, email: { mode: "plain" as const } };
+  const posts: unknown[] = [];
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_, init) => {
+    if (init?.method !== "POST") return Response.json({ ...review, nextBeforeSeq: null, comments: [] });
+    posts.push(JSON.parse(String(init.body)).email);
+    return Response.json({ comment: plainComment(`posted-${posts.length}`, "Ready", posts.length) });
+  });
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch, review), review,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(panel.textContent).toContain("No comments yet"));
+  const email = panel.querySelector<HTMLInputElement>('input[autocomplete="email"]')!;
+  const form = panel.querySelector("form")!;
+  typeIn(form, 'input[autocomplete="name"]', "Guest");
+  typeIn(form, "textarea", "Ready");
+  typeIn(form, 'input[autocomplete="email"]', "guest@localhost");
+  form.requestSubmit();
+  expect(email.validity.valid).toBe(false);
+  expect(posts).toHaveLength(0);
+  typeIn(form, 'input[autocomplete="email"]', "guest@example.test");
+  form.requestSubmit();
+  await vi.waitFor(() => expect(form.querySelector("textarea")?.value).toBe(""));
+  expect(posts).toEqual([{ t: "plain", v: "guest@example.test" }]);
+  typeIn(form, "textarea", "Ready");
+  typeIn(form, 'input[autocomplete="email"]', "");
+  form.requestSubmit();
+  await vi.waitFor(() => expect(posts).toEqual([{ t: "plain", v: "guest@example.test" }, undefined]));
+});
+
 it("retries the first comments read without clearing the guest's draft", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();

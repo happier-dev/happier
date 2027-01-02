@@ -2,7 +2,7 @@
 
 import { mountPublicShareAlbum, type PublicShareAlbumView } from './publicShareAlbum';
 import type { ArtifactReviewAnchorsV1, ArtifactReviewLayerV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
-import { DISCUSSION_QUICK_REACTIONS, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
+import { DISCUSSION_QUICK_REACTIONS, PublicShareReviewEmailV1Schema, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
 import { openPublicShareReactorList, readReactionGlyph, reactorVerificationBadge } from './publicShareReactorList';
 import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareGuestReactionChange, PublicShareGuestReactor, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPage, PublicShareReviewPin } from './publicShareReviewClient';
 
@@ -198,6 +198,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         updatePost();
     });
     on(nameInput, 'input', updatePost);
+    on(emailInput, 'input', () => emailInput.setCustomValidity(''));
     on(composer, 'submit', event => { event.preventDefault(); void submit(); });
     panel.replaceChildren(head, mode, list, footer, status);
 
@@ -372,12 +373,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     async function submit() {
         if (!canPost() || writing || !text.value.trim() || !guestName()) return;
+        const email = emailField.hidden ? '' : emailInput.value.trim();
+        if (email && !PublicShareReviewEmailV1Schema.safeParse({ t: 'plain', v: email }).success) {
+            emailInput.setCustomValidity(FAILURE_COPY.invalid);
+            emailInput.reportValidity();
+            return;
+        }
         rememberName();
         const submittedText = text.value;
         const submittedPins = picked;
         rootDraftChanged = false;
         await act(async () => {
-            const result = await client.post({ text: submittedText.trim(), name: guestName(), email: emailInput.value, pins: submittedPins.map(entry => entry.pin) });
+            const result = await client.post({ text: submittedText.trim(), name: guestName(), email, pins: submittedPins.map(entry => entry.pin) });
             if (!result.ok) { await failWrite(result.failure); return false; }
             showPostedComment(result.value);
             selected = result.value.id;
@@ -757,6 +764,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             context.hidden = !firstPick;
             contextText.textContent = firstPick ? (firstPick.label.startsWith('On ') ? firstPick.label : `Pinned to ${firstPick.label}`) : '';
             emailField.hidden = review.email.mode === 'hidden';
+            if (emailField.hidden) emailInput.setCustomValidity('');
             encryption.hidden = !input.encrypted;
         } else if (review) composerSlot.replaceChildren(element('p', { 'data-comments-note': '' }, `${modeLine(review)} Ask the owner if you want to add one.`));
         else composerSlot.replaceChildren();
