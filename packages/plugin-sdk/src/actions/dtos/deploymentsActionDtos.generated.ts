@@ -210,7 +210,6 @@ export type DeploymentsActionInputById = {
             profileId?: string | undefined;
             identity?: ActionDtoShape_db3027149c0f5445;
             title?: string | undefined;
-            terminal?: ActionDtoShape_f5d883072f32068b;
             primaryTeamId?: null | string | undefined;
             placementOrigin?: ActionDtoShape_7422862546408acd;
             organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
@@ -230,6 +229,7 @@ export type DeploymentsActionInputById = {
             initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
             codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
             transcriptStorage?: 'direct' | 'persisted' | undefined;
+            terminal?: ActionDtoShape_f5d883072f32068b;
             checkoutCreationDraft?: ActionDtoShape_fcce50355d2d2208;
             memoryEnabled?: boolean | undefined;
             teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
@@ -721,8 +721,8 @@ export type DeploymentsActionInputById = {
     readonly "deployments.targets.unlink": {
         serverId: string;
         expectedRevision: number;
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         expectedTargetLinkRevision: number;
         requestKey: string;
         detachKeepRunning?: boolean | undefined;
@@ -788,8 +788,8 @@ export type DeploymentsActionInputById = {
         restoreBackupId?: string | undefined;
     } | {
         serverId: string;
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         hostedCredential: ActionDtoShape_1c92e6a0d4fb1751;
         deploymentId: string;
         requestKey?: string | undefined;
@@ -992,8 +992,8 @@ export type DeploymentsActionInputById = {
         removeEnvironment: true;
         serverId: string;
         expectedRevision: number;
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         expectedTargetLinkRevision: number;
         requestKey: string;
         volumes?: ActionDtoShape_eb7a6bb435c07ab6;
@@ -1011,9 +1011,19 @@ export type DeploymentsActionInputById = {
     } | {
         serverId: string;
         expectedRevision: number;
-        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
+        expectedTargetLinkRevision: number;
+        requestKey: string;
+        detachKeepRunning: true;
+        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
+        teardownDeploymentId?: string | undefined;
+    } | {
+        serverId: string;
+        expectedRevision: number;
+        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
+        environmentId: string;
+        targetLinkId: string;
         expectedTargetLinkRevision: number;
         requestKey: string;
         dataCreation: ActionDtoShape_fba563d7bcad809b;
@@ -1024,23 +1034,13 @@ export type DeploymentsActionInputById = {
         serverId: string;
         expectedRevision: number;
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        targetLinkId: string;
         environmentId: string;
+        targetLinkId: string;
         expectedTargetLinkRevision: number;
         requestKey: string;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_eb7a6bb435c07ab6;
         removeEnvironment?: true | undefined;
-    } | {
-        serverId: string;
-        expectedRevision: number;
-        targetLinkId: string;
-        environmentId: string;
-        expectedTargetLinkRevision: number;
-        requestKey: string;
-        detachKeepRunning: true;
-        reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
-        teardownDeploymentId?: string | undefined;
     };
     readonly "deployments.environments.get": {
         environmentId: string;
@@ -2883,12 +2883,12 @@ export type DeploymentsActionResultById = {
                     serverId: string;
                     v: 1;
                     expectedRevision: number;
-                    targetLinkId: string;
                     environmentId: string;
+                    targetLinkId: string;
                     providerEnvironment: ActionDtoShape_0f6ad4f0c125ff07;
                     expectedTargetLinkRevision: number;
-                    providerIdentity: ActionDtoShape_8e124a1cc130c17c;
                     credentialPrincipal: ActionDtoShape_418582605fe3e3cc;
+                    providerIdentity: ActionDtoShape_8e124a1cc130c17c;
                     repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
                     preparedNative?: ActionDtoShape_326f806bb5639922;
                 };
