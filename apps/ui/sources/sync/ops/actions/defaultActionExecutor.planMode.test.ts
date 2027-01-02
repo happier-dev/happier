@@ -232,6 +232,32 @@ async function answerSessionSendInputSchema() {
   homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
 }
 
+async function createComposerSend(sessionId: string, originalMessage: string) {
+  const { createSessionDraftMessageExecute } = await import('@/components/sessions/composer/submitSessionDraft');
+  return createSessionDraftMessageExecute({
+    sessionTarget: { serverId, accountId: 'alice', sessionId },
+    sourceComposerRef: { kind: 'session', sessionId },
+    isCurrent: () => true, originalMessage, drafts: [],
+    config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
+      vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1_000 },
+  });
+}
+
+async function createOfficeSelectionAttachment() {
+  const { OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, OfficeSelectionAttachmentValueSchema } =
+    await import('../../../../../../packages/plugins/document-previews/src/office/composer/officeSelectionAttachment');
+  const { DOCUMENT_PREVIEWS_PLUGIN_ID } =
+    await import('../../../../../../packages/plugins/document-previews/src/office/officeActionIds');
+  return { v: 1 as const, instanceId: 'guest-office-selection',
+    attachment: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_SELECTION_ATTACHMENT_LOCAL_ID },
+    key: 'guest-workbook', presentation: { label: 'Guest workbook', typeLabel: 'Office selection' },
+    value: OfficeSelectionAttachmentValueSchema.parse({
+      address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-a', machineId: 'machine-a', path: 'Guest workbook.xlsx' },
+        place: { format: 'xlsx', sheet: 'Sheet1', range: 'A1' }, sha256: 'a'.repeat(64), label: 'Guest workbook' },
+      cells: [], outline: ['Guest-only outline'],
+    }) };
+}
+
 /** Hold actual HTTP body bytes after headers, retaining the request's abort semantics. */
 function holdSessionResponseBody(sessionId: string, suffix = '', method = 'GET') {
   const reading = createDeferred<void>();
@@ -1514,7 +1540,143 @@ describe('default Action executor mode and catalog contracts', () => {
     } });
   });
 
-  it.each(['message', 'message into a running Session', 'running with expired sign-in (plain)', 'running with expired sign-in (encrypted)', 'running with a Codex refusal diagnostic', 'running with a Claude refusal diagnostic', 'running with a later answer', 'running with a withdrawn sign-in', 'resume after withdrawal', 'message without a start', 'resume', 'resume after program exit', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline', 'previous start without a computer key'] as const)('looks up lent sign-ins before requesting a Session start on another person\'s Machine (%s)', async kind => {
+  it.each(['encrypted Full', 'plain Restricted', 'Task and Office', 'unreadable draft Task and Office', 'Automation'] as const)(
+    'sends an Office selection from a scoped guest (%s)', async kind => {
+    const sessionId = 'guest-office-session';
+    const localId = 'guest-office-message';
+    const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    const initialRow = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata });
+    const self = { recoverySecret: new Uint8Array(32).fill(37), dataKey: new Uint8Array(32).fill(9) };
+    const encrypted = kind === 'encrypted Full';
+    const row = encrypted ? await sealSessionForEncryptedAccount(initialRow,
+      nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(self.recoverySecret)), self) : initialRow;
+    const { settleInitialHomeReadsForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    await settleInitialHomeReadsForTest();
+    installSession(sessionId, metadata, serverId, 1, row);
+    storage.setState({ sessions: {} });
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    expect(storage.getState().sessions[sessionId]?.encryptionMode).toBe(encrypted ? 'e2ee' : 'plain');
+    const machine = createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob', machine: {
+      activeAt: Date.now(), presenceProtocolVersion: 1,
+      access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain',
+        accessState: 'ready', sessionStart: 'scoped' },
+    } });
+    const machineRow = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob', machine }),
+      kind: 'persistent', accessClass: encrypted ? 'full' : 'restricted', dataEncryptionKey: null, runnerContentKeyBinding: null };
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [
+      { machineId: 'machine-a', status: 'found', machine: machineRow },
+    ] } });
+    const { capabilities } = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+      capabilities: { ...capabilities, session: { ...capabilities.session, pendingInput: { protocolVersion: 5 } } },
+    }) } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, {
+      body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId } },
+    });
+    const attachment = await createOfficeSelectionAttachment();
+    const { submitSessionDraft } = await import('@/components/sessions/composer/submitSessionDraft');
+    const sessionTarget = { serverId, accountId: 'alice', sessionId };
+    const sourceComposerRef = { kind: 'session' as const, sessionId };
+    const text = 'Read my selection';
+    const execute = await createComposerSend(sessionId, text);
+    const taskId = 'guest-task';
+    const taskPath = `/v1/tasks/alice/${taskId}`;
+    const unreadable = kind === 'unreadable draft Task and Office';
+    const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+    const { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } =
+      await import('../../../../../../packages/plugins/triage/src/composer/mutationPlan');
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, 'alice') };
+    const task = kind.includes('Task') ? buildTriageEntryAttachmentDraftV1({
+      entryRef, sourceInstance: { source: entryRef.source, sourceInstanceId: '00000000-0000-4000-8000-000000000001' },
+      presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'Guest Task', scopeLabel: 'My Tasks' }),
+    }) : undefined;
+    if (kind.includes('Task') && !task) throw new Error('Expected a valid Task attachment');
+    const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
+    const taskAttachment = task ? { v: 1 as const, instanceId: 'guest-task-selection',
+      attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, ...task.value,
+      presentation: { ...task.value.presentation, typeLabel: 'Task' },
+    } : undefined;
+    if (taskAttachment) {
+      const { TaskResourceV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+      const resource = TaskResourceV1Schema.parse({ taskId, ownerAccountId: 'alice', version: 1, access: 'owner',
+        encryptionMode: 'plain', encryptedDataKey: null, content: { t: 'plain', v: {
+          id: taskId, title: 'Guest Task', notes: 'Read on the sender before sending', done: false, createdAt: 1, updatedAt: 2,
+        } } });
+      homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+      homes.answer(serverId, 'GET /v1/tasks', { body: { tasks: unreadable ? [] : [resource] } });
+      homes.answer(serverId, `GET ${taskPath}`, unreadable ? { status: 404, body: { error: 'not_found' } } : { body: resource });
+    }
+    const attachments = [...(taskAttachment ? [taskAttachment] : []), attachment];
+    const queuedSends = () => homes.requestsFor(pendingPath).filter(request => request.method === 'POST');
+    if (unreadable) {
+      const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+      await prepareSessionDraftPersistenceStorage();
+      const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+      const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+      const draftTarget = { ...sessionTarget, serverId: resolveServerProfileScopeIdForIdentifier(serverId) };
+      const owner = createExistingSessionComposerDocumentOwner({ scope: draftTarget, ref: sourceComposerRef });
+      const draft = { text, structuredInputMentions: [], composerAttachments: attachments };
+      owner.replaceDocument(draft);
+      homes.answer(serverId, `GET /v1/sessions/${sessionId}/machine-secret-grants/lent`, { body: { lent: null } });
+      const result = await submitSessionDraft({ sessionTarget: draftTarget });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: false, failureCause: { phase: 'session.message.attachment_read' },
+      });
+      expect(homes.requestsFor(taskPath)).toHaveLength(1);
+      expect(queuedSends()).toEqual([]);
+      expect(owner.read().document).toMatchObject(draft);
+      return;
+    }
+    const result = await execute('session.message.send', { sessionId, localId, message: text,
+      requestedAction: { v: 1, kind: 'enqueue' }, structuredInput: { v: 1, composerAttachments: attachments },
+    }, kind === 'Automation' ? { ...context(), authority: 'account_automation' } : context());
+    const waiting = queuedSends();
+    if (kind === 'Automation') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+      expect(waiting).toEqual([]);
+      return;
+    }
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.input).toMatchObject({ localId });
+    if (taskAttachment) {
+      expect(homes.requests.filter(request => (request.method === 'GET' && request.path === taskPath)
+        || (request.method === 'POST' && request.path === pendingPath))
+        .map(({ method, path }) => `${method} ${path}`)).toEqual([`GET ${taskPath}`, `POST ${pendingPath}`]);
+    }
+    const request = waiting[0]!.input as { content?: { t: 'plain'; v: unknown }; ciphertext?: string };
+    const openRecord = async () => {
+      if (!encrypted) {
+        expect(request).toMatchObject({ content: { t: 'plain' } });
+        expect(request).not.toHaveProperty('ciphertext');
+        return request.content?.v;
+      }
+      expect(request).toMatchObject({ ciphertext: expect.any(String) });
+      expect(request).not.toHaveProperty('content');
+      expect(JSON.stringify(request)).not.toContain('Guest-only outline');
+      const encryption = await Encryption.create(self.recoverySecret);
+      encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+      await encryption.initializeSessions(new Map([[sessionId, self.dataKey]]));
+      return await encryption.getSessionEncryption(sessionId)!.decryptRaw(request.ciphertext!);
+    };
+    const { OutgoingUserTextRecordSchema } = await import('@/sync/domains/messages/outgoingUserMessage');
+    const { HappierStructuredInputV1Schema, HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } =
+      await import('@happier-dev/protocol/runtime/input/structuredInputV1');
+    const message = OutgoingUserTextRecordSchema.parse(await openRecord());
+    expect(message).toMatchObject({ role: 'user', content: { text: 'Read my selection' } });
+    const recordedAttachments = HappierStructuredInputV1Schema.parse(message.meta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]).composerAttachments;
+    expect(recordedAttachments).toEqual([
+      ...(taskAttachment ? [{ ...taskAttachment, presentation: { ...taskAttachment.presentation,
+        dispatchContext: expect.stringContaining('Read on the sender before sending') } }] : []),
+      attachment,
+    ]);
+  });
+
+  it.each(['message', 'message into a running Session', 'running with expired sign-in (plain)', 'running with expired sign-in (plain Office)', 'running with expired sign-in (encrypted)', 'running with a Codex refusal diagnostic', 'running with a Claude refusal diagnostic', 'running with a later answer', 'running with a withdrawn sign-in', 'resume after withdrawal', 'message without a start', 'resume', 'resume after program exit', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline', 'previous start without a computer key'] as const)('looks up lent sign-ins before requesting a Session start on another person\'s Machine (%s)', async kind => {
     const sessionId = 'encrypted-session-elsewhere-' + kind.replaceAll(/[^a-z]+/g, '-');
     const offline = kind === 'message while offline' || kind === 'queue only while offline';
     const diagnostic = kind === 'running with a Codex refusal diagnostic' || kind === 'running with a Claude refusal diagnostic';
@@ -1523,7 +1685,8 @@ describe('default Action executor mode and catalog contracts', () => {
     const service = claudeKey ? { pluginId: 'happier.agent.claude', localId: 'anthropic' }
       : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const recoveryWithNewCredential = diagnostic || kind.startsWith('running with expired sign-in (');
-    const plain = kind === 'running with expired sign-in (plain)';
+    const office = kind === 'running with expired sign-in (plain Office)';
+    const plain = kind === 'running with expired sign-in (plain)' || office;
     const self = recoveryWithNewCredential && !plain
       ? { recoverySecret: new Uint8Array(32).fill(37), dataKey: new Uint8Array(32).fill(9) } : undefined;
     const reported = kind.startsWith('running with ') || kind === 'resume after withdrawal';
@@ -1569,6 +1732,10 @@ describe('default Action executor mode and catalog contracts', () => {
     installSession(sessionId, metadata, serverId, 1, row);
     storage.setState({ sessions: {} });
     if (!runningSend) await answerSessionSendInputSchema();
+    if (office) {
+      const { settleInitialHomeReadsForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+      await settleInitialHomeReadsForTest();
+    }
     const machine = createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
       machine: { ...offline ? { active: false, presenceProtocolVersion: 1 } : {}, activeAt: Date.now(),
         access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain',
@@ -1696,7 +1863,7 @@ describe('default Action executor mode and catalog contracts', () => {
     homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: input => {
       calls.push('waits');
       waitingInputs.push(input);
-      return { body: { requestedAction: { v: 1, kind: offline ? 'enqueue' : 'send_now' }, pending: { localId: 'next' } } };
+      return { body: { requestedAction: { v: 1, kind: offline ? 'enqueue' : office ? 'steer_if_active' : 'send_now' }, pending: { localId: 'next' } } };
     } });
     if (offline) {
       const policy = kind === 'message while offline' ? 'when_available' : 'manual';
@@ -1714,9 +1881,16 @@ describe('default Action executor mode and catalog contracts', () => {
         : context();
       const result = kind === 'resume' || kind === 'resume after program exit' || kind === 'resume after withdrawal' || agent
         ? await createDefaultActionExecutor().execute('session.open', { sessionId, serverId, intent: 'resume' }, actionContext)
-        : await createDefaultActionExecutor().execute('session.message.send', { sessionId, message: 'Go on', localId: 'next', reply: 'none',
-          requestedAction: { v: 1, kind: kind === 'message without a start' ? 'enqueue' : 'send_now' } }, actionContext);
+        : office
+          ? await (await createComposerSend(sessionId, 'Go on'))('session.message.send', {
+            sessionId, message: 'Go on', localId: 'next', reply: 'none',
+            requestedAction: { v: 1, kind: 'steer_if_active' },
+            structuredInput: { v: 1, composerAttachments: [await createOfficeSelectionAttachment()] },
+          }, actionContext)
+          : await createDefaultActionExecutor().execute('session.message.send', { sessionId, message: 'Go on', localId: 'next', reply: 'none',
+            requestedAction: { v: 1, kind: kind === 'message without a start' ? 'enqueue' : 'send_now' } }, actionContext);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      if (office) expect(waitingInputs).toMatchObject([{ resumeWhenAvailable: true }]);
     }
     const skipsRenewal = kind === 'message into a running Session' || kind === 'running with a later answer'
       || kind === 'message without a start' || kind === 'queue only while offline'
@@ -1817,6 +1991,40 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(refused).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(reads().slice(baseline)).toHaveLength(2);
     expect(homes.requestsFor('/v1/actions/session.message.send/execution-authorization')).toHaveLength(1);
+  });
+  it('keeps the typed Send refusal when the follow-up Machine read fails', async () => {
+    const sessionId = 'office-send-refusal';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }));
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    await answerSessionSendInputSchema();
+    const { refuseActionOnSessionWithoutRequesterSignInV1 } = await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
+    const refusal = refuseActionOnSessionWithoutRequesterSignInV1();
+    const attachment = await createOfficeSelectionAttachment();
+    let failedReads = 0;
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'session.message.send', tokenEpoch: 0,
+      execute(input) {
+        expect(input).toMatchObject({ sessionId, localId: 'office-refusal', structuredInput: { composerAttachments: [attachment] } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: () => {
+          failedReads += 1;
+          return { body: { results: [] } };
+        } });
+        return refusal;
+      },
+      failure: () => refusal,
+    });
+
+    const execute = await createComposerSend(sessionId, 'Read my selection');
+    const result = await execute('session.message.send', {
+      sessionId, message: 'Read my selection', localId: 'office-refusal', reply: 'none',
+      requestedAction: { v: 1, kind: 'steer_if_active' }, structuredInput: { v: 1, composerAttachments: [attachment] },
+    }, context());
+
+    expect(failedReads, JSON.stringify(result)).toBe(1);
+    expect(result, JSON.stringify(result)).toMatchObject(refusal);
+    expect(homes.requestsFor(`/v2/sessions/${sessionId}/pending`).filter(request => request.method === 'POST')).toEqual([]);
   });
   it.each(['enqueue', 'send_now'] as const)('notices that the Home withdrew a stopped Session\'s Machine (%s)', async kind => {
     const sessionId = `withdrawn-machine-${kind.replace('_', '-')}`;

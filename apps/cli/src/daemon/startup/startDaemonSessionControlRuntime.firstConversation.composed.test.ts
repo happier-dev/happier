@@ -25,6 +25,8 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ComposerAttachmentResolveRequestV1Schema, HappierStructuredInputV1Schema } from '@happier-dev/protocol';
 import { CHANNELS_PLUGIN_ID } from '@happier-dev/channels-protocol/v1';
 import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DOCUMENT_PREVIEWS_PLUGIN_ID } from '../../../../../packages/plugins/document-previews/src/office/officeActionIds';
+import { OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, OfficeSelectionAttachmentValueSchema } from '../../../../../packages/plugins/document-previews/src/office/composer/officeSelectionAttachment';
 import { designImplementMessage } from '../../../../../packages/plugins/design/src/actions/designMixActions';
 import { frameId, pinned, work } from '../../../../../packages/plugins/design/testkit/designMixFixture';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -172,10 +174,13 @@ it.each([
 }, 120_000);
 
 it.each([
-  { access: 'own rented Restricted', team: false, inline: true, missingRequester: false },
-  { access: 'Team member Restricted', team: true, inline: false, missingRequester: false },
-  { access: 'Full without requester custody', team: false, inline: true, missingRequester: true },
-])('refuses Account reads from the Runner on $access', async ({ team, inline, missingRequester }) => {
+  { access: 'own rented Restricted', team: false, inline: true, accountEncryptionMode: 'e2ee', restrictedTarget: true, missingRequester: false },
+  { access: 'Team member Restricted', team: true, inline: false, accountEncryptionMode: 'e2ee', restrictedTarget: true, missingRequester: false },
+  { access: 'encrypted guest Full', team: true, inline: true, accountEncryptionMode: 'e2ee', restrictedTarget: false, missingRequester: false },
+  { access: 'plain guest Restricted', team: true, inline: true, accountEncryptionMode: 'plain', restrictedTarget: true, missingRequester: false },
+  { access: 'Full without requester custody', team: false, inline: true, accountEncryptionMode: 'e2ee', restrictedTarget: false, missingRequester: true },
+] as const)('refuses Account reads from the Runner on $access and reads what carries everything itself',
+async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester }) => {
   retainBoundaryCleanup();
   const installedAccountId = team ? 'installed' : 'requester';
   const installed = {
@@ -211,7 +216,7 @@ it.each([
     credentials: installed, externalActionAccountId: installedAccountId,
     ...(missingRequester ? { ordinaryAccountSession: true } : { freshRequesterCustody: true }),
     ...(team ? { machineAccess: { custodianAccountId: installedAccountId, role: 'use' as const } } : {}),
-    additionalPluginIds: [DESIGN_PLUGIN_ID, CHANNELS_PLUGIN_ID],
+    additionalPluginIds: [DESIGN_PLUGIN_ID, CHANNELS_PLUGIN_ID, DOCUMENT_PREVIEWS_PLUGIN_ID],
     pluginRuntimeOptions: {
       scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() },
       accountSettingsRecordAdapter: { bindOperation: async () => ({
@@ -226,8 +231,9 @@ it.each([
   if (!missingRequester) h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId,
     start: { v: 1, token: 'signed-start', binding: { serverIdentityId: homeServerIdentityId, accountId: attribution.accountId,
       machineId: attribution.machineId, installationId: attribution.installationId, custodianAccountId: installedAccountId,
-      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
-      requestId: 'restricted-start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true,
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode,
+      requestId: 'scoped-start', requestEnvelopeDigest: 'a'.repeat(43),
+      ...(restrictedTarget ? { restrictedTarget: true as const } : {}),
       target: { kind: 'machine', machineId: attribution.machineId } } },
   };
 
@@ -291,6 +297,27 @@ it.each([
       views: { viewports: expect.arrayContaining([expect.objectContaining({ width: expect.any(Number) })]) } });
     expect(context).not.toHaveProperty('bundle');
   }
+  const selectionValue = OfficeSelectionAttachmentValueSchema.parse({
+    address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-a', machineId: attribution.machineId, path: 'Guest workbook.xlsx' },
+      place: { format: 'xlsx', sheet: 'Sheet1', range: 'A1' }, sha256: 'a'.repeat(64), label: 'Guest workbook' },
+    cells: [], outline: ['Guest-only outline'],
+  });
+  const officeRequest = {
+    attachment: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_SELECTION_ATTACHMENT_LOCAL_ID },
+    request: ComposerAttachmentResolveRequestV1Schema.parse({
+      sessionId: h.sessionId, localId: 'guest-office-message', attachments: [{
+        instanceId: 'guest-office-selection', key: 'guest-workbook', value: selectionValue,
+      }],
+    }),
+  };
+  await expect(h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'guest-office-reader',
+    request: { kind: 'composerAttachment', ...officeRequest } })).resolves.toMatchObject({
+    ok: true, result: { status: 'resolved', contributions: { kind: 'composerAttachment', result: {
+      attachments: [{ instanceId: 'guest-office-selection', status: 'ready',
+        context: expect.stringContaining('Guest-only outline'), data: selectionValue }],
+    } } },
+  });
+
   expect(await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'account-reader',
     request: { kind: 'composerAttachment', ...accountRead } })).toMatchObject({
     ok: false, error: { code: 'plugin_action_caller_unavailable',

@@ -10167,6 +10167,7 @@ export const zhHans: TranslationStructure = {
     },
     runtimeFailure: {
       composerAttachmentUnreadable: "无法读取附件。请确认可以打开附件，然后重试。",
+      composerAttachmentAccountUnavailable: "打开此附件需要使用你的账号。请将它发送到你自己的电脑上的会话。",
       composerAttachmentPluginUnavailable: "无法读取附件。请在运行会话的电脑上检查或更新此附件的插件，然后重试。",
       retryAttachment: "重试",
       outputLimit: '智能体已达到输出上限，因而停止。',

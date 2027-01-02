@@ -13,6 +13,7 @@ import { readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SpawnSessi
 import {
     ACP_MCP_STARTUP_TIMEOUT,
     CLOUD_MESSAGE_REFUSED,
+    COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE,
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
     AGENT_STARTUP_FAILURE_PREVIEWS,
     AGENT_TURN_OUTPUT_LIMIT,
@@ -493,6 +494,10 @@ function presentMcpStartupFailure(
 function presentComposerAttachmentFailure(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
     if (!issue || !isComposerAttachmentResolutionIssue(issue)) return null;
     const cause = issue.failureCause;
+    if (cause?.preparationCause?.stage === 'dispatch'
+        && cause.preparationCause.code === COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE) {
+        return t('session.runtimeFailure.composerAttachmentAccountUnavailable');
+    }
     return t((issue.attachmentPluginRepairCode ?? readComposerAttachmentPluginRepairCode(cause?.preparationCause?.code))
         || cause?.code === 'composer_attachment_resolution_unavailable'
         || cause?.code === 'composer_attachment_resolution_result_invalid'

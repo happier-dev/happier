@@ -119,6 +119,7 @@ import {
     acceptPendingMessageComposerAdmission,
     abandonPendingMessageComposerAdmission,
     requiresPendingMessageComposerAdmission,
+    type PrepareComposerAttachmentsForDispatch,
 } from '@/sync/ops/pendingMessageComposerAdmission';
 import { log } from '@/log';
 import { canSessionInputShowOptimisticThinking } from '@/sync/domains/session/input/sessionMessageSendEligibility';
@@ -2836,6 +2837,7 @@ async function enqueuePendingMessageV2Owned(params: {
     /** Retain the identity of a message whose original direct delivery may still arrive. */
     retainForRetry?: true;
     reviewApplyRetrySelection?: string;
+    prepareComposerAttachmentsForDispatch?: PrepareComposerAttachmentsForDispatch;
     accountLifetime?: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     isCurrent?: () => boolean | Promise<boolean>;
@@ -2960,18 +2962,26 @@ async function enqueuePendingMessageV2Owned(params: {
         }
     };
     if (!existingOutboxRow && requiresPendingMessageComposerAdmission(metaOverrides)) {
-        const response = await preparePendingMessageComposerAdmission(sessionId, {
-            localId, text,
-            structuredInput: RawIngressStructuredInputV1Schema.parse(metaOverrides?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]),
-        }, { ...composerAdmissionOptions, targetMachineId, accountScope: outboxScope, signal: params.signal });
-        if (!response.ok) throw Object.assign(new Error(response.error), { code: response.errorCode });
-        prepared = response;
-        if (params.isCurrent && !await params.isCurrent()) {
-            await abandonPrepared();
-            throw Object.assign(new Error('Session Account authority is unavailable'), { code: 'session_account_scope_retired' });
+        const structuredInput = RawIngressStructuredInputV1Schema.parse(metaOverrides?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
+        if (params.prepareComposerAttachmentsForDispatch && structuredInput.composerAttachments?.length
+            && structuredInput.sessionAttachments === undefined) {
+            const composerAttachments = await params.prepareComposerAttachmentsForDispatch(structuredInput.composerAttachments);
+            metaOverrides = { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: HappierStructuredInputV1Schema.parse({
+                ...structuredInput, composerAttachments,
+            }) };
+        } else {
+            const response = await preparePendingMessageComposerAdmission(sessionId, {
+                localId, text, structuredInput,
+            }, { ...composerAdmissionOptions, targetMachineId, accountScope: outboxScope, signal: params.signal });
+            if (!response.ok) throw Object.assign(new Error(response.error), { code: response.errorCode });
+            prepared = response;
+            if (params.isCurrent && !await params.isCurrent()) {
+                await abandonPrepared();
+                throw Object.assign(new Error('Session Account authority is unavailable'), { code: 'session_account_scope_retired' });
+            }
+            text = prepared.text;
+            metaOverrides = { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: prepared.structuredInput };
         }
-        text = prepared.text;
-        metaOverrides = { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: prepared.structuredInput };
     }
     if (showsThinking()) {
         storage.getState().markSessionOptimisticThinking(sessionId);

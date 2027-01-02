@@ -12,6 +12,9 @@ import { createSessionClientInteractionApi } from './sessionClientInteractionApi
 import { createSessionClientMaterializationRuntime } from '../lifecycle/createSessionClientMaterializationRuntime';
 import { createSessionClientRecoveryRuntime } from '../lifecycle/createSessionClientRecoveryRuntime';
 import { encodeBase64, encrypt } from '../../../encryption';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { DOCUMENT_PREVIEWS_PLUGIN_ID } from '../../../../../../../packages/plugins/document-previews/src/office/officeActionIds';
+import { OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, OfficeSelectionAttachmentValueSchema } from '../../../../../../../packages/plugins/document-previews/src/office/composer/officeSelectionAttachment';
 import { runPermissionModePromptLoop, type PermissionModePromptLoopTurnOperations } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
@@ -477,24 +480,41 @@ describe('createSessionClientInteractionApi diagnostics', () => {
   });
 
   it.each([
-    { sender: 'the owner', accountId: 'person', sessionRelationship: 'owner' },
+    { sender: 'the owner', accountId: 'person', sessionRelationship: 'owner', mode: 'plain' },
     // Their message woke a closed Session: its first turn is still theirs.
-    { sender: 'a guest', accountId: 'guest', sessionRelationship: 'sharedEditor' },
-  ])('retains Pending custody before claim until the authenticated Home is available, then derives portable requester attribution ($sender)', async ({ accountId, sessionRelationship }) => {
+    { sender: 'a plain guest', accountId: 'guest', sessionRelationship: 'sharedEditor', mode: 'plain' },
+    { sender: 'an encrypted guest', accountId: 'guest', sessionRelationship: 'sharedEditor', mode: 'e2ee' },
+  ] as const)('retains Pending custody before claim until the authenticated Home is available, then derives portable requester attribution ($sender)',
+  async ({ accountId, sessionRelationship, mode }) => {
     let serverIdentityId: string | null | undefined;
     const deliver = vi.fn<(message: UserMessage) => boolean>(() => true);
     const markCustody = vi.fn();
+    const ctx = { encryptionKey: new Uint8Array(32).fill(9), encryptionVariant: 'dataKey' as const };
+    const structuredInput = { v: 1, composerAttachments: [{
+      v: 1, instanceId: 'guest-office-selection',
+      attachment: { pluginId: DOCUMENT_PREVIEWS_PLUGIN_ID, localId: OFFICE_SELECTION_ATTACHMENT_LOCAL_ID },
+      key: 'guest-workbook', presentation: { label: 'Guest workbook', typeLabel: 'Office selection' },
+      value: OfficeSelectionAttachmentValueSchema.parse({
+        address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-a', machineId: 'machine-a', path: 'Guest workbook.xlsx' },
+          place: { format: 'xlsx', sheet: 'Sheet1', range: 'A1' }, sha256: 'a'.repeat(64), label: 'Guest workbook' },
+        cells: [], outline: ['Guest-only outline'],
+      }),
+    }] };
+    const payload = { role: 'user', content: { type: 'text', text: 'Preserve this original' },
+      ...(accountId === 'guest' ? { meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } } : {}) };
+    const content = mode === 'e2ee' ? { t: 'encrypted', c: encryptSessionPayload({ ctx, payload }) } : { t: 'plain', v: payload };
+    const getStoredContentCryptoContext = () => mode === 'e2ee' ? { mode, ctx } : { mode, ctx: null };
     socketAckMock.mockResolvedValue({ ok: true, didMaterialize: true, didWrite: true, localId: 'home-original',
       pendingCount: 0, pendingVersion: 2, message: {
         id: 'home-message', seq: 7, localId: 'home-original', messageRole: 'user',
         inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship },
-        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Preserve this original' } } },
+        content,
         createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true },
       } });
     const api = createApi({ serverId: 'local-routing-profile', getServerIdentityId: () => serverIdentityId,
       getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
       getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
-      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getStoredContentCryptoContext,
       deliverMaterializedUserMessageToAgentQueue: deliver, markPendingQueueMaterializedLocalId: markCustody,
     });
     await expect(api.materializeNextPendingMessageSafely()).resolves.toEqual({ type: 'retryable_transport' });
@@ -510,13 +530,19 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       origin: { kind: 'session', session: { serverId: serverIdentityId, sessionId: 's1' }, messageId: 'home-message' },
     } });
     expect(markCustody).toHaveBeenCalledWith('home-original', 'send');
+    if (accountId === 'guest') {
+      expect(deliver.mock.calls[0]?.[0]).toMatchObject({
+        content: { type: 'text', text: 'Preserve this original' },
+        meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput },
+      });
+    }
     // The recognized older Home contract is different from a missing probe:
     // valid input still delivers, but no local profile becomes portable identity.
     const legacyDelivery = vi.fn<(message: UserMessage) => boolean>(() => true);
     const legacy = createApi({ serverId: 'older-local-profile', getServerIdentityId: () => null,
       getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
       getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
-      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getStoredContentCryptoContext,
       deliverMaterializedUserMessageToAgentQueue: legacyDelivery,
     });
     await expect(legacy.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId: 'home-original' });

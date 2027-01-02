@@ -1,6 +1,7 @@
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '../messages/pendingDeliveryBlockedReason.js';
 import {
+  COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE,
   isComposerAttachmentResolutionIssue,
   readComposerAttachmentPluginRepairCode,
   readSessionRuntimeIssueCode,
@@ -51,9 +52,13 @@ export function readUnsentDirectShareWithdrawalV1(issue: SessionRuntimeIssueV1 |
 export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const { usageLimit, temporaryThrottle, failureCause } = issue;
   const providerErrorCode = failureCause?.providerErrorCode;
-  const pluginRepairCode = isComposerAttachmentResolutionIssue(issue)
-    ? issue.attachmentPluginRepairCode ?? readComposerAttachmentPluginRepairCode(failureCause?.preparationCause?.code)
+  const isAttachmentFailure = isComposerAttachmentResolutionIssue(issue);
+  const preparationCause = failureCause?.preparationCause;
+  const pluginRepairCode = isAttachmentFailure
+    ? issue.attachmentPluginRepairCode ?? readComposerAttachmentPluginRepairCode(preparationCause?.code)
     : undefined;
+  const attachmentAccountUnavailable = isAttachmentFailure && preparationCause?.stage === 'dispatch'
+    && preparationCause.code === COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE;
   const unsentWithdrawal = readUnsentDirectShareWithdrawalV1(issue);
   const directRestart = failureCause?.actionCause?.phase === DIRECT_SIGN_IN_RESTART_FAILURE_PHASE;
   return {
@@ -71,6 +76,9 @@ export function projectSessionRuntimeIssueMetadataV1(issue: SessionRuntimeIssueV
     ...(failureCause ? { failureCause: {
       phase: failureCause.phase, failureReason: failureCause.failureReason,
       ...(failureCause.code === undefined ? {} : { code: failureCause.code }),
+      ...(attachmentAccountUnavailable ? { preparationCause: {
+        code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE, stage: 'dispatch' as const,
+      } } : {}),
       ...(failureCause.retryable === undefined ? {} : { retryable: failureCause.retryable }),
       ...(failureCause.httpStatus === undefined ? {} : { httpStatus: failureCause.httpStatus }),
       ...(typeof providerErrorCode === 'number'

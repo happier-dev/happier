@@ -480,6 +480,8 @@ export const RunnerDaemonPluginServicesPreparationCauseV1Schema = lazyZodSchema(
 export type RunnerDaemonPluginServicesPreparationCauseV1 =
   z.infer<typeof RunnerDaemonPluginServicesPreparationCauseV1Schema>;
 
+export const COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE = 'plugin_action_caller_unavailable';
+
 const ComposerAttachmentPluginRepairCodeSchema = lazyZodSchema(() => z.enum([
   'plugin_daemon_module_load_failed',
   'plugin_account_execution_artifact_unavailable',

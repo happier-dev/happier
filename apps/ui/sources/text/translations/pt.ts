@@ -10574,6 +10574,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     },
     runtimeFailure: {
       composerAttachmentUnreadable: "Não foi possível ler o anexo. Verifique se consegue abri-lo e tente novamente.",
+      composerAttachmentAccountUnavailable: "Este anexo precisa da sua conta para ser aberto. Envie-o para uma sessão num dos seus computadores.",
       composerAttachmentPluginUnavailable: "Não foi possível ler o anexo. Verifique ou atualize o plugin no computador da sessão e tente novamente.",
       retryAttachment: "Tentar novamente",
       outputLimit: 'O agente parou ao atingir o limite de saída.',

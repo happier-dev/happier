@@ -815,6 +815,8 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
   cliSession?: Readonly<{ role: 'owner' | 'recipient' | 'unavailable'; pairedTerminal?: boolean }>;
   /** The App's Pending Composer admission will resolve these references before enqueue. */
   preparesComposerAttachments?: true;
+  /** The App admits contentless values for the requester's scoped Session to resolve at dispatch. */
+  resolvesComposerAttachmentsAtDispatch?: true;
   request?: SessionInputRequest | null;
   reply?: 'none' | 'wait' | 'return';
   wait?: boolean;
@@ -847,7 +849,8 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
     && input.idempotencyKey === undefined
     && input.toolAnswerDelivery === undefined
     && (input.structuredInput === undefined || (isRecord(input.structuredInput)
-      && (input.structuredInput.composerAttachments === undefined || input.preparesComposerAttachments === true)
+      && (input.structuredInput.composerAttachments === undefined || input.preparesComposerAttachments === true
+        || !input.cliSession && input.resolvesComposerAttachmentsAtDispatch === true)
       && input.structuredInput.sessionAttachments === undefined
       && input.structuredInput.reviewComments === undefined))
     && (!input.request || (

@@ -3979,6 +3979,35 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(pendingWrites).toHaveLength(1);
     });
 
+    it('keeps a message and its retry when the attachment needs the sender’s Account', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true };
+        const localId = 'guest-attachment';
+        const issue = projectSessionRuntimeIssueMetadataV1({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+            code: 'composer_attachment_resolution_failed', occurredAt: 2, inputRejected: true,
+            failureCause: {
+                phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false,
+                preparationCause: { code: 'plugin_action_caller_unavailable', stage: 'dispatch', requestId: 'private-request-id' },
+            },
+        });
+        expect(issue.failureCause?.preparationCause).toEqual({ code: 'plugin_action_caller_unavailable', stage: 'dispatch' });
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{
+                ...queuedMessage(localId, 0), text: 'Read my selection', source: 'server_pending', pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance', pendingDeliveryRuntimeIssue: issue,
+            }],
+            discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId(`pendingMessages.blockedDeliveryReason:${localId}`)?.props.children)
+            .toBe(t('session.runtimeFailure.composerAttachmentAccountUnavailable'));
+        await hoverPendingMessageRow(screen, localId);
+        await screen.pressByTestIdAsync(`pendingMessages.sendNow:${localId}`);
+        await expectSendNowAction({ localId, deliveryIntent: 'interrupt_and_send' });
+    });
+
     it('shows why a Follow report was held before provider delivery', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: true };

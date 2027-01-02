@@ -8,6 +8,7 @@ import {
     type SessionPendingMessageComposerAdmissionPrepareRequestV1,
     type SessionPendingMessageComposerAdmissionPrepareResponseV1,
 } from '@happier-dev/protocol/sessions/userMessageRpc';
+import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -20,7 +21,12 @@ import {
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
-/** The Session host resolves Composer attachments and issued Session uploads before Home can store them. */
+/** The App prepares sender-owned references and leaves the other values for scoped Session dispatch. */
+export type PrepareComposerAttachmentsForDispatch = (
+    attachments: readonly ComposerAttachmentDraftV1[],
+) => Promise<readonly ComposerAttachmentDraftV1[]>;
+
+/** Composer attachments and issued Session uploads normally go through the running Session's admission. */
 export function requiresPendingMessageComposerAdmission(meta: unknown): boolean {
     return hasRawComposerAttachmentSelectionV1(meta) || hasRawSessionAttachmentSelectionV1(meta);
 }

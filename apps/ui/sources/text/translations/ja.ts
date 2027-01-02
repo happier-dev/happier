@@ -10789,6 +10789,7 @@ localTailscale: {
     },
     runtimeFailure: {
       composerAttachmentUnreadable: "添付を読み込めませんでした。開けることを確認して、もう一度お試しください。",
+      composerAttachmentAccountUnavailable: "この添付を開くにはアカウントが必要です。自分のコンピューターのセッションに送信してください。",
       composerAttachmentPluginUnavailable: "添付を読み込めませんでした。セッションを実行しているコンピューターでプラグインを確認または更新して、もう一度お試しください。",
       retryAttachment: "もう一度試す",
       outputLimit: 'エージェントは出力上限に達したため停止しました。',

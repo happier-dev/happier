@@ -10314,6 +10314,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     runtimeFailure: {
       composerAttachmentUnreadable: "Nie udało się odczytać załącznika. Sprawdź, czy możesz go otworzyć, i spróbuj ponownie.",
+      composerAttachmentAccountUnavailable: "Aby otworzyć ten załącznik, potrzebne jest Twoje konto. Wyślij go do sesji na jednym ze swoich komputerów.",
       composerAttachmentPluginUnavailable: "Nie udało się odczytać załącznika. Sprawdź lub zaktualizuj jego wtyczkę na komputerze sesji i spróbuj ponownie.",
       retryAttachment: "Spróbuj ponownie",
       outputLimit: 'Agent zatrzymał się po osiągnięciu limitu wyjścia.',

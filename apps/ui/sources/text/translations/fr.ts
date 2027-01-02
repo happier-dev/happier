@@ -10319,6 +10319,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     runtimeFailure: {
       composerAttachmentUnreadable: "Impossible de lire la pièce jointe. Vérifiez que vous pouvez l’ouvrir, puis réessayez.",
+      composerAttachmentAccountUnavailable: "Cette pièce jointe nécessite ton compte pour être ouverte. Envoie-la à une session sur l’un de tes propres ordinateurs.",
       composerAttachmentPluginUnavailable: "Impossible de lire la pièce jointe. Vérifiez ou mettez à jour son extension sur l’ordinateur de la session, puis réessayez.",
       retryAttachment: "Réessayer",
       outputLimit: 'L’agent s’est arrêté après avoir atteint sa limite de sortie.',

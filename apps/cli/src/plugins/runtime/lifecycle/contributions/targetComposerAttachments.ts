@@ -3,6 +3,7 @@ import type {
     ComposerAttachmentRuntime,
     PluginScopedInvocationContextV1,
 } from '@happier-dev/plugin-sdk';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { ComposerAttachmentDraftV1Schema, ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -45,7 +46,7 @@ export type TargetComposerAttachmentPhase =
     | 'afterMessageAccepted';
 
 export const COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE = Object.freeze({
-    code: 'plugin_action_caller_unavailable',
+    code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE,
     message: 'The admitted Session requester Account is unavailable',
 });
 

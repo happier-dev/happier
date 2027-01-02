@@ -1,3 +1,4 @@
+import type { PrepareComposerAttachmentsForDispatch } from '@/sync/ops/pendingMessageComposerAdmission';
 import { isHomeSessionPictureUploadRequest } from '@/sync/api/homeSessionInputPictures';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { collectSessionTurnsDeltaQuery, mergeSessionTurnsProjection } from '@/sync/domains/session/sessionTurnsMerge';
@@ -8256,6 +8257,7 @@ class Sync {
             resumeWhenAvailable?: boolean;
             retainForRetry?: true;
             reviewApplyRetrySelection?: string;
+            prepareComposerAttachmentsForDispatch?: PrepareComposerAttachmentsForDispatch;
             /** The models this sender may run; the message runs on the first allowed one when needed. */
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly PermissionMode[] | null;
@@ -8310,6 +8312,7 @@ class Sync {
             ...(options?.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: options.resumeWhenAvailable } : {}),
             retainForRetry: options?.retainForRetry,
             reviewApplyRetrySelection: options?.reviewApplyRetrySelection,
+            prepareComposerAttachmentsForDispatch: options?.prepareComposerAttachmentsForDispatch,
             onLocalPendingProjectionCreated: options?.onLocalPendingProjectionCreated,
         });
         if (

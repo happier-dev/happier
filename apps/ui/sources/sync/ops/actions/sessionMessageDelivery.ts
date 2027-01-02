@@ -4,12 +4,13 @@ import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/manage
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
-import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { hasUnsupportedParticipantTeamMessageContentV1, normalizeParticipantRecipientRoutingIdentityV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildTrustedHostSessionInputAdmissionV1, buildUnavailableSessionInputTargetFailureV1, projectSessionMessageTurnFailureV1, rejectUnavailableSessionInputV1, supportsAccountPendingForSessionInput, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isApprovalResultRouteAwayV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -21,6 +22,8 @@ import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTransc
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import type { PrepareComposerAttachmentsForDispatch } from '@/sync/ops/pendingMessageComposerAdmission';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isSessionWithoutRequesterSignInCauseV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -133,7 +136,8 @@ export type SessionMessageTargetContext = ActionExecutorContext & {
 export async function deliverSessionMessageToAccountPending(
   args: Parameters<SessionMessageDelivery>[0],
   resumeWhenAvailable?: boolean,
-  pendingOptions?: Readonly<{ retainForRetry?: true; reviewApplyRetrySelection?: string }>,
+  pendingOptions?: Readonly<{ retainForRetry?: true; reviewApplyRetrySelection?: string;
+    prepareComposerAttachmentsForDispatch?: PrepareComposerAttachmentsForDispatch }>,
 ) {
   const { sessionId, message, serverId, recipient, requestedAction, displayText, messageMeta, permissionModeOverride, localId, signal } = args;
   const hostAdmissionOrigin = args.inputAdmission
@@ -343,10 +347,19 @@ export function createSessionMessageDelivery(params: Readonly<{
         || args.actionCaller?.kind === 'plugin' || args.sessionInputSource !== undefined
         || args.context.authority === 'account_automation' || composerSubmission?.legacyAttachments !== undefined;
       const requiresTargetInputSchema = requiresReplyCustody || requiresTargetInputApartFromReply;
+      const structuredInput = 'message' in authoredInput ? authoredInput.structuredInput : undefined;
+      const composerAttachments = structuredInput?.composerAttachments;
+      const hasAuthoredComposerAttachments = actionContext.surface === 'ui' && actionContext.authority === 'present_user'
+        && (composerSubmission
+          ? composerSubmission.sourceComposerRef.kind === 'session' && composerSubmission.sourceComposerRef.sessionId === sessionId
+          : personAuthoredInApp)
+        && !composerSubmission?.legacyAttachments && !!composerAttachments?.length;
       const checksStoppedMachineVisibility = authoredByPerson && target.stopped && !isRecipient && machineId !== null;
       const stoppedMachineAtHome = checksStoppedMachineVisibility && (requiresTargetInputSchema || startsWithoutSignIn)
         ? await readActionMachineAtHome(account, machineId, signal) : undefined;
       const hiddenByHome = stoppedMachineAtHome?.notFound === true;
+      const isScopedGuestMachine = (placement: Parameters<typeof isMachineStartedByWaitingInput>[0]) =>
+        isMachineStartedByWaitingInput(placement) && readForeignMachineRole(placement, account.accountId) !== undefined;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
@@ -382,13 +395,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         request: { ...hostInputAdmission.request, replyIntent: { mode: 'return' as const, humanOrigin } },
       } : args.inputAdmission ?? (args.callerSurface === 'agent' && actionContext.surface === 'ui'
         ? buildTrustedHostSessionInputAdmissionV1(args.callerSurface) : undefined));
-      const composerAttachments = 'message' in authoredInput ? authoredInput.structuredInput?.composerAttachments : undefined;
-      // Text and Task attachments from the mounted field arrive as authored input.
-      const pendingTriageReferences = actionContext.surface === 'ui' && actionContext.authority === 'present_user'
-        && (composerSubmission
-          ? composerSubmission.sourceComposerRef.kind === 'session' && composerSubmission.sourceComposerRef.sessionId === sessionId
-          : personAuthoredInApp)
-        && !composerSubmission?.legacyAttachments && composerAttachments?.length
+      const pendingTriageReferences = hasAuthoredComposerAttachments && composerAttachments
         ? composerAttachments.every((await import('../prepareRequesterComposerAttachments')).isTriageEntryAttachment)
         : false;
       const startupAskAdmission = startupAsk && hostInputAdmission ? {
@@ -396,7 +403,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         request: { ...hostInputAdmission.request, replyIntent: { mode: 'wait' as const } },
       } : undefined;
       const requestedInput = args.authoredInput;
-      const canWaitAtHomeOnScopedMachineWith = (admission: typeof homeAdmission) => account.credentialAuthorityKind === 'account'
+      const canWaitAtHomeOnScopedMachineWith = (admission: typeof homeAdmission, resolvesAtDispatch = false) => account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && (isApprovalResult ? approvalResultMayWait
           : args.context.authority !== 'account_automation' && !args.context.actionRequestAttributionV1)
@@ -410,7 +417,8 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...(isRecipient && args.reply !== 'return' ? { reply: undefined, wait: undefined } : {}),
           ...((takesFiles || hasUploadedComposerFiles) && requestedInput.structuredInput
             ? { structuredInput: { ...requestedInput.structuredInput, sessionAttachments: undefined } } : {}),
-          ...(pendingTriageReferences ? { preparesComposerAttachments: true } : {}),
+          ...(pendingTriageReferences ? { preparesComposerAttachments: true }
+            : resolvesAtDispatch ? { resolvesComposerAttachmentsAtDispatch: true } : {}),
           request: admission?.request });
       const canWaitAtHomeOnScopedMachine = canWaitAtHomeOnScopedMachineWith(homeAdmission);
       const canWaitAtHome = canWaitAtHomeOnScopedMachine && !pendingTriageReferences;
@@ -430,7 +438,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
       };
       const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,
-        options?: Readonly<{ retainForRetry?: true; inputAdmission?: typeof homeAdmission }>) => {
+        options?: Readonly<{ retainForRetry?: true; inputAdmission?: typeof homeAdmission; dispatchGuestAttachments?: true }>) => {
         if (resumeWhenAvailable) {
           const refusal = await renewBeforeHomeStart();
           if (refusal) return refusal;
@@ -448,7 +456,25 @@ export function createSessionMessageDelivery(params: Readonly<{
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, messageMeta, serverId: account.serverId, signal: pendingSignal,
             inputAdmission: options?.inputAdmission ?? homeAdmission },
           resumeWhenAvailable ?? defaultResumeWhenAvailable, { retainForRetry: options?.retainForRetry,
-            reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined }));
+            reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined,
+            ...(options?.dispatchGuestAttachments ? {
+              prepareComposerAttachmentsForDispatch: async attachments => {
+                const { readRequesterComposerAttachments } = await import('../prepareRequesterComposerAttachments');
+                const prepared = await readRequesterComposerAttachments({
+                  attachments, scope: account.accountLifetime.scope, signal: pendingSignal,
+                });
+                if (composerSubmission?.isCurrent() === false || !account.accountLifetime.isCurrent() || pendingSignal?.aborted) {
+                  throw createActionExecuteFailureError({
+                    ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired', effectAttempted: false,
+                  });
+                }
+                return prepared;
+              },
+            } : {}) })).catch((error: unknown) => {
+              const refusal = options?.dispatchGuestAttachments && parseActionExecuteFailure(error instanceof HappyError ? error.cause : error);
+              if (refusal) return refusal;
+              throw error;
+            });
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
         }
@@ -532,10 +558,22 @@ export function createSessionMessageDelivery(params: Readonly<{
       }
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
+      const guestAttachmentsCanWait = hasAuthoredComposerAttachments && !pendingTriageReferences && !isRecipient && !participantRecipient
+        && !requiresReplyCustody && args.requestedAction?.kind !== 'reset_start'
+        && (args.callerSurface === undefined || args.callerSurface === 'ui')
+        && structuredInput?.sessionAttachments === undefined && structuredInput?.reviewComments === undefined
+        && composerAttachments?.every(attachment => attachment.content === undefined && attachment.forgeEvidence === undefined
+          && !readSessionInputForgeEvidenceAttachmentV1(attachment.value))
+        && canWaitAtHomeOnScopedMachineWith(homeAdmission, true);
+      const resumeAfterRenewal = homeResume !== 'queue_only';
+      const waitWithGuestAttachments = () => waitAtHome(
+        renewal ? resumeAfterRenewal : asksForStart ? true : undefined, undefined, { dispatchGuestAttachments: true });
+      if (guestAttachmentsCanWait && isScopedGuestMachine(stoppedMachineAtHome ? stoppedMachineAtHome.machine : machine)) {
+        return await waitWithGuestAttachments();
+      }
       if (renewal && canWaitAtHome) {
         // The renewed grant can end the running process. Home can keep the input across that transition.
-        const resume = homeResume !== 'queue_only';
-        return takesFiles && machineId ? await waitWithFiles(machineId, resume) : await waitAtHome(resume);
+        return takesFiles && machineId ? await waitWithFiles(machineId, resumeAfterRenewal) : await waitAtHome(resumeAfterRenewal);
       }
       // The Home carries the message to a scoped Session without lending the person's sign-in.
       if (pendingTriageReferences && canWaitAtHomeOnScopedMachine && machineId && args.requestedAction?.kind !== 'reset_start'
@@ -581,10 +619,17 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
       if (startsWithoutSignIn) return refuseActionOnSessionWithoutRequesterSignInV1();
       // The exact Action route can learn this before the App's Machine list. The Home can still take the message.
-      const waitAfterSignInRefusal = (refusal: Pick<ActionExecuteFailure, 'effectAttempted' | 'failureCause'>,
+      const waitAfterSignInRefusal = async (refusal: Pick<ActionExecuteFailure, 'effectAttempted' | 'failureCause'>,
         files?: Awaited<ReturnType<typeof uploadFiles>>) => {
-        if (!canWaitAtHomeOnScopedMachine || args.requestedAction?.kind === 'reset_start' || refusal.effectAttempted !== false
+        if (args.requestedAction?.kind === 'reset_start' || refusal.effectAttempted !== false
           || !isSessionWithoutRequesterSignInCauseV1(refusal.failureCause)) return null;
+        if (guestAttachmentsCanWait) {
+          const placement = stoppedMachineAtHome ?? await readActionMachineAtHome(account, machineId, signal).catch(() => null);
+          // Keep the Send's typed refusal when the extra Machine read fails.
+          if (!placement) return null;
+          if (isScopedGuestMachine(placement.machine)) return waitWithGuestAttachments();
+        }
+        if (!canWaitAtHomeOnScopedMachine) return null;
         if (isApprovalResult) return queueApprovalResult();
         const resume = asksForStart ? true : undefined;
         return composerSubmission?.legacyAttachments ? waitWithFiles(machineId, resume, files) : waitAtHome(resume);
@@ -685,8 +730,8 @@ export function createSessionMessageDelivery(params: Readonly<{
           const queued = isApprovalResult ? await queueIfAway(refusal.errorCode) : null;
           if (queued) return queued;
           // Only the schema read ran, so the Send itself has had no effect.
-          const waiting = waitAfterSignInRefusal({ ...refusal, effectAttempted: false });
-          if (waiting) return await waiting;
+          const waiting = await waitAfterSignInRefusal({ ...refusal, effectAttempted: false });
+          if (waiting) return waiting;
           if (waitsAfterRefusal(refusal)) return await waitWithFiles(machineId, asksForStart ? true : undefined);
           if (personAuthoredInApp && !isApprovalResult) {
             // Only the schema read ran. A lost read receipt leaves Send unadmitted.
@@ -832,8 +877,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
       if (queued) return queued;
       if (failure.success && waitsAfterRefusal(failure.data)) return await waitWithFiles(machineId, asksForStart ? true : undefined, files);
-      const waiting = failure.success ? waitAfterSignInRefusal(failure.data, files) : null;
-      if (waiting) return await waiting;
+      const waiting = failure.success ? await waitAfterSignInRefusal(failure.data, files) : null;
+      if (waiting) return waiting;
       if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS
         && composerSubmission?.legacyAttachments && localId && 'message' in input) {
         forgetStaleFiles(machineId, input.structuredInput?.sessionAttachments ?? []);

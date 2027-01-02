@@ -81,7 +81,18 @@ export async function prepareRequesterComposerAttachments(input: Readonly<{
         }
     }
     if (readForeignMachineRole(target, scope.accountId) === undefined) return attachments;
+    return readRequesterComposerAttachments({ attachments, scope, signal });
+}
 
+/** Read the sender's Tasks when the caller has already established the foreign placement. */
+export async function readRequesterComposerAttachments({ attachments, scope, signal }: Readonly<{
+    attachments: readonly ComposerAttachmentDraftV1[];
+    scope: ServerAccountScope;
+    signal?: AbortSignal;
+}>): Promise<readonly ComposerAttachmentDraftV1[]> {
+    if (!attachments.some(attachment => attachment.presentation.dispatchContext === undefined && isTriageEntryAttachment(attachment))) {
+        return attachments;
+    }
     const execute = createFrontDoorActionExecute();
     const context = {
         serverId: scope.serverId,

@@ -1,3 +1,4 @@
+import type { PrepareComposerAttachmentsForDispatch } from '@/sync/ops/pendingMessageComposerAdmission';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasRawSessionAttachmentSelectionV1, readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -76,7 +77,7 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
     metaOverrides: Record<string, unknown> | undefined,
     options: Readonly<{ localId: string; requestedAction: PendingMessageRequestedActionV1; recipient?: ParticipantRecipientV1; targetMachineId?: string;
       hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean; retainForRetry?: true;
-      reviewApplyRetrySelection?: string; serverId?: string }>,
+      reviewApplyRetrySelection?: string; prepareComposerAttachmentsForDispatch?: PrepareComposerAttachmentsForDispatch; serverId?: string }>,
   ) => Promise<Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>>;
   schedulePendingOutboxRetry: (params: Readonly<{
     sessionId: string;
@@ -143,6 +144,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
     resumeWhenAvailable?: boolean;
     retainForRetry?: true;
     reviewApplyRetrySelection?: string;
+    prepareComposerAttachmentsForDispatch?: PrepareComposerAttachmentsForDispatch;
     recipient?: ParticipantRecipientV1;
     targetMachineId?: string;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
@@ -238,6 +240,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
             ...(args.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
             retainForRetry: args.retainForRetry,
             reviewApplyRetrySelection: args.reviewApplyRetrySelection,
+            ...(args.prepareComposerAttachmentsForDispatch ? {
+              prepareComposerAttachmentsForDispatch: args.prepareComposerAttachmentsForDispatch,
+            } : {}),
           },
         );
       } else {
@@ -323,6 +328,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           hostAdmissionOrigin: args.hostAdmissionOrigin,
           retainForRetry: args.retainForRetry,
           reviewApplyRetrySelection: args.reviewApplyRetrySelection,
+          prepareComposerAttachmentsForDispatch: args.prepareComposerAttachmentsForDispatch,
           metaOverrides: Object.keys(metaOverrides).length > 0 ? metaOverrides : undefined,
           encryption: {
             getSessionEncryption: async (candidateSessionId) => candidateSessionId === sessionId
