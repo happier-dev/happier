@@ -13,7 +13,7 @@ export async function openDeploymentOnlyUsPage(
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
     try {
-        const opened = await requestHomeDomain({
+        const opened = await requestHomeDomain<Readonly<{ url: string }>>({
             scope: lifetime.scope, path: DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1.replace(':environmentId', encodeURIComponent(environmentId)),
             input: { url }, schema: DeploymentVersionOnlyUsOpenResultV1AnswerSchema, effect: 'write', signal: controller.signal,
         });
