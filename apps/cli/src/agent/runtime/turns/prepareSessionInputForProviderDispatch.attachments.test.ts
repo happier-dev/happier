@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
   prepareSessionInputForProviderDispatch,
@@ -99,6 +100,23 @@ describe('Composer attachment dispatch failure classification', () => {
       .toMatchObject({ source: 'dependency_failure', failureCause: { preparationCause: { requestId: 'preparation-request-132' } } });
     expect(JSON.stringify(failed)).not.toContain(privateText);
     expect(failed).not.toHaveProperty('cause');
+  });
+
+  it('classifies a private mention refused for a guest as an unavailable Composer reference', async () => {
+    const refusal = new PluginError({
+      code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE,
+      message: 'The admitted Session requester Account is unavailable',
+    });
+    const error = await prepare({
+      sessionId: 'guest-session',
+      resolveComposerReference: async () => { throw refusal; },
+    }, 'reference').catch((failure: unknown) => failure);
+
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, preparingPrompt: true });
+    expect(issue).toMatchObject({
+      code: 'composer_reference_unavailable',
+      failureCause: { preparationCause: { code: refusal.code, stage: 'dispatch' } },
+    });
   });
 
   it('identifies a blocked attachment in the failed turn and its typed preparation settlement', async () => {

@@ -6,6 +6,8 @@ import type { ComposerReferenceCandidatePageV1, ComposerReferenceResolutionV1, C
 import type { ContributionRuntimeRegistration } from '@/plugins/runtime/api/registrationRightsHost';
 import type { ResolvedComposerReferenceContribution } from '@/plugins/projection/registry/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { WithComposerRequesterAccount } from './composerRequesterAccount';
 
 type TargetRegistration = Readonly<{
     pluginId: string;
@@ -23,6 +25,8 @@ export type TargetComposerReferenceInvocationContextFactory = (
         reference: PluginContributionIdentityV1;
         occurrenceId: string;
         sessionId?: string;
+        /** Null is explicit withheld custody. Omission retains ordinary registry custody. */
+        requesterAccount?: SavedSecretOperationContextV1 | null;
         approvalContext?: RpcActionExecutorContext;
         signal: AbortSignal;
         isCurrent(): boolean;
@@ -106,6 +110,7 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
         candidateId: string;
         signal: AbortSignal;
         sessionId?: string;
+        withRequesterAccount?: WithComposerRequesterAccount;
     }>): Promise<ComposerReferenceResolutionV1>;
 }> {
     const declarations = new Map(params.composerReferences.flatMap((declaration) => (
@@ -137,13 +142,16 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
         return lifecycle.isCurrent() && params.targetRegistrations.includes(entry);
     }
 
-    async function invoke<TResult>(paramsForCall: Readonly<{
+    type ReferenceInvocation<TResult> = Readonly<{
         reference: PluginContributionIdentityV1;
         signal: AbortSignal;
         sessionId?: string;
         approvalContext?: RpcActionExecutorContext;
+        withRequesterAccount?: WithComposerRequesterAccount;
         operation(runtime: ComposerReferenceRuntime, context: PluginInvocationContext): Promise<TResult>;
-    }>): Promise<TResult> {
+    }>;
+
+    async function invoke<TResult>(paramsForCall: ReferenceInvocation<TResult>): Promise<TResult> {
         if (!findDeclaration(paramsForCall.reference)) throw unavailableError(paramsForCall.reference);
         const lifecycle = params.resolveOccurrenceLifecycle(paramsForCall.reference.pluginId);
         if (!lifecycle.isCurrent()) throw staleError(paramsForCall.reference);
@@ -161,6 +169,20 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
         if (!entry) throw unavailableError(paramsForCall.reference);
         if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.reference);
 
+        if (paramsForCall.withRequesterAccount) {
+            return await paramsForCall.withRequesterAccount(
+                requesterAccount => invokeCallback(paramsForCall, entry, lifecycle, requesterAccount),
+            );
+        }
+        return await invokeCallback(paramsForCall, entry, lifecycle, undefined);
+    }
+
+    async function invokeCallback<TResult>(
+        paramsForCall: ReferenceInvocation<TResult>,
+        entry: ComposerReferenceRegistration,
+        lifecycle: OccurrenceLifecycle,
+        requesterAccount: SavedSecretOperationContextV1 | null | undefined,
+    ): Promise<TResult> {
         const signal = AbortSignal.any([
             paramsForCall.signal,
             lifecycle.retirementSignal,
@@ -175,6 +197,17 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
         let invocation: ReturnType<TargetComposerReferenceInvocationContextFactory> | null = null;
         try {
             if (signal.aborted) throw abortError();
+            if (!isEntryCurrent(entry, lifecycle)) throw staleError(paramsForCall.reference);
+            const createdInvocation = params.createInvocationContext({
+                reference: paramsForCall.reference,
+                occurrenceId: entry.occurrenceId,
+                ...(paramsForCall.sessionId ? { sessionId: paramsForCall.sessionId } : {}),
+                ...(paramsForCall.approvalContext ? { approvalContext: paramsForCall.approvalContext } : {}),
+                ...(requesterAccount === undefined ? {} : { requesterAccount }),
+                signal,
+                isCurrent: () => !signal.aborted && isEntryCurrent(entry, lifecycle),
+            });
+            invocation = createdInvocation;
             const aborted = new Promise<never>((_resolve, reject) => {
                 const rejectAbort = () => reject(abortError());
                 if (signal.aborted) {
@@ -184,15 +217,6 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
                 signal.addEventListener('abort', rejectAbort, { once: true });
                 removeAbortListener = () => signal.removeEventListener('abort', rejectAbort);
             });
-            const createdInvocation = params.createInvocationContext({
-                reference: paramsForCall.reference,
-                occurrenceId: entry.occurrenceId,
-                ...(paramsForCall.sessionId ? { sessionId: paramsForCall.sessionId } : {}),
-                ...(paramsForCall.approvalContext ? { approvalContext: paramsForCall.approvalContext } : {}),
-                signal,
-                isCurrent: () => !signal.aborted && isEntryCurrent(entry, lifecycle),
-            });
-            invocation = createdInvocation;
             const result = await Promise.race([
                 paramsForCall.operation(entry.registration.value, createdInvocation.context),
                 aborted,
@@ -243,6 +267,7 @@ export function createTargetComposerReferenceRegistry(params: Readonly<{
                 reference: input.reference,
                 signal: input.signal,
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...(input.withRequesterAccount ? { withRequesterAccount: input.withRequesterAccount } : {}),
                 operation: async (runtime, context) => await runtime.resolve(input.candidateId, context),
             });
             const parsed = ComposerReferenceResolutionV1Schema.safeParse(result);

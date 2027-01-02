@@ -837,14 +837,18 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }),
                 };
             }
+            const composerReferences = params.runtimeRegistry?.composerReferences;
             const composerAttachments = params.runtimeRegistry?.composerAttachments;
-            const withRequesterAccount = params.start.withComposerAttachmentRequester;
+            const withRequesterAccount = params.start.withComposerRequester;
             const resolved = await resolveStructuredInputProviderDispatchContext({
                 structuredInput,
-                ...(params.runtimeRegistry?.composerReferences
+                ...(composerReferences
                     ? {
                         composerReferences: {
-                            resolve: params.runtimeRegistry.composerReferences.resolve,
+                            resolve: (request) => composerReferences.resolve({
+                                ...request,
+                                ...(withRequesterAccount ? { withRequesterAccount } : {}),
+                            }),
                             signal: input.signal,
                         },
                     }

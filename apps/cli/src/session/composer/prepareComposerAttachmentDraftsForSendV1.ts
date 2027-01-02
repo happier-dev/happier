@@ -2,7 +2,8 @@ import { ComposerAttachmentPrepareRequestV1Schema } from '@happier-dev/protocol/
 import type { ComposerAttachmentDraftV1, PluginContributionIdentityV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
-import type { createTargetComposerAttachmentRegistry, WithAttachmentRequesterAccount } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
+import type { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
+import type { WithComposerRequesterAccount } from '@/plugins/runtime/lifecycle/contributions/composerRequesterAccount';
 
 /**
  * The exact composer-attachment surface this owner consumes. It is the shape
@@ -30,7 +31,7 @@ export async function prepareComposerAttachmentDraftsForSendV1(params: Readonly<
   sessionId: string;
   messageLocalId: unknown;
   drafts: readonly ComposerAttachmentDraftV1[];
-  withRequesterAccount?: WithAttachmentRequesterAccount;
+  withRequesterAccount?: WithComposerRequesterAccount;
   signal: AbortSignal;
 }>): Promise<readonly ComposerAttachmentDraftV1[]> {
   const admittedSelected = params.attachments.admit({

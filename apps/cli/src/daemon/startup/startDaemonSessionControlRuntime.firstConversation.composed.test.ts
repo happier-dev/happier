@@ -11,7 +11,11 @@ import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { UserMessageSchema, type UserMessage } from '@/api/types';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import { createRetainedExecutionRunInputDelivery } from '@/agent/runtime/bridges/executionRun/pending/retainedExecutionRunInputDelivery';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -179,12 +183,19 @@ it.each([
   { access: 'encrypted guest Full', team: true, inline: true, accountEncryptionMode: 'e2ee', restrictedTarget: false, missingRequester: false },
   { access: 'plain guest Restricted', team: true, inline: true, accountEncryptionMode: 'plain', restrictedTarget: true, missingRequester: false },
   { access: 'Full without requester custody', team: false, inline: true, accountEncryptionMode: 'e2ee', restrictedTarget: false, missingRequester: true },
+  { access: 'Full guest reference', team: true, inline: true, accountEncryptionMode: 'plain', restrictedTarget: false, missingRequester: false, referenceMode: 'guest' },
+  { access: 'Full owner reference', team: false, inline: true, accountEncryptionMode: 'plain', restrictedTarget: false, missingRequester: false, referenceMode: 'owner' },
+  { access: 'Full retained Run reference', team: true, inline: true, accountEncryptionMode: 'plain', restrictedTarget: false, missingRequester: false, referenceMode: 'retained' },
 ] as const)('refuses Account reads from the Runner on $access and reads what carries everything itself',
-async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester }) => {
+async (row) => {
+  const { team, inline, accountEncryptionMode, restrictedTarget, missingRequester } = row;
+  const referenceMode = 'referenceMode' in row ? row.referenceMode : undefined;
   retainBoundaryCleanup();
   const installedAccountId = team ? 'installed' : 'requester';
   const installed = {
-    token: `e30.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature`,
+    token: `e30.${Buffer.from(JSON.stringify({ sub: installedAccountId,
+      ...(referenceMode === 'owner' ? { provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } } : {}),
+    })).toString('base64url')}.signature`,
     encryption: null,
   };
   const id = 'acme.project-launch';
@@ -193,16 +204,27 @@ async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester
       value: defineProtocolObject({}, { policy: 'closed' }),
       runtime: { resolveForDispatch: async () => ({ attachments: [] }) },
     },
-  } } });
+  }, references: { 'account-reference': { title: 'Account reference', description: 'Read an Account setting',
+    icon: 'search', triggers: ['@'], async search() { return []; },
+    async resolve(id) { return { id, label: id, context: id }; },
+  } } } });
   const plugin = { manifest: { ...conversationAgent.manifest, contributes: {
     ...conversationAgent.manifest.contributes,
     composerAttachments: accountAttachment.manifest.contributes?.composerAttachments,
+    composerReferences: accountAttachment.manifest.contributes?.composerReferences,
     settings: [{ id: 'preferences', version: 1, title: 'Preferences', scope: 'account' as const,
       target: { kind: 'plugin' as const }, fields: [{ id: 'endpoint', title: 'Endpoint', schema: { type: 'string' as const } }],
       presentation: { sections: [], subagentSections: [] } }],
   } }, files: { ...conversationAgent.files, 'daemon.mjs': `import { factory } from './agent.mjs';
     export function activate(api) {
       api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+      api.composerReferences.register('account-reference', { async search() { return []; },
+        async resolve(id, context) {
+          if (id === 'public') return { id, label: id, context: 'Self-contained reference' };
+          const endpoint = await context.services.settings.forScope({ kind: 'account' }).get('endpoint');
+          return { id, label: id, context: endpoint };
+        },
+      });
       api.composerAttachments.register('account', { async resolveForDispatch(request, context) {
         if (context.session?.id !== request.sessionId) throw new Error('Missing admitted Session');
         const endpoint = await context.services.settings.forScope({ kind: 'account' }).get('endpoint');
@@ -212,9 +234,23 @@ async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester
   const readInstalledSettings = vi.fn(async () => ({
     status: 'present' as const, revision: 1, values: { endpoint: 'installed-only' },
   }));
+  const readOwnerSettings = vi.fn(async () => ({
+    status: 200, data: { status: 'present', revision: 1,
+      content: { t: 'plain', v: { v: 1, values: { endpoint: 'owner-reference-setting' } } } },
+  }));
+  const ownerHome = 'srv_composer_reference_owner';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, plugin, undefined, {
     credentials: installed, externalActionAccountId: installedAccountId,
-    ...(missingRequester ? { ordinaryAccountSession: true } : { freshRequesterCustody: true }),
+    ...(referenceMode === 'owner' ? {
+      ordinaryAccountSession: true, accountActionCredentials: installed, homeServerIdentityId: ownerHome,
+      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) },
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: ownerHome, machineId: 'machine' }),
+      async readAdditionalHttpResponse(url, request) {
+        if (url !== `https://session-home.test/v1/account/plugin-settings/${id}`) return undefined;
+        expect(request?.headers).toMatchObject({ Authorization: `Bearer ${installed.token}` });
+        return await readOwnerSettings();
+      },
+    } : missingRequester ? { ordinaryAccountSession: true } : { freshRequesterCustody: true }),
     ...(team ? { machineAccess: { custodianAccountId: installedAccountId, role: 'use' as const } } : {}),
     additionalPluginIds: [DESIGN_PLUGIN_ID, CHANNELS_PLUGIN_ID, DOCUMENT_PREVIEWS_PLUGIN_ID],
     pluginRuntimeOptions: {
@@ -228,7 +264,11 @@ async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester
   const { attribution, homeServerIdentityId } = h.requester.bootstrap;
   if (!homeServerIdentityId) throw new Error('Missing requester Home');
   expect(attribution.accountId).toBe('requester');
-  if (!missingRequester) h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId,
+  if (referenceMode === 'owner') {
+    h.tracked.committedLaunchOwnerRead = { token: installed.token, serverHttpBaseUrl: 'https://session-home.test',
+      session: { id: h.sessionId, share: null, effectiveAccess: createSessionNotificationContextFixture(h.sessionId).effectiveAccess } };
+  }
+  if (!missingRequester && !referenceMode) h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId,
     start: { v: 1, token: 'signed-start', binding: { serverIdentityId: homeServerIdentityId, accountId: attribution.accountId,
       machineId: attribution.machineId, installationId: attribution.installationId, custodianAccountId: installedAccountId,
       actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode,
@@ -236,6 +276,66 @@ async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester
       ...(restrictedTarget ? { restrictedTarget: true as const } : {}),
       target: { kind: 'machine', machineId: attribution.machineId } } },
   };
+
+  const resolveReference = (candidateId: string) => h.dispatch({ kind: 'turn_contributions.resolve', requestId: candidateId,
+    request: { kind: 'composerReference', reference: { pluginId: id, localId: 'account-reference' }, candidateId } });
+  if (referenceMode) {
+    if (referenceMode === 'retained') {
+      const deliverInput = vi.fn(async () => ({ status: 'admitted' as const }));
+      const controller = {
+        kind: 'backend', controllerOccurrenceId: 'retained-reference',
+        backend: {
+          interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+          deliverInput, getRuntimeLifetimeSignal: () => h.signal, subscribeMessages: () => () => undefined,
+          readResumeSupport: async () => true, provisionRuntime: async () => ({ runtimeId: 'provider-session' }),
+          cancel: async () => undefined, dispose: async () => undefined,
+        },
+        backendSupportsResume: true, runtimeId: 'provider-session', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '',
+        streamWriter: null, cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
+        turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [], admittedLiveInterventionsSignal: null,
+        lastMarkerWriteAtMs: 0, terminalPromise: Promise.resolve(), resolveTerminal: () => undefined,
+      } satisfies ExecutionRunBackendController;
+      const run = createRetainedExecutionRunInputDelivery({ runId: 'retained-reference', runs: new Map(), controller,
+        authorizeProviderEffect: async () => ({ ok: true }), structuredInputContext: { composerReferences: { signal: h.signal,
+          // The Runner receives the real daemon reply across this transport boundary.
+          async resolve({ candidateId }) {
+            const response = await resolveReference(candidateId);
+            if (!response.ok) throw new PluginError({ code: response.error.code, message: 'Session input was refused' });
+            const result = response.result;
+            if (result.kind !== 'turn_contributions' || result.status !== 'resolved'
+              || result.contributions.kind !== 'composerReference') throw new Error('Expected a Composer reference reply');
+            return result.contributions.resolution;
+          },
+        } } });
+      try {
+        const result = await run.delivery.deliver({ role: 'user', content: { type: 'text', text: 'Inspect the issue' },
+          localId: 'follow-up', authorAccountId: 'requester', inputAdmissionReceipt: null, pendingProviderAction: 'send',
+          meta: { happierStructuredInputV1: { v: 1, mentions: [{
+            ...buildComposerReferenceMentionPayloadV1({ reference: { pluginId: id, localId: 'account-reference' },
+              candidate: { id: 'private', label: 'Issue' } }),
+            token: 'Issue',
+          }] } } }, h.signal);
+        expect.soft(result).toMatchObject({ status: 'rejected_before_effect',
+          diagnostic: { code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE } });
+        expect.soft(deliverInput).not.toHaveBeenCalled();
+        expect(readInstalledSettings).not.toHaveBeenCalled();
+      } finally { run.dispose(); }
+      return;
+    }
+    const result = await resolveReference('private');
+    if (referenceMode === 'guest') {
+      expect.soft(result).toMatchObject({ ok: false, error: { code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE } });
+      expect.soft(readInstalledSettings).not.toHaveBeenCalled();
+      expect(await resolveReference('public')).toMatchObject({ ok: true, result: { status: 'resolved',
+        contributions: { kind: 'composerReference', resolution: { context: 'Self-contained reference' } } } });
+    } else {
+      expect(result, result.ok ? undefined : JSON.stringify(result.error)).toMatchObject({ ok: true,
+        result: { status: 'resolved', contributions: { kind: 'composerReference', resolution: { context: 'owner-reference-setting' } } } });
+      expect(readOwnerSettings).toHaveBeenCalledTimes(1);
+      expect(readInstalledSettings).not.toHaveBeenCalled();
+    }
+    return;
+  }
 
   const accountRead = { attachment: { pluginId: id, localId: 'account' },
     request: { sessionId: h.sessionId, localId: 'settings-input', attachments: [{ instanceId: 'settings', key: 'settings', value: {} }] } };
@@ -246,7 +346,13 @@ async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester
   });
   expect(readInstalledSettings).toHaveBeenCalledTimes(1);
   readInstalledSettings.mockClear();
+  expect(await resolveReference('private')).toMatchObject({
+    ok: false, error: { code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE },
+  });
   if (missingRequester) {
+    expect(await resolveReference('public')).toMatchObject({
+      ok: false, error: { code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE },
+    });
     expect(await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'without-requester',
       request: { kind: 'composerAttachment', ...accountRead } })).toMatchObject({
       ok: false, error: { code: 'plugin_action_caller_unavailable',
@@ -255,6 +361,10 @@ async ({ team, inline, accountEncryptionMode, restrictedTarget, missingRequester
     expect(readInstalledSettings).not.toHaveBeenCalled();
     return;
   }
+
+  expect(await resolveReference('public')).toMatchObject({ ok: true, result: { status: 'resolved',
+    contributions: { kind: 'composerReference', resolution: { context: 'Self-contained reference' } } } });
+  expect(readInstalledSettings).not.toHaveBeenCalled();
 
   const destination = pinned('selected-design');
   const design = work(inline ? 'A selected layer' : 'Design content. '.repeat(2_000));

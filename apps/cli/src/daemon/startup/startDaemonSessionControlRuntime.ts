@@ -606,7 +606,7 @@ import {
 import { persistProtectedRunnerOwnerMetadata } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
 import { authorizeRunnerAgentNewTurn, authorizeRunnerAgentTurnAdmission, type RunnerSessionBrokeredTeamEndpoint } from '../agentRuntime/runnerAgentTurnAdmission';
 import { createRunnerAgentDaemonFacetService, resolveRetainedAgentFollowContribution, resolveRetainedAgentVoiceAuthority } from '../agentRuntime/runnerAgentDaemonFacetService';
-import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE, type WithAttachmentRequesterAccount } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
+import { COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE, type WithComposerRequesterAccount } from '@/plugins/runtime/lifecycle/contributions/composerRequesterAccount';
 import { projectRunnerDaemonPluginServiceOperationFailure, projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
 
 import { authorizeTrackedRunnerAgentDaemonServiceOperation } from '../agentRuntime/authorizeTrackedRunnerAgentDaemonServiceOperation';
@@ -18236,10 +18236,10 @@ export async function startDaemonSessionControlRuntime(
                     account.withdrawCatalog();
                   }
                 }, attribution, context.signal);
-              const withComposerAttachmentRequester: WithAttachmentRequesterAccount = (run) =>
+              const withComposerRequester: WithComposerRequesterAccount = (run) =>
                 withRunnerSessionRequester(async (requester) => {
                   if (!requester && !accountContentClosed) {
-                    throw new PluginError(COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE);
+                    throw new PluginError(COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE);
                   }
                   return await run(requester?.account ?? null);
                 });
@@ -18373,6 +18373,7 @@ export async function startDaemonSessionControlRuntime(
                   reference: operationRequest.reference,
                   candidateId: operationRequest.candidateId,
                   sessionId,
+                  withRequesterAccount: withComposerRequester,
                   signal: context.signal ?? new AbortController().signal,
                 });
                 return {
@@ -18406,7 +18407,7 @@ export async function startDaemonSessionControlRuntime(
                 const result = await attachments.resolveForDispatch({
                   attachment: operationRequest.attachment,
                   request: operationRequest.request,
-                  withRequesterAccount: withComposerAttachmentRequester,
+                  withRequesterAccount: withComposerRequester,
                   signal: context.signal ?? new AbortController().signal,
                 });
                 return {
@@ -18463,7 +18464,7 @@ export async function startDaemonSessionControlRuntime(
                   await attachments.afterMessageAccepted({
                     attachment: operationRequest.attachment,
                     event: operationRequest.event,
-                    withRequesterAccount: withComposerAttachmentRequester,
+                    withRequesterAccount: withComposerRequester,
                     signal: context.signal ?? new AbortController().signal,
                   });
                 }
@@ -18584,7 +18585,7 @@ export async function startDaemonSessionControlRuntime(
                         sessionId,
                         messageLocalId: operationRequest.payload.localId,
                         drafts: selected,
-                        withRequesterAccount: withComposerAttachmentRequester,
+                        withRequesterAccount: withComposerRequester,
                         signal,
                       });
                     const messageLocalId =

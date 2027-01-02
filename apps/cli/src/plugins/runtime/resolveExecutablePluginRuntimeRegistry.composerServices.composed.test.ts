@@ -78,7 +78,7 @@ import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2MessageByLocalId
 import { UserMessageSchema } from '@/api/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createNativeAgentExecutionRunContextLeaseFactory } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
-import type { WithAttachmentRequesterAccount } from './lifecycle/contributions/targetComposerAttachments';
+import type { WithComposerRequesterAccount } from './lifecycle/contributions/composerRequesterAccount';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { readCurrentAccountPluginExecutionSelection } from './accountPluginActivationSource';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -214,7 +214,10 @@ function externalPlugin(declareStorage: boolean) {
                     if (query === 'public') return [{ id: 'public', label: 'Public issue' }];
                     return [{ id: '42', label: await read(context) }];
                 },
-                async resolve(id, context) { return { id, label: 'Issue 42', context: await read(context) }; },
+                async resolve(id, context) {
+                    if (id === 'public') return { id, label: id, context: 'Self-contained reference' };
+                    return { id, label: 'Issue 42', context: await read(context) };
+                },
             } },
             attachments: { issue: {
                 title: 'Issue', icon: 'error', cardinality: 'many', value: defineProtocolObject({}, { policy: 'closed' }),
@@ -425,7 +428,7 @@ describe('declared Composer callback services through admitted runtime compositi
                 });
                 const selfContained = attach('self-contained');
                 const accountRequired = attach('requires-account');
-                const withGuestAccount: WithAttachmentRequesterAccount = run => run(guest);
+                const withGuestAccount: WithComposerRequesterAccount = run => run(guest);
                 await expect(registry.resolveForDispatch({ ...selfContained, requesterAccount: guest })).resolves
                     .toMatchObject({ attachments: [{ status: 'ready', context: 'Self-contained attachment' }] });
                 await expect(registry.resolveForDispatch({ ...accountRequired, withRequesterAccount: withGuestAccount })).rejects
@@ -469,6 +472,49 @@ describe('declared Composer callback services through admitted runtime compositi
                 .resolves.toMatchObject({ context: marker });
             await expect(subject.external.readAfterCompletion()).rejects.toBeDefined();
         } finally { await subject.dispose(); }
+    });
+
+    it('withholds Account storage from a guest reference in a native Run', async () => {
+        const subject = await fixture(true, true);
+        const installed = await subject.account.dependencies.readCredentials();
+        const restoreCredentials = vi.mocked(readStoredCredentials).getMockImplementation();
+        vi.mocked(readStoredCredentials).mockResolvedValue(installed);
+        try {
+            await applyAccountSettingsV2Update({ credentials: installed, expectedAccountEncryptionMode: 'plain',
+                update: { content: { t: 'plain', v: {} }, version: 1 } });
+            const snapshot = getActiveAccountSettingsSnapshot();
+            if (!snapshot) throw new Error('Missing fixture Account settings');
+            const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'composer-fixture-guest' })).toString('base64url')}.signature`,
+                encryption: null };
+            const requesterAccount = createInvocationSavedSecretOperationContextV1({ credentials,
+                snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials) },
+                serverHttpBaseUrl: 'https://composer-account.example.test', isCurrent: async () => true });
+            const runId = 'guest-reference-run';
+            const { resolveStructuredInputForDispatch } = createNativeAgentExecutionRunContextLeaseFactory({
+                lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'happier.agent.codex/codex',
+                    localAgentId: 'codex', occurrenceId: 'guest-reference-agent', isCurrent: () => true },
+                runId, start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral',
+                    ioMode: 'request_response', withComposerRequester: consume => consume(requesterAccount) },
+                permissionMode: 'read-only', controllerOccurrenceId: 'guest-reference', callId: 'read', sidechainId: 'guest',
+                runtimeRegistry: subject.registry, directory: subject.happyHomeDir, machineId: 'fixture-machine', accountSettings: null,
+            });
+            if (!resolveStructuredInputForDispatch) throw new Error('Missing native Run structured input dispatch');
+            const resolve = resolveStructuredInputForDispatch;
+            const signal = new AbortController().signal;
+            const dispatch = (id: string) => resolve({ localId: id, signal,
+                input: { text: 'Read this reference', structuredInput: { v: 1, mentions: [{
+                    ...buildComposerReferenceMentionPayloadV1({ reference: { pluginId, localId: 'issue-reference' },
+                        candidate: { id, label: 'Issue' } }),
+                    token: 'Issue',
+                }] } } });
+            await expect.soft(dispatch('42')).rejects.toMatchObject({ code: 'fixture_account_unavailable' });
+            expect.soft(subject.account.reads).toEqual([]);
+            expect((await dispatch('public')).text).toContain('Self-contained reference');
+        } finally {
+            if (restoreCredentials) vi.mocked(readStoredCredentials).mockImplementation(restoreCredentials);
+            resetActiveAccountSettingsSnapshotForTests();
+            await subject.dispose();
+        }
     });
 
     it('serves a Composer picker for its admitted Account without reading the custodian for a guest', async () => {
@@ -963,12 +1009,12 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             if (runDispatch) {
                 const runId = 'panel-synthesis-run';
                 const runInput = { text, structuredInput };
-                const dispatch = (withComposerAttachmentRequester?: WithAttachmentRequesterAccount) => {
+                const dispatch = (withComposerRequester?: WithComposerRequesterAccount) => {
                     const { resolveStructuredInputForDispatch } = createNativeAgentExecutionRunContextLeaseFactory({
                         lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'happier.agent.codex/codex',
                             localAgentId: 'codex', occurrenceId: 'panel-step-agent', isCurrent: () => true },
                         runId, start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral',
-                            ioMode: 'request_response', withComposerAttachmentRequester }, permissionMode: 'read-only',
+                            ioMode: 'request_response', withComposerRequester }, permissionMode: 'read-only',
                         controllerOccurrenceId: 'panel-step', callId: 'synthesize', sidechainId: 'panel',
                         runtimeRegistry: subject.registry, directory: home, machineId, accountSettings: null,
                     });

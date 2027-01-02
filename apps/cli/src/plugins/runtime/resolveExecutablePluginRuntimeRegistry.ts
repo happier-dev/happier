@@ -221,7 +221,8 @@ import type {
     ExternalSessionPluginAdmissionOwner,
 } from '@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner';
 import { createTargetVoiceSpeechRegistry } from './lifecycle/contributions/targetVoiceSpeech';
-import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE, createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
+import { createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
+import { COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE } from './lifecycle/contributions/composerRequesterAccount';
 import { createTargetComposerReferenceRegistry } from './lifecycle/contributions/targetComposerReferences';
 import { createTargetSecretSources, type SecretSourceCallOptionsV1 } from './lifecycle/contributions/targetSecretSources';
 import { assertVoiceSpeechHttpRecipient, assertVoiceSpeechPlaintextDestinationLocal } from './lifecycle/contributions/voiceSpeechHttpPolicy';
@@ -6199,6 +6200,25 @@ export async function resolveExecutablePluginRuntimeRegistry(
             });
         },
     });
+    function selectRequesterAccount(
+        requesterAccount: SavedSecretOperationContextV1 | null | undefined,
+        expectedAccountId?: string,
+    ): SavedSecretOperationContextV1 | null | undefined {
+        const unavailable = {
+            code: COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE.code,
+            message: 'Composer Account custody is unavailable on this Machine',
+        };
+        if (expectedAccountId !== undefined
+            && (!sessionCredentials || readAccountIdFromToken(sessionCredentials.token) !== expectedAccountId)) {
+            throw new PluginError(unavailable);
+        }
+        if (!requesterAccount) return requesterAccount;
+        const requesterScopeKey = sessionCredentials ? requesterAccount.readSnapshot()?.scopeKey : undefined;
+        if (!sessionCredentials || !requesterScopeKey) throw new PluginError(unavailable);
+        // The installed registry cannot serve this guest's Account. Use the same
+        // service-free invocation as Restricted access for self-contained values.
+        return requesterScopeKey === resolveAccountSettingsScopeKey(sessionCredentials) ? requesterAccount : null;
+    }
     const composerReferences = createTargetComposerReferenceRegistry({
         composerReferences: (authoritativeContributes.composerReferences ?? []).filter((entry) => (
             candidateOccurrenceIdsByPluginId.has(entry.pluginId)
@@ -6216,9 +6236,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!pluginVersion) {
                 throw new Error(`Active Composer reference '${input.reference.pluginId}/${input.reference.localId}' has no activation identity`);
             }
+            const requesterAccount = selectRequesterAccount(input.requesterAccount);
+            const accountCustodyWithheld = requesterAccount === null;
             const lifetime = createPluginInvocationLifetime(input.signal);
             const immutableGenerationId = immutableGenerationIdsByPluginId.get(input.reference.pluginId);
-            const currentSession = input.sessionId ? resolveCurrentSessionUiBinding(input.sessionId) : null;
+            const currentSession = !accountCustodyWithheld && input.sessionId
+                ? resolveCurrentSessionUiBinding(input.sessionId)
+                : null;
             const sourceCustody = readCurrentPluginSourceCustody(input.reference.pluginId);
             const admittedRequesterAccountId = readAdmittedActionRequesterAccountId(input.approvalContext);
             const seed = Object.freeze({
@@ -6234,6 +6258,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ...(input.approvalContext ? { approvalContext: input.approvalContext } : {}),
                 ...(admittedRequesterAccountId ? { admittedRequesterAccountId } : {}),
                 ...resolvePluginInvocationSecretCustody(input.approvalContext),
+                ...(requesterAccount ? { requesterAccount } : {}),
                 ...(input.sessionId ? { session: Object.freeze({ id: input.sessionId }) } : {}),
                 signal: lifetime.signal,
                 redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
@@ -6252,8 +6277,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 })
                 : undefined;
             try {
-                const serviceBinding = resolveDeclaredInvocationServiceBinding(seed);
-                const services = invocationServiceOwners.createServices(seed, serviceBinding);
+                const services = accountCustodyWithheld
+                    ? createUnavailablePluginServices({ unavailableDiagnostic: COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE })
+                    : invocationServiceOwners.createServices(seed, resolveDeclaredInvocationServiceBinding(seed));
                 return Object.freeze({
                     context: Object.freeze({
                         plugin: seed.plugin,
@@ -6261,6 +6287,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         surface: seed.surface,
                         invokedAtMs: lifetime.invokedAtMs,
                         ...(input.sessionId ? { session: Object.freeze({ id: input.sessionId }) } : {}),
+                        ...(accountCustodyWithheld ? { requesterAccountSignInUnavailable: true as const } : {}),
                         signal: seed.signal,
                         services,
                         ui: createPluginInvocationPresentation({
@@ -6300,23 +6327,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 localId: attachment.localId,
             }]);
         },
-        selectRequesterAccount(requesterAccount, expectedAccountId) {
-            const unavailable = {
-                code: 'plugin_action_caller_unavailable',
-                message: 'Composer attachment Account custody is unavailable on this Machine',
-            };
-            if (expectedAccountId !== undefined
-                && (!sessionCredentials || readAccountIdFromToken(sessionCredentials.token) !== expectedAccountId)) {
-                throw new PluginError(unavailable);
-            }
-            if (!requesterAccount) return requesterAccount;
-            const requesterScopeKey = sessionCredentials ? requesterAccount.readSnapshot()?.scopeKey : undefined;
-            if (!sessionCredentials || !requesterScopeKey) throw new PluginError(unavailable);
-
-            // The installed registry cannot serve this guest's Account. Use the same
-            // service-free invocation as Restricted access for self-contained values.
-            return requesterScopeKey === resolveAccountSettingsScopeKey(sessionCredentials) ? requesterAccount : null;
-        },
+        selectRequesterAccount,
         createInvocationContext(input) {
             const pluginVersion = [...activatedRegistry.targetActivationFacts].reverse().find((fact) => (
                 fact.pluginId === input.attachment.pluginId
@@ -6368,7 +6379,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 : undefined;
             try {
                 const services = accountCustodyWithheld
-                    ? createUnavailablePluginServices({ unavailableDiagnostic: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE })
+                    ? createUnavailablePluginServices({ unavailableDiagnostic: COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE })
                     : invocationServiceOwners.createServices(seed, resolveDeclaredInvocationServiceBinding(seed));
                 const scope = input.scope;
                 const context = scope.kind === 'session'

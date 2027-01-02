@@ -4,7 +4,7 @@ import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/wo
 import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { randomUUID } from 'node:crypto';
@@ -2837,12 +2837,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const broughtContent = run?.broughtStartContent;
     const broughtMcpOperation = broughtContent?.mcp
       ? workflow?.savedSecretOperationContext ?? starter?.savedSecretOperationContext : undefined;
-    const withComposerAttachmentRequester: import('@/agent/executionRuns/registry/executionRunBackendTypes')
-      .ExecutionRunBackendStartContext['withComposerAttachmentRequester'] = launchAuthority === 'requester'
+    const withComposerRequester: import('@/agent/executionRuns/registry/executionRunBackendTypes')
+      .ExecutionRunBackendStartContext['withComposerRequester'] = launchAuthority === 'requester'
         ? async (consume) => {
             const operation = workflow?.savedSecretOperationContext ?? starter?.savedSecretOperationContext;
             if (!operation) {
-              throw createExecutionRunCodedError('plugin_action_caller_unavailable', 'The admitted Run requester Account is unavailable');
+              throw createExecutionRunCodedError(COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE, 'The admitted Run requester Account is unavailable');
             }
             return await consume(operation);
           }
@@ -3061,7 +3061,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       start: start ? { ...start,
         ...(broughtContent ? { broughtContent } : {}),
         ...(broughtMcpOperation ? { broughtMcpOperation } : {}),
-        ...(withComposerAttachmentRequester ? { withComposerAttachmentRequester } : {}),
+        ...(withComposerRequester ? { withComposerRequester } : {}),
         ...(admittedReviewRequesterId ? { admittedRequesterAccountId: admittedReviewRequesterId } : {}),
         ...(finiteAccountUsage ? { finiteAccountUsage } : {}),
         ...(workflowUsageBound ? { workflowUsageBound: true as const } : {}),

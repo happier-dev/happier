@@ -3,7 +3,6 @@ import type {
     ComposerAttachmentRuntime,
     PluginScopedInvocationContextV1,
 } from '@happier-dev/plugin-sdk';
-import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { ComposerAttachmentDraftV1Schema, ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -13,6 +12,7 @@ import type { ComposerAttachmentDraftV1, ComposerAttachmentInputV1, ComposerAtta
 
 import type { ContributionRuntimeRegistration } from '@/plugins/runtime/api/registrationRightsHost';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE, type WithComposerRequesterAccount } from './composerRequesterAccount';
 
 type TargetRegistration = Readonly<{
     pluginId: string;
@@ -45,22 +45,13 @@ export type TargetComposerAttachmentPhase =
     | 'resolveForDispatch'
     | 'afterMessageAccepted';
 
-export const COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE = Object.freeze({
-    code: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE_CODE,
-    message: 'The admitted Session requester Account is unavailable',
-});
-
-export type WithAttachmentRequesterAccount = <T>(
-    run: (requesterAccount: SavedSecretOperationContextV1 | null) => Promise<T>,
-) => Promise<T>;
-
 type AttachmentInvocation<TResult> = Readonly<{
     attachment: PluginContributionIdentityV1;
     phase: TargetComposerAttachmentPhase;
     scope: PluginExecutionScopeV1;
     expectedAccountId?: string;
     requesterAccount?: SavedSecretOperationContextV1;
-    withRequesterAccount?: WithAttachmentRequesterAccount;
+    withRequesterAccount?: WithComposerRequesterAccount;
     signal: AbortSignal;
     operation(
         runtime: ComposerAttachmentRuntime,
@@ -273,7 +264,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
     prepareForSend(input: Readonly<{
         attachment: PluginContributionIdentityV1;
         request: ComposerAttachmentPrepareRequestV1;
-        withRequesterAccount?: WithAttachmentRequesterAccount;
+        withRequesterAccount?: WithComposerRequesterAccount;
         signal: AbortSignal;
     }>): Promise<ComposerAttachmentPrepareResultV1>;
     resolveForDispatch(input: Readonly<{
@@ -284,13 +275,13 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         /** Retained by authenticated Session admission, never supplied on the wire. */
         requesterAccount?: SavedSecretOperationContextV1;
         /** Opens requester custody only when the declared callback is available. */
-        withRequesterAccount?: WithAttachmentRequesterAccount;
+        withRequesterAccount?: WithComposerRequesterAccount;
         signal: AbortSignal;
     }>): Promise<ComposerAttachmentResolveResultV1>;
     afterMessageAccepted(input: Readonly<{
         attachment: PluginContributionIdentityV1;
         event: ComposerAttachmentMessageAcceptedV1;
-        withRequesterAccount?: WithAttachmentRequesterAccount;
+        withRequesterAccount?: WithComposerRequesterAccount;
         signal: AbortSignal;
     }>): Promise<void>;
 }> {
@@ -673,7 +664,7 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                         outcomes: parsed.data.attachments,
                     });
                     if (requesterAccount === null && attachments.some((outcome) => outcome.status === 'unavailable')) {
-                        throw new PluginError(COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE);
+                        throw new PluginError(COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE);
                     }
                     return Object.freeze({ ...parsed.data, attachments });
                 },

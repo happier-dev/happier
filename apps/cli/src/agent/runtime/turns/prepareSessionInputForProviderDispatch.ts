@@ -2,7 +2,7 @@ import { DESIGN_EXPLORE_INTENT, DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } fro
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { AutomaticFixRoundsDecision } from '@/api/session/sessionClient';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, type PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPluginServicesPreparationCauseV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HAPPIER_WORKING_WITH_HELPERS_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
@@ -23,6 +23,7 @@ import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedP
 import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
 import type { SessionClientInteractionApi } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
+import { COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE } from '@/plugins/runtime/lifecycle/contributions/composerRequesterAccount';
 import { DiscussionAttachmentPreparationError, type DiscussionAttachmentDispatchInput,
   type DiscussionAttachmentDispatchResult } from '@/discussions/materializeDiscussionInputAttachments';
 import {
@@ -156,6 +157,10 @@ function readComposerPreparationCause(error: unknown): RunnerDaemonPluginService
   return projected.success ? projected.data : undefined;
 }
 
+function isComposerRequesterAccountUnavailable(error: unknown): error is PluginError {
+  return isPluginError(error) && error.code === COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE.code;
+}
+
 /** Resolve one message's current reference context once for budgeting and final dispatch. */
 export async function resolveSessionInputForProviderDispatch(input: Readonly<{
   prompt: PermissionModeQueuedPrompt;
@@ -202,7 +207,8 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
           return await services.resolveComposerReference!(request);
         } catch (cause) {
           const error = projectNativeAgentSessionHostServiceError(cause);
-          if (isAbortLikeError(error) || error instanceof StructuredInputComposerReferenceUnavailableError) throw error;
+          if (isAbortLikeError(error)
+            || error instanceof StructuredInputComposerReferenceUnavailableError) throw error;
           throw new StructuredInputComposerReferenceUnavailableError(
             isPluginError(error) ? error.retryable : true, readComposerPreparationCause(error),
           );
@@ -416,6 +422,11 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
 }
 
 export function readStructuredInputPreparationFailure(error: unknown): Readonly<{ code: string; message: string; retryable: boolean; preparationCause?: RunnerDaemonPluginServicesPreparationCauseV1 }> | null {
+  if (isComposerRequesterAccountUnavailable(error)) {
+    const preparationCause = readComposerPreparationCause(error);
+    return { code: error.code, message: COMPOSER_REQUESTER_ACCOUNT_UNAVAILABLE.message, retryable: error.retryable,
+      ...(preparationCause ? { preparationCause } : {}) };
+  }
   if (error instanceof DiscussionAttachmentPreparationError) return { code: error.code, message: error.message, retryable: error.retryable };
   if (error instanceof SessionInputDispatchAdmissionError) return { code: error.code, message: error.message, retryable: error.retryable };
   if (error instanceof StructuredInputComposerAttachmentResolutionError) {
