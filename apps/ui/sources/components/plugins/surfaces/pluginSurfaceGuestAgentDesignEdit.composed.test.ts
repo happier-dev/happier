@@ -13,24 +13,29 @@ import { openExternalActionInvocationTransportKeyV1, openExternalActionRequester
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { DESIGN_ACTION_IDS } from '../../../../../../packages/plugins/design/src/actions/designActionIds';
 import { designWorkDocument, starterWork } from '../../../../../../packages/plugins/design/src/artifacts/designWorkCreation';
-import { activateAccount, manifest } from '../../../../../../packages/plugins/design/src/manifest';
+import { manifest } from '../../../../../../packages/plugins/design/src/manifest';
 
-const homes = createHomeGovernanceHarness();
-installHomeGovernanceBoundaries(homes);
-const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
-const { readApprovalDecisionFailure, useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
+/** The running App. What it loaded of a plugin stays loaded, so an App that never opened Design has to start anew. */
+async function startApp() {
+    const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    return { homes, ...await import('@/sync/ops/actions/actionAccountContext'), ...await import('@/dev/testkit/harness/portableAccountPlugin'),
+        ...await import('@/components/tools/shell/approvals/useApprovalDecisionHandler'), ...await import('@/dev/testkit/hooks/renderHook'),
+        ...await import('@/dev/testkit/fixtures/sessionFixtures'), ...await import('@/sync/domains/session/readSessionOwnerMetadataView'),
+        ...await import('@/sync/http/accountStoredContentCompatibility'), ...await import('@/sync/domains/state/storage'),
+        ...await import('@/sync/domains/server/serverRuntime'), ...await import('@/sync/domains/scope/activeServerAccountScope'), ...await import('@/sync/runtime/orchestration/appliedActiveServerRuntime'),
+        activateAccount: (await import('../../../../../../packages/plugins/design/src/manifest')).activateAccount };
+}
+let app = await startApp();
 
 const secret = new Uint8Array(32).fill(71);
 const sealing = { material: { type: 'legacy' as const, secret }, randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
@@ -53,7 +58,24 @@ const approveEdit = (access: 'edit' | 'view' | null, sinceShown: SinceShown = 'n
     answerAsk(access, sinceShown);
 
 /** Answers the question for an edit or, with `asked`, for that Action. `settings`: the App does it without the guest. */
-async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown = 'nothing', asked?: Asked, by: 'press' | 'settings' = 'press') {
+async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown = 'nothing', asked?: Asked, by: 'press' | 'settings' = 'press',
+    /** `unopened`: the App came with Design, but nothing there has needed it yet. `unreadable`: and it can't read which plugins that Home has. */
+    design: 'opened' | 'unopened' | 'unreadable' = 'opened',
+    /** What the App has on screen. It can know this Home by its local id until it learns the published one. */
+    shown: 'this Home' | 'this Home by its local id' | 'another Home' = 'this Home',
+    /** A page that showed Design for this Home and was closed before the answer. Since then the Home may not answer what the Account has of it. */
+    closedPage?: Readonly<{ sinceUnreadable?: 'intents.list' | 'materializations.read' }>) {
+    if (design !== 'opened') {
+        vi.resetModules();
+        app = await startApp();
+    }
+    const { homes, captureLazyActionAccountContext, installPortableAccountPluginReleaseForTest, prepareUnopenedBundledAccountPluginForTest, answerSourceDeclaredAccountPluginForHome, renderHook,
+        readApprovalDecisionFailure, useApprovalDecisionHandler, recordAccountStoredContentServerRequirements, createSessionFixture,
+        SESSION_OWNER_METADATA_PROJECTION, activateAccount, storage, getActiveServerSnapshot, getActiveServerAccountScope, publishAppliedActiveServerSnapshot,
+        publishAppliedActiveServerRuntimeAvailability } = app;
+    const plugin = { manifest, activate: activateAccount, packageName: '@happier-dev/plugins-design' };
+    const unopened = design !== 'opened' ? await prepareUnopenedBundledAccountPluginForTest(plugin) : undefined;
+    onTestFinished(() => unopened?.dispose());
     await homes.reset();
     onTestFinished(() => homes.reset());
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
@@ -77,27 +99,27 @@ async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown 
             dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) } };
     };
     const document = designWorkDocument({ title: 'Launch', work: starterWork });
-    const design = await seal(designId, 'designer', document.header, document.snapshot);
+    const savedDesign = await seal(designId, 'designer', document.header, document.snapshot);
     const saved: unknown[] = [];
     homes.answer(serverId, 'POST /v1/artifacts/read', { select: async raw => {
         const { artifactIds } = raw as { artifactIds: string[] };
         if (!artifactIds.includes(designId)) return { body: await (await homes.artifacts(serverId)
             .handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(raw) }))!.json() };
-        const { dataEncryptionKey } = design.row;
+        const { dataEncryptionKey } = savedDesign.row;
         return { body: await createArtifactReadBatchHttpResponse(raw, artifactId => access === null
             ? { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }
-            : { artifactId, ok: true, artifact: { ...design.row, access }, recipientCensus: { artifactId, ownerAccountId: 'designer', access,
+            : { artifactId, ok: true, artifact: { ...savedDesign.row, access }, recipientCensus: { artifactId, ownerAccountId: 'designer', access,
                 encryptionMode: 'e2ee', dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, provenanceDataEncryptionKey: null,
                 callerProvenanceDataEncryptionKey: null, recipients: ['designer', accountId].map(recipientAccountId => ({ recipientAccountId,
                     contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, contentPublicKeyFingerprint: null, encryptedDataKey: null,
                     encryptedProvenanceDataKey: null, recipientContentPublicKeyFingerprint: null })) } }).json() };
     } });
     homes.answer(serverId, `GET /v1/artifacts/${designId}`, access === null ? { status: 404, body: { error: 'Artifact not found' } }
-        : { body: { ...design.row, access } });
+        : { body: { ...savedDesign.row, access } });
     homes.answer(serverId, `POST /v1/artifacts/${designId}`, { select: async raw => {
         if (access !== 'edit') return { status: 403, body: { error: 'artifact_view_only' } };
         const { body } = raw as { body: string };
-        saved.push(JSON.parse((await design.cipher.decryptBody(body))?.body as string));
+        saved.push(JSON.parse((await savedDesign.cipher.decryptBody(body))?.body as string));
         return { body: { success: true, headerVersion: 1, bodyVersion: 2 } };
     } });
     const edit = { ref: { serverId: serverIdentityId, artifactId: designId }, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, mutationId: 'agent-edit',
@@ -154,9 +176,23 @@ async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown 
     } });
 
     const account = await captureLazyActionAccountContext(serverId);
-    const installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateAccount, accountLifetime: account.accountOnlyLifetime, publishProjection: true });
+    const another = shown === 'another Home';
+    if (another) await homes.addHome({ name: 'Another Home', serverUrl: 'https://another-home.test', serverIdentityId: 'srv_another', accountId: 'guest-there' });
+    // Sign-in stores the name the active Home has at that moment.
+    storage.getState().activateProfileScope({ serverId: shown === 'this Home by its local id' ? serverId : getActiveServerSnapshot().serverId,
+        accountId: another ? 'guest-there' : accountId });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    onTestFinished(() => { publishAppliedActiveServerRuntimeAvailability(false); });
+    const onScreen = getActiveServerAccountScope()!;
+    if (shown === 'this Home') expect(onScreen).toEqual(account.accountOnlyLifetime.scope);
+    else expect(onScreen).not.toEqual(account.accountOnlyLifetime.scope);
+    if (shown !== 'this Home') {
+        if (design !== 'unreadable') answerSourceDeclaredAccountPluginForHome(homes, serverId, manifest.id);
+        unopened?.showOther(onScreen);
+    }
+    const installed = unopened ? shown === 'this Home' ? await unopened.install(account.accountOnlyLifetime) : { dispose: async () => {} }
+        : await installPortableAccountPluginReleaseForTest({ ...plugin, accountLifetime: account.accountOnlyLifetime, publishProjection: true });
     onTestFinished(async () => { await installed.dispose(); account.dispose(); vi.restoreAllMocks(); });
-    const { storage } = await import('@/sync/domains/state/storage');
     const previous = storage.getState();
     onTestFinished(() => storage.setState(previous));
     const ownerMetadataView = { path: '/shop', host: 'computer', machineId };
@@ -167,6 +203,19 @@ async function answerAsk(access: 'edit' | 'view' | null, sinceShown: SinceShown 
             ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata }) } }) } });
     storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: machineId, isShared: true, access: machineAccess })] },
         machineListStatusByServerId: { [serverId]: 'idle' } });
+    if (closedPage) {
+        const { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability, usePluginAccountUiProjectionInputs } = await import('@/sync/domains/plugins/availability/projection');
+        const { scope } = account.accountOnlyLifetime;
+        const readExecution = () => readPluginAccountAvailability(scope).readCurrentAccountExecution(manifest.id);
+        const pluginIds = [manifest.id];
+        await ensureAddressedPluginAccountAvailability(account.accountOnlyLifetime, manifest.id);
+        const page = await renderHook(() => usePluginAccountUiProjectionInputs(scope, { enabled: true, pluginIds }));
+        await vi.waitFor(() => expect(readExecution()).toMatchObject({ code: 'plugin_ui_declaration_pending' }));
+        await page.unmount();
+        expect(readExecution()).toMatchObject({ code: 'plugin_account_execution_unavailable' });
+        if (closedPage.sinceUnreadable) homes.answer(serverId, `POST ${PluginAvailabilityActionHttpPathsV1[`account.plugins.availability.${closedPage.sinceUnreadable}`]}`,
+            { status: 503, body: { error: 'unavailable' } });
+    }
     if (by === 'settings') {
         const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
         const result = await createLazyDefaultActionExecutor().execute(decide, { artifactId: askId, decision: 'approve', bySettings: true },
@@ -244,5 +293,62 @@ it('sends the Design of a question that the guest answered themselves, and only 
 it.each([{ rule: ask, errorCode: 'present_user_required' }, { rule: off, errorCode: 'action_disabled' }])(
     "keeps the guest's own choice when that computer says the call came from the App ($errorCode)", async ({ rule, errorCode }) => {
         const { result, arrived } = await answerAsk('view', 'nothing', { ...read, rule, surface: 'ui' }, 'settings');
+        expect({ result, arrived }, JSON.stringify(result)).toMatchObject({ result: { ok: false, errorCode }, arrived: [] });
+    });
+
+/** Most people answer on the Session page and never opened Design there since the App started. */
+const answerUnopened = (...[access, sinceShown, asked, by]: Parameters<typeof answerAsk>) => answerAsk(access, sinceShown, asked, by, 'unopened');
+
+it.each(['this Home', 'this Home by its local id', 'another Home'] as const)('saves the approved edit in an App that shows %s and never opened Design', async shown => {
+    const { result, saved, arrived } = await answerAsk('edit', 'nothing', undefined, 'press', 'unopened', shown);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect({ saved, arrived }).toMatchObject({ saved: [{ frames: { page: { layerTree: { nodes: { 'heading-text': { text: 'Saved by my Agent' } } } } } }],
+        arrived: [[{ pluginId: manifest.id, kv: [], result: { verdict: 'committed', revision: { headerVersion: 1, bodyVersion: 2 } } }]] });
+});
+
+it('saves the approved edit for another Home after the page that showed Design there has closed', async () => {
+    const { result, saved, arrived } = await answerAsk('edit', 'nothing', undefined, 'press', 'unopened', 'another Home', {});
+    expect({ result, saved, arrived }, JSON.stringify(result)).toMatchObject({ result: { ok: true },
+        saved: [{ frames: { page: { layerTree: { nodes: { 'heading-text': { text: 'Saved by my Agent' } } } } } }],
+        arrived: [[{ pluginId: manifest.id, kv: [], result: { verdict: 'committed', revision: { headerVersion: 1, bodyVersion: 2 } } }]] });
+});
+
+it.each(['intents.list', 'materializations.read'] as const)('sends no yes for the edit when that page has closed and the Home no longer answers $0', async sinceUnreadable => {
+    const { result, saved, arrived } = await answerAsk('edit', 'nothing', undefined, 'press', 'unopened', 'another Home', { sinceUnreadable });
+    expect({ result, saved, arrived }, JSON.stringify(result)).toMatchObject({
+        result: { ok: false, errorCode: 'plugin_surface_client_action_unavailable' }, saved: [], arrived: [] });
+});
+
+it('sends no yes for the edit when the App can not read which plugins that Home has', async () => {
+    const { result, saved, arrived } = await answerAsk('edit', 'nothing', undefined, 'press', 'unreadable', 'another Home');
+    expect({ result, saved, arrived }, JSON.stringify(result)).toMatchObject({
+        result: { ok: false, errorCode: 'plugin_surface_client_action_unavailable' }, saved: [], arrived: [] });
+});
+
+it.each(['this Home', 'this Home by its local id', 'another Home'] as const)('answers an allowed read by settings in an App that shows %s', async shown => {
+    const { result, arrived } = await answerAsk('view', 'nothing', read, 'settings', 'unopened', shown);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(arrived).toMatchObject([[{ pluginId: manifest.id, kv: [], result: read.result }]]);
+});
+
+it.each([
+    { name: 'a view-only Design', access: 'view', sinceShown: 'nothing', errorCode: 'artifact_view_only' },
+    { name: 'another edit', access: 'edit', sinceShown: 'another edit', errorCode: 'approval_stale' },
+    { name: 'another Action', access: 'edit', sinceShown: 'another Action', errorCode: 'approval_stale' },
+] as const)('refuses $name in an App where Design was never opened', async ({ access, sinceShown, errorCode }) => {
+    const { result, saved, arrived } = await answerUnopened(access, sinceShown);
+    expect({ result, saved, arrived }, JSON.stringify(result)).toMatchObject({ result: { ok: false, errorCode }, saved: [], arrived: [] });
+});
+
+it.each([...reads.map(asked => ({ ...asked, by: 'settings' as const })), { ...read, rule: ask, by: 'press' as const }])(
+    'answers a read where Design was never opened ($localId, by $by)', async ({ result: expected, by, ...asked }) => {
+        const { result, arrived } = await answerUnopened('view', 'nothing', asked, by);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        expect(arrived).toMatchObject([[{ pluginId: manifest.id, kv: [], result: expected }]]);
+    });
+
+it.each([{ rule: ask, errorCode: 'present_user_required' }, { rule: off, errorCode: 'action_disabled' }])(
+    "keeps the guest's own choice where Design was never opened ($errorCode)", async ({ rule, errorCode }) => {
+        const { result, arrived } = await answerUnopened('view', 'nothing', { ...read, rule }, 'settings');
         expect({ result, arrived }, JSON.stringify(result)).toMatchObject({ result: { ok: false, errorCode }, arrived: [] });
     });

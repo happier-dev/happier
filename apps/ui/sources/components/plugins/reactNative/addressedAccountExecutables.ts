@@ -1,4 +1,4 @@
-import { acquireCurrentContributedAction } from '@/components/appShell/plugins/currentContributedAction';
+import { acquireCurrentContributedAction, resolveDeclaredContributedAction } from '@/components/appShell/plugins/currentContributedAction';
 import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
@@ -49,6 +49,7 @@ function openAddressedAccount(lifetime: ServerAccountScopeLifetime): AddressedAc
  * (a GIF search in a Discussion of another Home) registers that Account's code here on its first use, and keeps
  * it until the Account's lifetime ends. Client code is registered for plugins requested on that Home.
  * For the focused Home, borrow AppShell's publication and activation.
+ * Tells whether this copy of the Action, and not one that only a computer has, can run now.
  */
 export async function ensureAccountActionExecutable(input: Readonly<{
     identity: PluginContributionIdentityV1;
@@ -57,23 +58,24 @@ export async function ensureAccountActionExecutable(input: Readonly<{
     platform: PluginContributionClientPlatform;
     signal?: AbortSignal;
     isCurrent(): boolean;
-}>): Promise<void> {
+}>): Promise<boolean> {
     // The code outlives the reader that first needed it, not the Account.
     const accountLifetime = readServerAccountScopeOwnerLifetime(input.accountLifetime);
-    if (!accountLifetime.isCurrent()) return;
-    if (areServerAccountScopesEqual(getActiveServerAccountScope(), accountLifetime.scope)) {
+    if (!accountLifetime.isCurrent()) return false;
+    const focusedScope = getActiveServerAccountScope();
+    // Without a Home on screen the Action runs from AppShell's publication too.
+    if (focusedScope === null || areServerAccountScopesEqual(focusedScope, accountLifetime.scope)) {
         const scope = accountLifetime.scope;
-        await acquireCurrentContributedAction({
+        return (await acquireCurrentContributedAction({
             readProjection: () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
             identity: input.identity, expectedAction: input.action, waitForExpectedDeclaration: true,
             admission: readCommittedAppShellClientActionAdmission(), scope, callerLifetime: input.accountLifetime,
             signal: input.signal, isCurrent: input.isCurrent,
-        });
-        return;
+        }))?.kind === 'account';
     }
     const reader = readPluginAccountAvailability(accountLifetime.scope);
     const projection = reader.readAccountUiProjection();
-    if (!projection) return;
+    if (!projection) return false;
     const account = openAddressedAccount(accountLifetime);
     if (input.action.execution.target === 'client') account.requestedClientPluginIds.add(input.action.pluginId);
     account.artifacts.update({ projection, accountLifetime: account.lifetime, isCurrent: () => account.lifetime.isCurrent() });
@@ -92,4 +94,5 @@ export async function ensureAccountActionExecutable(input: Readonly<{
         isCurrent: () => account.lifetime.isCurrent(),
         retainCommittedActivation: true,
     });
+    return resolveDeclaredContributedAction(input.action)?.kind === 'account';
 }

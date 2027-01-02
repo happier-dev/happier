@@ -30,6 +30,7 @@ import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { databaseAccessRefusalMessageV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -294,7 +295,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         expect(askedBy).toBe(foreignPage ? 'account_automation' : 'present_user');
     });
 
-    it("lets only the App's own copy of the plugin name what is sent, not one that only that computer has", async () => {
+    it.each(['only on that computer', 'also in the App'] as const)("lets only the App's own copy of the plugin name what is sent (the plugin is %s)", async plugin => {
         const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const actionsById = Object.fromEntries(Object.entries(installed.projection.actionsById).map(([id, action]) => {
             if (action.id !== 'capture/request-data') return [id, action];
@@ -302,11 +303,14 @@ describe("an encrypted person's saved Capture choice on another person's compute
             return [id, { ...there, hostOrigin: { machineId, serverId, phase: 'current', interactionEnabled: true } }];
         }));
         const projection = { ...installed.projection, actionsById };
+        if (plugin === 'only on that computer') installed.disable();
         onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
         const seen: unknown[] = [];
         onComputer = sent => { seen.push(sent); return { ok: true, result: { ok: true, kv: ['other'] } }; };
-        await invoke(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true });
-        expect(seen).toEqual([undefined]);
+        const result = await invoke(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true });
+        if (plugin === 'only on that computer') expect(seen).toEqual([undefined]);
+        // The App has its own copy, but the computer's one is on screen in its place.
+        else expect({ result, seen }).toMatchObject({ result: { ok: false, errorCode: 'plugin_surface_client_action_unavailable' }, seen: [] });
         expect(homes.requestsFor(storagePath)).toHaveLength(0);
     });
 
@@ -615,7 +619,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                     ...installationKeyFingerprintsFixture(installation.publicKey),
                 } }) };
             const ownerMetadataEnvelope = sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata });
-            const sessions = saved === 'without a Session' ? {} : { 'their-session': createSessionFixture({
+            const sessions: Record<string, Session> = saved === 'without a Session' ? {} : { 'their-session': createSessionFixture({
                 id: 'their-session', serverId, active: true, encryptionMode: 'e2ee', metadataLayoutVersion: 1, ownerMetadataView,
                 [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope, ownerMetadataView },
             }) };

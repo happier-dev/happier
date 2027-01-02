@@ -1217,7 +1217,7 @@ export async function machinePluginStructuredMessageActionExecute(
             && isUiAccountActionForeignMachine(opts.accountLifetime.scope, machineId)
             && (readProjectRequestRowsScopeV1(ACTION_INVOKE_ACTION_ID_V1, actionInput, machineId) !== undefined
                 || readHttpRequestHeaderRevisions(requestedWork) !== null
-                || readsRequestPluginData(opts.accountLifetime.scope, requestedWork)
+                || await readsRequestPluginData(opts.accountLifetime, requestedWork)
                     && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal));
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
         const memberRead = telemetryCarrier?.kind === 'environmentMemberRead';

@@ -5,6 +5,7 @@ import { SOCKET_RPC_EVENTS, SOCKET_RPC_REQUEST_ID_MAX_LENGTH } from '@happier-de
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { DatabaseAgentLevelV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
@@ -21,16 +22,16 @@ import type { ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projec
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { hasResourceAccessLevelV1, ResourceCallerAccessV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { resolvePluginUiClientExecutablePlatform, type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { isMachineServicesHttpRequest } from './requestPluginDataActionIds';
 
 /** What one request sent, and what that computer changed of it. */
 export type RequestPluginDataExchange = { sent: readonly RequestPluginDataV1[]; changes: readonly RequestPluginChangesV1[] };
-type NamingAction = Readonly<{ action: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>;
+type NamingAction = Readonly<{ action: PluginContributionIdentityV1; declaration: PluginUiActionProjection; input: Readonly<Record<string, JsonValue>> }>;
 type Person = Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
 type AnswerCollectionQuery = (operation: unknown, signal?: AbortSignal) => Promise<unknown>;
 
@@ -81,9 +82,26 @@ function projectSentSecret(ref: string, values: SavedSecretValues): NonNullable<
     return secret?.sendable ? { ref, value: secret.value } : { ref, refused: secret ? 'belongs_to_somebody_else' : 'unavailable' };
 }
 
+/** What this Account has of a plugin. Nobody may have opened it yet: the App starts with a short declaration of each packaged plugin. */
+async function readAccountPlugin(accountLifetime: ServerAccountScopeLifetime, pluginId: string) {
+    const read = () => readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(pluginId);
+    const plugin = await read();
+    if (plugin.kind === 'available') return plugin;
+    // A Home beside the one on screen has its own Availability. It is read on first use, and again after the page that showed the plugin has closed.
+    await ensureAddressedPluginAccountAvailability(accountLifetime, pluginId);
+    return read();
+}
+
+/** The Account has no such plugin to run. Any other reason says only that this App couldn't read what the Account has. */
+const PLUGIN_NOT_IN_ACCOUNT: readonly string[] = ['plugin_disabled', 'plugin_release_unavailable', 'plugin_account_execution_unavailable'];
+
 /** The plugins' own App-side Actions that name what this work reads in the person's Account (`requestDataFor`). */
-function listNamingActions(scope: ServerAccountScope, work: RequestPluginWorkV1, rows?: ProjectRequestRowsV1, machineId?: string): NamingAction[] {
-    const declared = Object.values(readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })?.actionsById ?? {});
+async function listNamingActions(accountLifetime: ServerAccountScopeLifetime, work: RequestPluginWorkV1, rows?: ProjectRequestRowsV1, machineId?: string): Promise<NamingAction[]> {
+    if (work.kind !== 'serviceLaunchEnvironments') {
+        const plugin = await readAccountPlugin(accountLifetime, work.contribution.pluginId);
+        if (plugin.kind === 'unavailable' && ('withdrawn' in plugin || !PLUGIN_NOT_IN_ACCOUNT.includes(plugin.code))) throw Object.assign(new Error(plugin.code), { code: plugin.code });
+    }
+    const declared = Object.values(readPluginAccountAvailability(accountLifetime.scope).readAccountUiProjection()?.actionsById ?? {});
     return declared.flatMap((action): NamingAction[] => {
         // Only the App's own copy decides what leaves the Account. A copy that just that computer has would run there and name it itself.
         const names = action.execution.target === 'account' && readPluginUiAccountExecutableOrigin(action) ? action.execution.requestDataFor : undefined;
@@ -92,23 +110,25 @@ function listNamingActions(scope: ServerAccountScope, work: RequestPluginWorkV1,
         if (work.kind === 'serviceLaunchEnvironments') {
             const projects = rows?.workspaceRefs.map(projectWorkspaceRefV1)
                 .map(({ serverId, projectKey }) => ({ serverId, machineId: machineId ?? null, projectId: projectKey })) ?? [];
-            return (names.serviceLaunchEnvironments ?? []).map(serviceLaunchEnvironmentId => ({ action: identity,
+            return (names.serviceLaunchEnvironments ?? []).map(serviceLaunchEnvironmentId => ({ action: identity, declaration: action,
                 input: { serviceLaunchEnvironmentId, input: { projects } } }));
         }
         const { contribution, input, kind } = work;
         if (contribution.pluginId !== action.pluginId || !names[kind]?.includes(contribution.localId)) return [];
-        return [{ action: identity, input: { [kind === 'actions' ? 'actionId' : 'resourceId']: contribution.localId, input } }];
+        return [{ action: identity, declaration: action, input: { [kind === 'actions' ? 'actionId' : 'resourceId']: contribution.localId, input } }];
     });
 }
 
 /** Whether a request for this work has to carry data that only this device can open. */
-export function readsRequestPluginData(scope: ServerAccountScope, work: RequestPluginWorkV1 | null): boolean {
-    return work !== null && listNamingActions(scope, work).length > 0;
+export async function readsRequestPluginData(accountLifetime: ServerAccountScopeLifetime, work: RequestPluginWorkV1 | null): Promise<boolean> {
+    return work !== null && (await listNamingActions(accountLifetime, work).catch(() => [])).length > 0;
 }
 
 /** Prepare the requester’s own collections before forwarding work that will access them directly. */
 export async function prepareRequestPluginCollectionWriters({ accountLifetime }: Person, work: RequestPluginWorkV1, signal?: AbortSignal): Promise<void> {
-    const pluginIds = new Set(listNamingActions(accountLifetime.scope, work).map(({ action }) => action.pluginId));
+    // Without the declaration the receiving computer still runs the request.
+    const naming = await listNamingActions(accountLifetime, work).catch(() => []);
+    const pluginIds = new Set(naming.map(({ action }) => action.pluginId));
     if (!pluginIds.size) return;
     const { ensureActivePluginAccountCollectionContract } = await import('../availability/ensureActivePluginAccountCollectionContract');
     const readAvailability = () => readPluginAccountAvailability(accountLifetime.scope);
@@ -131,9 +151,9 @@ async function openAccountData({ accountLifetime }: Person, pluginId: string, si
         readAvailability: () => readPluginAccountAvailability(accountLifetime.scope), ...(signal ? { signal } : {}) });
 }
 
-async function readAskedAction({ accountLifetime: { scope } }: Person, work: RequestPluginWorkV1) {
+async function readAskedAction({ accountLifetime }: Person, work: RequestPluginWorkV1) {
     if (work.kind !== 'actions') return undefined;
-    const plugin = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(work.contribution.pluginId);
+    const plugin = await readAccountPlugin(accountLifetime, work.contribution.pluginId);
     return plugin.kind === 'available' ? plugin.manifest.contributes.actions.find(({ id }) => id === work.contribution.localId) : undefined;
 }
 
@@ -211,7 +231,15 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
         const values = await request.readSavedSecrets([...revisions.keys()], revisions);
         return [{ pluginId: work.contribution.pluginId, kv: [], secrets: [...selected.keys()].map(ref => projectSentSecret(ref, values)) }];
     }
-    const naming = work ? listNamingActions(person.accountLifetime.scope, work, request.projectRows, request.computer.machineId) : [];
+    const notLoaded = (cause?: unknown) => carryActionFailureDiagnostic({ ok: false as const, errorCode: 'plugin_surface_client_action_unavailable',
+        error: 'plugin_surface_client_action_unavailable', effectAttempted: false as const }, cause);
+    let naming: NamingAction[] = [];
+    if (work) try {
+        naming = await listNamingActions(person.accountLifetime, work, request.projectRows, request.computer.machineId);
+    } catch (error) {
+        // Their yes must not arrive without what it was given for. Before a yes that computer asks, and it reads a plain Account itself.
+        if (request.approvedAsk && !request.nativeAccountData) return notLoaded(error);
+    }
     if (!work || !naming.length) return [];
     // Their yes to an Ask is the choice. The computer still decides by its own rules whether the Action may run.
     const choice = request.approvedAsk ? 'allowed' : await readChoiceForCaller(person, work, request.caller);
@@ -219,8 +247,9 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     // That computer asks or refuses, without their data.
     if (choice === 'ask') return [];
     if (typeof choice !== 'string') return choice;
-    const [{ executeCapturedScopeContributedAction }, { createDefaultActionExecutor }, { createHostReviewedChildPortV1 }] = await Promise.all([
-        import('@/components/appShell/currentUiContext/contributedActionInvocation'), import('@/sync/ops/actions/defaultActionExecutor'),
+    const [{ executeCapturedScopeContributedAction }, { ensureAccountActionExecutable }, { createDefaultActionExecutor }, { createHostReviewedChildPortV1 }] = await Promise.all([
+        import('@/components/appShell/currentUiContext/contributedActionInvocation'), import('@/components/plugins/reactNative/addressedAccountExecutables'),
+        import('@/sync/ops/actions/defaultActionExecutor'),
         import('@happier-dev/protocol/actions/executor/deploymentRoleChild')]);
     const app = { surface: 'plugin' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
         serverId: person.accountLifetime.scope.serverId, runtimeAccountId: person.accountLifetime.scope.accountId };
@@ -231,7 +260,15 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
     // The naming Action itself always runs for the App, so it is told who asked.
     const asked = { computer: request.computer, agentCaller: isAgentCaller(request.caller), ...(request.caller.authority ? { authority: request.caller.authority } : {}) };
     const namesByPlugin = new Map<string, Names[]>();
-    for (const { action, input } of naming) {
+    for (const { action, declaration, input } of naming) {
+        // A plugin first needed here is declared before its code is registered. Only a registered naming Action runs for the host.
+        // While a computer's copy is on screen under the same name, this one can't run, and the other one must not name anything.
+        const ready = await ensureAccountActionExecutable({ identity: action, action: declaration, accountLifetime: person.accountLifetime,
+            platform: resolvePluginUiClientExecutablePlatform(), signal: request.signal, isCurrent: () => person.accountLifetime.isCurrent() });
+        if (!ready) {
+            if (request.nativeAccountData) continue;
+            return notLoaded();
+        }
         const named = await executeCapturedScopeContributedAction({ action, input: { ...input, ...asked }, context, ...(request.signal ? { signal: request.signal } : {}) },
             { execute: Object.assign(host.execute, { prepare: host.prepare }), context }, person.accountLifetime);
         if (!named.ok) {

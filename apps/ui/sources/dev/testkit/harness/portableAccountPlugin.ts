@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import { ingestPluginManifestV2} from '@happier-dev/protocol/plugins/manifest/ingest';
 import { PluginProjectedActionV2Schema, PluginProjectionInstalledPackageV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
@@ -33,6 +34,7 @@ import { createCurrentUiContextVoiceToolPort } from '@/components/appShell/curre
 import { registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type { PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import type { AppShellClientExecutableActivationState } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { ensureBundledPluginUiDeclarationsLoaded, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 
@@ -148,6 +150,106 @@ export async function prepareSourceDeclaredAccountPluginsForTest(plugins: readon
             throw error;
         }
     };
+}
+
+/**
+ * A packaged plugin that nothing in the App has needed yet: only its short declaration is known. A stand-in for the mounted
+ * AppShell commits the full declaration, then the executable, each some time after Availability has the declaration.
+ * Prepare it in fresh modules, before the first Account publication; a declaration stays loaded for the App's lifetime.
+ */
+export async function prepareUnopenedBundledAccountPluginForTest(plugin: SourceDeclaredAccountPluginFixture) {
+    const [{ projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration }, { installBundledPluginUiDeclarationsForTest }] = await Promise.all([
+        import('../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs'), import('../mocks/bundledPluginUiAssets')]);
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+    const target = manifest.contributes.actions.find(action => action.execution.target === 'account')?.execution;
+    if (target?.target !== 'account') throw new Error('Fixture requires an authored Account Action');
+    // The App ships the plugin's code. It calls the authored activation of this test.
+    Reflect.set(globalThis, manifest.id, plugin.activate);
+    const bytes = new TextEncoder().encode(`exports[${JSON.stringify(target.account.exportName)}] = api => globalThis[${JSON.stringify(manifest.id)}](api);`);
+    const artifactGraph = createPortableAccountExecutableArtifact(target.account, bytes.byteLength);
+    const declaration = await projectBundledPluginUiDeclaration({ packageName: plugin.packageName, packageVersion: manifest.version,
+        manifest, artifactGraphs: [artifactGraph] });
+    const disposeCode = await installPackagedCode(manifest, artifactGraph, bytes);
+    installBundledPluginUiDeclarationsForTest([{ ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration }]);
+    await ensureBundledPluginUiDeclarationsLoaded();
+    return {
+        /** AppShell shows the plugin's own Home. */
+        install: (accountLifetime: ActiveServerAccountScopeLifetime) => installUnopenedPlugin(plugin, manifest.id, accountLifetime),
+        /** AppShell shows another Home, or this one under another name; the plugin's Home answers for itself. */
+        showOther(shown: ActiveServerAccountScopeLifetime['scope']) {
+            replacePluginAccountAvailabilityProjection({ scope: shown, snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] } });
+        },
+        dispose() { disposeCode(); Reflect.deleteProperty(globalThis, manifest.id); },
+    };
+}
+
+/** Only Expo's asset boundary is simulated. Selection, adoption and loading of the packaged code stay real. */
+async function installPackagedCode(manifest: Readonly<{ id: string; version: string }>,
+    artifactGraph: ReturnType<typeof createPortableAccountExecutableArtifact>, bytes: Uint8Array): Promise<() => void> {
+    const [{ installBundledPluginUiArtifactsForTests }, { Asset }, { File }] = await Promise.all([
+        import('../mocks/bundledPluginUiAssets'), import('expo-asset'), import('expo-file-system')]);
+    const assetId = 990_001;
+    const uri = `file:///${manifest.id}.js`;
+    const file = new File(uri);
+    file.writeSync(bytes);
+    const restoreArtifacts = installBundledPluginUiArtifactsForTests([{ pluginId: manifest.id, artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+        digest: artifactGraph.digest, releaseVersion: manifest.version, artifactGraph,
+        files: artifactGraph.files.map(({ relativePath }) => ({ relativePath, asset: assetId })) }]);
+    const fromModule = Asset.fromModule;
+    const assets = vi.spyOn(Asset, 'fromModule').mockImplementation(id => {
+        if (id !== assetId) return fromModule(id);
+        return Object.assign(Asset.fromURI(uri), { localUri: uri, downloaded: true });
+    });
+    return () => { assets.mockRestore(); file.delete(); restoreArtifacts(); };
+}
+
+function installUnopenedPlugin(plugin: SourceDeclaredAccountPluginFixture, pluginId: string, accountLifetime: ActiveServerAccountScopeLifetime) {
+    const scope = accountLifetime.scope;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{
+        pluginId, response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+            hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [] }) }] } });
+    const availability = readPluginAccountAvailability(scope);
+    const first = availability.readAccountUiProjection();
+    if (!first || Object.values(first.actionsById).some(action => action.pluginId === pluginId)) {
+        throw new Error('Expected only the short declaration of a packaged plugin');
+    }
+    let committed = first;
+    let activation: AppShellClientExecutableActivationState = { status: 'ready' };
+    let prepared: Awaited<ReturnType<typeof preparePortableAccountPluginForTest>> | undefined;
+    const listeners = new Set<() => void>();
+    const commit = (next: PluginUiProjectionModel, state: AppShellClientExecutableActivationState) => {
+        committed = next;
+        activation = state;
+        for (const listener of listeners) listener();
+    };
+    const later = () => new Promise(resolve => setTimeout(resolve, 20));
+    const unsubscribe = availability.subscribe(() => { void (async () => {
+        const selected = availability.readCurrentAccountExecution(pluginId);
+        const projection = availability.readAccountUiProjection();
+        if (prepared || selected.kind !== 'available' || !projection
+            || !Object.values(projection.actionsById).some(action => action.pluginId === pluginId)) return;
+        prepared = await preparePortableAccountPluginForTest({ ...plugin, accountLifetime, deferActivation: true, projection,
+            origin: { ...scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody } });
+        await later();
+        commit(projection, { status: 'establishing' });
+        await later();
+        const attempts = await getInstalledPluginUiClientExecutableComposition().reconcile(prepared.activations);
+        if (!accountLifetime.isCurrent()) return;
+        if (attempts.some(attempt => !attempt.result.ok)) {
+            throw new Error(`Account fixture activation failed: ${JSON.stringify(attempts.map(attempt => attempt.result))}`);
+        }
+        commit(projection, { status: 'ready' });
+    })(); });
+    const unpublish = publishCommittedAppShellPluginUiProjection(
+        read => accountLifetime.isCurrent() && (!read || read.scope.accountId === scope.accountId
+            && areServerProfileIdentifiersEquivalent(read.scope.serverId, scope.serverId)) ? committed : null,
+        undefined, listener => { listeners.add(listener); return () => listeners.delete(listener); },
+        undefined, undefined, undefined, undefined, undefined,
+        (_read, accountProjection) => accountProjection !== undefined && accountProjection !== committed,
+        { read: () => ({ projection: committed, platform: resolvePluginUiClientExecutablePlatform(), activation, accountLifetime }),
+            subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); } },
+    );
+    return { async dispose() { unsubscribe(); unpublish(); await prepared?.dispose(); } };
 }
 
 /** Admit a real portable release before installing its Account executable at the byte-loader boundary. */
@@ -366,11 +468,11 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
     return { projection, activations, async dispose() { await composition.invalidatePlugin(input.manifest.id); } };
 }
 
-export function createPortableAccountExecutableArtifact(account: Readonly<{ artifactId: string; exportName: string }>) {
+export function createPortableAccountExecutableArtifact(account: Readonly<{ artifactId: string; exportName: string }>, byteSize = 10) {
     const bundlePath = `react-native/${account.artifactId}/entry.cjs.bundle`;
     return PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: account.artifactId,
         tier: 'reactNative', entry: bundlePath,
-        files: [{ relativePath: bundlePath, digest: `sha256:${'d'.repeat(64)}`, byteSize: 10 }],
+        files: [{ relativePath: bundlePath, digest: `sha256:${'d'.repeat(64)}`, byteSize }],
         digest: `sha256:${'a'.repeat(64)}`, builtWith: { bundler: 'esbuild', version: '0.27.2' },
         executable: { exports: [account.exportName] }, hostUiApiRange: '^1.0.0' });
 }

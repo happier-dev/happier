@@ -25,7 +25,9 @@ import {
     type ServerAccountScope,
     type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
-import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import {
+    captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
@@ -183,6 +185,14 @@ function readAddressedCredential(scope: ServerAccountScope) {
     return credential && areServerAccountScopesEqual(credential.scope, scope) ? credential : null;
 }
 
+/** A mounted reader has usually bound this Home's sign-in. Work without a page can be the first to need it. */
+async function bindAddressedCredential(scope: ServerAccountScope) {
+    const known = readAddressedCredential(scope);
+    if (known) return known;
+    const binding = await resolveServerCredentialAccountScope(scope.serverId);
+    return binding.kind === 'bound' && areServerAccountScopesEqual(binding.scope, scope) ? captureServerCredentialAccountScopeLifetime(binding) : null;
+}
+
 function getAddressedAvailability(credential: ServerAccountScopeLifetime) {
     const { serverId } = credential.scope;
     const existing = addressedAvailability.get(serverId);
@@ -198,8 +208,8 @@ function getAddressedAvailability(credential: ServerAccountScopeLifetime) {
 /** Read the same Account census as an addressed page for an imperative catalog operation. */
 export async function readAddressedPluginAccountUiProjection(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
     if (!lifetime.isCurrent() || signal?.aborted) return null;
-    const credential = readAddressedCredential(lifetime.scope);
-    if (!credential) return null;
+    const credential = await bindAddressedCredential(lifetime.scope);
+    if (!credential || !lifetime.isCurrent() || signal?.aborted) return null;
     const availability = getAddressedAvailability(credential);
     await availability.ensureCensus();
     return lifetime.isCurrent() && !signal?.aborted
@@ -213,8 +223,8 @@ export async function ensureAddressedPluginAccountAvailability(lifetime: ServerA
     if (!lifetime.isCurrent() || options?.signal?.aborted) return;
     const active = currentProjectionLifetime(lifetime.scope);
     if (active) return sync.ensureNamedPluginAccountAvailability(active, pluginId, options);
-    const credential = readAddressedCredential(lifetime.scope);
-    if (credential) await getAddressedAvailability(credential).ensure([pluginId], true);
+    const credential = await bindAddressedCredential(lifetime.scope);
+    if (credential && lifetime.isCurrent() && !options?.signal?.aborted) await getAddressedAvailability(credential).ensure([pluginId], true);
 }
 
 registerPluginAccountAvailabilityCursorReader((scope) => {

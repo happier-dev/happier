@@ -69,6 +69,11 @@ export type PluginAccountExecutionAdmission = PluginAccountExecutionSelectionV1 
     kind: 'unavailable';
     code: 'account_availability_not_loaded' | 'account_availability_scope_mismatch' | 'plugin_ui_declaration_pending'
         | PluginAccountAvailabilityInitialFailure['code'];
+}> | Readonly<{
+    kind: 'unavailable';
+    code: 'plugin_account_execution_unavailable';
+    /** What the App knew of the plugin no longer counts, and nothing newer has been read. The Account can still have it. */
+    withdrawn: true;
 }>;
 
 export type PluginAccountAvailabilitySnapshot = Readonly<{
@@ -1782,7 +1787,7 @@ function readAccountExecutionSelection(
     const snapshot = readProjectionForScope(state, scope);
     if (!snapshot) return Object.freeze({ kind: 'unavailable', code: state
         ? 'account_availability_scope_mismatch' : 'account_availability_not_loaded' });
-    if (state?.retiredPluginIds?.includes(pluginId)) return Object.freeze({ kind: 'unavailable', code: 'plugin_account_execution_unavailable' });
+    if (state?.retiredPluginIds?.includes(pluginId)) return Object.freeze({ kind: 'unavailable', code: 'plugin_account_execution_unavailable', withdrawn: true });
     if (awaitsNamedInventory(state, pluginId)) return MATERIALIZATION_ADMISSION_NOT_LOADED;
     const reads = state!.intentReadsByPluginId.get(pluginId) ?? [];
     if (reads.length > 1) return Object.freeze({ kind: 'unavailable', code: 'plugin_release_unavailable' });
