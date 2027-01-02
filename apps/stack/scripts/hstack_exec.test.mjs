@@ -1100,7 +1100,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${10 + 2 * usual} ;; *MemTotal*/p
   assert.equal(started.size, 3);
 });
 
-test('runs go in the order they came; --queue-first counts as an hour earlier, --queue-last as an hour later, and always goes before all', { skip, timeout: 60_000 }, async t => {
+test('runs go in the order they came; --queue-first and a single test file count as an hour earlier, --queue-last as an hour later, and always goes before all', { skip, timeout: 120_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
@@ -1108,7 +1108,7 @@ test('runs go in the order they came; --queue-first counts as an hour earlier, -
   t.after(() => holder.kill());
   const order = [];
   const small = (word, ...options) => {
-    const child = start('--worker', ...options, '--', 'echo', word, '1.test.mjs', '2.test.mjs', '3.test.mjs', '4.test.mjs');
+    const child = start('--worker', ...options, '--', 'echo', word, '1.test.mjs', ...word === 'one' ? [] : ['2.test.mjs', '3.test.mjs', '4.test.mjs']);
     t.after(() => child.kill());
     child.stdout.on('data', data => order.push(String(data).split(' ')[0]));
     return new Promise(resolve => child.once('close', resolve));
@@ -1117,13 +1117,15 @@ test('runs go in the order they came; --queue-first counts as an hour earlier, -
   await sleep(1500);
   runs.push(small('earlier'));
   await sleep(1500);
+  runs.push(small('one'));
+  await sleep(1500);
   runs.push(small('later', '--queue-first'));
   await sleep(1500);
   runs.push(small('always', '--queue-first=always'));
   await sleep(3000);
   holder.kill();
-  assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0]);
-  assert.deepEqual(order, ['always', 'later', 'earlier', 'last']);
+  assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0, 0]);
+  assert.deepEqual(order, ['always', 'one', 'later', 'earlier', 'last']);
 });
 
 test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {

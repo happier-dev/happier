@@ -849,9 +849,9 @@ run_there() {
       # A journey starts a Server, a daemon and an Agent: several together need more.
       case "$*" in *.slow.e2e.test.*) [ -n "$known" ] && [ "$named" -eq 1 ] || { size=large brief=''; } ;; esac
       for one in $known; do [ ! -f "$stopped$one" ] || large=yes; done
-      # On 31 December 2026 a single file waited over six minutes in arrival order. Give it that lead,
-      # not an hour that also lets batches of three pass older runs. Measure again when capacity changes.
-      if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then shift_by=-360; fi ;;
+      # Somebody waits for the answer of a single file. On 2 January 2027 it took 19 minutes in the middle, 18 of them in this
+      # line, where the six minutes it had as a lead were no longer enough. Batches of files get no lead.
+      if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then shift_by=-3600; fi ;;
     # The check after each landing reads the types of all small packages in one run.
     *landed/check.mjs\ --types*) size=small ;;
     *apps/docs*types:check*|*apps/docs*typecheck*|*apps/docs*check:content*) size=small ;;
