@@ -1,6 +1,6 @@
 import { assertConnectedAccountPurposeTargetAuthorized, createConnectedAccountPurposePort, findConnectedAccountPurposeChoice,
     projectConnectedAccountHostAccessScopes,
-    readConnectedAccountListLimit, readDeclaredConnectedAccountActionSelection,
+    readConnectedAccountListLimit, readConnectedAccountPurposeBindingTarget, readDeclaredConnectedAccountActionSelection,
     type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountsService, ConnectedAccountBindingSummary, ConnectedAccountRef,
@@ -217,7 +217,11 @@ export function createUiConnectedAccountActionServicesImpl(
                     const gitlab = await import('@happier-dev/plugins-scm-gitlab');
                     if (input.pluginId !== gitlab.manifest.id || actionId !== gitlab.GITLAB_TRIAGE_ACTION_IDS.listInstances
                         || request.purpose !== gitlab.GITLAB_CONNECTED_ACCOUNT_PURPOSE) return null;
-                    return port.listUnselectedConfiguredAccounts({ ...selection, ...page });
+                    // Discovery offers sources for the person's connected accounts even after one
+                    // account was picked in Connect. Each configured source binds its own account.
+                    const target = readConnectedAccountPurposeBindingTarget(selection.purposeBindings, selection.purpose);
+                    const purposeBindings = target?.kind === 'account' ? { v: 1 as const, bindings: [] } : selection.purposeBindings;
+                    return port.listUnselectedConfiguredAccounts({ ...selection, purposeBindings, ...page });
                 });
         },
         async materializeListedAccount(request, options = {}) {

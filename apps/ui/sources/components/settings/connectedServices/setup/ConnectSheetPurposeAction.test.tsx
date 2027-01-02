@@ -24,7 +24,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../../../packages/plugins/scm-github/src/manifest';
 import { PLUGIN_MANIFEST as GITLAB_MANIFEST } from '../../../../../../../packages/plugins/scm-gitlab/src/manifest';
 import { GITLAB_CONNECTED_ACCOUNT_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_TRIAGE_ACTION_IDS } from '../../../../../../../packages/plugins/scm-gitlab/src/triage/contribution';
-import { GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID } from '../../../../../../../packages/plugins/scm-gitlab/src/auth/connectedAccountRuntime';
+import { GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID, GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID } from '../../../../../../../packages/plugins/scm-gitlab/src/auth/connectedAccountRuntime';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // The Account harness imports native UI leaves during collection; install the
@@ -230,6 +230,71 @@ it.each([390, 1440])('changes an Account purpose through the plugin Host produce
     await expect(recovered.result).resolves.toEqual({ kind: 'selected', account: current.ref });
     expect(value.bindings).toEqual([{ purpose, target: { kind: 'account', account: current.ref } }]);
     expect(rpc.state.requests).toHaveLength(0);
+});
+
+it('offers a replacement GitLab source at the deployment of the signed-out saved source', async () => {
+    onTestFinished(installPurposeDeclarations());
+    const scope = await account.restore({ machines: [], currentAccount: true, features });
+    const purpose = { consumer: { pluginId: gitlab.id, localId: GITLAB_TRIAGE_ACTION_IDS.listInstances },
+        purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE };
+    const service = { pluginId: gitlab.id, localId: GITLAB_CONNECTED_ACCOUNT_ID };
+    const old = { service, accountId: 'old-gitlab' };
+    const replacement = { service, accountId: 'replacement-gitlab' };
+    const baseUrl = 'https://gitlab.example.test/forge';
+    const revisions = { authenticationModeId: GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID, revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: 'gitlab-configuration' };
+    const catalog = createConnectedPurposeCatalogHttpBoundary({ initialValue: { v: 1, bindings: [
+        { purpose, target: { kind: 'account', account: old } },
+        { purpose: { consumer: { pluginId: gitlab.id, localId: gitlab.contributes.scmHostingProviders[0]!.id },
+            purpose: SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID }, target: { kind: 'account', account: replacement } },
+    ] } });
+    account.home.answer(scope.serverId, catalog.path, { select: async (_input, request) => {
+        const response = await catalog.handle(request.url, request.init);
+        return { body: await response!.json() };
+    } });
+    account.home.answer(scope.serverId, 'GET /v4/connect/qualified/accounts', { body: { service, accounts: [
+        { ...revisions, ref: old, status: 'needs_reauth', configurationReady: true, displayName: 'Old GitLab account' },
+        { ...revisions, ref: replacement, status: 'connected', configurationReady: true, displayName: 'Replacement GitLab account' },
+    ] } });
+
+    const { QualifiedConnectedAccountConfigurationTargetV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    const { QualifiedConnectedAccountRefSchema } = await import('@happier-dev/protocol/connect/qualified-connected-account-persistence');
+    const { parseQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+    account.home.answer(scope.serverId, 'GET /v4/connect/qualified/credential', { select: (_input, request) => {
+        const ref = parseQualifiedConnectedAccountV4StructuredQueryValue(
+            QualifiedConnectedAccountRefSchema, new URL(request.url).searchParams.get('ref')!);
+        return { body: { ...revisions, ref, content: { t: 'plain', v: { v: 1, values: {} } }, metadata: {} } };
+    } });
+    account.home.answer(scope.serverId, 'GET /v4/connect/qualified/configuration', { select: (_input, request) => {
+        const target = parseQualifiedConnectedAccountV4StructuredQueryValue(
+            QualifiedConnectedAccountConfigurationTargetV4Schema, new URL(request.url).searchParams.get('target')!);
+        return { body: { ...revisions, target, configurationContent: { t: 'plain', v: { values: { baseUrl }, secretRefs: {} } } } };
+    } });
+
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const admission = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(gitlab.id);
+    if (admission.kind !== 'available') throw new Error('Expected GitLab Account execution');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the restored Account');
+    const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { activate } = await import('../../../../../../../packages/plugins/scm-gitlab/src/accountRuntime');
+    const plugin = await installPortableAccountPluginForTest({ manifest: GITLAB_MANIFEST, activate, accountLifetime, publishProjection: true,
+        origin: { ...scope, custodyId: admission.custodyId, sourceCustody: admission.sourceCustody } });
+    onTestFinished(() => plugin.dispose());
+
+    const { createUiConnectedAccountActionServices } = await import('@/sync/ops/connectedAccounts/connectedAccountActionServices');
+    const { listGitlabTriageInstances } = await import('../../../../../../../packages/plugins/scm-gitlab/src/triage/sourceInstances');
+    const signal = new AbortController().signal;
+    const connectedAccounts = createUiConnectedAccountActionServices({ pluginId: gitlab.id,
+        actionId: GITLAB_TRIAGE_ACTION_IDS.listInstances, actionInput: { v: 1 }, occurrenceId: admission.custodyId,
+        accountLifetime, signal, isCurrent: accountLifetime.isCurrent, registerRawForRedaction() {} });
+    const discovered = await listGitlabTriageInstances({ connectedAccounts, signal });
+    expect(discovered, JSON.stringify(discovered)).toMatchObject({
+        kind: 'complete',
+        candidates: [{ binding: { account: replacement }, localInstanceKey: baseUrl }],
+        failures: [{ binding: { account: old }, failure: { class: 'authentication', code: 'account-not-connected' } }],
+    });
 });
 
 it.each([gitlab, github])('shows the stored $id repository account and offers the way back only where the Machine has its own login', async manifest => {
