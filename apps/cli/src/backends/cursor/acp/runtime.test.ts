@@ -9,6 +9,7 @@ import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { createApiSessionClientFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionProviderInputConsumerFixture } from '@/testkit/backends/catalogAcpRuntime';
+import { createDeferred } from '@/testkit/async/deferred';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -21,13 +22,15 @@ function writeCursorConfigStubAgent(params: {
   emptyOnUpdate?: boolean;
   emptyModelResponse?: boolean;
   proprietary?: boolean;
+  releaseModelsPath?: string;
 }): string {
   const source = `#!/usr/bin/env node
-    import { writeFileSync } from 'node:fs';
+    import { existsSync, watch, writeFileSync } from 'node:fs';
 
     const decoder = new TextDecoder();
     let buf = '';
     const callsPath = ${JSON.stringify(params.callsPath)};
+    const releaseModelsPath = ${JSON.stringify(params.releaseModelsPath ?? null)};
     let configOptions = [
       {
         id: 'model',
@@ -102,7 +105,18 @@ function writeCursorConfigStubAgent(params: {
           continue;
         }
         if (method === 'cursor/list_available_models') {
-          ok(id, { models: ${params.proprietary ? "[{ value: 'proprietary', name: 'Proprietary' }]" : '[]'} });
+          const reply = () => ok(id, { models: ${params.proprietary ? "[{ value: 'proprietary', name: 'Proprietary' }]" : '[]'} });
+          if (releaseModelsPath) {
+            const replyWhenReleased = () => {
+              if (!existsSync(releaseModelsPath)) return;
+              watcher.close();
+              reply();
+            };
+            const watcher = watch(${JSON.stringify(params.dir)}, replyWhenReleased);
+            replyWhenReleased();
+          } else {
+            reply();
+          }
           continue;
         }
         if (method === 'session/set_config_option') {
@@ -196,7 +210,11 @@ describe('createCursorAcpRuntime', () => {
 
   it.each([false, true])('publishes only the merged catalog when standard choices become empty (proprietary %s)', async (proprietary) => {
     await withTempDir('happier-cursor-runtime-empty-', async (dir) => {
-      const cursorPath = writeCursorConfigStubAgent({ dir, callsPath: join(dir, 'calls.json'), emptyOnUpdate: true, proprietary });
+      const releaseModelsPath = join(dir, 'release-models');
+      const cursorPath = writeCursorConfigStubAgent({
+        dir, callsPath: join(dir, 'calls.json'), emptyOnUpdate: true, proprietary,
+        releaseModelsPath: proprietary ? releaseModelsPath : undefined,
+      });
       const notices: string[] = [];
       const session = createMutableApiSessionClientFixture({
         metadata: createTestMetadata(),
@@ -211,24 +229,30 @@ describe('createCursorAcpRuntime', () => {
       try {
         await runtime.startOrLoad({ resumeId: null });
         const publishedModels: string[][] = [];
+        const proprietaryCatalogPublished = createDeferred();
         const updateMetadata = session.updateMetadata.bind(session);
         session.updateMetadata = async (updater) => updateMetadata((metadata: Metadata | null) => {
           if (!metadata) return metadata;
           const next = updater(metadata);
           if (next?.sessionModelsV1 !== metadata?.sessionModelsV1) {
-            publishedModels.push(next?.sessionModelsV1?.availableModels.map((model) => model.id) ?? []);
+            const models = next?.sessionModelsV1?.availableModels.map((model) => model.id) ?? [];
+            publishedModels.push(models);
+            if (models.includes('proprietary')) proprietaryCatalogPublished.resolve();
           }
           return next;
         });
         if (proprietary) {
           await runtime.setSessionConfigOption('fast', 'false');
+          // The optional model discovery publishes independently of the config acknowledgement.
+          writeFileSync(releaseModelsPath, '');
+          await proprietaryCatalogPublished.promise;
           expect(publishedModels.every((models) => models.includes('proprietary'))).toBe(true);
           publishedModels.length = 0;
         }
         await runtime.setSessionConfigOption('fast', 'true');
         const expected = proprietary ? ['proprietary'] : [];
         expect(publishedModels.length).toBeGreaterThan(0);
-        expect(publishedModels.every((models) => JSON.stringify(models) === JSON.stringify(expected))).toBe(true);
+        expect(publishedModels).toEqual(publishedModels.map(() => expected));
         expect(session.getMetadataSnapshot()?.sessionModelsV1?.availableModels.map((model) => model.id)).toEqual(expected);
         expect(notices).toEqual([]);
       } finally { await runtime.reset(); }
