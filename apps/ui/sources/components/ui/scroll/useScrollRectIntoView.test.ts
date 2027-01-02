@@ -171,6 +171,37 @@ it('follows a once-revealed row whose content grows before the scroll arrives, t
     await hook.unmount();
 });
 
+it('keeps a once-revealed row in view while rows still grow after the scroll arrived, until the person scrolls', async () => {
+    const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: 'last', once: true, padding: 0, animated: false }));
+    const offsets: number[] = [];
+    let rowTop = 700;
+    const box = (top: () => number, height: number) => ({ getBoundingClientRect: () => ({ left: 0, top: top(), width: 120, height }) });
+    const scroll = hook.getCurrent();
+    // Physical scrolling and measured geometry are the ScrollView boundary.
+    scroll.scrollRef.current = {
+        getInnerViewNode: () => box(() => 0, rowTop + 40),
+        scrollTo: ({ y }: { y: number }) => offsets.push(y),
+    } as unknown as import('react-native').ScrollView;
+    const scrolled = (y: number) => scroll.onScroll({ nativeEvent: { contentOffset: { y } } });
+    const grow = (top: number) => {
+        rowTop = top;
+        scroll.onContentSizeChange(120, top + 40);
+    };
+
+    await act(async () => {
+        scroll.onViewportLayout({ nativeEvent: { layout: { height: 100 } } });
+        scroll.onContentSizeChange(120, 740);
+        scroll.registerItemLayout('last', { current: box(() => rowTop, 40) })({ nativeEvent: { layout: { y: 0, height: 40 } } });
+    });
+    await act(async () => { scrolled(640); });
+    await act(async () => { grow(736); });
+    expect(offsets).toEqual([640, 676]);
+
+    await act(async () => { scrolled(676); scrolled(500); grow(800); });
+    expect(offsets).toEqual([640, 676]);
+    await hook.unmount();
+});
+
 it.each([
     { platform: 'web', offsetY: 300 },
     { platform: 'web', offsetY: 640 },

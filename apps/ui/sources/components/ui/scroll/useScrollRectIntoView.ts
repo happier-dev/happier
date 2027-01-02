@@ -163,6 +163,9 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
         };
     }, []);
     const settledActiveKeyRef = React.useRef<string | null>(null);
+    // Where that reveal left the scroller. Rows can still measure taller after the scroll arrived; while the person
+    // hasn't scrolled from here, the reveal goes on following its row.
+    const settledOffsetRef = React.useRef(0);
     // A `once` reveal settles when its scroll arrives, not when it starts: rows that mount on the way can move the
     // target (a virtual list's estimated rows measure taller), and the reveal follows them until it gets there.
     const revealInFlightRef = React.useRef<Readonly<{ key: string; from: number; to: number; contentHeight: number }> | null>(null);
@@ -222,10 +225,18 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
                 scrollView.scrollTo({ y: nextOffset, animated: params.animated ?? true });
             } else if (params.once === true) {
                 settledActiveKeyRef.current = activeKey;
+                settledOffsetRef.current = metrics.offsetY;
                 revealInFlightRef.current = null;
             }
         });
     }, [itemAnchors, params.alignment, params.animated, params.once, params.padding, params.snapToRowStarts, scrollRef]);
+
+    const followGrownContent = React.useCallback(() => {
+        if (settledActiveKeyRef.current !== null && Math.abs(metricsRef.current.offsetY - settledOffsetRef.current) <= 1) {
+            settledActiveKeyRef.current = null;
+        }
+        ensureActiveItemVisible();
+    }, [ensureActiveItemVisible]);
 
     const registerItemLayout = React.useCallback<ScrollItemLayoutRegistrar>((key, anchor) => () => {
         if (itemAnchors.get(key) !== anchor) {
@@ -256,8 +267,8 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
         if (metricsRef.current.contentHeight === height) return;
         metricsRef.current = { ...metricsRef.current, contentHeight: height };
         bumpRevision();
-        ensureActiveItemVisible();
-    }, [bumpRevision, ensureActiveItemVisible]);
+        followGrownContent();
+    }, [bumpRevision, followGrownContent]);
 
     const onScroll = React.useCallback((event: NativeScrollEvent) => {
         const offsetY = event.nativeEvent?.contentOffset?.y;
@@ -280,15 +291,18 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
             // A scroll can reach the old target while the grown content is still being measured.
             if (reversed || (arrived && extent === reveal.contentHeight)) {
                 settledActiveKeyRef.current = reveal.key;
+                settledOffsetRef.current = extent > 0 ? Math.min(reveal.to, Math.max(0, extent - height)) : reveal.to;
                 revealInFlightRef.current = null;
             } else if (extent !== previousContentHeight) {
                 // A scroll event can carry the grown content before onContentSizeChange reports it, which then
                 // sees no change: follow the row from here.
                 ensureActiveItemVisible();
             }
+        } else if (metricsRef.current.contentHeight !== previousContentHeight) {
+            followGrownContent();
         }
         notifyViewport();
-    }, [ensureActiveItemVisible, notifyViewport]);
+    }, [ensureActiveItemVisible, followGrownContent, notifyViewport]);
 
     React.useEffect(() => {
         activeKeyRef.current = params.activeKey;
