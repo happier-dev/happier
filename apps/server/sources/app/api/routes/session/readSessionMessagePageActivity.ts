@@ -1,3 +1,4 @@
+import { ordinaryPendingMessageWhere, pendingNextTurnFollowWhere } from '@/app/session/pending/pendingQueueVisibility';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -35,6 +36,16 @@ export async function readSessionMessagePageActivity(tx: Tx, input: Readonly<{
             } } } },
         },
     }) : null;
+    const nextTurnFollowCount = session && session.pendingCount > 0 ? await tx.sessionPendingMessage.count({
+        where: {
+            sessionId: input.sessionId,
+            targetExecutionRunId: null,
+            status: 'queued',
+            messageRole: 'user',
+            OR: [{ deliveryState: null }, { deliveryState: 'delivering' }],
+            AND: [ordinaryPendingMessageWhere(), pendingNextTurnFollowWhere(input.sessionId)],
+        },
+    }) : 0;
     const uniqueLocalIds = [...new Set(input.messages.flatMap(message => message.localId ? [message.localId] : []))];
     // The page is the demand boundary: never read the queue inventory or its content.
     const twins: Array<{
@@ -52,7 +63,7 @@ export async function readSessionMessagePageActivity(tx: Tx, input: Readonly<{
     }
     return {
         activity: session ? {
-            pendingCount: session.pendingCount,
+            pendingCount: Math.max(0, session.pendingCount - nextTurnFollowCount),
             pendingBlockedCount: session.pendingBlockedCount,
             pendingBlockedNoEffectCount: session._count.pendingMessages,
             pendingPermissionRequestCount: session.pendingPermissionRequestCount,

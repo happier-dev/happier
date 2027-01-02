@@ -21,6 +21,22 @@ it('cancels the Session lookup when the caller leaves on a host without AbortSig
   await expect(waiting).resolves.toEqual({ ok: false, code: 'cancelled' });
 });
 
+it.each([0, 1])('uses coherent activity when the Home still has a Follow note and %i foreground inputs', async (pendingInputCount) => {
+  const turn = { pendingUserTurns: pendingInputCount, activeTaskInFlight: false,
+    turnInFlight: pendingInputCount > 0, pendingInputCount };
+  const waitForObservation = vi.fn(async () => ({ idle: true as const, observedAt: Date.now() }));
+  await expect(waitForSessionIdle({
+    timeoutMs: 1_000,
+    readTarget: async () => ({
+      ok: true, sessionId: 'receiver',
+      projection: { latestTurnStatus: 'completed', pendingCount: pendingInputCount + 1, pendingDeliveringInputAt: null },
+      readTurnActivity: async () => turn,
+      waitForObservation,
+    }),
+  })).resolves.toMatchObject({ ok: true });
+  expect(waitForObservation).toHaveBeenCalledWith(expect.objectContaining({ initialTurnActivity: turn }));
+});
+
 it.each([false, true])('handles additive parent completion while ignoring sidechain completion (%s)', async (parentCompleted) => {
   vi.useFakeTimers();
   const sessionId = 'session';
@@ -105,14 +121,14 @@ it.each(['push', 'reconnect'] as const)('settles when a Session with Pending inp
   await expect(result).resolves.toEqual({ ok: false, code: 'session_not_found' });
 });
 
-it('keeps reconnect catch-up when an unrelated Session metadata update follows turn completion', async () => {
+it.each([0, 3])('keeps reconnect catch-up after turn completion with %i retained Follow notes', async (pendingCount) => {
   vi.useFakeTimers();
   const sessionId = 'session';
   const completed = { pendingUserTurns: 0, activeTaskInFlight: false, turnInFlight: false, pendingInputCount: 0 };
   const activityRead = Promise.withResolvers<SessionTurnActivity>();
   const recheckTurnActivity = vi.fn(() => activityRead.promise);
   const readSnapshot = vi.fn(async () => ({
-    projection: { latestTurnStatus: 'completed', pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 },
+    projection: { latestTurnStatus: 'completed', pendingCount, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 },
     agentState: { requests: {} },
   }));
   const subscribed = Promise.withResolvers<Parameters<IdleSocketObserver>[0]>();

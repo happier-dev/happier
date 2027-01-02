@@ -355,7 +355,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   };
   const readLiveWorkInput = (pending: PendingQueueState | undefined): SessionInputLiveWork['input'] =>
     // Held (blocked) rows wait for their person, and so does everything behind them.
-    hasAcceptedInputCustody() || (pending?.known && pending.pendingBlockedCount === 0 && pending.pendingCount > 0)
+    hasAcceptedInputCustody() || (pending?.known && pending.pendingBlockedCount === 0 && pending.pendingCount > 0
+      && opts.session.hasOnlyRetainedPendingContext?.(pending) !== true)
       ? 'active' : pending?.known ? 'settled' : 'unknown';
   const readLiveWorkFacts = (
     rawInput: SessionInputLiveWork['input'],

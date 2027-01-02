@@ -45,7 +45,10 @@ export function isNextTurnReturnedAnswer(message: PendingMessage): boolean {
 export function isNextTurnHostInput(message: PendingMessage, ownerAccountId: string | undefined): boolean {
     return message.pendingDecryption?.kind !== 'loading' && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
         && message.pendingDeliveryStatus !== 'blocked' && message.sendState !== 'failed'
-        && (isNextTurnReturnedAnswer(message) || isHostAuthoredInput({ ...message, meta: message.rawRecord?.meta }, message.pendingHostFollowInput, ownerAccountId));
+        && (message.pendingHostFollowInput
+            ? message.pendingHostFollowInput.delivery === 'next_turn'
+            : isNextTurnReturnedAnswer(message)
+                || isHostAuthoredInput({ ...message, meta: message.rawRecord?.meta }, undefined, ownerAccountId));
 }
 
 /** How many inputs in this queue only go along with the next turn: nobody's message is waiting for the Agent in them. */

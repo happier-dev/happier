@@ -1,3 +1,4 @@
+import { isNextTurnHostInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { isPendingMessageProviderDeliveryInFlight } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
@@ -61,6 +62,7 @@ function selectSessionRuntimeStatusFields(
     let pendingCount = 0;
     let pendingDeliveringInputAt: number | null = null;
     for (const message of pendingMessages) {
+        if (message.pendingHostFollowInput && isNextTurnHostInput(message, session.ownerAccountId)) continue;
         if (!isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)) pendingCount++;
         if (message.messageRole === 'user' && !message.recipient && isPendingMessageProviderDeliveryInFlight(message)) {
             pendingDeliveringInputAt = Math.max(pendingDeliveringInputAt ?? 0, message.updatedAt);

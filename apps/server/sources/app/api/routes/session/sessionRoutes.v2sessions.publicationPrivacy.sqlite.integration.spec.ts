@@ -73,7 +73,7 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: 'primary-delivery', encryptionMode: 'plain',
             metadata: SHARED_METADATA, metadataLayoutVersion: 1, ownerMetadata: PLAIN_OWNER_METADATA,
-            active: true, lastActiveAt: new Date(500), pendingCount: 1, pendingVersion: 2,
+            active: true, lastActiveAt: new Date(500), pendingCount: 2, pendingVersion: 2,
         } });
         await db.sessionPendingMessage.createMany({ data: [
             { localId: 'primary', targetExecutionRunId: null, messageRole: 'user',
@@ -85,18 +85,30 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
             { localId: 'non-user', targetExecutionRunId: null, messageRole: 'assistant',
                 requestedAction: { v: 1, kind: 'enqueue' }, updatedAt: new Date(4000), position: 3 },
         ].map(row => ({ ...row, sessionId: session.id, content: { t: 'plain', v: {} }, deliveryState: 'delivering' })) });
+        await db.sessionPendingMessage.create({ data: {
+            sessionId: session.id, localId: 'follow-note', messageRole: 'user', position: 4,
+            requestedAction: { v: 1, kind: 'enqueue' }, updatedAt: new Date(5000), deliveryState: 'delivering',
+            content: { t: 'plain', v: {} }, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine',
+                admittedTarget: { homeId: 'home', accountId: owner.id, sessionId: session.id, machineId: 'machine', installationId: 'installation' },
+                followDeliveryV1: { v: 1, delivery: 'next_turn', event: { kind: 'update_posted' },
+                    original: { sourceSessionId: 'c222222222222222222222222', sourceMessage: { seq: 1, localId: 'update' } } },
+            },
+        } });
         const emit = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => undefined);
         try {
             await withApp(async app => {
                 const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
                 const assertProjection = async (version: number, pendingDeliveringInputAt: number | null) => {
-                    await emitPendingChanged({ sessionId: session.id, changedByAccountId: owner.id, pendingCount: 1, pendingVersion: version,
+                    await emitPendingChanged({ sessionId: session.id, changedByAccountId: owner.id, pendingCount: 2, pendingVersion: version,
                         recipientCursors: [{ accountId: owner.id, cursor: version }] });
                     expect.soft(UpdateBodySchema.parse(emit.mock.calls.at(-1)?.[0].payload.body))
                         .toMatchObject({ t: 'pending-changed', pendingVersion: version, pendingDeliveringInputAt });
                     const detail = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}`, headers });
                     expect(detail.statusCode, detail.body).toBe(200);
-                    expect.soft(V2SessionByIdResponseSchema.parse(detail.json()).session).toMatchObject({ pendingDeliveringInputAt });
+                    expect.soft(V2SessionByIdResponseSchema.parse(detail.json()).session).toMatchObject({ pendingCount: 2, pendingDeliveringInputAt });
+                    const activity = await app.inject({ method: 'GET', url: `/v1/sessions/${session.id}/messages?projection=activity&scope=main`, headers });
+                    expect(activity.statusCode, activity.body).toBe(200);
+                    expect.soft(activity.json().activity).toMatchObject({ pendingCount: 1 });
                 };
                 await assertProjection(2, 1000);
                 await db.sessionPendingMessage.updateMany({ where: { sessionId: session.id, localId: 'primary' },

@@ -1082,6 +1082,13 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         opts.queue.getContextOnlyMessages().flatMap(prompt => [prompt.localId, ...(prompt.localIds ?? [])])
           .filter((localId): localId is string => typeof localId === 'string' && readPendingLocalId(localId) !== null),
       )],
+      readRetainedFollowClaims: () => session !== currentSession ? [] : opts.queue.getContextOnlyMessages()
+        .flatMap(prompt => {
+          const { localId, pendingClaimUpdatedAt } = prompt;
+          return localId && pendingClaimUpdatedAt !== undefined
+            && prompt.followDeliveries?.some(follow => follow.localInputId === localId)
+            ? [{ localId, claimUpdatedAt: pendingClaimUpdatedAt }] : [];
+        }),
       readQuietReportLocalIds: () => session !== currentSession ? [] : opts.queue.getContextOnlyMessages()
         .flatMap(prompt => prompt.followDeliveries ?? []).filter(follow => follow.quietFollowReport).map(follow => follow.localInputId),
     }));

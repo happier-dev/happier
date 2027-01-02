@@ -64,6 +64,35 @@ it.each([
     }
 });
 
+it('keeps a next-turn Follow note out of the working and waiting status', async () => {
+    const previous = storage.getState();
+    const now = Date.now();
+    const session = createSessionFixture({ id: 'follow-status', serverId: 'home', encryptionMode: 'plain',
+        active: true, activeAt: now - 60_000, presence: 'online', updatedAt: now,
+        latestTurnId: 'earlier', latestTurnStatus: 'completed', latestTurnStatusObservedAt: now - 30_000,
+        pendingCount: 1, pendingVersion: 1 });
+    storage.getState().applySessions([session]);
+    storage.getState().applyPendingMessages(session.id, [{
+        id: 'note', localId: 'note', source: 'server_pending', messageRole: 'user',
+        text: 'A follower posted an update', rawRecord: null, createdAt: now, updatedAt: now,
+        pendingRequestedAction: { v: 1, kind: 'enqueue' }, pendingDeliveryStatus: 'server_delivering',
+        pendingHostFollowInput: { v: 1, delivery: 'next_turn', event: { kind: 'update_posted' },
+            original: { sourceSessionId: 'source', sourceMessage: { seq: 1, localId: 'update' } } },
+    }]);
+    const hook = await renderHook(() => {
+        const live = useSessionRuntimeStatusSource(useSessionViewShellSession(session.id, 'home'));
+        if (!live) throw new Error('Missing live Session shell');
+        return { pendingCount: live.pendingCount, status: useSessionStatus(live, { subscribeToSession: false, subscribeToTranscript: false }) };
+    });
+    try {
+        expect(hook.getCurrent().pendingCount).toBe(0);
+        expect(hook.getCurrent().status.state).not.toBe('thinking');
+    } finally {
+        await hook.unmount();
+        storage.setState(previous, true);
+    }
+});
+
 it('keeps the page Starting from an accepted wake until the primary Agent takes the message', async () => {
     const previous = storage.getState();
     const now = Date.now();

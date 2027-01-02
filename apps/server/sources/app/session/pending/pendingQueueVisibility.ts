@@ -2,6 +2,7 @@ import { isPendingTerminalTeamRefusal, TEAM_ACCESS_REMOVED } from '@happier-dev/
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
+import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/storedSessionInputAdmissionReceipt';
 import { getActivePrismaRuntime } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -34,17 +35,33 @@ export const primaryDeliveringInputWhere = {
     messageRole: 'user',
 } as const;
 
+const NEXT_TURN_DELIVERY = 'next_turn';
+const FOLLOW_DELIVERY_PATH = ['followDeliveryV1', 'delivery'] as const;
+const ADMITTED_TARGET_PATH = ['admittedTarget', 'sessionId'] as const;
+
+export function isPendingNextTurnFollow(value: unknown): boolean {
+    const receipt = readStoredSessionInputAdmissionReceipt(value);
+    return receipt?.admittedTarget !== undefined && receipt.followDeliveryV1?.delivery === NEXT_TURN_DELIVERY;
+}
+
+export function pendingNextTurnFollowWhere(sessionId: string) {
+    return { AND: [
+        { inputAdmissionReceipt: jsonPathEquals(FOLLOW_DELIVERY_PATH, NEXT_TURN_DELIVERY) },
+        { inputAdmissionReceipt: jsonPathEquals(ADMITTED_TARGET_PATH, sessionId) },
+    ] };
+}
+
 /** Exact detail and live Pending publication share the queue's delivery predicate. */
 export async function readPrimaryDeliveringInputAtInTx(tx: Tx, sessionIds: readonly string[]): Promise<Map<string, number>> {
     if (sessionIds.length === 0) return new Map();
-    const groups = await tx.sessionPendingMessage.groupBy({
-        by: ['sessionId'],
+    const rows = await tx.sessionPendingMessage.findMany({
         where: { sessionId: { in: [...sessionIds] }, status: 'queued', ...primaryDeliveringInputWhere, AND: ordinaryPendingMessageWhere() },
-        _max: { updatedAt: true },
+        select: { sessionId: true, updatedAt: true, inputAdmissionReceipt: true },
     });
     const result = new Map<string, number>();
-    for (const group of groups) {
-        if (group._max.updatedAt) result.set(group.sessionId, group._max.updatedAt.getTime());
+    for (const row of rows) {
+        if (isPendingNextTurnFollow(row.inputAdmissionReceipt)) continue;
+        result.set(row.sessionId, Math.max(result.get(row.sessionId) ?? 0, row.updatedAt.getTime()));
     }
     return result;
 }
@@ -53,7 +70,11 @@ export async function readPrimaryDeliveringInputAtInTx(tx: Tx, sessionIds: reado
 export function primaryDeliveringInputPostgresSql(row: string): string {
     return Object.entries({ status: 'queued', ...primaryDeliveringInputWhere }).map(([field, value]) => value === null
         ? `${row}."${field}" IS NULL`
-        : `${row}."${field}" = '${value}'`).concat(ordinaryPendingMessageSql(row, 'postgres')).join(' AND ');
+        : `${row}."${field}" = '${value}'`).concat(
+            ordinaryPendingMessageSql(row, 'postgres'),
+            `NOT (COALESCE(${row}."inputAdmissionReceipt" #>> '{${FOLLOW_DELIVERY_PATH.join(',')}}', '') = '${NEXT_TURN_DELIVERY}'`
+                + ` AND COALESCE(${row}."inputAdmissionReceipt" #>> '{${ADMITTED_TARGET_PATH.join(',')}}', '') = ${row}."sessionId")`,
+        ).join(' AND ');
 }
 
 /** Queue attention excludes settled refusals; history and custody reads keep them. */

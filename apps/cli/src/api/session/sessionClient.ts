@@ -7358,8 +7358,19 @@ export class ApiSessionClient extends EventEmitter {
         this.providerInputClosing = readConnectedServiceReplacement ?? true;
         // Claiming Pending is host custody, not native dispatch. Preserve the
         // exact pre-effect fact before a successor inherits these claims.
+        const retainedFollowClaims = new Map(
+            this.providerInputConsumer?.readRetainedFollowClaims?.().map(claim => [claim.localId, claim.claimUpdatedAt]),
+        );
         for (const localId of this.readUndispatchedProviderInputLocalIds()) {
-            void this.returnUndispatchedProviderInput(localId);
+            const claimUpdatedAt = retainedFollowClaims.get(localId);
+            if (claimUpdatedAt === undefined) {
+                void this.returnUndispatchedProviderInput(localId);
+                continue;
+            }
+            // Context held for a later turn can be requeued without a delivery failure.
+            void this.trackPendingProviderInputMaterialization(
+                this.returnForegroundPendingClaim(localId, claimUpdatedAt, this.socketAckAbortController.signal),
+            ).catch(() => undefined);
         }
     }
 
@@ -7799,6 +7810,10 @@ export class ApiSessionClient extends EventEmitter {
         if (this.closed || this.providerInputClosing || !this.hasPendingProviderInput(localId)
             || this.executionRunPendingCustody.has(localId) || this.dispatchedPendingProviderInputLocalIds.has(localId)
             || this.terminalPendingSettlementLocalIds.has(localId)) return false;
+        return this.returnForegroundPendingClaim(localId, claimUpdatedAt, signal);
+    }
+
+    private async returnForegroundPendingClaim(localId: string, claimUpdatedAt: number, signal: AbortSignal): Promise<boolean> {
         const result = await blockPendingExecutionRunDelivery({
             socket: this.socket, sessionId: this.sessionId, recipient: { kind: 'foreground' },
             localId, claimUpdatedAt, reason: 'preparation_pending',

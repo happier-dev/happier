@@ -2970,6 +2970,53 @@ describe("pendingMessageService (shared sessions)", () => {
             .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code } });
     });
 
+    it('keeps confirmed next-turn context queued across a publisher stop and restart', async () => {
+        await getOrCreateServerIdentityId();
+        const owner = await createAccount('follow-restart-owner');
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({
+            accountId: owner.id, sessionId: session.id, installationId: 'follow-restart-installation',
+        });
+        await db.machine.update({ where: { id: publisherAuthority.machineId }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 2,
+        } });
+        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: null };
+        const localId = 'follow-note';
+        const enqueue = (id: string) => enqueuePendingMessage({
+            ...target, localId: id, targetMachineId: publisherAuthority.machineId, content: { t: 'encrypted', c: id },
+        });
+        await expect(enqueue(localId)).resolves.toMatchObject({ ok: true, didWrite: true });
+        const where = { sessionId_localId: { sessionId: session.id, localId } };
+        const stored = await db.sessionPendingMessage.findUniqueOrThrow({ where });
+        const receipt = stored.inputAdmissionReceipt;
+        if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt)) throw new Error('Expected the placed receipt');
+        await db.sessionPendingMessage.update({ where, data: { inputAdmissionReceipt: { ...receipt,
+            followDeliveryV1: { v: 1, delivery: 'next_turn', event: { kind: 'update_posted' },
+                original: { sourceSessionId: 'c222222222222222222222222', sourceMessage: { seq: 1, localId: 'update' } } },
+        } } });
+        const claim = { ...target, publisherAuthority, deliveryState: 'provider' as const };
+        const first = await materializeNextPendingMessage(claim);
+        expect(first).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        if (!first.ok || !first.didMaterialize) throw new Error('Expected the original Follow claim');
+        await expect(blockPendingDelivery({ ...claim, localId, reason: 'preparation_pending', claimUpdatedAt: first.message.updatedAt.getTime() }))
+            .resolves.toMatchObject({ ok: true, didUpdate: true });
+        await expect(listPendingMessages(target)).resolves.toMatchObject({ ok: true, pending: [
+            { localId, deliveryStatus: { status: 'queued' } },
+        ] });
+        const replacement = await publisherAuthority.presence.registerPublisher({ socket: {}, binding: publisherAuthority,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (replacement.status !== 'registered') throw new Error('Expected the replacement publisher');
+        const nextClaim = { ...claim, publisherAuthority: { ...publisherAuthority, committedFence: replacement.committedFence } };
+        await expect(enqueue('person-message')).resolves.toMatchObject({ ok: true, didWrite: true });
+        await expect(materializeNextPendingMessage(nextClaim)).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId },
+        });
+        await expect(materializeNextPendingMessage({ ...nextClaim, retainedContext: { localIds: [localId] } })).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'person-message' },
+        });
+    });
+
     it.each(['foreground', 'run'] as const)('returns a %s claim for preparation and leaves a later claim and withdrawal to their owners', async recipient => {
         const owner = await createAccount('run-preparation-owner');
         const session = await createSession(owner.id);

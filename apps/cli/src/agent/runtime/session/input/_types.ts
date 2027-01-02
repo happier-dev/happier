@@ -5,7 +5,7 @@ import type {
   MaterializeNextPendingResult,
   RuntimeActivitySnapshotTail,
 } from '@/api/session/sessionClientPort';
-import type { PendingQueueState } from '@/api/session/pendingQueueState';
+import type { KnownPendingQueueState, PendingQueueState } from '@/api/session/pendingQueueState';
 import type { AgentState } from '@/api/types';
 
 export type SessionInputLiveWork = Readonly<{
@@ -52,6 +52,8 @@ export type SessionProviderInputConsumerSession = Readonly<{
    * context stays counted at the Home until a turn carries it; those retained here aren't waiting input.
    */
   hasPendingProviderInput?: (retainedContextLocalIds: readonly string[]) => boolean;
+  /** Home confirmed that every remaining input is retained for a later turn. */
+  hasOnlyRetainedPendingContext?: (state: KnownPendingQueueState) => boolean;
   /** `beforeClaim`: the claim reply carries settled custody's statuses, so no separate list read. */
   reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[]; collectedSessionMessageLocalIds?: readonly string[] }>) => Promise<boolean>;
   reconcilePendingQueueState?: (opts: { force: boolean }) => unknown | Promise<unknown>;

@@ -232,7 +232,7 @@ export async function waitForIdleObservation(params: Readonly<{
           if (!refreshed) return;
           const refreshedProjectionActivity = preferProjectionUpdates
             ? detectSessionTurnActivityFromProjection(refreshed.projection) : null;
-          if (refreshedProjectionActivity) {
+          if (refreshedProjectionActivity && latestTurnActivity?.pendingInputCount === undefined) {
             pendingUserTurns = refreshedProjectionActivity.pendingUserTurns;
             activeTaskInFlight = refreshedProjectionActivity.activeTaskInFlight;
           }
@@ -308,9 +308,10 @@ export async function waitForIdleObservation(params: Readonly<{
         const pendingInputCount = readSessionProjectedPendingInputCount(body);
         observePendingInputCount(pendingInputCount);
         // A blocked-custody push needs the exact crossover even while the total stays positive.
-        const hasBlockedInput = hasSessionProjectedBlockedInput(body);
-        if (hasBlockedInput) requiresTranscriptIdleEvidence = true;
-        if ((hasBlockedInput || pendingInputCount === 0)
+        const needsQueueEvidence = hasSessionProjectedBlockedInput(body)
+          || (pendingInputCount !== null && pendingInputCount > 0 && body.pendingDeliveringInputAt === null && !activeTaskInFlight);
+        if (needsQueueEvidence) requiresTranscriptIdleEvidence = true;
+        if ((needsQueueEvidence || pendingInputCount === 0)
           && waitingForIdleAfterFreshBusy) resolveIdle();
         return;
       }
@@ -352,7 +353,7 @@ export async function waitForIdleObservation(params: Readonly<{
           || projectedTurnStatus === 'in_progress';
         // A terminal status can arrive independently of the queue projection.
         // Reconcile retained input with its owner before deciding it is idle.
-        const terminalWithoutInputProjection = !projectedActivity
+        const terminalWithoutInputProjection = (!projectedActivity || projectedActivity.pendingUserTurns > 0)
           && projectedTurnStatus !== 'in_progress'
           && pendingInputTurnsAwaitingMaterialization > 0
           && isIdle(projectedSummary ?? latestSummary);
@@ -649,7 +650,9 @@ export async function waitForSessionIdle(params: Readonly<{
       : detectSessionTurnActivityFromProjection(sessionTarget.projection);
     let initialTranscriptActivity: SessionTurnActivity | null = null;
     let initialTranscriptActivityUnavailable = false;
-    if (!initialProjectedActivity) {
+    const pendingOnlyProjection = initialProjectedActivity && !initialProjectedActivity.activeTaskInFlight
+      && initialProjectedActivity.pendingUserTurns > 0;
+    if (!initialProjectedActivity || pendingOnlyProjection) {
       try {
         initialTranscriptActivity = await (sessionTarget.readInitialTurnActivity ?? sessionTarget.readTurnActivity)();
       } catch {
@@ -657,17 +660,19 @@ export async function waitForSessionIdle(params: Readonly<{
       }
     }
     const initialTurnActivity =
-      initialProjectedActivity?.turnInFlight
-        ? initialProjectedActivity
-        : initialTranscriptActivity?.turnInFlight
-          ? initialTranscriptActivity
-          : initialTranscriptActivityUnavailable
-            ? unknownTranscriptTurnActivity()
-            : initialProjectedActivity ?? initialTranscriptActivity ?? {
-              pendingUserTurns: 0,
-              activeTaskInFlight: false,
-              turnInFlight: false,
-            };
+      pendingOnlyProjection && initialTranscriptActivity?.pendingInputCount !== undefined
+        ? initialTranscriptActivity
+        : initialProjectedActivity?.turnInFlight
+          ? initialProjectedActivity
+          : initialTranscriptActivity?.turnInFlight
+            ? initialTranscriptActivity
+            : initialTranscriptActivityUnavailable
+              ? unknownTranscriptTurnActivity()
+              : initialProjectedActivity ?? initialTranscriptActivity ?? {
+                pendingUserTurns: 0,
+                activeTaskInFlight: false,
+                turnInFlight: false,
+              };
     const initialTurnActivityRequiresTranscriptIdleEvidence =
       initialTranscriptActivityUnavailable
       || initialTranscriptActivity?.turnInFlight === true;

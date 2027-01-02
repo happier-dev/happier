@@ -20,7 +20,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { ordinaryPendingMessageWhere, primaryDeliveringInputWhere } from './pendingQueueVisibility';
+import { ordinaryPendingMessageWhere, isPendingNextTurnFollow, primaryDeliveringInputWhere } from './pendingQueueVisibility';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
@@ -147,7 +147,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
                 orderBy: [{ position: 'asc' }],
                 select: {
                     targetExecutionRunId: true, authorAccountId: true, deliveryState: true, deliveryBlockedReason: true,
-                    messageRole: true, updatedAt: true,
+                    messageRole: true, updatedAt: true, inputAdmissionReceipt: true,
                 },
             },
         }),
@@ -170,7 +170,8 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
     const pendingVersionMatches = session.pendingVersion === params.pendingVersion;
     for (const row of session.pendingMessages ?? []) {
         if (pendingVersionMatches && row.targetExecutionRunId === primaryDeliveringInputWhere.targetExecutionRunId
-            && row.deliveryState === primaryDeliveringInputWhere.deliveryState && row.messageRole === primaryDeliveringInputWhere.messageRole) {
+            && row.deliveryState === primaryDeliveringInputWhere.deliveryState && row.messageRole === primaryDeliveringInputWhere.messageRole
+            && !isPendingNextTurnFollow(row.inputAdmissionReceipt)) {
             pendingDeliveringInputAt = Math.max(pendingDeliveringInputAt ?? 0, row.updatedAt.getTime());
         }
         if (row.targetExecutionRunId === null && row.authorAccountId !== null && row.authorAccountId !== session.accountId
