@@ -16,6 +16,8 @@ Pod::Spec.new do |s|
   # apps/ui/plugins/withIosRustFrameworks.js builds this framework during iOS prebuild.
   s.vendored_frameworks = 'vendor/happier-iroh-native/HappierIrohNativeRust.xcframework'
   s.resources = '../release-evidence/*'
+  # netdev in the static Rust library reads DNS servers through the system resolver.
+  s.libraries = 'resolv'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
   s.source_files = '**/*.{h,m,mm,swift}'
 end
