@@ -2951,18 +2951,20 @@ async function runHostedSessionRuntime(
       const usageLimitRecoveryPreference = classification.kind === 'usage_limit'
         ? session.readAdmittedUsageLimitRecoveryPreference() : undefined;
       const signal = readHostTurnAbortSignal?.() ?? startupRegistrationLifetime.signal;
-      const clear = inputConsumer
-        ? holdProviderInputForRecovery(inputConsumer, {
-            serviceId: classification.serviceId,
-            groupId: classification.groupId ?? classification.profileId,
-            epochId: `${outcome.localId}:${outcome.occurredAt}`,
-          })
-        : undefined;
+      const consumer = inputConsumer;
+      const scope = {
+        serviceId: classification.serviceId,
+        groupId: classification.groupId ?? classification.profileId,
+        epochId: `${outcome.localId}:${outcome.occurredAt}`,
+      };
+      const clear = consumer ? holdProviderInputForRecovery(consumer, scope) : undefined;
       const refusedSession = session;
       const shared = Boolean(activeTarget?.readAppliedTeamCredentialModel?.() || (nativeSignIn && readDirectTeamSignInResourceId(
         runtimeOpts.launchControlMetadata.connectedServices,
         serviceIds,
       )));
+      const waitForNewPersonMessage = consumer && !shared && classification.kind === 'auth_expired'
+        ? refusedSession.observeNewPendingPersonMessage(signal) : undefined;
       return retired => {
         if (!retired) {
           clear?.();
@@ -2985,6 +2987,11 @@ async function runHostedSessionRuntime(
             || (scopedEnded && report.projection?.transcriptEvent?.diagnostic?.code === reconnect)) {
             await refusedSession.refinePendingCredentialRefusal(outcome,
               shared ? teamCredentialRefusalCodeV1(reconnect) : reconnect, shared);
+            await waitForNewPersonMessage?.(() => {
+              const admission = consumer?.readProviderInputAdmission();
+              return admission?.kind === 'action_required' && admission.reason === 'generation_pending'
+                && admission.epochId === scope.epochId;
+            });
           }
         })().catch(() => logger.warn('[connected-services] Refused-input recovery reporting could not complete')).finally(() => clear?.());
       };

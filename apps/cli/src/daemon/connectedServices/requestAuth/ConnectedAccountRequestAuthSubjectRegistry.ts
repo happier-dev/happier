@@ -289,6 +289,7 @@ export function createConnectedAccountRequestAuthSubjectRegistry(
             ...(record.subject.bindingAuthority ? { bindingAuthority: record.subject.bindingAuthority } : {}),
             ...(record.subject.parentSessionId ? { parentSessionId: record.subject.parentSessionId } : {}),
             ...(record.subject.modelSourceSessionId ? { modelSourceSessionId: record.subject.modelSourceSessionId } : {}),
+            ...(record.subject.modelSourceRunId ? { modelSourceRunId: record.subject.modelSourceRunId } : {}),
             ...(record.subject.legacyServiceKeyedCompatibility === true
                 ? { legacyServiceKeyedCompatibility: true as const }
                 : {}),

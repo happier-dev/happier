@@ -1,6 +1,7 @@
 import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
 import { ProtocolValidationError } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { refreshHeldRunBrokerCredential } from '../brokerMachineCredential';
 import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -336,6 +337,7 @@ export type ExecutionRunConnectedServicesBridge = Readonly<{
     recoverRejectedStart: ConnectedServiceRunRejectedStartHandler;
     refreshRuntimeAuth: ConnectedServiceRunRuntimeAuthRefreshHandler;
     recoverRuntimeFailure: ConnectedServiceRunRuntimeFailureRecoveryHandler;
+    beginProviderRequest: (runId: string) => Readonly<{ scopeId: string; record: (failure: ConnectedServiceRuntimeFailureClassification | null) => void }> | undefined;
     recordRequestAuthUsageLimit: (authority: object, failure: ConnectedServiceRuntimeFailureClassification) => void;
     completeRuntimeTurn: ConnectedServiceRunRuntimeTurnCompletedHandler;
     reattestLiveMaterialization: (input: Pick<Parameters<typeof reattestRunningExecutionRunConnectedServices>[0], 'runId' | 'runnerPid' | 'registration'>) => Promise<boolean>;
@@ -434,7 +436,13 @@ export function createExecutionRunConnectedServicesBridge(
     deps: CreateExecutionRunConnectedServicesBridgeDeps,
 ): ExecutionRunConnectedServicesBridge {
     const retainedCleanupByRunKey = new Map<string, RunReleaseEntry>();
-    const requestAuthRefusals = new WeakMap<object, ConnectedServiceRuntimeFailureClassification | null>();
+    type RequestEvidence = { scopeId: string; refusal: ConnectedServiceRuntimeFailureClassification | null };
+    const requestAuthEvidence = new WeakMap<object, RequestEvidence>();
+    const beginRequestEvidence = (authority: object): RequestEvidence => {
+        const evidence = { scopeId: randomUUID(), refusal: null };
+        requestAuthEvidence.set(authority, evidence);
+        return evidence;
+    };
     const pendingMaterializationByRunKey =
         new Map<string, PendingRunMaterialization>();
     const mutationTailByRunKey = new Map<string, Promise<void>>();
@@ -783,7 +791,7 @@ export function createExecutionRunConnectedServicesBridge(
                 contributionLeaseReleased: false,
             };
             retainedCleanupByRunKey.set(input.runKey, entry);
-            if (purposeBindingLease?.requestAuth) requestAuthRefusals.set(purposeBindingLease.requestAuth, null);
+            if (purposeBindingLease?.requestAuth) beginRequestEvidence(purposeBindingLease.requestAuth);
             activationOpen = false;
             return entry;
         } catch (error) {
@@ -1633,7 +1641,7 @@ export function createExecutionRunConnectedServicesBridge(
                 || entry.activationId !== input.activationId || entry.runnerPid !== input.runnerPid
                 || runner.identity !== entry.runnerIdentity || !runner.isCurrent() || !entry.isCurrent()
                 || !deps.getRunRuntimeTarget?.(input.runId)) return { ok: true, accepted: false };
-            if (entry.purposeBindingLease?.requestAuth) requestAuthRefusals.set(entry.purposeBindingLease.requestAuth, null);
+            beginRequestEvidence(entry.purposeBindingLease?.requestAuth ?? entry);
             await recordRuntimeTurnCompleted({ runId: input.runId });
             return { ok: true, accepted: true };
         });
@@ -1667,9 +1675,21 @@ export function createExecutionRunConnectedServicesBridge(
             && runner.isCurrent() && entry.isCurrent());
         if (!entry || !runner || !target || !hasCurrentAuthority()) return { status: 'failed', reason: 'runtime_recovery_stale' };
         try {
-            const authority = entry.purposeBindingLease?.requestAuth;
-            const refusal = authority && requestAuthRefusals.get(authority);
-            const diagnosticFailure = input.classification ?? (deps.classifyRuntimeFailure
+            const authority = entry.purposeBindingLease?.requestAuth ?? entry;
+            const evidence = requestAuthEvidence.get(authority);
+            const refusal = evidence?.refusal ?? null;
+            const providerKeyRefusal = refusal?.limitCategory === 'auth_invalid' ? refusal : null;
+            if (providerKeyRefusal && evidence) evidence.refusal = null;
+            const refusedService = providerKeyRefusal && parseQualifiedPluginContributionKey(providerKeyRefusal.serviceId);
+            const refusedAccount = refusedService && providerKeyRefusal?.profileId
+                ? { service: refusedService, accountId: providerKeyRefusal.profileId } : null;
+            const keyError = providerKeyRefusal ? createProviderErrorV1('provider_endpoint_unauthorized', refusedAccount
+                ? { connectedAccountTarget: { kind: 'account', account: refusedAccount } } : {}) : null;
+            // The native host can request exact evidence even when continuation is unavailable.
+            if (input.diagnostic === null && input.classification === undefined) {
+                return { status: 'failed', reason: keyError ?? 'runtime_recovery_source_unavailable' };
+            }
+            const diagnosticFailure = providerKeyRefusal ?? input.classification ?? (deps.classifyRuntimeFailure
                 ? await deps.classifyRuntimeFailure({ target, diagnostic: input.diagnostic }) : null);
             const belongsToRun = (candidate: ConnectedServiceRuntimeFailureClassification) => {
                 const selection = target.connectedServiceSelections.find(({ serviceId }) => serviceId === candidate.serviceId);
@@ -1680,7 +1700,7 @@ export function createExecutionRunConnectedServicesBridge(
                     && (candidate.expectedCredentialRevision == null || candidate.expectedCredentialRevision === selection.credentialRevision));
             };
             let failure = diagnosticFailure;
-            if (refusal && !input.classification
+            if (refusal && !providerKeyRefusal && !input.classification
                 && (diagnosticFailure?.kind === 'usage_limit'
                     || readSessionRuntimeFailureCause(input.diagnostic)?.failureReason === 'usage_limit')) {
                 // The pool may have moved inside the request: that later refusal is the next account's, not this Run's.
@@ -1696,12 +1716,14 @@ export function createExecutionRunConnectedServicesBridge(
                 failure = applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding);
             }
             const selection = failure ? target.connectedServiceSelections.find((candidate) => candidate.serviceId === failure.serviceId) : null;
-            if (!failure || !selection || !belongsToRun(failure) || !deps.recoverRuntimeFailure) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
+            if (!failure || !selection || !belongsToRun(failure) || !deps.recoverRuntimeFailure) return {
+                status: 'failed', reason: keyError ?? 'runtime_recovery_source_unavailable',
+            };
             const isCurrent = () => hasCurrentAuthority()
                 && deps.isRunRecoveryTargetCurrent?.(input.runId, target, selection.serviceId) === true;
             if (!isCurrent()) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
             const failingAccessTokenFingerprint = failure.failingAccessTokenFingerprint;
-            const classification = binding ? applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding) : failure;
+            const classification = binding && !providerKeyRefusal ? applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding) : failure;
             const result = await deps.recoverRuntimeFailure({ runId: input.runId, parentSessionId: runner.parentSessionId,
                 requesterSessionBootstrap: runner.requesterSessionBootstrap,
                 nativeResumeId: input.nativeResumeId, interruptedOriginId: input.interruptedOriginId, selection,
@@ -1720,7 +1742,12 @@ export function createExecutionRunConnectedServicesBridge(
                         refreshAttemptId: `runtime-auth-failure:${input.interruptedOriginId}`, reason: 'runtime_auth_failure',
                     });
                 } });
-            return isCurrent() ? result : { status: 'failed', reason: 'runtime_recovery_stale' };
+            if (!isCurrent()) return { status: 'failed', reason: 'runtime_recovery_stale' };
+            if (keyError && result.status === 'failed'
+                && !CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES.some(code => code === result.reason)) {
+                return { status: 'failed', reason: keyError };
+            }
+            return result;
         } catch (error) {
             if (error instanceof ProtocolValidationError) return { status: 'failed', reason: error.code };
             return { status: 'failed', reason: CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES
@@ -1929,8 +1956,25 @@ export function createExecutionRunConnectedServicesBridge(
         release,
         recoverRejectedStart,
         recoverRuntimeFailure,
+        beginProviderRequest(runId) {
+            const entry = retainedCleanupByRunKey.get(runId);
+            if (!entry || !entry.authorityActive || entry.retiring || !entry.isCurrent()) return undefined;
+            const authority = entry.purposeBindingLease?.requestAuth ?? entry;
+            const evidence = requestAuthEvidence.get(authority) ?? beginRequestEvidence(authority);
+            return {
+                scopeId: evidence.scopeId,
+                record(failure) {
+                    if (retainedCleanupByRunKey.get(runId) !== entry || !entry.authorityActive || entry.retiring
+                        || !entry.isCurrent() || requestAuthEvidence.get(authority) !== evidence) return;
+                    if (failure?.limitCategory === 'auth_invalid' || evidence.refusal?.limitCategory === 'auth_invalid') {
+                        evidence.refusal = failure;
+                    }
+                },
+            };
+        },
         recordRequestAuthUsageLimit(authority, failure) {
-            if (requestAuthRefusals.has(authority)) requestAuthRefusals.set(authority, failure);
+            const evidence = requestAuthEvidence.get(authority);
+            if (evidence) evidence.refusal = failure;
         },
         completeRuntimeTurn,
         refreshRuntimeAuth,

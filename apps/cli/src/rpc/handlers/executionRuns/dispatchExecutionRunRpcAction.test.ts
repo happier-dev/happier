@@ -33,7 +33,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
-import { createExecutionRunCodedError, markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createExecutionRunCodedError, createExecutionRunProviderRefusal, markExecutionRunStartPreparationFailure, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
 import { findCatalogEntry } from '@/agent/catalog/registry';
@@ -270,6 +271,45 @@ it('preserves the Restricted Session owner on a Run’s later turn', () => {
   const rpcSessionAuthorization = { kind: 'session.write', sessionId, authority: 'sessionOwner' } as const;
   expect(readRpcRunRequestedBy(host, { callerAuthority: 'present_user', rpcSessionAuthorization, actingAccountId: accountId }))
     .toMatchObject({ requester: { serverId, accountId }, persona: { serverId, sessionId } });
+});
+
+it('shows a refused account only to the Run starter when reading a shared Session', async () => {
+  const sessionId = 'sess_1';
+  const base = createExecutionRunBridgeWithRun().get('run_1')!;
+  const accountId = 'private-provider-account';
+  const error = projectExecutionRunError(createExecutionRunProviderRefusal(createProviderErrorV1(
+    'provider_endpoint_unauthorized', {
+      connectedAccountTarget: { kind: 'account', account: { service: { pluginId: 'fixture.provider', localId: 'api-key' }, accountId } },
+    },
+  )));
+  const turn = { turnId: 'turn_1', inputIds: ['input_1'], state: 'failed', error } as const;
+  const inputTurns = { occurrenceId: 'occurrence_1', last: { ...turn, inputIds: [...turn.inputIds] } };
+  const run: ExecutionRunState = { ...base, status: 'failed', error, inputTurns,
+    admittedAccountId: 'starter', personStarterAccountId: 'starter' };
+  const deps = createExecutionRunRpcActionDeps({
+    manager: createUnusedExecutionRunBridge({
+      get: () => run,
+      waitForTerminal: async () => {},
+      waitForInputTurn: async () => ({ occurrenceId: inputTurns.occurrenceId, turn: inputTurns.last }),
+    }),
+    context: { sessionId, cwd: '/workspace', serverId: 'home', runtimeAccountId: 'starter' },
+    policy: resolveExecutionRunPolicy(),
+    isExecutionRunsEnabled: () => true,
+  });
+  const owner = { surface: 'rpc', authority: 'present_user',
+    rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } } as const;
+  const viewer = { surface: 'rpc', authority: 'present_user', actingAccountId: 'viewer', runtimeAccountId: 'starter' } as const;
+  const read = async (runtimeAccountContext: typeof owner | typeof viewer) => await Promise.all([
+    deps.executionRunGet(sessionId, { runId: run.runId }, { runtimeAccountContext }),
+    deps.executionRunGet(sessionId, { runId: run.runId, waitForInputId: 'input_1' }, { runtimeAccountContext }),
+    deps.executionRunWait(sessionId, { runId: run.runId }, { runtimeAccountContext }),
+  ]);
+  const [ordinary, exact, waited] = await read(viewer);
+  expect(ordinary).toMatchObject({ run: { error: { code: error.code } } });
+  expect(exact).toMatchObject({ run: { inputTurns: { last: { error: { code: error.code } } } } });
+  expect(waited).toMatchObject({ ok: true, result: { run: { error: { code: error.code } } } });
+  expect(JSON.stringify([ordinary, exact, waited])).not.toContain(accountId);
+  for (const response of await read(owner)) expect(JSON.stringify(response)).toContain(accountId);
 });
 
 it.each(['codex', 'claude'] as const)('admits the untouched %s handoff on a Restricted computer', async agent => {

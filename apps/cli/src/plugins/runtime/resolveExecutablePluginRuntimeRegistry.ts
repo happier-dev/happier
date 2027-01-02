@@ -7312,14 +7312,19 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 lifetime.complete();
                 return refuse('operation_authority');
             }
-            const modelSourceSessionId = input.retained?.sessionId
-                ?? (input.operationClaim?.kind === 'sessionDemand' ? input.operationClaim.sessionId : undefined);
+            const providerOperation = input.operationClaim?.kind === 'providerBroker' ? input.operationClaim.operation : undefined;
+            const modelSourceSessionId = providerOperation
+                ? (providerOperation.kind === 'session' ? providerOperation.sessionId : undefined)
+                : input.retained?.sessionId
+                    ?? (input.operationClaim?.kind === 'sessionDemand' ? input.operationClaim.sessionId : undefined);
+            const modelSourceRunId = providerOperation?.kind === 'execution_run' ? providerOperation.executionRunId : undefined;
             try {
                 operationAuthority =
                     await authority.activate({
                         identity: input.identity,
                         operationId: operationClaimId,
                         ...(modelSourceSessionId ? { modelSourceSessionId } : {}),
+                        ...(modelSourceRunId ? { modelSourceRunId } : {}),
                         purposes,
                         purposeBindings,
                         ...(input.memberPools ? { memberPools: input.memberPools } : {}),

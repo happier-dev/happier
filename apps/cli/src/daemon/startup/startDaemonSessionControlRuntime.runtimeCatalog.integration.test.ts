@@ -2115,9 +2115,14 @@ describe('startDaemonSessionControlRuntime', () => {
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
             selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
             resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Work' } : null,
-            materializeAccount: async ({ request }) => {
+            resolveCredentialRevision: async () => 'csr_0123456789ABCDEFGHJKMNPQRS',
+            materializeAccount: async ({ request, credentialRevisionBasis }) => {
                 const { data } = await axios.get(`${homeUrl}/v4/connect/qualified/credential`, { headers: { Authorization: signIn } });
                 const key: string = data.content.v.token.token;
+                if (request.kind === 'httpHeaders') {
+                    credentialRevisionBasis?.captureCredentialRevision(data.credentialRevision);
+                    return { kind: 'httpHeaders', headers: { authorization: `Bearer ${key}` } };
+                }
                 if (request.kind !== 'environment') throw new Error('Unexpected account material');
                 return { kind: 'environment', env: Object.fromEntries(request.keys.map(name => [name, key])) };
             },
@@ -2176,9 +2181,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 || !routes.handleSessionConnectedServiceAuthSwitch) throw new Error('Production account routes were not registered');
             const { readAppliedSessionConnectedServices: readApplied, materializeConnectedServicesForExecutionRun: materialize,
                 handleSessionConnectedServiceAuthSwitch: switchAccount } = routes;
-            const startRun = async (runId: string, connectedServices: unknown) => {
+            const startRun = async (runId: string, connectedServices: unknown, sessionId: string | null = 'parent') => {
                 signIns.length = 0;
-                await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: 'parent', depth: 0,
+                await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId, depth: 0,
                     intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Run',
                     permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
                     status: 'running', startedAtMs: 1 });
@@ -2186,7 +2191,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     connectedServices } as Parameters<typeof materialize>[0]);
                 const written = await Promise.all((await filesystem.readdir(directory, { recursive: true, withFileTypes: true }))
                     .filter(entry => entry.isFile()).map(entry => readFile(join(entry.parentPath, entry.name), 'utf8')));
-                return { result, signIns: [...new Set(signIns)], text: JSON.stringify([result, written]) };
+                return { result, activationId: result.ok ? result.activationId : undefined, signIns: [...new Set(signIns)], text: JSON.stringify([result, written]) };
             };
             const refusedAs = (code: string, named: string) => ({ signIns: [],
                 result: { ok: false, failureCause: { code }, errorMessage: expect.stringContaining(named) } });
@@ -2253,6 +2258,47 @@ describe('startDaemonSessionControlRuntime', () => {
             const ownRun = await startRun('own', named);
             expect.soft(ownRun).toMatchObject({ result: { ok: true }, signIns: ['Bearer daemon-fixture'] });
             expect.soft(ownRun.text).toContain('owner-key');
+
+            const detachedRunId = 'detached-own';
+            const detached = await startRun(detachedRunId, named, null);
+            expect(detached.result).toMatchObject({ ok: true });
+            if (!detached.activationId || !routes.recoverConnectedServiceRuntimeFailureForExecutionRun) {
+                throw new Error('Expected the active Run and its failure reader');
+            }
+            const { openConnectedAccountProviderTransport } = await import('@/providers/broker/connectedAccountTransport');
+            const { createProviderConnectionHttpTransport } = await import('@/providers/broker/providerConnectionHttpTransport');
+            const lease = ownerAccounts.activatePurposeBindings({
+                subject: { kind: 'operation', operationId: detachedRunId, consumer: purpose.consumer, isCurrent: () => true },
+                purposes: [purpose], bindings: [{ purpose, target: { kind: 'account', account } }],
+            });
+            onTestFinished(() => lease.dispose());
+            const vendorCredentials: Array<string | undefined> = [];
+            const signal = new AbortController().signal;
+            const projection = await openConnectedAccountProviderTransport({
+                endpoint: { id: 'api', protocol: 'openai-responses', baseUrl: materialization.origin, publicHeaders: {} },
+                purpose, materialization, bindingLease: lease, runId: detachedRunId,
+                requestAuth: runtime.connectedAccountProviderRequestAuth, signal, isCurrent: async () => lease.isCurrent(),
+                resolveAddresses: async () => ['192.0.2.1'],
+                transport: createProviderConnectionHttpTransport({ openHttp: async ({ headers }) => {
+                    vendorCredentials.push(headers.authorization);
+                    return { status: 401, headers: {}, contentLength: 0, read: async () => null, cancel() {} };
+                } }),
+            });
+            if (!projection) throw new Error('Expected the Run’s direct broker');
+            try {
+                const refused = await projection.access.request({ method: 'POST', pathAndQuery: '/v1/responses' });
+                expect(refused.status).toBe(401);
+                expect(vendorCredentials).toEqual(['Bearer owner-key']);
+                await expect(routes.recoverConnectedServiceRuntimeFailureForExecutionRun({
+                    runId: detachedRunId, runnerPid: process.pid, activationId: detached.activationId,
+                    nativeResumeId: 'provider-thread', interruptedOriginId: 'failed-input', diagnostic: null,
+                }, signal)).resolves.toMatchObject({ status: 'failed', reason: {
+                    code: 'provider_endpoint_unauthorized', connectedAccountTarget: { kind: 'account', account },
+                } });
+            } finally {
+                await projection.retire();
+                await projection.cleanup();
+            }
         } finally { await runtime.stopControlServer(); }
     });
     async function runPrivateManagedRequesterFixture(finiteWake = false, refreshRequesterPolicy = false,
@@ -8671,10 +8717,13 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; fromRun?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
-    type ClaudePoolIdentity = 'setup without organization row' | 'setup with organization row' | 'OAuth with shared organization' | 'OAuth with distinct organizations' | 'OAuth with distinct organizations, the second refused before its row';
+    type ClaudePoolIdentity = 'setup without organization row' | 'setup with organization row' | 'OAuth with shared organization' | 'OAuth with distinct organizations' | 'OAuth with distinct organizations, the second refused before its row'
+        | 'OAuth with distinct organizations, both sign-ins refused' | 'OAuth with distinct organizations, mixed refusals';
+    type ClaudeSignInOutcome = boolean | 'sign-in then quota' | 'quota then sign-in' | 'final exit' | 'foreground stop';
     type RunOnPool = (pool: Readonly<{
         staged: readonly { sessionId: string; data: Record<string, unknown> }[]; readActive: () => string;
         askClaudePool: (resetsAtMs: number) => Promise<{ answer: string | null; requests: readonly string[]; memberStates: ReadonlyMap<string, unknown>; recoveries: readonly unknown[] }>;
+        refuseClaudeSignIns: (outcome: ClaudeSignInOutcome) => Promise<readonly unknown[]>;
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string, input?: { text: string; localId: string }, savedChoice?: 'second') => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
@@ -8703,6 +8752,7 @@ describe('startDaemonSessionControlRuntime', () => {
         setVendorQuota: (accountId: string, spent: boolean | 'unreadable') => void;
         vendorQuotaReads: string[];
         vendorModelRequests: string[];
+        refuseInFlightProviderKey: (scenario?: 'pool_moves' | 'turn_moves' | 'followed_by_success' | 'scope' | 'token_scope' | 'auth_type' | 'model_permission' | 'revoked') => Promise<{ issue: unknown; members: ReadonlyMap<string, unknown> }>;
         resumedPiRequests: readonly string[];
         replacementPrompts: readonly string[];
         retryAtPiPoolReset: (resetAtMs: number) => Promise<unknown>;
@@ -8738,7 +8788,10 @@ describe('startDaemonSessionControlRuntime', () => {
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         const lentActive = piSignIn === 'lent_active';
         const lender = { teamId: 'team-one', resourceId: 'lent-model' };
-        const members = lentActive ? ['second'] : claudeIdentity ? ['first', 'second', 'third'] : ['first', 'second'];
+        const bothClaudeSignInsRefused = claudeIdentity === 'OAuth with distinct organizations, both sign-ins refused';
+        const mixedClaudeRefusals = claudeIdentity === 'OAuth with distinct organizations, mixed refusals';
+        const members = lentActive ? ['second'] : claudeIdentity && !bothClaudeSignInsRefused
+            ? ['first', 'second', 'third'] : ['first', 'second'];
         const poolBinding = { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'two-keys' },
         } };
@@ -8753,6 +8806,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     providerEmail: null, raw: { claudeAiOauth: { organizationUuid: organization(profileId) } },
                 } }),
         });
+        let excludeFirstForNextQuota = false;
         let active = 'first';
         let generation = 1;
         let runtimeStateRevision = 1;
@@ -8767,7 +8821,8 @@ describe('startDaemonSessionControlRuntime', () => {
             ...(lentActive && active === 'first' ? { activeTeamCredentialMemberKey: 'lent-key' } : {}),
             generation, runtimeStateRevision, state: {}, createdAt: 1, updatedAt: 1,
             members: [...members.map((connectedAccountId, priority) => ({
-                v: 1, connectedAccountId, priority, enabled: true, state: memberStates.get(connectedAccountId) ?? {}, createdAt: 1, updatedAt: 1 })),
+                v: 1, connectedAccountId, priority, enabled: !(connectedAccountId === 'first' && excludeFirstForNextQuota),
+                state: memberStates.get(connectedAccountId) ?? {}, createdAt: 1, updatedAt: 1 })),
                 ...(lentActive ? [{ v: 1, memberKey: 'lent-key', teamCredential: lender, priority: 1, enabled: true,
                     state: {}, createdAt: 1, updatedAt: 1 }] : [])] });
         const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
@@ -8930,6 +8985,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const gatewayAuthority = createManagedProviderOperationAuthority({ materializationBaseDir: requestAuthDirectory, requestAuthRegistry,
             resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }), purposeBindingOwner });
         /** Whom the daemon recognizes behind the capability the shared gateway spends for this Session's request. */
+        const gatewayCapabilities = new Map<string, string>();
         const gatewayConsumers = new Map<string, Promise<ReturnType<typeof requestAuthRegistry.authenticate>>>();
         const admitGatewayRequest = async (sessionId: string) => {
             if (!gatewayConsumers.has(sessionId)) gatewayConsumers.set(sessionId, issueGatewayConsumer(sessionId));
@@ -8942,6 +8998,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestAuthUses: [{ purpose, materialization: { kind: 'httpHeaders', origin: 'https://api.example.test', headerNames: ['authorization'] } }],
                 isCurrent: () => true });
             const { capability } = JSON.parse(await readFile(activation.requestAuth!.capabilityPath, 'utf8')) as { capability: string };
+            gatewayCapabilities.set(sessionId, capability);
             return requestAuthRegistry.authenticate(capability);
         };
         const staged: { sessionId: string; data: Record<string, unknown> }[] = [];
@@ -8978,11 +9035,13 @@ describe('startDaemonSessionControlRuntime', () => {
             accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'token',
                 revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
         }).accounts;
+        let homeObservedRunnerExit = false;
         const runtimeInput = (registry: ConnectedServiceRuntimeRegistry, trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>):
             Parameters<typeof startDaemonSessionControlRuntime>[0] => ({
             machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
             api: claudeIdentity || piSignIn ? accountApi : { push: () => ({}), getAccountEncryptionMode: async () => singleChatGptAccount ? 'plain' : { mode: 'plain', updatedAt: 1 } } as never,
             connectedServicesMaterializationBaseDir: lentActive ? requestAuthDirectory : '/tmp/connected-services',
+            sessionConnectedAccountProcessRuntime: { owner: purposeBindingOwner, readSessionPurposeBindingSnapshot: purposeBindingOwner.readSessionPurposeBindingSnapshot },
             activatePurposeBindings: ownedPoolAccounts?.activatePurposeBindings,
             daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, eventId, data, usageLimitRecovery }) => {
                 if (usageLimitRecovery) {
@@ -8997,7 +9056,10 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => refreshCoordinator, getConnectedServiceQuotasCoordinator: () => quotaCoordinator,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised', connectedServiceRuntimeRegistry: registry,
             trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
-            spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), spawnResourceCleanupByKey: new Map(),
+            getApiMachineForSessions: () => homeObservedRunnerExit ? {
+                captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1, status: 'already_inactive', sessionId }),
+            } as never : null,
             sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
@@ -9138,7 +9200,7 @@ describe('startDaemonSessionControlRuntime', () => {
             let controlServerInput = initialControlServerInput;
             let control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
             const failedReports: { request: unknown; response: { ok: boolean; result: unknown } }[] = [];
-            if (gatewayAgent || piSignIn) control.addHook('onSend', async (request, _reply, payload) => {
+            if (gatewayAgent || piSignIn || bothClaudeSignInsRefused || mixedClaudeRefusals) control.addHook('onSend', async (request, _reply, payload) => {
                 if (request.url === '/connected-service-runtime-auth/failure' && typeof payload === 'string') {
                     failedReports.push({ request: request.body, response: JSON.parse(payload) });
                 }
@@ -9154,8 +9216,23 @@ describe('startDaemonSessionControlRuntime', () => {
             const requestAuth = createConnectedAccountRequestAuthService({ ...dependencies,
                 resolveCurrentBinding: () => ({ account: { service, accountId: active }, credentialRevision, group: { groupId: 'two-keys', generation } }),
                 materializeHeaders: async ({ resolved }) => ({ headers: { authorization: `Bearer key-of-${resolved.account.accountId}` }, facts: {} }) });
+            const bindRequestModel = async (sessionId: string) => {
+                const subject = await readRequestSubject(sessionId);
+                const current = [tracked, other].find(session => session.happySessionId === sessionId);
+                const binding = subject?.listPurposeUses()[0]?.binding;
+                if (!subject || !current || !binding) throw new Error('Expected the Session’s admitted model purpose');
+                if (!purposeBindingOwner.readSessionPurposeBindingSnapshot(sessionId)) {
+                    const lease = purposeBindingOwner.activateSessionPurposeBindings({ sessionId, purposes: [binding.purpose], bindings: [binding] });
+                    onTestFinished(() => lease.dispose());
+                    current.spawnOptions = { ...current.spawnOptions, directory: '/repo',
+                        modelSelection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose: binding.purpose,
+                            agentTargetKey: gatewayAgent === 'pi' ? 'agent:happier.agent.pi/pi' : 'agent:happier.agent.opencode/opencode',
+                            endpointTemplateId: 'api', modelId: 'gpt-4.1-nano' } } };
+                }
+                return subject;
+            };
             const sendRequest = async (sessionId: string) => {
-                const subject = (await readRequestSubject(sessionId))!;
+                const subject = await bindRequestModel(sessionId);
                 const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
                 return async () => await requestAuth.reportQuotaFailure({ subject, request: { credentialContext,
                     normalizedFailure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
@@ -9205,6 +9282,9 @@ describe('startDaemonSessionControlRuntime', () => {
             let consumer: Awaited<ReturnType<typeof import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess').createRunnerManagedProviderConsumerAccess>> | undefined;
             let requestVendor: (() => Promise<Response>) | undefined;
             let closeDirect: (() => Promise<void>) | undefined;
+            let movePoolDuringRequest = false;
+            let changeTurnDuringRequest = false;
+            let readDirectRefusal = false;
             if (gatewayAgent) {
                 const { createSessionBrokerApplicationEvidence } = await import('@/providers/broker/sessionBrokerApplicationEvidence');
                 const { createRunnerManagedProviderConsumerAccess } = await import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess');
@@ -9232,6 +9312,12 @@ describe('startDaemonSessionControlRuntime', () => {
                             if (!vendorRefusal) throw new Error('Expected the vendor response');
                             expect(headers.authorization).toBe(`Bearer key-of-${active}`);
                             vendorModelRequests.push(active);
+                            if (movePoolDuringRequest) {
+                                // Another Session commits its selection while this request still carries the first key.
+                                active = 'second';
+                                generation += 1;
+                            }
+                            if (changeTurnDuringRequest) tracked.activeTurnId = 'later-input';
                             const bytes = Buffer.from(vendorRefusal.body);
                             let body: Uint8Array | null = bytes;
                             return { status: vendorRefusal.status, headers: { 'content-type': 'application/json' },
@@ -9248,6 +9334,37 @@ describe('startDaemonSessionControlRuntime', () => {
                 } else control.post('/v1/messages', async (_request, reply) => {
                     const response = vendorRefusal;
                     if (!response || !subject) throw new Error('Expected the vendor response and gateway admission');
+                    if (readDirectRefusal) {
+                        // Stand in for the Go HTTP transport across its two real private daemon routes.
+                        const requestControl = createDaemonControlApp({ ...controlServerInput, controlToken: 'control',
+                            connectedAccountRequestAuth: { ...controlServerInput.connectedAccountRequestAuth!,
+                                authenticate: requestAuthRegistry.authenticate, lookupRequestAuth: requestAuth.lookupRequestAuth,
+                                refreshAfterAuthFailure: requestAuth.refreshAfterAuthFailure,
+                            } });
+                        onTestFinished(() => requestControl.close());
+                        const {
+                            CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH,
+                        } = await import('@happier-dev/protocol/connect/connected-account-request-auth');
+                        const header = 'x-happier-provider-request-evidence';
+                        const headers = { 'x-happier-connected-account-capability': gatewayCapabilities.get('pool-session')!, [header]: '1' };
+                        const lookup = await requestControl.inject({ method: 'POST', url: CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH,
+                            headers, payload: { purpose: subject.listPurposeUses()[0]!.binding.purpose } });
+                        expect(lookup.statusCode, lookup.body).toBe(200);
+                        const { credentialContext, headers: leased } = lookup.json().value;
+                        expect(leased.authorization).toBe('Bearer key-of-first');
+                        vendorModelRequests.push(credentialContext.account.accountId);
+                        if (movePoolDuringRequest) { active = 'second'; generation += 1; }
+                        if (changeTurnDuringRequest) tracked.activeTurnId = 'later-input';
+                        const normalizedFailure = { class: 'authentication', evidence: {
+                            httpStatus: response.status, limitCategory: 'auth_invalid', quotaScope: 'unknown',
+                            providerCode: 'provider_endpoint_unauthorized', evidenceSource: { kind: 'structured' },
+                        } };
+                        const report = await requestControl.inject({ method: 'POST', url: CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH,
+                            headers: { ...headers, [header]: String(lookup.headers[header] ?? '') },
+                            payload: { credentialContext, normalizedFailure } });
+                        expect(report.statusCode, report.body).toBe(200);
+                        return await reply.code(response.status).type('application/json').send(response.body);
+                    }
                     const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
                     const normalizedFailure = await readProviderLimitFailure({ status: response.status, headers: {},
                         readBody: async () => response.body });
@@ -9281,7 +9398,28 @@ describe('startDaemonSessionControlRuntime', () => {
                     model: { source: 'connected_account', purpose: subject?.listPurposeUses()[0]?.binding.purpose ?? binding.purpose,
                         endpointTemplateId: 'api', agentTargetKey: gatewayAgent, modelId: 'gpt-4.1-nano' },
                     notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
-                    readFailureEvidence: evidence.readFailureEvidence,
+                    readFailureEvidence: async turnId => {
+                        if (!readDirectRefusal) return await evidence.readFailureEvidence(turnId);
+                        if (changeTurnDuringRequest) turnId = 'later-input';
+                        const reply = await controlServerInput.agentRuntimeDaemonServices!.dispatch(
+                            AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                                v: 1, context: { token: 'e'.repeat(43), sessionId: 'pool-session' },
+                                operation: { kind: 'provider_broker.refusal.read', requestId: turnId, turnId },
+                            }), {
+                                sessionId: 'pool-session', trackedSession: tracked,
+                                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
+                                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                                    v: 1, pluginId: 'happier.agent.pi', pluginVersion: '1.0.0', agentId: 'pi', localAgentId: 'pi',
+                                    sourceCustody: { kind: 'managed', immutableGenerationId: 'pool', installSource: 'localPath' },
+                                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                                }),
+                                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                                isCurrent: async () => true,
+                            });
+                        if (!reply.ok || reply.result.kind !== 'provider_broker.refusal') throw new Error('Expected daemon refusal evidence');
+                        return reply.result;
+                    },
                 });
             }
             const recordPiPoolQuota = (accountId: string, spent: boolean, live = true) => {
@@ -9728,8 +9866,234 @@ describe('startDaemonSessionControlRuntime', () => {
                 isCurrent: async () => true,
             };
             const poolRunnerCapability = 'e'.repeat(43);
+            const refuseClaudeSignIns = async (outcome: ClaudeSignInOutcome) => {
+                const readPreviousTurns = fetchSessionTurnsProjectionMock.getMockImplementation();
+                const sendPreviousMessage = sendSessionMessageMock.getMockImplementation();
+                onTestFinished(() => {
+                    if (readPreviousTurns) fetchSessionTurnsProjectionMock.mockImplementation(readPreviousTurns);
+                    else fetchSessionTurnsProjectionMock.mockReset();
+                    if (sendPreviousMessage) sendSessionMessageMock.mockImplementation(sendPreviousMessage);
+                    else sendSessionMessageMock.mockReset();
+                });
+                resumePromptMode = 'standard';
+                tracked.spawnOptions = { directory: requestAuthDirectory,
+                    backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, connectedServices: poolBinding };
+                let projectedTurnId: string | undefined;
+                const readSession = async () => ({ id: 'pool-session', active: true, metadataVersion: 1,
+                    metadata: JSON.stringify({ machineId: 'machine-1', flavor: 'claude', connectedServices: poolBinding }),
+                    encryptionMode: 'plain' as const, latestTurnId: projectedTurnId, latestTurnStatus: 'failed' as const,
+                    lastRuntimeIssue: runtimeIssue,
+                });
+                fetchSessionByIdCompatMock.mockImplementation(readSession);
+                const readPreviousHome = accountRead.getMockImplementation()!;
+                accountRead.mockImplementation(async (url, options) => answerLatestTurnInputsRead(
+                    String(url), 'pool-session', projectedTurnId ?? 'stopped',
+                ) ?? await readPreviousHome(url, options));
+                fetchSessionTurnsProjectionMock.mockImplementation((async ({ sessionId }: { sessionId: string }) =>
+                    createLatestTurnProjectionFixture(sessionId, projectedTurnId ?? 'stopped')) as never);
+                const state = vi.spyOn(daemonPersistence, 'readDaemonState');
+                onTestFinished(() => { state.mockRestore(); });
+                const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                state.mockResolvedValue({ pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                    startedAt: Date.now(), startedWithCliVersion: 'test' });
+                const { createClaudeConnectedAccountNativeAuthCodec } =
+                    await import('../../../../../packages/plugins/claude/src/agent/auth/services/runtime/failure');
+                const codec = createClaudeConnectedAccountNativeAuthCodec();
+                let files: Readonly<Record<string, Uint8Array>> = {};
+                const selection = () => ({
+                    kind: 'group' as const, serviceId, groupId: 'two-keys', activeProfileId: active, profileId: active,
+                    generation, credentialRevision, fallbackProfileId: 'first',
+                });
+                let registeredRunnerPid = tracked.pid;
+                applyClaudeGeneration = async () => {
+                    const value = selection();
+                    files = codec.materialize({ credential: poolCredential(active), selection: value, files }).files;
+                    registry.registerTarget({ pid: registeredRunnerPid, sessionId: 'pool-session', agentId: 'claude',
+                        connectedServicesBindingsRaw: poolBinding,
+                        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([value]) },
+                    });
+                };
+                await applyClaudeGeneration(active, generation);
+                const { buildClaudeCodeCredentialPayload } =
+                    await import('../../../../../packages/plugins/claude/src/agent/auth/services/native/credentials');
+                const { buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME } =
+                    await import('../../../../../packages/plugins/claude/src/agent/auth/services/native/provenance');
+                const initialCredential = poolCredential(active);
+                if (initialCredential.kind !== 'oauth' && initialCredential.kind !== 'token') {
+                    throw new Error('Expected a Claude subscription credential');
+                }
+                const built = buildClaudeCodeCredentialPayload(initialCredential);
+                if (built.status !== 'ok') throw new Error('Expected a launchable Claude credential');
+                // Startup materializes the credential revision without a group generation.
+                files = { ...files, [CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME]: new TextEncoder().encode(JSON.stringify(
+                    buildClaudeCodeNativeAuthProvenance({ record: { profileId: active }, payload: built.payload, credentialRevision }),
+                )) };
+                const waitForNewPersonMessage = vi.fn(async (signal: AbortSignal, stillHeld: () => boolean) => {
+                    expect(stillHeld()).toBe(true);
+                    if (signal.aborted) return;
+                    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                });
+                const observeNewPendingPersonMessage = vi.fn((signal: AbortSignal) =>
+                    (stillHeld: () => boolean) => waitForNewPersonMessage(signal, stillHeld));
+                const openRunner = async () => await startModelSourcePoolAppSession({
+                    observeNewPendingPersonMessage,
+                    projectTurnMutation: mutation => {
+                        if (mutation.action !== 'fail') return;
+                        projectedTurnId = mutation.turnId;
+                        runtimeIssue = mutation.issue;
+                    },
+                    agent: 'claude', sessionId: 'pool-session', catalogEntry: AGENTS.claude, cwd: requestAuthDirectory,
+                    model: { agentTargetKey: 'claude', providerConnectionId: null, modelId: 'default' },
+                    environment: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([selection()]) },
+                    claudeNativeHome: { readFiles: async ids => Object.fromEntries(ids.flatMap(id => files[id] ? [[id, files[id]]] : [])) },
+                    readFailureEvidence: async () => ({ denial: null }),
+                    notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
+                });
+                let sent: { text: string; localId: string } | undefined;
+                const queuedPersonInput = { text: 'Then answer this', localId: 'waiting-person-input' };
+                const sentIds: string[] = [];
+                sendSessionMessageMock.mockImplementation(async ({ message, localId, pendingAdmissionMode, canAdmitPendingInput }) => {
+                    if (!localId) throw new Error('Expected the recovery input identity');
+                    if (pendingAdmissionMode === 'continuation_if_no_queued_user_input') {
+                        return { ok: true, sessionId: 'pool-session', localId: queuedPersonInput.localId, waited: false, suppressed: true };
+                    }
+                    expect(pendingAdmissionMode).toBeUndefined();
+                    const admitted = await canAdmitPendingInput?.({
+                        rawSession: await readSession() as never,
+                        metadata: null,
+                    });
+                    if (admitted === false) throw new Error('Expected the recovery input to be admitted');
+                    sentIds.push(localId);
+                    sent = { text: message, localId };
+                    return { ok: true, sessionId: 'pool-session', localId, waited: false };
+                });
+                const refusal = { status: 401, body: 'Invalid credential', resetAtMs: null };
+                const quota = { status: 429, body: 'Usage limit',
+                    resetAtMs: Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000 };
+                if (outcome === 'sign-in then quota' || outcome === 'quota then sign-in') {
+                    const order = outcome === 'sign-in then quota' ? [refusal, quota, refusal] : [quota, refusal, refusal];
+                    let next = { text: 'Answer the interrupted message', localId: 'original-person-input' };
+                    for (const [index, response] of order.entries()) {
+                        runner = await openRunner();
+                        await runner.prompt(next);
+                        // Home disables the first key while its owner checks it. The quota
+                        // switch chooses the third key under the existing quota rules.
+                        excludeFirstForNextQuota = outcome === 'sign-in then quota' && index === 1;
+                        runtimeIssue = await runner.refuse(response);
+                        expect(runtimeIssue).toMatchObject({ source: response.status === 401 ? 'auth_error' : 'usage_limit' });
+                        await expect.poll(() => failedReports[index]).toBeDefined();
+                        const report = failedReports[index]!;
+                        if (index < 2) {
+                            expect(report.response, JSON.stringify(report)).toMatchObject({
+                                ok: true, result: { status: 'switch_attempted', result: {
+                                    status: 'switched', activeProfileId: index === 0 ? 'second' : 'third',
+                                } },
+                            });
+                            if (!sent) throw new Error('Expected the interrupted message to continue');
+                            next = sent;
+                            sent = undefined;
+                            await runner.dispose();
+                        } else {
+                            const quotaProfile = outcome === 'sign-in then quota' ? 'second' : 'first';
+                            const refusedProfile = quotaProfile === 'first' ? 'second' : 'first';
+                            expect(report.response, JSON.stringify(report)).toMatchObject({
+                                ok: true, result: { status: 'switch_attempted', result: {
+                                    status: 'no_eligible_member',
+                                    excluded: expect.arrayContaining([
+                                        { profileId: quotaProfile, reason: 'quota_exhausted', retryAtMs: quota.resetAtMs },
+                                        { profileId: refusedProfile, reason: 'auth_invalid' },
+                                    ]),
+                                } },
+                            });
+                        }
+                    }
+                    expect(sentIds).toHaveLength(2);
+                    return failedReports.map(report => report.response.result);
+                }
+                runner = await openRunner();
+                await runner.prompt({ text: 'Answer the interrupted message', localId: 'original-person-input' });
+                runtimeIssue = await runner.refuse(refusal);
+                expect(runtimeIssue).toMatchObject({ source: 'auth_error', usageLimit: {
+                    connectedService: { serviceId, groupId: 'two-keys', profileId: 'first' },
+                } });
+                await expect.poll(() => failedReports[0]).toBeDefined();
+                expect(failedReports[0]?.response, JSON.stringify(failedReports[0])).toMatchObject({ ok: true, result: {
+                    status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'second' },
+                } });
+                const continuation = sent as { text: string; localId: string } | undefined;
+                if (!continuation) throw new Error('The interrupted message did not get Pending priority');
+                expect(sentIds).toEqual([continuation.localId]);
+                await runner.dispose();
+                if (outcome === 'final exit') {
+                    homeObservedRunnerExit = true;
+                    await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: 0, signal: null });
+                    homeObservedRunnerExit = false;
+                    expect(trackedSessionsByKey.has(tracked.trackingKey)).toBe(false);
+                    // The original Session is reopened. Home still has the continuation
+                    // that the first process queued but never delivered to the provider.
+                    registeredRunnerPid = 7793;
+                    const reopened = {
+                        trackingKey: legacyPidSessionTrackingKey(registeredRunnerPid),
+                        pid: registeredRunnerPid,
+                        happySessionId: 'pool-session',
+                        startedBy: tracked.startedBy,
+                        spawnOptions: tracked.spawnOptions,
+                    } satisfies TrackedSession;
+                    trackedSessionsByKey.set(reopened.trackingKey, reopened);
+                    await applyClaudeGeneration(active, generation);
+                    runner = await openRunner();
+                    await runner.prompt(continuation);
+                    runtimeIssue = await runner.refuse(refusal);
+                    await expect.poll(() => failedReports[1]).toBeDefined();
+                    expect(failedReports[1]?.response, JSON.stringify(failedReports[1])).toMatchObject({
+                        ok: true, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'first' } },
+                    });
+                    return failedReports.map(report => report.response.result);
+                }
+                runner = await openRunner();
+                await runner.prompt(continuation);
+                if (outcome === 'foreground stop') {
+                    const stopped = await accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle({
+                        sessionId: 'pool-session', event: 'foreground_stop_requested',
+                    });
+                    expect(stopped).toMatchObject({ status: 'foreground_stop_recorded' });
+                    // A vendor response was already on its way when the person pressed Stop.
+                    await runner.refuse(refusal);
+                    await expect.poll(() => failedReports[1]).toBeDefined();
+                    expect(failedReports[1]?.response.result).toMatchObject({ status: 'recovery_superseded' });
+                    expect(sentIds).toEqual([continuation.localId]);
+                    return failedReports.map(report => report.response.result);
+                }
+                if (outcome === true) {
+                    await runner.answerTurn();
+                    await runner.prompt(queuedPersonInput);
+                    await runner.answerTurn();
+                    expect(sentIds).toEqual([continuation.localId]);
+                    return failedReports.map(report => report.response.result);
+                }
+                // Retry a stale predecessor report after the successor admitted the real continuation id.
+                const predecessor = failedReports[0]!.request as Record<string, unknown>;
+                await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+                    headers: { 'x-happier-daemon-token': 'control' },
+                    payload: { ...predecessor, reportId: 'late-first-account-refusal' },
+                });
+                runtimeIssue = await runner.refuse(refusal);
+                expect(runtimeIssue).toMatchObject({ source: 'auth_error', usageLimit: {
+                    connectedService: { serviceId, groupId: 'two-keys', profileId: 'second' },
+                } });
+                await expect.poll(() => failedReports[2]).toMatchObject({
+                    request: { usageLimitContinuation: true, inputLocalId: continuation.localId },
+                    response: { ok: true, result: { status: 'recovery_action_required',
+                        action: { kind: 'reconnect_profile', profileId: 'second', reason: 'auth_expired' } } },
+                });
+                await vi.waitFor(() => expect(waitForNewPersonMessage).toHaveBeenCalledOnce());
+                expect(observeNewPendingPersonMessage).toHaveBeenCalledTimes(2);
+                expect(waitForNewPersonMessage.mock.calls[0]?.[1]()).toBe(true);
+                expect(sentIds).toEqual([continuation.localId]);
+                return [failedReports[0]!.response.result, failedReports[2]!.response.result];
+            };
             try {
-                await run({ staged, readActive: () => active, askClaudePool,
+                await run({ staged, readActive: () => active, askClaudePool, refuseClaudeSignIns,
                     authorizePoolInput: async (inputId, usageLimitRecoveryPreference) => {
                         if (!tracked.agentRuntimeDaemonServiceAuthorityFilePath) {
                             const place = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing };
@@ -9914,6 +10278,35 @@ describe('startDaemonSessionControlRuntime', () => {
                     setVendorQuota: (accountId, spent) => { keyLimits.set(accountId, spent); },
                     vendorQuotaReads,
                     vendorModelRequests,
+                    refuseInFlightProviderKey: async (scenario: 'pool_moves' | 'turn_moves' | 'followed_by_success' | 'scope' | 'token_scope' | 'auth_type' | 'model_permission' | 'revoked' = 'pool_moves') => {
+                        if (!runner || !requestVendor) throw new Error('Expected a direct model runner');
+                        await bindRequestModel('pool-session');
+                        readDirectRefusal = true;
+                        movePoolDuringRequest = scenario === 'pool_moves';
+                        changeTurnDuringRequest = scenario === 'turn_moves';
+                        const forbidden = {
+                            scope: { message: 'Insufficient scope for this token' },
+                            token_scope: { message: 'Invalid token scope' },
+                            auth_type: { type: 'authentication_error' },
+                            model_permission: { message: 'No access to this model' },
+                            revoked: { message: 'The API key is revoked' },
+                        } as const;
+                        const failure = scenario in forbidden ? forbidden[scenario as keyof typeof forbidden] : undefined;
+                        vendorRefusal = { status: failure ? 403 : 401, resetAtMs: null,
+                            body: JSON.stringify({ error: failure ?? { code: 'invalid_api_key' } }), errorMessage: 'Authentication failed' };
+                        await runner.prompt({ text: 'Reply briefly', localId: 'in-flight-key' });
+                        await expect.poll(() => tracked.activeTurnId === runner?.readActiveTurnId() && !!tracked.activeTurnId).toBe(true);
+                        const reply = await requestVendor();
+                        expect([reply.status, await reply.text()]).toEqual([vendorRefusal.status, vendorRefusal.body]);
+                        if (scenario === 'followed_by_success') {
+                            vendorRefusal = { status: 200, resetAtMs: null, body: '{}' };
+                            const success = await requestVendor();
+                            expect(success.status).toBe(200);
+                            await success.text();
+                            vendorRefusal = { status: 500, resetAtMs: null, body: '{}', errorMessage: 'Tool call failed' };
+                        }
+                        return { issue: await runner.refuse(vendorRefusal), members: memberStates };
+                    },
                     refreshPoolQuota: async (accountId, spent) => {
                         if (piSignIn) {
                             recordPiPoolQuota(accountId, spent);
@@ -10021,7 +10414,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 await runner?.dispose();
                 await consumer?.cleanup();
                 await closeDirect?.();
-                if (gatewayAgent || lentActive) {
+                if (gatewayAgent || lentActive || bothClaudeSignInsRefused || mixedClaudeRefusals) {
                     const { closeDaemonControlHttpDispatcher } = await import('../controlHttp');
                     await closeDaemonControlHttpDispatcher();
                 }
@@ -10233,6 +10626,34 @@ describe('startDaemonSessionControlRuntime', () => {
         }, true, undefined, identity);
     });
 
+    it.each([true, false])('gives the interrupted Claude message priority (backup answers: %s)', async backupAnswers => {
+        await withSessionsOnPool('direct', false, async ({ refuseClaudeSignIns, readActive }) => {
+            expect(await refuseClaudeSignIns(backupAnswers)).toHaveLength(backupAnswers ? 1 : 2);
+            expect(readActive()).toBe('second');
+        }, true, undefined, 'OAuth with distinct organizations, both sign-ins refused');
+    });
+
+    it.each(['sign-in then quota', 'quota then sign-in'] as const)('keeps the Claude recovery through mixed refusals (%s)', async order => {
+        await withSessionsOnPool('direct', false, async ({ refuseClaudeSignIns, readActive }) => {
+            expect(await refuseClaudeSignIns(order)).toHaveLength(3);
+            expect(readActive()).toBe('third');
+        }, true, undefined, 'OAuth with distinct organizations, mixed refusals');
+    });
+
+    it('does not continue the Claude pool after the person presses Stop between refusals', async () => {
+        await withSessionsOnPool('direct', false, async ({ refuseClaudeSignIns, readActive }) => {
+            expect(await refuseClaudeSignIns('foreground stop')).toHaveLength(2);
+            expect(readActive()).toBe('second');
+        }, true, undefined, 'OAuth with distinct organizations, both sign-ins refused');
+    });
+
+    it('forgets a Claude refusal when the Session finally exits before delivering its continuation', async () => {
+        await withSessionsOnPool('direct', false, async ({ refuseClaudeSignIns, readActive }) => {
+            expect(await refuseClaudeSignIns('final exit')).toHaveLength(2);
+            expect(readActive()).toBe('first');
+        }, true, undefined, 'OAuth with distinct organizations, both sign-ins refused');
+    });
+
     it.each(['usage_limit', 'auth_expired'] as const)('moves the pool on after the cloud refused its account (%s), and neither restarts the Session nor sends anything', async kind => {
         await withSessionsOnPool('cloud', true, async ({ staged, readActive, reportCloudRefusal }) => {
             await expect(reportCloudRefusal(kind)).resolves.toEqual({ ok: true, result: { status: 'account_left' } });
@@ -10372,6 +10793,38 @@ describe('startDaemonSessionControlRuntime', () => {
                     .toEqual(sessions), { timeout: 5_000 });
             });
         });
+
+        it.each(['direct', 'gateway'] as const)('attributes an in-flight %s Provider key refusal to the account that sent the request', async road => {
+            await withSessionsOnPool(road, false, async ({ refuseInFlightProviderKey, readActive, vendorModelRequests }) => {
+                const { issue, members } = await refuseInFlightProviderKey();
+                expect(vendorModelRequests).toEqual(['first']);
+                expect(readActive()).toBe('second');
+                expect(issue).toMatchObject({ source: 'auth_error', code: 'provider_endpoint_unauthorized',
+                    usageLimit: { limitCategory: 'auth_invalid', connectedService: { serviceId: 'happier.provider.openrouter/openrouter-api-key',
+                        groupId: 'two-keys', profileId: 'first' } } });
+                expect(members.get('first')).toMatchObject({ lastFailureKind: 'auth_expired' });
+                expect(members.get('second')).toBeUndefined();
+            }, true, 'pi');
+        });
+
+        it.each(['turn_moves', 'followed_by_success', 'scope', 'token_scope', 'auth_type', 'model_permission', 'revoked'] as const)(
+            'attributes only a current credential refusal (%s)', async scenario => {
+                await withSessionsOnPool('direct', false, async ({ refuseInFlightProviderKey }) => {
+                    const { issue, members } = await refuseInFlightProviderKey(scenario);
+                    if (scenario === 'revoked') {
+                        expect(issue).toMatchObject({
+                            code: 'provider_endpoint_unauthorized',
+                            usageLimit: { connectedService: { profileId: 'first' } },
+                        });
+                    } else {
+                        expect(issue).not.toMatchObject({ code: 'provider_endpoint_unauthorized' });
+                        if (scenario === 'scope' || scenario === 'token_scope' || scenario === 'auth_type' || scenario === 'model_permission') {
+                            expect(members.get('first')).toBeUndefined();
+                        }
+                    }
+                }, true, 'pi');
+            },
+        );
 
         it.each(['gateway', 'direct'] as const)('repeats a message refused on the old account after another Session moved the pool (%s)', async road => {
             await withSessionsOnPool(road, false, async ({ staged, readActive, reportFailedTurn, sendRequest }) => {

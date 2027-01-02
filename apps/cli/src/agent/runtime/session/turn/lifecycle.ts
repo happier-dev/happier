@@ -1,4 +1,7 @@
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { summarizeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
@@ -42,6 +45,12 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     occurredAt: issue.occurredAt, agentTurnId: issue.agentTurnId,
                     teamCredentialDenial: denial,
                 });
+                else if (evidence?.requestAuthUsageLimit?.limitCategory === 'auth_invalid') {
+                    const refusal = createProviderErrorV1('provider_endpoint_unauthorized');
+                    issue = { ...issue, source: 'auth_error', code: refusal.code,
+                        sanitizedPreview: summarizeProviderRefusalV1(refusal)[0],
+                        usageLimit: { ...evidence.requestAuthUsageLimit, recoverability: 'manual' } };
+                }
                 else if (evidence?.requestAuthUsageLimit) {
                     issue = classifyPrimarySessionRuntimeIssue({
                         provider: params.agentId, cause: 'usage_limit',

@@ -3,13 +3,26 @@ import type { QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/pro
 import { normalizeProviderEndpointUrlSyntax } from '@happier-dev/protocol/providers/safety/url';
 
 import { scopeConnectedAccountPurposeBindingLease, type ConnectedAccountPurposeBindingLease } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import type { ConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import type { ConnectedAccountRequestAuthService, ProviderRequestAuthAttribution } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { projectRequestAuthQueryParameters } from '@/daemon/connectedServices/requestAuth/parseHttpHeadersRequestAuthMaterial';
 import { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 
 import { readProviderLimitFailure } from './providerLimitFailure';
 import { createProviderConnectionHttpTransport, type ProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
+
+// Keep this Provider credential verdict in sync with lease_transport.go.
+const rejectedCredentialCode = /^(?:(?:invalid|expired|revoked)_(?:api_key|token|credentials?)|(?:api_key|token|credentials?)_(?:invalid|expired|revoked))$/iu;
+const rejectedCredentialMessage = /\b(?:(?:invalid|expired|revoked) (?:api key|token|credentials?)(?: provided)?|(?:api key|token|credentials?) (?:(?:has|have) been |is |are )?(?:invalid|expired|revoked))\s*(?:$|[.!,:;])/iu;
+
+function explicitlyRejectsCredential(data: unknown): boolean {
+  if (typeof data !== 'object' || !data || !('error' in data)) return false;
+  const error = data.error;
+  if (typeof error !== 'object' || !error) return false;
+  return ('code' in error && typeof error.code === 'string' && rejectedCredentialCode.test(error.code.trim()))
+    || ('type' in error && typeof error.type === 'string' && rejectedCredentialCode.test(error.type.trim()))
+    || ('message' in error && typeof error.message === 'string' && rejectedCredentialMessage.test(error.message));
+}
 
 /** Adapts one admitted Account-purpose binding to the shared pinned HTTP transport. */
 export async function openConnectedAccountProviderTransport(input: Readonly<{
@@ -18,8 +31,9 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
   materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization'];
   bindingLease: ConnectedAccountPurposeBindingLease;
   parentSessionId?: string;
+  runId?: string;
   replayOwnedPoolRefusals?: boolean;
-  requestAuth: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
+  requestAuth: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure' | 'beginProviderRequest'>;
   signal: AbortSignal;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   resolveAddresses?: typeof resolveProviderAddresses;
@@ -60,8 +74,10 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
         }
         const poolAccountId = input.replayOwnedPoolRefusals && material.credentialContext.group
           ? material.credentialContext.account.accountId : undefined;
+        let attribution: ProviderRequestAuthAttribution | undefined;
         return {
           poolAccountId,
+          onSend: () => { attribution = input.requestAuth.beginProviderRequest?.(subject, input.runId); },
           credential: { ...primary, additionalCredentials },
           redact: redaction.redact,
           containsSensitiveValue: redaction.containsSensitiveValue,
@@ -69,6 +85,10 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
           close: redaction.close,
           queryParameters: projectRequestAuthQueryParameters(materialization, material.facts),
           onResponse: async (response, requestSignal) => {
+            if (response.status >= 200 && response.status < 300) {
+              await attribution?.onSuccess(requestSignal);
+              return undefined;
+            }
             const limit = await readProviderLimitFailure(response);
             if (limit) {
               const outcome = await input.requestAuth.reportQuotaFailure({ subject, signal: requestSignal,
@@ -76,7 +96,12 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
               if (outcome.accountExhausted) return { exhaustedAccountId: material.credentialContext.account.accountId };
               return undefined;
             }
-            if (response.status !== 401) return undefined;
+            if (response.status !== 401) {
+              if (response.status !== 403) return undefined;
+              let data: unknown;
+              try { data = JSON.parse(await response.readBody()); } catch { return undefined; }
+              if (!explicitlyRejectsCredential(data)) return undefined;
+            }
             // Recover through the current lease's owner for the next explicit turn.
             await input.requestAuth.refreshAfterAuthFailure({
               subject,
@@ -85,11 +110,11 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
                 credentialContext: material.credentialContext,
                 normalizedFailure: {
                   class: 'authentication',
-                  evidence: { httpStatus: 401, limitCategory: 'auth_invalid', quotaScope: 'unknown',
+                  evidence: { httpStatus: response.status, limitCategory: 'auth_invalid', quotaScope: 'unknown',
                     evidenceSource: { kind: 'structured' } },
                 },
               },
-            });
+            }, 'provider_request', attribution);
             return undefined;
           },
         };

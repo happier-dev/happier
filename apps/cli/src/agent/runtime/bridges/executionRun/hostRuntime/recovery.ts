@@ -14,6 +14,7 @@ import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/c
 import { isTemporaryThrottleRecoveryFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
 import { logger } from '@/ui/logger';
+import { readExecutionRunProviderRefusal } from '../errors';
 
 type FailedTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>;
 type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>;
@@ -35,11 +36,14 @@ export function recordsNativeConversationWork(event: AgentSessionRuntimeEvent | 
 export function projectNativeRecoveryRefusal(error: unknown): FailedTurn['diagnostic'] | undefined {
     if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string') return undefined;
     const failureCause = readSessionRuntimeFailureCause(error);
+    const providerError = readExecutionRunProviderRefusal(error);
     return {
         code: failureCause?.code ?? error.code,
         message: error.message,
         severity: 'error',
-        ...(failureCause ? { details: { failureCause } } : {}),
+        ...(failureCause || providerError ? { details: {
+            ...(failureCause ? { failureCause } : {}), ...(providerError ? { providerError } : {}),
+        } } : {}),
     };
 }
 
@@ -84,7 +88,7 @@ export async function continueNativeRuntimeAfterFailure(params: Readonly<{
     retireNative(): Promise<void>;
     resumeNative(environment: AgentLaunchEnvironment | undefined): Promise<void>;
     sendContinuation(input: string): Promise<void>;
-}>): Promise<boolean> {
+}>, canContinue = true): Promise<boolean> {
     const { signal } = params.input;
     try {
         const result = await params.prepare({
@@ -107,7 +111,7 @@ export async function continueNativeRuntimeAfterFailure(params: Readonly<{
             },
         });
         signal.throwIfAborted();
-        if (result.status !== 'continue') return false;
+        if (!canContinue || result.status !== 'continue') return false;
         if (params.attempt.readWaiting()) {
             const writes: Promise<void>[] = [];
             params.onRecoveryProgress({ kind: 'recovery-released', turnId: params.turnId,
@@ -145,6 +149,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     signal: AbortSignal;
 }>, send: (session: AgentSessionRuntime, ...args: Parameters<AgentSessionRuntime['send']>) => ReturnType<AgentSessionRuntime['send']> =
     (session, ...args) => session.send(...args),
+    supportsResume = true,
 ): AgentSessionRuntime & Readonly<{
     readRecoveryWaiting(): RecoveryWaiting | null;
     retainOriginalTextForNextSend(text: string): void;
@@ -212,7 +217,8 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
         }
     };
 
-    const recover = async (failure: FailedTurn, attempt: NativeRuntimeRecoveryAttempt, nativeIdentity: string | null): Promise<void> => {
+    const recover = async (failure: FailedTurn, attempt: NativeRuntimeRecoveryAttempt, nativeIdentity: string | null,
+        canContinue: boolean): Promise<void> => {
         const interrupted = activeInput;
         if (!interrupted) return;
         const signal = AbortSignal.any([params.signal, attempt.signal]);
@@ -224,7 +230,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     interruptedOriginId: failure.turnId,
                     signal,
                 },
-                prepare: params.recover,
+                prepare: canContinue ? params.recover : input => params.recover(input, 'provider_refusal_only'),
                 turnId: interrupted.delivery.turnId,
                 originalText: activeOriginalText ?? interrupted.input.text,
                 reachedAgent: nativeIdentity !== null && activeInputReachedAgent,
@@ -277,7 +283,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                         settle({ ...failure, diagnostic: sent.diagnostic });
                     }
                 },
-            });
+            }, canContinue);
             if (!recovered && recovery === attempt && activeInput === interrupted) {
                 recovery = null;
                 settle(failure);
@@ -356,17 +362,14 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                 if (recovery && !nativeInputIds.includes(recovery.continuationInputId)) return;
                 const nativeIdentity = providerSessionId;
                 // Prompt admission is separate from the provider doing work on it.
-                if (nativeIdentity === null && (request.kind !== 'create' || hasNativeWork
-                    || !canReplayFirstInputWithoutIdentity(event.diagnostic))) {
-                    void settle(event);
-                    return;
-                }
+                const canContinue = supportsResume && (nativeIdentity !== null
+                    || (request.kind === 'create' && !hasNativeWork && canReplayFirstInputWithoutIdentity(event.diagnostic)));
                 const previous = recovery;
                 const attempt = new NativeRuntimeRecoveryAttempt();
                 recovery = attempt;
                 previous?.endWaiting(params.onRecoveryProgress);
                 previous?.abort(new Error('Native continuation failed'));
-                void attempt.start(() => recover(event, attempt, nativeIdentity));
+                void attempt.start(() => recover(event, attempt, nativeIdentity, canContinue));
                 return;
             }
             if ((event.kind === 'turn-complete' || event.kind === 'turn-cancelled') && event.turnId === nativeTurnId) {

@@ -228,6 +228,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
     switchesThisTurn?: number;
     allowCurrentProfileRetry?: boolean;
     expectedFailureSource?: Parameters<SwitchCoordinatorLike['switchAfterClassifiedFailure']>[0]['expectedFailureSource'];
+    issuedFailureGroupGeneration?: number | null;
     requestedSwitch?: true;
     switchCoordinator: SwitchCoordinatorLike | null;
     temporaryThrottleRecovery?: TemporaryThrottleRecoveryLike | null;
@@ -408,6 +409,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         action: classification.action,
         planType: classification.planType,
         ...(input.expectedFailureSource ? { expectedFailureSource: input.expectedFailureSource } : {}),
+        ...(input.issuedFailureGroupGeneration === undefined ? {} : { issuedFailureGroupGeneration: input.issuedFailureGroupGeneration }),
         ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
         ...(input.allowCurrentProfileRetry === undefined
             ? {}

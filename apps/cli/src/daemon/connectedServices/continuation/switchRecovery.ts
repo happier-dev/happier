@@ -15,11 +15,11 @@ import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryC
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { isSessionRuntimeIssueSignInFailure, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { releaseRefusedSessionInput } from './releaseRefusedSessionInput';
-import { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { buildTurnSignInReportId, resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
+import { buildRuntimeAuthRecoveryAttemptId, buildTurnSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
@@ -74,9 +74,13 @@ type SignInChange = Readonly<{ serviceIds: ReadonlySet<ConnectedAccountServiceKe
 function readTurnEndedBySignIn(
   session: Awaited<ReturnType<typeof fetchSessionByIdCompat>>,
   { serviceIds, previousBindings }: SignInChange,
+  stoppedTurn?: NonNullable<Awaited<ReturnType<typeof fetchSessionTurnsProjection>>>['turns'][number],
 ): string | null {
-  if (!session || session.archivedAt != null || session.latestTurnStatus !== 'failed') return null;
-  const issue = SessionRuntimeIssueV1Schema.safeParse(session.lastRuntimeIssue).data;
+  if (!session || session.archivedAt != null) return null;
+  const stopped = session.active !== true && session.latestTurnStatus === 'cancelled'
+    && stoppedTurn?.turnId === session.latestTurnId && stoppedTurn?.status === 'cancelled';
+  if (!stopped && session.latestTurnStatus !== 'failed') return null;
+  const issue = SessionRuntimeIssueV1Schema.safeParse(stopped ? stoppedTurn?.lastRuntimeIssue : session.lastRuntimeIssue).data;
   if (!issue || !isSessionRuntimeIssueSignInFailure(issue)) return null;
   // A Turn that names no account ran on the one the Session had.
   const named = issue.usageLimit?.connectedService;
@@ -100,15 +104,20 @@ export async function releaseInputAfterUsageLimitContinuation(input: Readonly<{
     normalizedBindings?: ConnectedServiceBindingsV2;
   }>;
   outcome: ConnectedServiceContinuationOutcome | void;
+  readCurrentProviderPool?: () => string | null;
   clear: (sessionId: string, scope: ReturnType<typeof usageLimitRecoveryInputScope>) => Promise<unknown>;
 }>, failedTurnId: string | undefined): Promise<void> {
   const { sessionId, classification, continuation, outcome } = input;
   if (outcome?.status !== 'enqueued' || continuation.action !== 'hot_applied'
-    || continuation.sessionId !== sessionId || classification.kind !== 'usage_limit'
-    || !classification.groupId || !failedTurnId
+    || continuation.sessionId !== sessionId || !classification.groupId || !failedTurnId
     || !continuation.activeProfileId || continuation.activeProfileId === classification.profileId) return;
-  const binding = continuation.normalizedBindings?.bindingsByServiceId[classification.serviceId];
-  if (binding?.source !== 'connected' || binding.selection !== 'group' || binding.groupId !== classification.groupId) return;
+  if (classification.limitCategory === 'auth_invalid') {
+    if (input.readCurrentProviderPool?.() !== classification.groupId) return;
+  } else {
+    if (classification.kind !== 'usage_limit') return;
+    const binding = continuation.normalizedBindings?.bindingsByServiceId[classification.serviceId];
+    if (binding?.source !== 'connected' || binding.selection !== 'group' || binding.groupId !== classification.groupId) return;
+  }
 
   // Home has accepted the interrupted input with priority. The report can still
   // be writing its recovery result, which owns neither the account nor Pending.
@@ -131,10 +140,14 @@ export function createConnectedServiceContinuationHandler(
     recoveryKind?: ConnectedServiceRuntimeFailureClassification['kind'] | null;
     runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
     signInRepair?: Readonly<{
+      resumeInactiveSession?: boolean;
       refusedAt: number;
       rejectedInput?: ConnectedServiceRuntimeFailureClassification['rejectedInput'];
       signal: AbortSignal;
     }>;
+    recordContinuationInput?: (localId: string) => void;
+    onSignInContinuation?: (turnId: string, outcome: ConnectedServiceContinuationOutcome) => Promise<void>;
+    bindManualSignInContinuation?: (turnId: string) => ((localId: string) => void) | undefined;
     resolveInterruption: (
       input: Readonly<{
         sessionId: string;
@@ -190,7 +203,7 @@ export function createConnectedServiceContinuationHandler(
       });
       if (released.status === 'not_ready') throw released.error;
       if (released.status !== 'released') return;
-      if (!interruptedSession.active && await isRepairCurrent()) {
+      if (repair.resumeInactiveSession !== false && !interruptedSession.active && await isRepairCurrent()) {
         const sent = await sendSessionContinuationMessage({
           credentials: params.credentials, idOrPrefix: sessionId, localId: refused.localId,
           message: '', requestedAction: { v: 1, kind: 'send_now' }, pendingAdmissionMode: 'queued_user_input_only',
@@ -204,8 +217,14 @@ export function createConnectedServiceContinuationHandler(
       }
       return;
     }
+    const stoppedTurnId = afterSignIn && !repair && interruptedSession?.active !== true
+      && interruptedSession?.latestTurnStatus === 'cancelled' ? interruptedSession.latestTurnId : null;
+    const stoppedTurn = stoppedTurnId
+      ? (await fetchSessionTurnsProjection({ token, sessionId, turnIds: [stoppedTurnId] }))
+        ?.turns.find(turn => turn.turnId === stoppedTurnId)
+      : undefined;
     const signInTurnId = afterSignIn && interruptedSession && !isAfterRefusal(interruptedSession)
-      ? readTurnEndedBySignIn(interruptedSession, afterSignIn) : null;
+      ? readTurnEndedBySignIn(interruptedSession, afterSignIn, stoppedTurn) : null;
     if (endedWait && !interruptedSession) throw new Error('continued_turn_session_unavailable');
     const reportedOriginId = params.interruptedOriginId?.trim();
     // Pending can receive both switches while this Turn still projects failed.
@@ -250,7 +269,7 @@ export function createConnectedServiceContinuationHandler(
       sendMessage: async message => {
         if (params.isCurrent && !(await params.isCurrent())) throw new Error('requester_session_not_current');
         const sent = await sendSessionContinuationMessage(repair ? {
-          ...message, resumeInactiveSession: true, signal: repair.signal,
+          ...message, resumeInactiveSession: repair.resumeInactiveSession ?? true, signal: repair.signal,
         } : message);
         // A reset or automatic switch can already have admitted different prompt text for this Turn.
         if ((endedWait || signInTurnId) && !sent.ok && sent.admissionResult?.status === 'rejected'
@@ -269,7 +288,8 @@ export function createConnectedServiceContinuationHandler(
         return sent;
       },
     });
-    return await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
+    const recordManualContinuation = signInTurnId ? params.bindManualSignInContinuation?.(signInTurnId) : undefined;
+    const outcome = await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
       sessionId,
       attemptId: endedWait ? usageLimitContinuationAttemptId(endedWait) : signInAttemptId ?? input.attemptId,
       interruptedOriginId,
@@ -284,6 +304,7 @@ export function createConnectedServiceContinuationHandler(
       ...(params.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: params.pendingQueueDeliveryTiming } : {}),
       recoveryKind: endedWait ? 'usage_limit' : params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
+      recordContinuationInput: recordManualContinuation ?? params.recordContinuationInput,
       ...(endedWait ? { isCurrent: async ({ rawSession, metadata }) => {
         if (!(await isAutomaticSelectionCurrent())) return false;
         if (rawSession.archivedAt != null || (rawSession.latestTurnStatus ?? 'failed') !== 'failed'
@@ -296,11 +317,18 @@ export function createConnectedServiceContinuationHandler(
       } } : { isCurrent: isAutomaticSelectionCurrent }),
       ...(afterSignIn && signInTurnId ? {
         continueBeforeQueuedInput: true,
-        isCurrent: ({ rawSession, metadata }) => !isAfterRefusal(rawSession)
-          && readTurnEndedBySignIn(rawSession, afterSignIn) === signInTurnId
-          && resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) === 'eligible',
+        isCurrent: ({ rawSession, metadata }) => {
+          if (isAfterRefusal(rawSession) || readTurnEndedBySignIn(rawSession, afterSignIn, stoppedTurn) !== signInTurnId) return false;
+          const admission = resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true });
+          // A manual choice can put this Turn at the front of Pending while stopped.
+          // The dispatcher does not wake the machine. A later person message can do so.
+          return admission === 'eligible' || (admission === 'held_by_person'
+            && input.switchReason === 'manual' && !repair && rawSession.active !== true);
+        },
       } : {}),
     });
+    if (signInTurnId && input.action === 'hot_applied') await params.onSignInContinuation?.(signInTurnId, outcome);
+    return outcome;
   };
 }
 

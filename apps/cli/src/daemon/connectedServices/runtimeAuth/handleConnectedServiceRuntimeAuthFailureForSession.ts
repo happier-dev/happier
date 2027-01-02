@@ -1445,6 +1445,15 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
           profileId: observedProfileId,
         },
         switchCoordinator,
+        ...(classification.kind === 'auth_expired' && classification.expectedCredentialRevision
+          && authorizedBinding?.generation != null && observedProfileId ? {
+            issuedFailureGroupGeneration: input.classification?.groupGeneration ?? null,
+            expectedFailureSource: {
+              profileId: observedProfileId,
+              credentialRevision: classification.expectedCredentialRevision,
+              groupGeneration: authorizedBinding.generation,
+            },
+          } : {}),
         ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
         temporaryThrottleRecovery: input.temporaryThrottleRecovery ?? null,
         ...((input.recoveryInvocationSource === 'scheduler_retry' || classification.profileId === null)
@@ -1470,8 +1479,13 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   if (settled.kind === 'superseded') return settled.result;
   if (settled.kind === 'multi_provider') return settled.result;
   let result = settled.result;
+  const exhaustedBySignInRefusals = classification.kind === 'auth_expired'
+    && result.status === 'switch_attempted' && result.result.status === 'no_eligible_member'
+    && result.result.excluded.some(member => member.reason === 'auth_invalid')
+    && result.result.excluded.every(member => member.profileId === observedProfileId
+      || member.reason === 'auth_invalid' || member.reason === 'disabled');
   if (
-    activeCredentialRefreshFailed
+    (activeCredentialRefreshFailed || exhaustedBySignInRefusals)
     && result.status === 'switch_attempted'
     && (
       // An account that is only resting comes back by itself; a signed-out one doesn't.

@@ -80,6 +80,7 @@ export type ConnectedAccountRequestAuthSubject = Readonly<{
     /** The Session whose model requests are sent with this capability, by its Agent or a managed gateway. Says whose request was refused, never who may use an account. A Run has none: its refusals are not its parent Session's. */
     modelSourceSessionId?: string;
     readUsageLimitRecoveryPreference?: () => UsageLimitRecoveryAdmissionV1 | undefined;
+    modelSourceRunId?: string;
     /** Issued by the host, retained only in memory; never accepted from a capability document. */
     bindingAuthority?: ConnectedAccountRequestAuthBindingAuthority;
     /**
@@ -146,6 +147,14 @@ type CachedHeadersMaterial = Readonly<{
     legacyServiceKeyedCompatibility?: true;
 }>;
 
+/** Process-local continuation of one outgoing Provider request. */
+export type ProviderRequestAuthAttribution = Readonly<{
+    turnId?: string;
+    onSuccess(signal: AbortSignal): Promise<void>;
+    scopeId?: string;
+    recordRunRefusal?: (failure: import('../runtimeAuth/types').ConnectedServiceRuntimeFailureClassification | null) => void;
+}>;
+
 export type ConnectedAccountRequestAuthServiceDependencies = Readonly<{
     resolveCurrentBinding: (
         input: Readonly<{
@@ -168,8 +177,9 @@ export type ConnectedAccountRequestAuthServiceDependencies = Readonly<{
         resolved: ConnectedAccountRequestAuthResolvedBinding;
         failure: Extract<ConnectedAccountAuthFailureRequestV1['normalizedFailure'], { class: 'authentication' }>;
         signal: AbortSignal;
-    }>) => Promise<RequestAuthFailureOutcomeV1>;
+    }>, origin?: 'provider_request', attribution?: ProviderRequestAuthAttribution) => Promise<RequestAuthFailureOutcomeV1>;
     /** A stale rejection cannot invalidate its replacement; only independent current expiry may refresh it. */
+    beginProviderRequest?: (subject: ConnectedAccountRequestAuthSubject, runId?: string) => ProviderRequestAuthAttribution;
     refreshExpiredReplacement?: (input: Readonly<{
         subject: ConnectedAccountRequestAuthSubject;
         resolved: ConnectedAccountRequestAuthResolvedBinding;
@@ -216,7 +226,8 @@ export type ConnectedAccountRequestAuthService = Readonly<{
         subject: ConnectedAccountRequestAuthSubject;
         request: ConnectedAccountAuthFailureRequestV1;
         signal?: AbortSignal;
-    }>) => Promise<RequestAuthFailureOutcomeV1>;
+    }>, origin?: 'provider_request', attribution?: ProviderRequestAuthAttribution) => Promise<RequestAuthFailureOutcomeV1>;
+    beginProviderRequest?: ConnectedAccountRequestAuthServiceDependencies['beginProviderRequest'];
     reportQuotaFailure: (input: Readonly<{
         subject: ConnectedAccountRequestAuthSubject;
         request: ConnectedAccountQuotaFailureRequestV1;
@@ -441,13 +452,14 @@ function contextMatchesResolved(
 function readBindingBeforePoolMoved(
     { account, credentialRevision, group }: ConnectedAccountAuthFailureRequestV1['credentialContext'],
     current: ConnectedAccountRequestAuthResolvedBinding,
+    providerRequest: boolean,
 ): ConnectedAccountRequestAuthResolvedBinding | null {
     return group && group.groupId === current.group?.groupId
         && serviceKey(account.service) === serviceKey(current.account.service)
         && !sameQualifiedConnectedAccountRef(account, current.account)
         ? { ...current, account, credentialRevision, group,
             // A reconstructed model request cannot speak for the pool's active account.
-            ...(current.modelId ? { modelSelectedAlternate: true as const } : {}) }
+            ...(providerRequest || current.modelId ? { modelSelectedAlternate: true as const } : {}) }
         : null;
 }
 
@@ -789,6 +801,7 @@ export function createConnectedAccountRequestAuthService(
         signal: AbortSignal,
         allowReplacedCredential = false,
         allowMovedPool = false,
+        providerRequest = false,
     ): Promise<Readonly<{
         purpose: QualifiedConnectedAccountPurposeV1;
         resolved: ConnectedAccountRequestAuthResolvedBinding;
@@ -820,7 +833,7 @@ export function createConnectedAccountRequestAuthService(
             if (!subject.isCurrent()) return null;
             // A borrower cannot refresh or update the lender's credential. Home decides on the next lookup.
             if (!current || current.directBearer || !resolvedMatchesBinding(currentUse.binding, current)) continue;
-            const resolved = (allowMovedPool ? readBindingBeforePoolMoved(context, current) : null) ?? current;
+            const resolved = (allowMovedPool ? readBindingBeforePoolMoved(context, current, providerRequest) : null) ?? current;
             if (!contextMatchesResolved(context, resolved, allowReplacedCredential)) continue;
             const cacheKey = leaseKey(resolved, currentUse.use.materialization, subject, resolveAuthorityScopeId(subject));
             return {
@@ -915,18 +928,21 @@ export function createConnectedAccountRequestAuthService(
         return validateFailureLease(current, credentialContext);
     };
 
-    const refreshAfterAuthFailure: ConnectedAccountRequestAuthService['refreshAfterAuthFailure'] = async (input) => {
+    const refreshAfterAuthFailure: ConnectedAccountRequestAuthService['refreshAfterAuthFailure'] = async (input, origin, attribution) => {
         const lifetime = createRequestAuthOperationLifetime({
             signal: input.signal,
             deadlineMs: authFailureOperationDeadlineMs,
         });
         try {
             const request = ConnectedAccountAuthFailureRequestV1Schema.parse(input.request);
+            const providerRequest = origin === 'provider_request' && request.normalizedFailure.class === 'authentication';
             const context = await resolveCurrentFailureBinding(
                 input.subject,
                 request.credentialContext,
                 lifetime.signal,
                 request.normalizedFailure.class === 'authentication' && dependencies.refreshExpiredReplacement !== undefined,
+                providerRequest,
+                providerRequest,
             );
             if (!context) return { status: 'stale_context' };
             const isReplacement = context.resolved.credentialRevision !== request.credentialContext.credentialRevision;
@@ -991,7 +1007,7 @@ export function createConnectedAccountRequestAuthService(
                         resolved: context.resolved,
                         failure,
                         signal: ownerSignal,
-                    }),
+                    }, origin, attribution),
                 );
                 return RequestAuthFailureOutcomeV1Schema.parse(outcome);
             }, (settledOperation) => {
@@ -1131,6 +1147,7 @@ export function createConnectedAccountRequestAuthService(
         },
         lookupRequestAuth,
         refreshAfterAuthFailure,
+        beginProviderRequest: dependencies.beginProviderRequest,
         reportQuotaFailure,
         reconcileCredentialLeases,
     };

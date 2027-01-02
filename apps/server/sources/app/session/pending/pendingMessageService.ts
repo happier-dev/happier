@@ -101,7 +101,8 @@ import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/se
 import { isSessionReactionWakeLocalIdV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { normalizePendingRequestedActionV1, PendingMessageRequestedActionV1Schema, PendingRequestedActionV1StoredSchema,
     PENDING_NATIVE_ANSWER_REQUESTED_ACTION, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { deriveRestrictedSessionContinuationLocalId, isContinuationLocalId, isHostSentLocalId, isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { buildRuntimeAuthRecoveryAttemptId, buildTurnSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { createContinuationLocalId, deriveRestrictedSessionContinuationLocalId, isContinuationLocalId, isHostSentLocalId, isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
@@ -1473,8 +1474,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     archivedAt: true,
                     ...(preparedFirstAdmission ? { publisherGeneration: true, seq: true } as const : {}),
                     ...(verifiedPeerSessionId ? { deliveryMutes: true } as const : {}),
-                    ...(continuation || recovery ? { latestTurnStatus: true } as const : {}),
-                    ...(recovery ? { latestTurnId: true, runtimeActivityState: true } as const : {}),
+                    ...(continuation || recovery ? { latestTurnStatus: true, latestTurnId: true } as const : {}),
+                    ...(recovery ? { runtimeActivityState: true } as const : {}),
                     encryptionMode: true,
                     pendingCount: true,
                     pendingBlockedCount: true,
@@ -2451,7 +2452,20 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
             }
 
-            const suppressContinuation = continuation && session.latestTurnStatus === "cancelled";
+            const turnId = session.latestTurnId;
+            const cancelled = continuation && session.latestTurnStatus === 'cancelled';
+            // A choice may put the cancelled sign-in Turn first in Pending without starting the Session.
+            // Its stable ID is tied to the same Turn. Generic or automatic Continue still observes Stop.
+            const stoppedSignInAttemptId = cancelled && turnId
+                ? buildRuntimeAuthRecoveryAttemptId(buildTurnSignInReportId(turnId)) : null;
+            const stoppedTurn = turnId && stoppedSignInAttemptId && !session.active && !recovery && admissionMode === undefined
+                && params.resumeWhenAvailable !== true && access.access.level === 'owner' && requestedAction.kind === 'send_now'
+                && localId === createContinuationLocalId(sessionId, stoppedSignInAttemptId, stoppedSignInAttemptId)
+                ? await tx.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId, turnId } },
+                    select: { lastRuntimeIssueJson: true } }) : null;
+            const suppressContinuation = cancelled && !isSessionCredentialRefusal(
+                parseStoredSessionRuntimeIssue(stoppedTurn?.lastRuntimeIssueJson),
+            );
             const cancelledPriorityContinuation = suppressContinuation && admissionMode === undefined
                 && (!recovery || restrictedQuotaContinuation && recovery.turnId === session.latestTurnId);
 

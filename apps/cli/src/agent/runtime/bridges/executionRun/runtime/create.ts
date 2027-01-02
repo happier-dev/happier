@@ -744,8 +744,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             }
             const canRecoverOwnSignIn = usesHostHome && !providerLaunch?.providerBinding;
             let nativeRetryScheduler: ConnectedServiceTemporaryThrottleRetryScheduler | undefined;
-            const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async input => {
+            const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async (input, mode) => {
                 const incumbent = connectedServicesEnv;
+                if (mode === 'provider_refusal_only' && (!incumbent
+                    || providerLaunch?.providerBinding?.source?.kind !== 'connected_account')) return { status: 'failed' };
                 if (!incumbent) {
                     const classification = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
                     if (!canRecoverOwnSignIn) return { status: 'failed' };
@@ -811,7 +813,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 let result = await incumbent.recoverRuntimeFailure({ ...input, onRecoveryWaiting(wait) {
                     progress.wait = wait;
                     input.onRecoveryWaiting?.(wait);
-                } });
+                } }, mode);
                 input.signal.throwIfAborted();
                 const wait = progress.wait;
                 const auth = wait?.selectedAuth;
@@ -841,6 +843,12 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 input.signal.throwIfAborted();
                 if (result?.status !== 'continue') {
                     const reason = result?.reason;
+                    if (reason && typeof reason !== 'string') {
+                        throw createExecutionRunProviderRefusal(reason);
+                    }
+                    if (reason === 'provider_endpoint_unauthorized') {
+                        throw createExecutionRunProviderRefusal(createProviderErrorV1(reason));
+                    }
                     // The limit alone would hide that nobody's access is left to go on with.
                     if (CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES.some(code => code === reason)) {
                         throw Object.assign(new Error('The sign-in this Run was started with is no longer available on this computer.'),

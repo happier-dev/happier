@@ -2,6 +2,7 @@ import { PURPOSE_CATALOG_START_CONTROL_PATH, PurposeCatalogStartRequestSchema,
   PurposeCatalogStartResponseSchema } from '@/settings/connectedAccounts/purposeCatalogStartControl';
 import { readRetainedConnectedAccountStartPurposes } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createServer } from 'node:http';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import type { createDaemonLocalSessionControl } from './sessions/createDaemonLocalSessionControl';
 import { updateSessionMarkerHeldAgents } from './sessionRegistry';
@@ -162,7 +163,7 @@ import {
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { ConnectedServiceCredentialRevisionV1Schema, ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServiceAuthGroupIdSchema, ConnectedServiceIdSchema, ConnectedServiceProfileIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_ERROR_HTTP_STATUS_V1, CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH, ConnectedAccountAuthFailureRequestV1Schema, ConnectedAccountQuotaFailureRequestV1Schema, ConnectedAccountRequestAuthErrorResponseV1Schema, ConnectedAccountRequestAuthFailureSuccessResponseV1Schema, ConnectedAccountRequestAuthLookupRequestV1Schema, ConnectedAccountRequestAuthLookupSuccessResponseV1Schema, getConnectedAccountRequestAuthErrorHttpStatusV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
+import { CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_ERROR_HTTP_STATUS_V1, CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH, ConnectedAccountAuthFailureRequestV1Schema, ConnectedAccountQuotaFailureRequestV1Schema, ConnectedAccountRequestAuthErrorResponseV1Schema, ConnectedAccountRequestAuthFailureSuccessResponseV1Schema, ConnectedAccountRequestAuthLookupRequestV1Schema, ConnectedAccountRequestAuthLookupSuccessResponseV1Schema, RequestAuthCredentialContextV1Schema, type RequestAuthCredentialContextV1, getConnectedAccountRequestAuthErrorHttpStatusV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { DaemonLocalServicePublicPreviewStatusRequestV1Schema, LocalServicePublicPreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { DaemonSimulatorPreviewActionRequestV1Schema, SimulatorPreviewActionResultV1Schema, SimulatorPreviewSnapshotV1Schema } from '@happier-dev/protocol/devices/simulator/runtimeV1';
 import { LocalServiceInventoryLabelV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -793,7 +794,7 @@ export type ConnectedAccountRequestAuthControlRoutes = Readonly<{
   authenticate: (capability: unknown) => ConnectedAccountRequestAuthSubject | null;
 }> & Pick<
   ConnectedAccountRequestAuthService,
-  'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'
+  'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure' | 'beginProviderRequest'
 >;
 
 type RuntimeAuthFailureReportIntake = (body: Readonly<{
@@ -808,6 +809,7 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   inputLocalId?: string;
   /** Correlates request-auth custody or a Team broker refusal to the failed turn. */
   modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
+  failedTurnId?: string;
 }>) => Promise<
   | Readonly<{ ok: true; result: unknown; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
       recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }>;
@@ -1009,6 +1011,7 @@ export function createDaemonControlApp({
     interruptedOriginId?: string;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     explicitResumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+    inputLocalId?: string;
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;
@@ -1715,6 +1718,33 @@ export function createDaemonControlApp({
     return principal?.isCurrent() === true ? principal : null;
   };
 
+  const providerRequestEvidenceHeader = 'x-happier-provider-request-evidence';
+  // The managed gateway echoes the exact credential context and its originating turn.
+  let providerRequestEvidenceKey: Buffer | undefined;
+  const signProviderRequestEvidence = (
+    request: FastifyRequest, scopeId: string, context: RequestAuthCredentialContextV1,
+  ) => {
+    providerRequestEvidenceKey ??= randomBytes(32);
+    const { account, group, credentialRevision, failingAccessTokenFingerprint } = context;
+    return createHmac('sha256', providerRequestEvidenceKey).update(JSON.stringify([
+      request.headers[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER], scopeId,
+      account.service.pluginId, account.service.localId, account.accountId, credentialRevision,
+      group?.groupId, group?.generation, failingAccessTokenFingerprint,
+    ])).digest('base64url');
+  };
+  const readProviderRequestEvidence = (
+    request: FastifyRequest, principal: ConnectedAccountRequestAuthSubject, context: RequestAuthCredentialContextV1,
+  ) => {
+    const header = request.headers[providerRequestEvidenceHeader];
+    if (typeof header !== 'string' || !providerRequestEvidenceKey) return undefined;
+    const attribution = connectedAccountRequestAuth?.beginProviderRequest?.(principal);
+    if (!attribution?.scopeId) return undefined;
+    const expected = signProviderRequestEvidence(request, attribution.scopeId, context);
+    if (header.length !== expected.length) return undefined;
+    const received = Buffer.from(header);
+    return received.length === expected.length && timingSafeEqual(received, Buffer.from(expected)) ? attribution : undefined;
+  };
+
   const sendConnectedAccountRequestAuthFailure = (
     reply: FastifyReply,
     error: unknown,
@@ -2018,6 +2048,8 @@ export function createDaemonControlApp({
     }
     const requestLifetime = createDaemonControlRequestLifetime(request, reply);
     try {
+      const scopeId = request.headers[providerRequestEvidenceHeader] === '1'
+        ? connectedAccountRequestAuth.beginProviderRequest?.(principal).scopeId : undefined;
       const value = await connectedAccountRequestAuth.lookupRequestAuth({
         subject: principal,
         purpose: request.body.purpose,
@@ -2026,11 +2058,31 @@ export function createDaemonControlApp({
       if (!principal.isCurrent()) {
         return sendConnectedAccountRequestAuthError(reply, 'request_auth_not_active');
       }
+      if (scopeId) reply.header(providerRequestEvidenceHeader, signProviderRequestEvidence(request, scopeId, value.credentialContext));
       return { ok: true as const, value };
     } catch (error) {
       return sendConnectedAccountRequestAuthFailure(reply, error);
     } finally {
       requestLifetime.dispose();
+    }
+  });
+
+  typed.post('/connected-accounts/request-auth/provider-success', {
+    schema: { body: RequestAuthCredentialContextV1Schema,
+      response: { 200: ConnectedAccountRequestAuthFailureSuccessResponseV1Schema, ...connectedAccountRequestAuthErrorResponses } },
+    preHandler: requireConnectedAccountRequestAuth,
+  }, async (request, reply) => {
+    const principal = takeConnectedAccountRequestAuthPrincipal(request);
+    if (!principal) return sendConnectedAccountRequestAuthError(reply, 'request_auth_unauthorized');
+    const attribution = readProviderRequestEvidence(request, principal, request.body);
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      await attribution?.onSuccess(lifetime.signal);
+      return { ok: true as const, value: { status: 'current_unchanged' as const } };
+    } catch (error) {
+      return sendConnectedAccountRequestAuthFailure(reply, error);
+    } finally {
+      lifetime.dispose();
     }
   });
 
@@ -2050,11 +2102,18 @@ export function createDaemonControlApp({
     }
     const requestLifetime = createDaemonControlRequestLifetime(request, reply);
     try {
+      const { normalizedFailure } = request.body;
+      const evidence = normalizedFailure.evidence;
+      const upstreamKeyRefusal = normalizedFailure.class === 'authentication'
+        && evidence.limitCategory === 'auth_invalid' && evidence.providerCode === 'provider_endpoint_unauthorized'
+        && (evidence.httpStatus === 401 || evidence.httpStatus === 403);
+      const attribution = upstreamKeyRefusal
+        ? readProviderRequestEvidence(request, principal, request.body.credentialContext) : undefined;
       const value = await connectedAccountRequestAuth.refreshAfterAuthFailure({
         subject: principal,
         request: request.body,
         signal: requestLifetime.signal,
-      });
+      }, upstreamKeyRefusal ? 'provider_request' : undefined, attribution);
       if (!principal.isCurrent()) {
         return sendConnectedAccountRequestAuthError(reply, 'request_auth_not_active');
       }
@@ -2711,10 +2770,12 @@ export function createDaemonControlApp({
     const startedAtMs = Date.now();
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
-    const failedTurnId = body.modelSourceFailure?.turnId;
+    const signInTurnId = body.classification?.kind === 'auth_expired' ? body.failedTurnId : undefined;
+    const failedTurnId = body.modelSourceFailure?.turnId ?? signInTurnId;
     const failedTurn: [turnId?: string] = failedTurnId ? [failedTurnId] : [];
     // A replacement daemon reattaches to the admitted input. Only new waits read the guest's choice.
-    const reportedInputId = body.classification?.rejectedInput?.localId ?? body.inputLocalId;
+    const quotaInputLocalId = signInTurnId ? undefined : body.inputLocalId;
+    const reportedInputId = body.classification?.rejectedInput?.localId ?? quotaInputLocalId;
     if (reportedInputId && body.reportId && !body.requestedSwitch
       && runtimeAuthRecoveryScheduler?.readInputContinuation
       && startsOnlyByItsPerson(findTrackedSessionByHappySessionId(getChildren(), sessionId))) {
@@ -2741,7 +2802,7 @@ export function createDaemonControlApp({
       classification = { ...classification, usageLimitRecoveryPreference: body.usageLimitRecoveryPreference };
     }
     const rejectedInput = classification?.rejectedInput;
-    const inputLocalId = rejectedInput?.localId ?? body.inputLocalId;
+    const inputLocalId = rejectedInput?.localId ?? quotaInputLocalId;
     const failureOccurredAt = rejectedInput?.occurredAt
       ?? readRuntimeAuthUsageLimitFailureAtMs(body.modelSourceFailure?.runtimeIssueFingerprint ?? classification?.runtimeIssueFingerprint);
     if (inputLocalId && !body.requestedSwitch) {
@@ -2833,6 +2894,7 @@ export function createDaemonControlApp({
         resumePromptMode,
         classification,
         sourceAuthorization,
+        ...(classification.kind === 'auth_expired' && body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
       }, ...failedTurn);
       return {
@@ -2857,7 +2919,7 @@ export function createDaemonControlApp({
       resumePromptMode,
       ...(deferToScheduler ? { deferToScheduler: true } : {}),
       ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
-      ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
+      ...(quotaInputLocalId ? { inputLocalId: quotaInputLocalId } : {}),
     });
     if (!intake.ok) {
       const diagnostic = readSafeDaemonControlErrorDiagnostic(intake.error);
@@ -2917,6 +2979,7 @@ export function createDaemonControlApp({
           replayedFailureObservedAtMs: readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),
         } : classification,
         ...(sourceAuthorization ? { sourceAuthorization } : {}),
+        ...(classification.kind === 'auth_expired' && body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
         ...(body.requestedSwitch ? {
           requestedSwitch: true as const,
@@ -3032,7 +3095,7 @@ export function createDaemonControlApp({
     };
     return await claimRuntimeAuthReport({
       key: body.reportId?.trim() ? JSON.stringify([
-        body.sessionId, body.reportId, body.classification?.rejectedInput?.localId ?? body.inputLocalId,
+        body.sessionId, body.reportId, body.classification?.rejectedInput?.localId ?? body.inputLocalId, body.failedTurnId,
         body.modelSourceFailure?.runtimeIssueFingerprint ?? body.classification?.runtimeIssueFingerprint, body.requestedSwitch,
       ]) : undefined,
       retainSettled: result => result.ok === true,
@@ -3084,6 +3147,7 @@ export function createDaemonControlApp({
         usageLimitContinuation: z.optional(z.literal(true)),
         usageLimitRecoveryPreference: z.optional(UsageLimitRecoveryAdmissionV1Schema),
         inputLocalId: z.optional(z.string().check(z.minLength(1))),
+        failedTurnId: z.optional(z.string().check(z.minLength(1))),
         modelSourceFailure: z.optional(z.object({
           runtimeIssueFingerprint: z.string().check(z.minLength(1)), turnId: z.optional(z.string().check(z.minLength(1))),
         })),
@@ -3187,6 +3251,7 @@ export function createDaemonControlApp({
     const result = await handleConnectedServiceTurnLifecycle({
       sessionId: request.body.sessionId,
       ...(request.body.turnId ? { turnId: request.body.turnId } : {}),
+      ...(request.body.inputLocalId ? { inputLocalId: request.body.inputLocalId } : {}),
       event: request.body.event,
       ...(request.body.stopRequestedAtMs !== undefined ? { stopRequestedAtMs: request.body.stopRequestedAtMs } : {}),
       ...(request.body.terminalStatus ? { terminalStatus: request.body.terminalStatus } : {}),
@@ -5706,6 +5771,7 @@ export function startDaemonControlServer({
     interruptedOriginId?: string;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     explicitResumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+    inputLocalId?: string;
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
     requestedSwitch?: true;

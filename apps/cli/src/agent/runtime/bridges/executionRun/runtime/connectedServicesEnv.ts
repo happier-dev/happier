@@ -115,7 +115,7 @@ export type ResolvedExecutionRunConnectedServicesEnv = Readonly<{
     cleanup: () => Promise<void>;
     recoverRejectedStart: (classification: ConnectedServiceRuntimeFailureClassification) => Promise<boolean>;
     refreshRuntimeAuth: RuntimeAuthRefreshViaDaemon;
-    recoverRuntimeFailure: (input: Parameters<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>[0]) => ReturnType<typeof recoverExecutionRunConnectedServiceRuntimeFailure>;
+    recoverRuntimeFailure: (...args: Parameters<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>) => ReturnType<typeof recoverExecutionRunConnectedServiceRuntimeFailure>;
     rematerializeForRecovery: (nativeResumeId: string | null) => Promise<ResolvedExecutionRunConnectedServicesEnv>;
     completeRuntimeTurn: () => Promise<void>;
 }>;
@@ -442,7 +442,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
             if (cleanupPromise) return;
             await deps.completeRuntimeTurn?.({ runId: params.runId, runnerPid: deps.runnerPid, activationId: response.result.activationId });
         },
-        async recoverRuntimeFailure({ diagnostic, providerSessionId, interruptedOriginId, signal, onRecoveryWaiting }) {
+        async recoverRuntimeFailure({ diagnostic, providerSessionId, interruptedOriginId, signal, onRecoveryWaiting }, mode) {
             if (cleanupPromise || !deps.recoverRuntimeFailure) return { status: 'failed', reason: 'connected_service_run_materialization_unavailable' };
             return await deps.recoverRuntimeFailure({
                 runId: params.runId,
@@ -450,7 +450,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
                 activationId: response.result.activationId,
                 nativeResumeId: providerSessionId,
                 interruptedOriginId,
-                diagnostic,
+                diagnostic: mode === 'provider_refusal_only' ? null : diagnostic,
                 registration: response.result.registration,
             }, { signal, onRecoveryWaiting });
         },

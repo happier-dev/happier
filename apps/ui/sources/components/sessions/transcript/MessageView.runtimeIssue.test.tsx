@@ -563,6 +563,56 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.findByTestId('provider-key-recovery')).toBeNull();
     });
 
+    it('opens replacement for the exact failed Turn behind a redacted Provider refusal row', async () => {
+        const { projectSessionRuntimeIssueForRecipientV1 } = await import('@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1');
+        const { MessageView } = await import('./MessageView');
+        const { createSessionAccessFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_unauthorized',
+            source: 'auth_error', occurredAt: 2_000, failureCause: {
+                phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+            }, usageLimit: {
+                v: 1, quotaScope: 'account', recoverability: 'manual', limitCategory: 'auth_invalid',
+                resetAtMs: null, retryAfterMs: null,
+                connectedService: { serviceId: 'happier.provider.openrouter/openrouter-api-key', groupId: 'two-keys', profileId: 'second' },
+            } } as const satisfies SessionRuntimeIssueV1;
+        const transcriptIssue = projectSessionRuntimeIssueForRecipientV1(issue, false);
+        expect(transcriptIssue?.usageLimit?.connectedService?.profileId).toBeNull();
+        const messages = projectPersistedRows([{ id: 'key-failure', data: { type: 'message', message: 'Provider failed' },
+            meta: { source: 'runtime', runtimeIssueV1: transcriptIssue } }]);
+        const failed = { turnId: 'refused', status: 'failed', startedAt: 1_000, updatedAt: 2_000,
+            lastRuntimeIssue: issue } satisfies SessionTurnV1;
+        const accountId = 'provider-key-session-owner';
+        const account = await restoreServerAccountForTest({ serverUrl: 'https://provider-key-recovery.test', accountId });
+        try {
+            const service = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
+            const connectedAccountsV4 = ['first', 'second'].map((profileId, index) => QualifiedConnectedAccountProfileV4Schema.parse({
+                ref: { service, accountId: profileId }, status: 'connected', authenticationModeId: 'api-key',
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true,
+                configurationRevision: null, displayName: index === 0 ? 'Original key' : 'Fallback key',
+            }));
+            storage.getState().activateProfileScope({ serverId: account.serverId, accountId });
+            storage.getState().applyProfile({ ...storage.getState().profile, id: accountId, connectedAccountsV4 });
+            const session = createSessionFixture({ id: 'account-key-session', serverId: account.serverId, access: createSessionAccessFixture() });
+            storage.getState().applySessions([session]);
+            const navigate = vi.fn();
+            const source = { ...createTestSessionTranscriptSource({ sessionId: session.id, serverId: session.serverId, messages, navigate }),
+                kind: 'app' as const, useSessionTurns: () => [failed] };
+            const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId={session.id}
+                serverId={session.serverId} />, source);
+            expect(screen.getTextContent()).toContain('Fallback key');
+            expect(screen.getTextContent()).toContain('session.providerEndpointFailure.unauthorized');
+            await screen.pressByTestIdAsync('provider-key-recovery');
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(
+                '/(app)/settings/connected-services/account?pluginId=happier.provider.openrouter&localId=openrouter-api-key&accountId=second&configure=1',
+            ));
+        } finally {
+            await account.dispose();
+        }
+    });
+
     it('shows a public startup failure even when a private Session with the same failure is cached', async () => {
         const { MessageView } = await import('./MessageView');
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');

@@ -137,6 +137,7 @@ export type ConnectedServiceAuthGroupSwitchState<
     generation: number;
     runtimeStateRevision?: number;
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    credentialRevisionsByProfileId?: ReadonlyMap<string, ConnectedServiceCredentialRevisionV1 | null>;
     configurationRevision?: string | null;
     policy: ConnectedServiceAuthGroupPolicyV2;
     members: ReadonlyArray<ConnectedServiceAuthGroupMember>;
@@ -262,6 +263,11 @@ type ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> = Readonly<{
     expectedFailureSource?: ConnectedServiceAuthGroupExpectedFailureSource;
     /** Asked for, not observed: the pool's rules for moving by itself don't apply to this one move. */
     requestedSwitch?: true;
+    /** Refusals of exact credential revisions for this message, shared by its recovery attempts. */
+    refusedCredentialRevisions?: Map<string, ConnectedServiceCredentialRevisionV1 | null>;
+    recordRefusedCredential?: (profileId: string, revision: ConnectedServiceCredentialRevisionV1) => void;
+    /** A null value means issuance could not establish the generation. */
+    issuedFailureGroupGeneration?: number | null;
 }>;
 
 /** Newer readings on this exact allowance can supersede an earlier refusal. */
@@ -761,6 +767,22 @@ function applyMemberStateOverrides<TServiceIdentity>(input: Readonly<{
     };
 }
 
+function applyRefusedCredentialRevisions<TServiceIdentity>(
+    loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>,
+    refused: ReadonlyMap<string, ConnectedServiceCredentialRevisionV1 | null> | undefined,
+): ConnectedServiceAuthGroupSwitchState<TServiceIdentity> {
+    if (!refused?.size) return loaded;
+    const overrides: ConnectedServiceAuthGroupMemberRuntimeStateOverride[] = [];
+    for (const [profileId, revision] of refused) {
+        const current = profileId === loaded.activeProfileId
+            ? loaded.credentialRevision : loaded.credentialRevisionsByProfileId?.get(profileId);
+        if (revision !== null && current === revision) {
+            overrides.push({ profileId, state: { credentialHealthStatus: 'needs_reauth' } });
+        }
+    }
+    return applyMemberStateOverrides({ loaded, overrides });
+}
+
 type InstalledRecoveryGeneration = Readonly<{
     profileId: string;
     generation: number | null;
@@ -855,6 +877,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
             reason: string;
             observedProfileId?: string | null;
+            expectedFailureSource?: ConnectedServiceAuthGroupExpectedFailureSource;
             retryAtMs?: number | null;
             retryAfterMs?: number | null;
             resetsAtMs?: number | null;
@@ -1871,14 +1894,25 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const expected = request.expectedFailureSource;
         if (expected?.memberOnly) {
             const loaded = await this.deps.loadState(request);
-            if (loaded.generation !== expected.groupGeneration) return { status: 'stale_context', generation: loaded.generation };
+            if (loaded.generation !== expected.groupGeneration) {
+                if (request.reason === 'auth_expired' && loaded.generation > expected.groupGeneration
+                    && loaded.activeProfileId !== expected.profileId) {
+                    await this.deps.recordObservedFailureState?.({ ...request, loaded });
+                }
+                return { status: 'stale_context', generation: loaded.generation };
+            }
             await this.deps.recordObservedFailureState?.({ ...request, loaded });
             return { status: 'switch_reason_disabled', generation: loaded.generation };
         }
-        if (!request.requestedSwitch) return await this.switchSelection(request, 'classified_failure');
-        // The pool is read again several times during one move; each read answers for the request.
+        const refused = request.refusedCredentialRevisions;
+        if (!request.requestedSwitch && !refused) return await this.switchSelection(request, 'classified_failure');
+        // Reconcile refusal marks with the current credential revisions on every pool read.
         return await new ConnectedServiceAuthGroupSwitchCoordinator<TServiceIdentity>({ ...this.deps,
-            loadState: async read => asRequestedSwitchState(await this.deps.loadState(read)) }).switchSelection(request, 'classified_failure');
+            loadState: async read => {
+                const loaded = await this.deps.loadState(read);
+                return request.requestedSwitch ? asRequestedSwitchState(loaded) : applyRefusedCredentialRevisions(loaded, refused);
+            },
+        }).switchSelection(request, 'classified_failure');
     }
 
     private async switchSelection(request: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> & Readonly<{
@@ -1957,9 +1991,11 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             const canUseCredentialProof = input.reason === 'auth_expired'
                 && observed.verifiedCredentialAtMs !== undefined && input.refusalObservedAtMs !== undefined
                 && observed.verifiedCredentialAtMs >= input.refusalObservedAtMs;
-            if (!canUseCredentialProof && ((input.reason === 'auth_expired' && observed.verifiedCredentialAtMs !== undefined)
+            const observedWasRefused = Boolean(observed.activeProfileId && observed.credentialRevision
+                && input.refusedCredentialRevisions?.get(observed.activeProfileId) === observed.credentialRevision);
+            if (observedWasRefused || (!canUseCredentialProof && ((input.reason === 'auth_expired' && observed.verifiedCredentialAtMs !== undefined)
                 || (normalizeProfileId(input.observedProfileId)
-                    && normalizeProfileId(input.observedProfileId) === normalizeProfileId(observed.activeProfileId)))) {
+                    && normalizeProfileId(input.observedProfileId) === normalizeProfileId(observed.activeProfileId))))) {
                 // A peer refusal is request-specific; a failure on its selected member
                 // is a distinct failure. Acquire selection without replaying this request.
                 lease = this.deps.leases.acquire({ ...input, accountScope: this.deps.accountScope });
@@ -2134,15 +2170,26 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 }
             }
             let credentialProofProfileId: string | null = null;
-            let didVerifyCredential = false;
+            const expected = input.expectedFailureSource;
+            const issuedGeneration = input.issuedFailureGroupGeneration;
+            const canUseRefusedRevision = input.reason === 'auth_expired' && input.refusedCredentialRevisions && expected
+                && !input.requestedSwitch && !loaded.activeBorrowedProfile;
+            if (canUseRefusedRevision && issuedGeneration != null && issuedGeneration !== loaded.generation) {
+                return this.completeSupersededFailure(lease, input, loaded);
+            }
+            // Native startup may give the exact installed revision without a pool generation.
+            const hasExactRefusedRevision = Boolean(canUseRefusedRevision && expected
+                && expected.profileId === activeProfileId && expected.credentialRevision === loaded.credentialRevision);
+            // Pool reads project exact refusals onto the same credential health used by selection.
+            const activeNeedsReauth = input.reason === 'auth_expired' && activeProfileId !== null
+                && loaded.memberStatesByProfileId.get(activeProfileId)?.credentialHealthStatus === 'needs_reauth';
+            let didVerifyCredential = trigger === 'classified_failure' && Boolean(input.refusedCredentialRevisions && activeNeedsReauth);
             const probeQuota = this.deps.probeQuotaSnapshotsForGroup;
             if (trigger === 'classified_failure' && input.reason === 'auth_expired' && activeProfileId
                 && !input.requestedSwitch && !loaded.activeBorrowedProfile
                 && (reportedProfileId !== null || input.refusalObservedAtMs !== undefined || input.expectedFailureSource !== undefined)
                 && (!reportedProfileId || activeProfileId === reportedProfileId)
-                // Persisted reauth health already settles the refused credential. Continue pool selection.
-                && loaded.memberStatesByProfileId.get(activeProfileId)?.credentialHealthStatus !== 'needs_reauth'
-                && loaded.credentialRevision && probeQuota) {
+                && loaded.credentialRevision && probeQuota && !activeNeedsReauth) {
                 const { credentialRevision, generation } = loaded;
                 const probe = await observeCurrentConnectedServiceMaterializationPhase('group_quota_probe', () => probeQuota({
                     signal: input.signal, serviceId: input.serviceId, groupId: input.groupId, profileIds: [activeProfileId],
@@ -2165,7 +2212,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 }
                 if (proof?.kind === 'rejected' || proof?.kind === 'missing') {
                     credentialProofProfileId = activeProfileId;
-                } else if (probe && proof?.kind !== 'unsupported') {
+                } else if (!hasExactRefusedRevision && probe && proof?.kind !== 'unsupported') {
                     const wait = resolveConnectedServiceAuthGroupQuotaProbeWait({ probeResult: probe,
                         hasSelectedProfile: false, nowMs: this.deps.nowMs() });
                     if (wait) {
@@ -2174,6 +2221,15 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         return result;
                     }
                 }
+            }
+            // An authorized rejection of this exact installed revision is sufficient when
+            // its usage reader cannot verify the credential.
+            if (input.reason === 'auth_expired' && activeProfileId && loaded.credentialRevision
+                && input.refusedCredentialRevisions
+                && (credentialProofProfileId === activeProfileId || hasExactRefusedRevision)) {
+                input.refusedCredentialRevisions.set(activeProfileId, loaded.credentialRevision);
+                input.recordRefusedCredential?.(activeProfileId, loaded.credentialRevision);
+                didVerifyCredential = true;
             }
             const observedFailureOutcome: RecordObservedFailureStateOutcome<
                 TServiceIdentity
@@ -2214,6 +2270,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             if (!this.isExpectedFailureSourceCurrent(input, loaded)) {
                 return this.completeSupersededFailure(lease, input, loaded);
             }
+            // The first refusal can occur without a persisted-state write or another pool read.
+            loaded = applyRefusedCredentialRevisions(loaded, input.refusedCredentialRevisions);
             const observedProfileId = normalizeProfileId(input.observedProfileId);
             const loadedActiveProfileId = normalizeProfileId(loaded.activeProfileId);
             let selectionActiveProfileId: string | null = loaded.activeProfileId;

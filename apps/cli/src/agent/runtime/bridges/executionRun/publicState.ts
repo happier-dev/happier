@@ -1,5 +1,7 @@
 import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunPublicStateSchema, ExecutionRunSessionUpdateStateSchema, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { projectSharedActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ExecutionRunInputTurnV1, ExecutionRunLaunchOrigin, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
@@ -134,6 +136,50 @@ export function projectExecutionRunPublicState(
   });
 }
 
+type RunError = NonNullable<ExecutionRunPublicState['error']>;
+
+function projectSharedRunProviderError(
+  { connectedAccountTarget: _privateTarget, failureCause, ...shared }: NonNullable<RunError['providerError']>,
+): NonNullable<RunError['providerError']> {
+  const cause = projectSharedActionFailureCauseV1(failureCause);
+  return { ...shared, ...(cause ? { failureCause: cause } : {}) };
+}
+
+function projectSharedRunError(error: RunError): RunError {
+  const { providerError, failureCause, runtimeIssueV1, ...shared } = error;
+  const failure = projectSharedActionFailureCauseV1(failureCause);
+  const issue = runtimeIssueV1?.source === 'auth_error'
+    ? projectSessionRuntimeIssueForRecipientV1(runtimeIssueV1, false) : runtimeIssueV1;
+  const issueCause = projectSharedActionFailureCauseV1(issue?.failureCause?.actionCause);
+  return {
+    ...shared,
+    ...(providerError && { providerError: projectSharedRunProviderError(providerError) }),
+    ...(failure && { failureCause: failure }),
+    ...(issue && { runtimeIssueV1: issue.failureCause
+      ? { ...issue, failureCause: { ...issue.failureCause, actionCause: issueCause } } : issue }),
+  };
+}
+
+/** A shared Session may show why a Run stopped; its starter can also see which account was refused. */
+export function projectExecutionRunStateForRequester(
+  run: ExecutionRunState,
+  state: ExecutionRunPublicState,
+  requesterAccountId: string | undefined,
+): ExecutionRunPublicState {
+  const starter = run.personStarterAccountId ?? run.requesterWorkAttributionV1?.accountId ?? run.admittedAccountId;
+  if (requesterAccountId && requesterAccountId === starter) return state;
+  const { inputTurns, error } = state;
+  const current = inputTurns?.current;
+  const last = inputTurns?.last;
+  return { ...state,
+    ...(error && { error: projectSharedRunError(error) }),
+    ...(inputTurns && { inputTurns: { ...inputTurns,
+      ...(current?.error && { current: { ...current, error: projectSharedRunError(current.error) } }),
+      ...(last?.error && { last: { ...last, error: projectSharedRunError(last.error) } }),
+    } }),
+  };
+}
+
 /**
  * What Get and Wait answer for a Run, whether its Session still runs or only its retained record is left.
  * Run output leaves its computer only through this read; its writers already redacted registered secrets
@@ -141,7 +187,13 @@ export function projectExecutionRunPublicState(
  */
 export async function projectExecutionRunGetResponse(
   run: ExecutionRunState,
-  request: Readonly<{ includeStructured?: boolean; includeLatestToolResult?: boolean; includeStartEnvironmentReceipt?: boolean }>,
+  request: Readonly<{
+    includeStructured?: boolean;
+    includeLatestToolResult?: boolean;
+    includeStartEnvironmentReceipt?: boolean;
+    requesterAccountId?: string;
+    observedInputTurn?: Readonly<{ occurrenceId: string; turn: ExecutionRunInputTurnV1 }> | null;
+  }>,
   owner: Readonly<{
     projectPublicState: (run: ExecutionRunState) => ExecutionRunPublicState;
     projectReviewFindings: (run: ExecutionRunState) => Promise<ReviewFindingsV2 | null>;
@@ -151,7 +203,12 @@ export async function projectExecutionRunGetResponse(
   const reviewFindings = includeStructured ? await owner.projectReviewFindings(run) : null;
   const structuredMeta = includeStructured ? run.structuredMeta ?? null : null;
   const usage = run.workflowUsage?.current();
-  const projected = owner.projectPublicState(run);
+  const state = owner.projectPublicState(run);
+  const observed = request.observedInputTurn;
+  const current = state.inputTurns?.occurrenceId === observed?.occurrenceId ? state.inputTurns?.current : undefined;
+  const projected = projectExecutionRunStateForRequester(run, observed
+    ? { ...state, inputTurns: { occurrenceId: observed.occurrenceId, ...(current ? { current } : {}), last: observed.turn } }
+    : state, request.requesterAccountId);
   const receipt = run.launch?.startEnvironment?.receipt;
   return {
     run: projected,

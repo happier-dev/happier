@@ -150,10 +150,15 @@ export async function startModelSourcePoolAppSession(params: {
   appliedTeamModel?: NonNullable<ReturnType<NonNullable<SessionLoopLifecycleParams['hookRuntime']['readAppliedTeamCredentialModel']>>>;
   readFailureEvidence: SessionBrokerApplicationEvidence['readFailureEvidence'];
   notifyTurnLifecycle: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
+  observeNewPendingPersonMessage?: SessionLoopLifecycleParams['session']['observeNewPendingPersonMessage'];
+  projectTurnMutation?: (mutation: Parameters<NonNullable<SessionLoopLifecycleParams['session']['enqueueSessionTurnMutation']>>[0]) => void;
 }) {
   const { agent, sessionId, cwd } = params;
   const base = createLifecycleParams({ sessionId, policyAgentId: agent, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   base.session.getProjectKey = () => null;
+  if (params.observeNewPendingPersonMessage) {
+    base.session.observeNewPendingPersonMessage = params.observeNewPendingPersonMessage;
+  }
   let promptCount = 0;
   if (params.piOpeningInput) {
     promptCount += 1;
@@ -177,6 +182,9 @@ export async function startModelSourcePoolAppSession(params: {
     capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
   });
   const mutations = vi.mocked(base.session.enqueueSessionTurnMutation!);
+  if (params.projectTurnMutation) {
+    mutations.mockImplementation(async mutation => { params.projectTurnMutation?.(mutation); });
+  }
   const ready = createDeferred<() => void>();
   const running = runInHostedSessionScope({ environment: params.environment ?? {} }, () => runSessionLoopLifecycle({
     ...base, opts: { ...base.opts, startedBy: 'daemon' }, agentCatalogEntry: params.catalogEntry, runtime,

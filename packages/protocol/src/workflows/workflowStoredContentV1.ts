@@ -1,3 +1,4 @@
+import { projectSharedActionFailureCauseV1 } from '../actions/actionFailureCauseV1.js';
 import type { WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -649,6 +650,17 @@ export function sealWorkflowProgressStoredEnvelopeV1(params: Readonly<{
   binding: WorkflowInvocationProgressStoredBindingV1;
   progress: z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
 }> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
+  // Invocation progress and its data key can be shared. The requester can resolve
+  // the exact private failure again through the retained child Run.
+  const reason = params.progress.reason;
+  const cause = reason?.failureCause;
+  if (reason && cause && 'connectedAccountTarget' in cause) {
+    const failureCause = projectSharedActionFailureCauseV1(cause);
+    return sealWorkflowStoredEnvelopeV1({
+      ...params, payload: { v: 2, binding: params.binding,
+        content: { ...params.progress, reason: { ...reason, failureCause } } },
+    });
+  }
   return sealWorkflowStoredEnvelopeV1({
     ...params, payload: { v: 2, binding: params.binding, content: params.progress },
   });

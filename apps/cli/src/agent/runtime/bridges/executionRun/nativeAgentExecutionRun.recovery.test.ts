@@ -5,6 +5,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createExecutionRunProviderRefusal, projectExecutionRunError } from './errors';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import {
     createNativeAgentSessionInteractionHostRuntime,
@@ -21,6 +23,7 @@ type RecoveryResult = Readonly<{ status: 'continue'; input: string; prepareResum
 describe('native Session Run recovery before terminalization', () => {
     function fixture(prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>, behavior: Readonly<{
         resumeFailure?: Error;
+        withoutProviderIdentity?: boolean;
         holdContinuation?: boolean;
         observeNativeTurnIds?: boolean;
         failureCount?: number;
@@ -47,7 +50,7 @@ describe('native Session Run recovery before terminalization', () => {
             return {
                 watch(next) {
                     listener = next; nativeListeners.add(next);
-                    emit({ kind: 'provider-session-id', providerSessionId: request.kind === 'resume' ? behavior.resumedProviderSessionId ?? request.providerSessionId : 'vendor-original' });
+                    if (!behavior.withoutProviderIdentity) emit({ kind: 'provider-session-id', providerSessionId: request.kind === 'resume' ? behavior.resumedProviderSessionId ?? request.providerSessionId : 'vendor-original' });
                     return { dispose() { nativeListeners.delete(next); listener = null; } };
                 },
                 async send(request) {
@@ -134,6 +137,25 @@ describe('native Session Run recovery before terminalization', () => {
             expect(f.messages.some(message => message.type === 'status' && message.status === 'error')).toBe(false);
             expect(JSON.stringify(f.messages)).toContain('Partial work. ');
             expect(JSON.stringify(f.messages)).toContain('Continued work.');
+        } finally { await f.host.dispose(); }
+    });
+
+    it('keeps the rejected Provider account in the first Run failure without reopening the Agent', async () => {
+        const refusal = createProviderErrorV1('provider_endpoint_unauthorized', {
+            connectedAccountTarget: { kind: 'account', account: {
+                service: { pluginId: 'fixture.provider', localId: 'api-key' }, accountId: 'refused',
+            } },
+        });
+        const f = fixture(async (_input, mode) => {
+            if (mode === 'provider_refusal_only') throw createExecutionRunProviderRefusal(refusal);
+            return { status: 'failed' };
+        }, { withoutProviderIdentity: true });
+        try {
+            await f.host.provisionRuntime({ initialPrompt: 'Perform work' });
+            const outcome = await f.host.waitForTurnCompletion!().catch(error => projectExecutionRunError(error));
+            expect(outcome).toMatchObject({ providerError: refusal });
+            expect(f.opens).toHaveLength(1);
+            expect(f.sends).toHaveLength(1);
         } finally { await f.host.dispose(); }
     });
 

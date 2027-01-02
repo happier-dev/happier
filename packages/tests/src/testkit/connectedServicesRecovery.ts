@@ -409,6 +409,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
   providerOrganizationId?: string;
   expiresAt?: number;
   expectedQualifiedCredentialRevision?: string;
+  explicitReconnect?: boolean;
 }>): Promise<string> {
   const now = Date.now();
   const providerAccountId = params.providerAccountId ?? `acct-${params.profileId}`;
@@ -448,6 +449,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
     })();
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
     ref, authenticationModeId: params.apiKey === undefined ? 'oauth' : 'api-key', content,
+    ...(params.explicitReconnect ? { reconnect: {} } : {}),
     ...(params.expectedQualifiedCredentialRevision
       ? { expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema.parse(params.expectedQualifiedCredentialRevision), expectedConfigurationRevision: null }
       : { expectedCredentialRevision: null }),

@@ -662,7 +662,7 @@ export function readExecutionRunIssueReason(presented: ReturnType<typeof present
         ?? (issue.code === 'credential_scope_denied' ? t('errors.permissionDenied') : null);
 }
 
-type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure' | 'poolName' | 'failureCause'>>;
+type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure' | 'poolName' | 'failureCause' | 'providerError'>>;
 
 export function presentSharedPoolSignInRefusal(code: unknown, poolName: unknown): string | null {
     return code === 'connected_account_not_lendable' && typeof poolName === 'string' && poolName.length > 0
@@ -754,6 +754,10 @@ export function presentExecutionRunFailure(
     }
     if (agent && error.code === EXECUTION_RUN_OWN_AGENT_UNAVAILABLE) return { reset: null, recovery: null,
         message: t('runs.runDetails.ownAgentUnavailable', { agent }) };
+    const exactKeyRefusal = error.providerError && presentProviderKeyRefusal(
+        error.providerError.code, error.providerError.connectedAccountTarget?.kind === 'account',
+    );
+    if (exactKeyRefusal) return { message: exactKeyRefusal.message, providerKeyError: error.providerError, reset: null, recovery: null };
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readExecutionRunIssueReason(issue, error.runtimeIssueV1)
@@ -764,7 +768,7 @@ export function presentExecutionRunFailure(
             ...(issue.recoveryAction === 'choose_model' ? { modelDetails: issue.technicalLines } : {}),
         };
     }
-    const keyRefusal = presentProviderKeyRefusal(error.code);
+    const keyRefusal = presentProviderKeyRefusal(error.code, false);
     if (keyRefusal) return { message: keyRefusal.message, providerKeyError: keyRefusal.error, reset: null, recovery: null };
     if (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
         const reason = error.message?.trim();
@@ -1120,10 +1124,10 @@ function presentProviderFailureCopy(error: ProviderErrorV1): string {
     return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
 }
 
-function presentProviderKeyRefusal(code: string | undefined) {
+function presentProviderKeyRefusal(code: string | undefined, hasConnectedAccount: boolean) {
     if (code !== 'provider_endpoint_unauthorized') return null;
     const error = createProviderErrorV1(code);
-    return { error, message: presentProviderFailureCopy(error) };
+    return { error, message: hasConnectedAccount ? t('session.providerEndpointFailure.unauthorized') : presentProviderFailureCopy(error) };
 }
 
 export function presentSessionProviderCreditRequired(
@@ -1245,7 +1249,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
     const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
-    const keyRefusal = modelTransition ? null : presentProviderKeyRefusal(providerCode.success ? providerCode.data : carriedCauseCode);
+    const keyRefusal = modelTransition ? null : presentProviderKeyRefusal(
+        providerCode.success ? providerCode.data : carriedCauseCode, Boolean(issue?.usageLimit?.connectedService),
+    );
     const cursorBillingCause = issue?.code === 'cursor_payment_method_required'
         ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
     const lostProviderConnection = readProviderConnectionLostPreview(issue?.code)

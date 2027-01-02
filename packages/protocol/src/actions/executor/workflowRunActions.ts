@@ -169,6 +169,7 @@ import type { WorkflowPluginSourceReaderV1 } from '../../workflows/workflowPlugi
 import { resolveInputTypeOptions, readInputFieldOptionsConstraint, validateInputFieldSchema, validateInputFieldValue } from '../../inputs/inputTypeRuntime.js';
 import type { InputOption } from '../../inputs/inputFields.js';
 import { usesAgentApprovalDefault } from '../actionApprovalPolicy.js';
+import type { ActionFailureCauseV1 } from '../actionFailureCauseV1.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
@@ -223,6 +224,7 @@ const EXACT_RECOVERY_WORKSPACE_FAILURES = new Set([
 
 /** Native observation only: a stopped acknowledgement is not proof of inactivity. */
 export type WorkflowInvocationRecoveryEvidence = Readonly<{
+  requesterFailureCause?: ActionFailureCauseV1;
   activity: 'active' | 'not_active' | 'unknown';
   canReattach: boolean;
   canContinueConversation: boolean;
@@ -235,6 +237,7 @@ export type WorkflowRetainedSessionRecoverySelection = Readonly<{
   discussionModel: boolean;
 }>;
 export type WorkflowInvocationRecoveryObservationInput = Readonly<{
+  includeRequesterFailureCause?: true;
   run: WorkflowRunSummaryV1;
   index: WorkflowRunInvocationIndexV1;
   progress: WorkflowProgressEnvelopeV1;
@@ -4670,7 +4673,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     signal?: AbortSignal,
     observeCache?: Map<string, Promise<WorkflowInvocationRecoveryEvidence>>,
     opened?: OpenedWorkflowRunContent,
-  ) => {
+    includeRequesterFailureCause?: true,
+  ): Promise<WorkflowInvocationRecoveryEvidence> => {
     // Structural frames do not own an executable input. Their replacement
     // eligibility is derived from the exact causal leaves below.
     // The workspace owner refuses before execution admission. Its retained
@@ -4692,7 +4696,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let pending = observeCache?.get(cacheKey);
     if (!pending) {
       pending = Promise.resolve(
-        deps.observeRecovery?.({ run, index: prior.index, progress: prior.progress, ...(signal ? { signal } : {}),
+        deps.observeRecovery?.({ run, index: prior.index, progress: prior.progress,
+          ...(includeRequesterFailureCause ? { includeRequesterFailureCause } : {}), ...(signal ? { signal } : {}),
           ...(prior.progress.blockKind === 'step' ? {
             readRetainedSessionSelection: async () => readRetainedSessionSelection(
               opened ?? await readAcceptedContent(run.id, signal), prior, signal),
@@ -7371,8 +7376,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       });
       const run = snapshot.run;
       const observeCache = new Map<string, Promise<WorkflowInvocationRecoveryEvidence>>();
+      const reason = progressForCaller.reason;
+      const cause = reason?.failureCause;
+      const origin = 'origin' in acceptedRun.accepted ? acceptedRun.accepted.origin : undefined;
+      const readsRequesterCause = progressForCaller.execution?.kind === 'detached_run'
+        && cause && 'nativeErrorCode' in cause && cause.nativeErrorCode === 'provider_endpoint_unauthorized'
+        && await readRunEditorAccountId(args.context) === readWorkflowRunStarterAccountIdV1(origin, accountId);
       const [evidence, restoreWorkspaces] = await Promise.all([
-        recoveryEvidence(run, opened, args.context.signal, observeCache, acceptedRun),
+        recoveryEvidence(run, opened, args.context.signal, observeCache, acceptedRun, readsRequesterCause ? true : undefined),
         opened.progress.reason?.code === 'workspace_unavailable'
           ? resolveRestoreWorkspaces(acceptedRun, opened, args.context.signal)
           : Promise.resolve<readonly WorkflowWorkspaceProgressV1[]>([]),
@@ -7389,7 +7400,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...film,
         invocation: {
           index: opened.index,
-          progress: progressForCaller,
+          progress: readsRequesterCause && reason && evidence.requesterFailureCause
+            ? { ...progressForCaller, reason: { ...reason, failureCause: evidence.requesterFailureCause } }
+            : progressForCaller,
           parentRevision: opened.parentRevision,
           recoveryAvailability: graph
             ? await recoveryAvailability(run, opened, args.context.signal, retryCausalSet, graph, restoreWorkspaces, observeCache)

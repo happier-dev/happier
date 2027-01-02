@@ -1625,7 +1625,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
 
     async function recoverNativeFailure(
         failure: Extract<AgentExecutionRunEvent, { kind: 'run-failed' | 'run-cancelled' }>,
-        source: string | Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>,
+        source: string | Extract<AgentExecutionRunOpenRequest, { kind: 'create' }> | null,
         attempt: NativeRuntimeRecoveryAttempt,
         failedTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
     ): Promise<void> {
@@ -1640,7 +1640,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     interruptedOriginId,
                     signal: recoverySignal,
                 },
-                prepare: params.options.prepareRuntimeFailureRecovery!,
+                prepare: source === null
+                    ? input => params.options.prepareRuntimeFailureRecovery!(input, 'provider_refusal_only')
+                    : params.options.prepareRuntimeFailureRecovery!,
                 turnId: interruptedOriginId,
                 originalText: activeInputText,
                 reachedAgent: nativeIdentity !== null && (activeInputReachedAgent || !usesSharedConversation),
@@ -1653,6 +1655,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         return;
                     }
                     recoverySignal.throwIfAborted();
+                    if (!source) return;
                     lastSequence = -1;
                     openRequest = {
                         ...source,
@@ -1680,7 +1683,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         settleEvent({ ...failure, ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}) });
                     }
                 },
-            });
+            }, source !== null);
             if (!continued && !terminal && recovery === attempt) {
                 recovery = null;
                 settleEvent(failure, undefined, failedTurn);
@@ -1769,21 +1772,19 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             // turn failure. Provider health facts cannot authorize continuation.
             && normalizedEvent.diagnostic.code !== 'acp_input_custody_unknown'
             && normalizedEvent.diagnostic.code !== 'acp_input_rejected_before_effect'
-            && params.supportsResume && params.options.prepareRuntimeFailureRecovery
+            && params.options.prepareRuntimeFailureRecovery
             && (!recovery || (!usesSharedConversation && admittedInputMeta?.localInputId === recovery.continuationInputId))
             && !refusedTurn) {
             const freshRequest = bounded && usesSharedConversation && failedTurn && openRequest?.kind === 'create'
                 && !providerWorkObserved && canReplayFirstInputWithoutIdentity(normalizedEvent.diagnostic) ? openRequest : null;
-            const source = checkpointId ?? freshRequest;
-            if (source !== null) {
-                const previous = recovery;
-                const attempt = new NativeRuntimeRecoveryAttempt();
-                recovery = attempt;
-                previous?.endWaiting(publishRecoveryProgress);
-                previous?.abort(new Error('Native continuation failed'));
-                recoverySettled = attempt.start(() => recoverNativeFailure(normalizedEvent, source, attempt, failedTurn));
-                return;
-            }
+            const source = params.supportsResume ? checkpointId ?? freshRequest : null;
+            const previous = recovery;
+            const attempt = new NativeRuntimeRecoveryAttempt();
+            recovery = attempt;
+            previous?.endWaiting(publishRecoveryProgress);
+            previous?.abort(new Error('Native continuation failed'));
+            recoverySettled = attempt.start(() => recoverNativeFailure(normalizedEvent, source, attempt, failedTurn));
+            return;
         }
         settleEvent(normalizedEvent, refusedTurn, failedTurn);
     }
@@ -2866,7 +2867,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     await publishSkillLaunchNotice(sessionContext.capabilityNoticeSession, sessionContext.skills);
                     assertUsable();
                 }
-                if (supportsResume && params.options.prepareRuntimeFailureRecovery) {
+                if (params.options.prepareRuntimeFailureRecovery) {
                     recoveringSession = createRecoveringAgentSessionRuntime({
                         session: opened,
                         request,
@@ -2903,7 +2904,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         },
                         ...(params.options.connectedServiceRuntimeTurnCompleted ? { onTurnCompleted: params.options.connectedServiceRuntimeTurnCompleted } : {}),
                         signal,
-                    }, sendRunInput);
+                    }, sendRunInput, supportsResume);
                     opened = recoveringSession;
                 }
                 const openedSession = opened;

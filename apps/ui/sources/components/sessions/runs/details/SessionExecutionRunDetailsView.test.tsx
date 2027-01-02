@@ -2132,6 +2132,25 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(vi.mocked(router.push)).toHaveBeenCalledWith(`/inbox/approvals/run-send-approval?serverId=${encodeURIComponent(serverId)}`);
         expect(close.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(router.push).mock.invocationCallOrder[0]!);
     });
+    it('offers replacement of the exact key rejected by a detached Run', async () => {
+        const { createProviderErrorV1 } = await import('@happier-dev/protocol/providers/errors');
+        runState = createRun({ status: 'failed', finishedAtMs: 2, error: {
+            code: 'provider_endpoint_unauthorized',
+            providerError: createProviderErrorV1('provider_endpoint_unauthorized', {
+                connectedAccountTarget: { kind: 'account', account: {
+                    service: { pluginId: 'fixture.provider', localId: 'api-key' }, accountId: 'refused-account',
+                } },
+            }),
+        } });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        expect(screen.getTextContent()).toContain('session.providerEndpointFailure.unauthorized');
+        expect(screen.findAllHostsByTestId('provider-key-recovery')).toHaveLength(1);
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        await screen.pressByTestIdAsync('provider-key-recovery');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('accountId=refused-account'));
+    });
     it.each(['running', 'cancelled', 'failed'] as const)('shows the unfinished answer of a detached %s Run after opening its page', async status => {
         const partial = 'This is only the first part of the answer.';
         runState = createRun({

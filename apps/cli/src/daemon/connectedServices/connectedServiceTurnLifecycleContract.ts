@@ -10,6 +10,7 @@ export const ConnectedServiceTurnLifecycleRequestBodySchema =
   lazyZodSchema(() => z.strictObject({
     sessionId: z.string().check(z.minLength(1)),
     turnId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
+    inputLocalId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     event: z.enum([
       'prompt_or_steer',
       'task_started',

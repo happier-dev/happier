@@ -73,7 +73,7 @@ import { hasToolCarriedStructuredResultCard } from '@/components/sessions/transc
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions';
+import { readSessionHostOnboardingPresentationV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions';
 import { useMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
 import { useTranscriptNicknameTargets } from '@/components/sessions/transcript/references/TranscriptNicknameReferences';
 import { StructuredReferencesRow } from '@/components/sessions/transcript/references/StructuredReferencesRow';
@@ -1027,8 +1027,9 @@ function TranscriptReactionTargetLink(props: Readonly<{
   </>;
 }
 
-function SessionProviderKeyRecovery({ error, sessionId, serverId, navigate }: Readonly<{
+function SessionProviderKeyRecovery({ error, connectedService, sessionId, serverId, navigate }: Readonly<{
   error: ProviderErrorV1;
+  connectedService: React.ComponentProps<typeof ProviderKeyRecovery>['connectedService'];
   sessionId: string;
   serverId: string | null;
   navigate: (href: string) => void;
@@ -1037,7 +1038,7 @@ function SessionProviderKeyRecovery({ error, sessionId, serverId, navigate }: Re
   if (!session || !isSessionAccessOwner(session.access, session.accessLevel)) return null;
   const metadata = readSessionOwnerMetadataView(session);
   const binding = readSessionProviderBindingMetadataV1(metadata);
-  return <ProviderKeyRecovery error={error} connectionId={binding?.connectionId ?? null}
+  return <ProviderKeyRecovery error={error} connectionId={binding?.connectionId ?? null} connectedService={connectedService}
     machine={resolveSessionProviderRecoveryTarget(session, metadata?.machineId)} serverId={serverId} navigate={navigate} />;
 }
 
@@ -1086,10 +1087,15 @@ function TranscriptTextNoticeRow(props: Readonly<{
   const keyError = presentation?.providerKeyError;
   const runKeyRecovery = React.useContext(RunProviderKeyRecoveryContext);
   const inlineRunKeyRecovery = runKeyRecovery?.messageId === props.message.id ? runKeyRecovery.action : null;
+  const navigate = transcriptSource.navigate;
   const providerRecovery = runKeyRecovery === undefined && keyError && sessionAddress && transcriptSource.kind === 'app'
-    && transcriptSource.navigate
-    ? <SessionProviderKeyRecovery error={keyError} sessionId={props.sessionId} serverId={transcriptSource.serverId}
-        navigate={transcriptSource.navigate} /> : null;
+    && navigate
+    ? (failed: SessionTurnV1) => {
+        const account = failed.lastRuntimeIssue?.usageLimit?.connectedService;
+        if (runtimeIssue?.usageLimit?.connectedService && !account?.profileId) return null;
+        return <SessionProviderKeyRecovery error={keyError} connectedService={account}
+          sessionId={props.sessionId} serverId={transcriptSource.serverId} navigate={navigate} />;
+      } : null;
   const offerResend = runtimeIssue?.failureCause?.phase === 'turn' || isAgentsAtOnceLimitIssue(runtimeIssue);
   const recovery = runtimeIssue?.source === 'team_credential' || runtimeIssue?.teamCredential
     ? <TeamCredentialDenialRecovery issue={runtimeIssue} address={sessionAddress} />

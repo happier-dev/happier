@@ -2716,6 +2716,48 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         }));
     });
 
+    it('does not move the pool on an old refusal for the same key after A → B → A', async () => {
+        const sessionId = 'running-codex-session';
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const groupId = 'pool';
+        const profileId = 'primary';
+        const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        const current: ConnectedServiceAuthGroupSwitchState<typeof serviceId> = {
+            serviceId, groupId, activeProfileId: profileId, generation: 12, credentialRevision: revision,
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
+            members: [profileId, 'backup'].map((id, priority) => ({ profileId: id, priority, enabled: true, createdAtMs: 1 })),
+            memberStatesByProfileId: new Map(),
+        };
+        const commitSwitch = vi.fn(async () => ({ ...current, activeProfileId: 'backup', generation: 13 }));
+        const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+            nowMs: () => 1_000,
+            loadState: async () => current,
+            commitSwitch,
+            applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+        });
+        const refusedCredentialRevisions = new Map<string, string | null>();
+        await handleConnectedServiceRuntimeAuthFailureForSession({
+            sessionId,
+            classification: {
+                kind: 'auth_expired', serviceId, groupId, profileId, groupGeneration: 10,
+                expectedCredentialRevision: revision, source: 'structured_provider_error',
+                resetsAtMs: null, planType: null, rateLimits: null,
+            },
+            getChildren: () => [{
+                trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: sessionId,
+            }],
+            resolveRegisteredRuntimeAuthFailureSource: async () => ({
+                serviceId, groupId, profileId, generation: 12, credentialRevision: revision,
+            }),
+            switchCoordinator: {
+                switchAfterClassifiedFailure: request => coordinator.switchAfterClassifiedFailure({ ...request, refusedCredentialRevisions }),
+            },
+        });
+        expect(commitSwitch).not.toHaveBeenCalled();
+        expect(refusedCredentialRevisions.size).toBe(0);
+    });
+
     it('records one switch when a quota reading moves the pool before the interrupted turn retries', async () => {
         const sessionId = 'running-codex-session';
         const serviceId = 'happier.agent.codex/openai-codex';

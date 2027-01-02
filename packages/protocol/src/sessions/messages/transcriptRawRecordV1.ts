@@ -35,6 +35,7 @@ import { UsagePromptCompositionSchema } from '../../usage/coach/usagePromptCompo
 import { UsageMcpBindingUsageSchema } from '../../usage/coach/usageMcpBindingUsage.js';
 import { isSessionFollowWakeEventLocalId } from '../follow/sessionFollowTransportV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
+import { runtimeFailureDiagnosticLocalId } from '../control/runtimeIssueV1.js';
 
 const UsageDataSchema = lazyZodSchema(() => z.looseObject({
     input_tokens: z.number(),
@@ -1157,6 +1158,11 @@ export function buildRuntimeAuthRecoveryAttemptTransitionLocalId(input: Readonly
 export function buildRuntimeAuthSignInReportId(diagnosticLocalId: string): `runtime-auth-report:sign-in:${string}` {
   const digest = encodeBase64(sha256(utf8ToBytes(diagnosticLocalId)), 'base64url');
   return `runtime-auth-report:sign-in:${digest}`;
+}
+
+/** The runner's report and the chooser both refer to the same diagnostic Turn. */
+export function buildTurnSignInReportId(turnId: string): `runtime-auth-report:sign-in:${string}` {
+  return buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(turnId));
 }
 
 export function buildRuntimeAuthSignInRecoveredLocalId(diagnosticLocalId: string): string {

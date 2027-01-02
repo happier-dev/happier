@@ -13,7 +13,7 @@ import { startFakeTokenServer } from '../../src/testkit/connectedServicesCodexDa
 import { createConnectedServiceProfile, createQualifiedConnectedAccountGroup, fetchQualifiedConnectedAccountGroup } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
-import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
+import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { repoRootDir } from '../../src/testkit/paths';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { waitForSessionActive } from '../../src/testkit/providers/scenarios/sessionRuntime';
@@ -29,9 +29,21 @@ const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup().catch(() => {}); }, 120_000);
 
 /** The vendor withdrew the sign-in of "work": Codex is refused in its turn and the renewal fails too. */
-async function startPool(what: string, input: Readonly<{ backupWorks: boolean; sessions: number; workStatus?: 403 }>) {
+async function startPool(what: string, input: Readonly<{ backupWorks: boolean; sessions: number; workStatus?: 403;
+  manualReplacement?: true; onFirstRefusal?: () => Promise<void>; }>) {
   const testDir = run.testDir(`codex-refused-sign-in-${what}`);
-  const vendor = await startFakeTokenServer({ respond: ({ path, body }) => path === '/oauth/token'
+  const submissions = new Map<string, { profile: string; text: string }>();
+  const vendor = await startFakeTokenServer({ respond: async ({ path, body }) => {
+    if (path === '/responses' && input.manualReplacement) {
+      const { accessToken, userText, pid, threadId, turnId } = JSON.parse(body);
+      const profile = ['work', 'backup', 'chosen'].find(id => accessToken === `${id}-access`) ?? 'unknown';
+      // App Server can make several HTTP requests inside the same Turn.
+      submissions.set(JSON.stringify([profile, pid, threadId, turnId]), { profile, text: userText });
+      if (profile === 'chosen' || (profile === 'work' && submissions.size === 1)) return { status: 200, body: {} };
+      if (profile === 'work') await input.onFirstRefusal?.();
+      return { status: 401, body: { error: { code: 'token_invalidated' } } };
+    }
+    return path === '/oauth/token'
     ? { status: 400, body: { error: 'invalid_grant' } }
     : path === '/responses'
       ? JSON.parse(body).accessToken === 'backup-access' && input.backupWorks
@@ -42,7 +54,8 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
     : path.endsWith('/wham/usage') ? { status: 200, body: { plan_type: 'plus', rate_limit: { allowed: true, limit_reached: false,
         primary_window: { used_percent: 10, limit_window_seconds: 18_000, reset_at: Math.floor(Date.now() / 1000) + 9_000 },
         secondary_window: { used_percent: 10, limit_window_seconds: 604_800, reset_at: Math.floor(Date.now() / 1000) + 300_000 } } } }
-    : { status: 503, body: {} } });
+    : { status: 503, body: {} };
+  } });
   cleanups.push(vendor.stop);
   const vendorEnv = { HAPPIER_E2E_FAKE_CODEX_VENDOR_URL: vendor.tokenUrl, NODE_OPTIONS: `${withWorkspaceSourceRuntime(process.env).NODE_OPTIONS} --import ${
     pathToFileURL(resolve(repoRootDir(), 'packages/tests/src/fixtures/fake-codex-vendor-api.mjs')).href}` };
@@ -60,7 +73,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
   } });
   // Its own small repository: without it the turn waits for Git in the one around the test folder.
   execFileSync('git', ['init', '--quiet', workspaceDir]);
-  for (const profileId of ['work', 'backup']) {
+  for (const profileId of input.manualReplacement ? ['work', 'backup', 'chosen'] : ['work', 'backup']) {
     await createConnectedServiceProfile({ serviceId, profileId,
       fixture: { serverBaseUrl: baseUrl, auth: account.auth, accountSecret: account.auth.accountSigningSeed, machineKey, contentRoot },
       providerEmail: `${profileId}@example.test`, accessToken: `${profileId}-access`, refreshToken: `${profileId}-refresh`,
@@ -94,11 +107,23 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
     if (crypto?.mode !== 'e2ee') throw new Error('Expected an open encrypted Session');
     const prompt = `Finish this once ${randomUUID()}`;
     return { prompt, state,
-      send: async () => {
+      send: async (text = prompt, kind: 'send_now' | 'enqueue' = 'send_now') => {
         const localId = randomUUID();
-        const sent = await enqueuePendingQueueV2({ baseUrl, token, sessionId, localId, messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' },
-          ciphertext: encryptStoredSessionPayload({ ...crypto, payload: { role: 'user', content: { type: 'text', text: prompt }, localId, meta: { source: 'ui', sentFrom: 'e2e' } } }) });
+        const sent = await enqueuePendingQueueV2({ baseUrl, token, sessionId, localId, messageRole: 'user', requestedAction: { v: 1, kind },
+          ciphertext: encryptStoredSessionPayload({ ...crypto, payload: { role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' } } }) });
         expect(sent.status).toBe(200);
+        return localId;
+      },
+      pending: async () => (await listPendingQueueV2({ baseUrl, token, sessionId })).data.pending ?? [],
+      chooseAccount: async () => {
+        const result = await daemonControlPostJson({
+          port: daemon.state.httpPort, controlToken: daemon.state.controlToken, path: '/connected-service-auth/session/switch',
+          timeoutMs: 90_000, body: { sessionId, agentId: 'codex', bindings: { v: 2, bindingsByServiceId: {
+            [ConnectedAccountServiceKeyIngressSchema.parse(serviceId)]: { source: 'connected', selection: 'profile', profileId: 'chosen' },
+          } } },
+        });
+        expect(result.status, JSON.stringify(result.data)).toBe(200);
+        expect(result.data).toMatchObject({ ok: true, result: { ok: true } });
       },
       transcript: async () => (await fetchMessagesSince({ baseUrl, token, sessionId, afterSeq: 0 }))
         .map(row => JSON.stringify(decryptStoredSessionPayload({ ...crypto, value: row.content.c }))),
@@ -106,7 +131,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
       log: async () => (await readFakeCodexAppServerRequestLog(requestLogPath)).map(request => [request.method, request.method === 'turn/start' ? (request.params as { input?: unknown }).input : null]),
       turns: async () => (await readFakeCodexAppServerRequestLog(requestLogPath)).filter(request => request.method === 'turn/start').length };
   }));
-  return { sessions, baseUrl, token, serverId: journey.serverId, credentials: account.uiCredentials, renewals: () => vendor.requests().filter(request => request.path === '/oauth/token').map(request => new URLSearchParams(request.body).get('refresh_token')),
+  return { sessions, submissions: () => [...submissions.values()], baseUrl, token, serverId: journey.serverId, credentials: account.uiCredentials, renewals: () => vendor.requests().filter(request => request.path === '/oauth/token').map(request => new URLSearchParams(request.body).get('refresh_token')),
     readPool: async () => await fetchQualifiedConnectedAccountGroup(pool) };
 }
 
@@ -174,6 +199,56 @@ it('asks for a sign-in that names the account only when no account of the pool w
   const source = toWorkReportSessionSource({ record: renderable, serverId }, Date.now());
   const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue, undefined, { sessionId: id, serverId });
   expect(cause).toMatchObject({ waits: true, account: { serviceId: qualifiedServiceId, accountId: 'backup' } });
+}, 600_000);
+
+it('answers the refused Codex input before its queued follower after both pool logins fail', async () => {
+  const releaseRefusal = Promise.withResolvers<void>();
+  const { sessions: [session], submissions } = await startPool('manual-after-both-refused', {
+    backupWorks: false, sessions: 1, manualReplacement: true,
+    onFirstRefusal: () => releaseRefusal.promise,
+  });
+  if (!session) throw new Error('Expected the Codex Session');
+  const warm = `Warm ${randomUUID()}`;
+  const waiting = `Queued ${randomUUID()}`;
+  const ordinary = `Ordinary ${randomUUID()}`;
+  const waitForAnswer = (text: string) => waitFor(async () => (await session.transcript()).some(line => line.includes(`${text}:done`)),
+    { timeoutMs: 65_000, context: `Codex answers ${text}` });
+  await session.send(warm);
+  await waitForAnswer(warm);
+  let waitingId: string;
+  try {
+    await session.send();
+    await waitFor(() => submissions().some(row => row.profile === 'work' && row.text.includes(session.prompt)),
+      { timeoutMs: 45_000, context: 'the first Codex account receives message 2' });
+    waitingId = await session.send(waiting, 'enqueue');
+  } finally {
+    releaseRefusal.resolve();
+  }
+  await waitFor(async () => (await session.transcript()).some(line =>
+    line.includes('"type":"connected-service-runtime-auth-recovery"') && line.includes('"terminal":true')
+    && line.includes('connected_service_credential_reconnect_required')),
+  { timeoutMs: 90_000, context: 'Codex stops after the second login refuses the interrupted input' });
+  const continuedPrompt = /Continue where you left off\s*$/u;
+  const isInterruptedInput = (text: string) => text.includes(session.prompt) || continuedPrompt.test(text);
+  expect(submissions().map(row => row.profile)).toEqual(['work', 'work', 'backup']);
+  expect(submissions()[0]?.text).toContain(warm);
+  expect(submissions()[1]?.text).toContain(session.prompt);
+  expect(isInterruptedInput(submissions()[2]!.text)).toBe(true);
+  expect(await session.pending()).toContainEqual(expect.objectContaining({ localId: waitingId }));
+  await session.chooseAccount();
+  await waitForAnswer(waiting);
+  const resumed = submissions().filter(row => row.profile === 'chosen');
+  expect(resumed).toHaveLength(2);
+  expect(isInterruptedInput(resumed[0]!.text)).toBe(true);
+  await waitForAnswer(resumed[0]!.text.includes(session.prompt) ? session.prompt : 'Continue where you left off');
+  expect((await session.transcript()).filter(line => line.includes(`"text":"${session.prompt}"`))).toHaveLength(1);
+  await session.send(ordinary);
+  await waitForAnswer(ordinary);
+  expect(submissions().slice(3)).toEqual([
+    { profile: 'chosen', text: resumed[0]!.text },
+    { profile: 'chosen', text: expect.stringContaining(waiting) },
+    { profile: 'chosen', text: expect.stringContaining(ordinary) },
+  ]);
 }, 600_000);
 
 it('keeps a direct vendor 403 as a provider refusal', async () => {

@@ -1,3 +1,4 @@
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -1423,8 +1424,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         : session !== null && isSessionAccessOwner(session.access, session.accessLevel);
     const runModel = modelRun?.resolvedSelection?.modelSelection;
     const runConnectionId = runModel ? readSessionModelRefProviderConnectionId(runModel) : null;
-    const keyRecovery = turnFailure?.providerKeyError && ownerCanRecoverKey && runConnectionId ? <ProviderKeyRecovery
-        error={turnFailure.providerKeyError} connectionId={runConnectionId}
+    const refusedTarget = turnFailure?.providerKeyError?.connectedAccountTarget;
+    const refusedAccount = refusedTarget?.kind === 'account' ? refusedTarget.account : null;
+    const connectedService = refusedAccount
+        ? { serviceId: buildQualifiedPluginContributionKey(refusedAccount.service), profileId: refusedAccount.accountId, groupId: null }
+        : undefined;
+    const keyRecovery = turnFailure?.providerKeyError && ownerCanRecoverKey && (connectedService || runConnectionId) ? <ProviderKeyRecovery
+        error={turnFailure.providerKeyError} connectionId={runConnectionId} connectedService={connectedService}
         serverId={runActivityServerId ?? null}
         machine={providerConnectionRouteTargetForAddress({
             serverId: runActivityServerId ?? null, machineId: runActivityMachineId ?? session?.metadata?.machineId ?? null,

@@ -357,7 +357,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
         interruptedOriginId: string;
         signal: AbortSignal;
         onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void;
-    }>) => Promise<Readonly<{
+    }>, mode?: 'provider_refusal_only') => Promise<Readonly<{
         status: 'continue';
         input: string;
         /** Called after the failed native occurrence has released its state. */

@@ -530,6 +530,48 @@ func TestParseRetryAfterMSRejectsOverflowingIntegerSeconds(t *testing.T) {
 	}
 }
 
+func TestLeaseTransportDistinguishesForbiddenCredentialsFromPermissions(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name     string
+		body     string
+		rejected bool
+	}{
+		{name: "scope", body: `{"error":{"message":"Insufficient scope for this token"}}`},
+		{name: "token scope", body: `{"error":{"message":"Invalid token scope"}}`},
+		{name: "model", body: `{"error":{"message":"No access to this model"}}`},
+		{name: "generic type", body: `{"error":{"type":"authentication_error"}}`},
+		{name: "revoked", body: `{"error":{"message":"The API key is revoked"}}`, rejected: true},
+		{name: "expired", body: `{"error":{"code":"api_key_expired"}}`, rejected: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("member-a", nil)}}
+			upstream := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header),
+					Body: io.NopCloser(strings.NewReader(testCase.body)), Request: request}, nil
+			})
+			provider, err := newLeaseRoundTripperProvider(
+				[]AuthEntry{testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")}, broker, upstream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "https://upstream.invalid/v1/responses", strings.NewReader("{}"))
+			response, err := provider.RoundTripperFor(&coreauth.Auth{ID: "codex", Provider: "codex"}).RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != http.StatusForbidden || string(body) != testCase.body {
+				t.Fatalf("client saw %d %q (%v), want the upstream refusal", response.StatusCode, body, err)
+			}
+			if got := len(broker.authFailures) == 1; got != testCase.rejected {
+				t.Fatalf("reported credential rejection = %v, want %v", got, testCase.rejected)
+			}
+		})
+	}
+}
+
 // OpenRouter's documented refusals (2026-12-23):
 // https://openrouter.ai/docs/api_reference/limits.md#handling-402-errors
 // https://openrouter.ai/docs/api_reference/errors-and-debugging.md#budget-errors
@@ -566,6 +608,8 @@ func TestLeaseTransportReportsTheLimitARefusalNames(t *testing.T) {
 			body: `{"error":{"code":429,"message":"Rate limited"}}`},
 		{name: "another service's code", status: 402, wantReported: true, wantCode: "credit_balance_exhausted", wantCategory: "usage_limit",
 			body: `{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota"}}`},
+		{name: "a coded limit with an object message", status: 402, wantReported: true, wantCode: "credit_balance_exhausted", wantCategory: "usage_limit",
+			body: `{"error":{"code":"credit_balance_exhausted","message":{"detail":"No credits"}}}`},
 		{name: "a 402 that names no limit", status: 402, body: `{"error":{"code":402,"message":"Payment required"}}`},
 		{name: "a 403 set by the organization", status: 403,
 			body: `{"error":{"code":403,"metadata":{"limit_source":"openrouter_guardrail_budget","scope":"member","resets_at":"2026-10-12T00:00:00.000Z"}}}`},

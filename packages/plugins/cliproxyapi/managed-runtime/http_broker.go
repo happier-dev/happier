@@ -25,6 +25,8 @@ const (
 	ConnectedAccountRequestAuthQuotaFailurePath = "/connected-accounts/request-auth/quota-failure"
 	ConnectedAccountCapabilityHeader            = "x-happier-connected-account-capability"
 	connectedAccountExhaustedHeader             = "X-Happier-Connected-Account-Exhausted"
+	providerRequestEvidenceHeader               = "X-Happier-Provider-Request-Evidence"
+	providerRequestSuccessPath                  = "/connected-accounts/request-auth/provider-success"
 	// Quota reports keep their existing request-auth transport lifetime.
 	requestAuthBrokerTransportTimeout = 30 * time.Second
 	// An authentication-failure report may trigger the daemon's canonical
@@ -109,15 +111,16 @@ func (b *HTTPBroker) LookupRequestAuth(ctx context.Context, purpose QualifiedPur
 		return RequestAuthHeaders{}, fmt.Errorf("request-auth purpose is invalid: %w", err)
 	}
 	var lease RequestAuthHeaders
-	_, err := b.post(ctx, ConnectedAccountRequestAuthLookupPath, struct {
+	headers, err := b.post(ctx, ConnectedAccountRequestAuthLookupPath, struct {
 		Purpose QualifiedPurpose `json:"purpose"`
-	}{Purpose: purpose}, &lease, 0)
+	}{Purpose: purpose}, &lease, 0, "1")
 	if err != nil {
 		return RequestAuthHeaders{}, err
 	}
 	if err := validateRequestAuthHeaders(lease, time.Now()); err != nil {
 		return RequestAuthHeaders{}, fmt.Errorf("request-auth broker returned an invalid lease: %w", err)
 	}
+	lease.RequestEvidence = headers.Get(providerRequestEvidenceHeader)
 	return lease, nil
 }
 
@@ -126,7 +129,7 @@ func (b *HTTPBroker) ReportAuthFailure(ctx context.Context, request ConnectedAcc
 		return RequestAuthFailureOutcome{}, fmt.Errorf("auth-failure report must use authentication class")
 	}
 	var outcome RequestAuthFailureOutcome
-	if _, err := b.post(ctx, ConnectedAccountRequestAuthFailurePath, request, &outcome, requestAuthRecoveryReportTimeout); err != nil {
+	if _, err := b.post(ctx, ConnectedAccountRequestAuthFailurePath, request, &outcome, requestAuthRecoveryReportTimeout, request.RequestEvidence); err != nil {
 		return RequestAuthFailureOutcome{}, err
 	}
 	if !validFailureStatus(outcome.Status) {
@@ -140,7 +143,7 @@ func (b *HTTPBroker) ReportQuotaFailure(ctx context.Context, request ConnectedAc
 		return RequestAuthFailureOutcome{}, fmt.Errorf("quota-failure report must use quota class")
 	}
 	var outcome RequestAuthFailureOutcome
-	headers, err := b.post(ctx, ConnectedAccountRequestAuthQuotaFailurePath, request, &outcome, requestAuthBrokerTransportTimeout)
+	headers, err := b.post(ctx, ConnectedAccountRequestAuthQuotaFailurePath, request, &outcome, requestAuthBrokerTransportTimeout, "")
 	if err != nil {
 		return RequestAuthFailureOutcome{}, err
 	}
@@ -152,7 +155,12 @@ func (b *HTTPBroker) ReportQuotaFailure(ctx context.Context, request ConnectedAc
 	return outcome, nil
 }
 
-func (b *HTTPBroker) post(ctx context.Context, path string, input, output any, operationTimeout time.Duration) (http.Header, error) {
+func (b *HTTPBroker) reportProviderSuccess(ctx context.Context, lease RequestAuthHeaders) {
+	var outcome RequestAuthFailureOutcome
+	_, _ = b.post(ctx, providerRequestSuccessPath, lease.CredentialContext, &outcome, requestAuthBrokerTransportTimeout, lease.RequestEvidence)
+}
+
+func (b *HTTPBroker) post(ctx context.Context, path string, input, output any, operationTimeout time.Duration, requestEvidence string) (http.Header, error) {
 	if b == nil || b.client == nil {
 		return nil, fmt.Errorf("request-auth broker is not initialized")
 	}
@@ -184,6 +192,9 @@ func (b *HTTPBroker) post(ctx context.Context, path string, input, output any, o
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(ConnectedAccountCapabilityHeader, transport.capability)
+	if requestEvidence != "" {
+		request.Header.Set(providerRequestEvidenceHeader, requestEvidence)
+	}
 	response, err := b.client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("request-auth broker operation failed: %w", err)

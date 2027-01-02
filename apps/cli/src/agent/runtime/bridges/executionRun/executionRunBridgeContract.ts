@@ -135,6 +135,7 @@ export interface ExecutionRunHostBridgeContract {
     /** A protected attached observation lists only the Runs of this Account. Null has no requester proof. */
     protectedObservationAccountId: string | null | undefined,
     scopedWorkProof: DetachedWorkProof | null | undefined,
+    requesterAccountId?: string,
   ): ExecutionRunListResponse | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;

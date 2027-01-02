@@ -5,6 +5,7 @@ import type { ExecutionRunState } from './executionRunTypes';
 import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { readSessionRuntimeFailureCause, readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSharedActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { parseDelegateOutputV1, type DelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -27,7 +28,8 @@ function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntime
   const metadata = projectSessionRuntimeIssueMetadataV1(issue);
   const published = projectRuntimeIssueForServer(issue);
   const { teamCredential } = published;
-  const { actionCause, finiteCommandFailure } = published.failureCause ?? {};
+  const { finiteCommandFailure } = published.failureCause ?? {};
+  const actionCause = projectSharedActionFailureCauseV1(published.failureCause?.actionCause);
   const reason = readNativeFailureReason(issue, published)?.reason;
   return {
     ...metadata,

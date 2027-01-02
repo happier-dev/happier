@@ -220,7 +220,8 @@ function classifyExecutionRunOpeningFailure(error: unknown, agentId: string): Re
 }
 
 export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1 | undefined {
-  const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  const diagnostic = readRuntimeTurnFailureAlreadySurfacedEvent(error)?.diagnostic ?? error;
+  const details = diagnostic && typeof diagnostic === 'object' && 'details' in diagnostic ? diagnostic.details : undefined;
   const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details
     ? details.providerError : error);
   return parsed.success ? parsed.data : undefined;
@@ -444,8 +445,10 @@ export function createExecutionRunDiagnosticError(diagnostic: AgentRuntimeDiagno
     phase: 'dispatch', errorClass: 'Error', errorCode: diagnostic.code, httpStatus: null, requestId,
   }) : undefined);
   const failureCause = withExecutionRunFailureRequestId(cause, requestId);
+  const providerError = readExecutionRunProviderRefusal(diagnostic);
   return Object.assign(createExecutionRunCodedError(diagnostic.code, diagnostic.message ?? diagnostic.code), {
     ...(failureCause ? { failureCause } : {}),
+    ...(providerError ? { details: { providerError } } : {}),
     // The issue's preview quotes the message; the Error keeps it raw for the one masking projector.
     runtimeIssueV1: classifyPrimarySessionRuntimeIssue({ cause: 'session_error', occurredAt, provider: agentId,
       error: diagnostic.message === undefined ? diagnostic : { ...diagnostic, message: readExecutionRunErrorMessage(diagnostic, '') } }),

@@ -1,3 +1,4 @@
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionStartSelectionUnavailableV1Schema, type SessionStartSelectionUnavailableReasonV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -168,7 +169,7 @@ export const ConnectedServiceRunRuntimeFailureRecoveryRequestSchema = (<T extend
 export type ConnectedServiceRunRuntimeFailureRecoveryRequest = z.infer<typeof ConnectedServiceRunRuntimeFailureRecoveryRequestSchema>;
 export const ConnectedServiceRunRuntimeFailureRecoveryResultSchema = z.union([
     z.strictObject({ status: z.literal('continue'), input: z.string().check(z.minLength(1)), rematerialize: z.boolean() }),
-    z.strictObject({ status: z.literal('failed'), reason: z.optional(z.string()) }),
+    z.strictObject({ status: z.literal('failed'), reason: z.optional(z.union([z.string(), ProviderErrorV1Schema])) }),
 ]);
 export type ConnectedServiceRunRuntimeFailureRecoveryResult = z.infer<typeof ConnectedServiceRunRuntimeFailureRecoveryResultSchema>;
 /** Optional progress on the admitted recovery request; the final result is unchanged. */

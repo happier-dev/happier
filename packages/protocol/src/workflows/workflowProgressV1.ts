@@ -2,6 +2,7 @@ import { BrowserPreparedAnswerV1Schema } from '../browser/requestRules/v1.js';
 import { isVersionedArtifact, WorkerDeliverablesV1Schema } from '../sessions/relations/workerUpdateV1.js';
 import { GITLAB_WEBHOOK_SIGNING_UNAVAILABLE } from '../plugins/contributions/webhooks.js';
 import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { projectSharedActionFailureCauseV1 } from '../actions/actionFailureCauseV1.js';
 import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
 import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePresentation.js';
 import { MachinePoolCapacityWaitV1Schema } from '../machines/pools/capacityWaitV1.js';
@@ -1346,7 +1347,8 @@ export function applyWorkflowInvocationFactV1(
   }>,
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
-  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, poolCapacityWait: reportedCapacityWait, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, checkReading, ...fields } = owned;
+  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause: nativeCause, poolCapacityWait: reportedCapacityWait, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, checkReading, ...fields } = owned;
+  const failureCause = projectSharedActionFailureCauseV1(nativeCause);
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
   const settlesApprovalStop = observation?.lifecycle === 'cancelled'

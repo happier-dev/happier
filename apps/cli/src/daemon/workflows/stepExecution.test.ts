@@ -21,6 +21,7 @@ import { createWorkflowInvocationRecoveryFactWriter } from './recovery';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 
@@ -725,6 +726,29 @@ describe('Workflow detached Execution Run step execution', () => {
     await expect(observeWorkflowDetachedExecutionRunInput({
       runId: 'run-1', localInputId: 'workflow-input-1', get,
     })).resolves.toEqual({ kind: 'failed', ...error });
+  });
+
+  it('carries the exact rejected account from the failed Run input into the Workflow step cause', async () => {
+    const connectedAccountTarget = { kind: 'account', account: {
+      service: { pluginId: 'fixture.provider', localId: 'api-key' }, accountId: 'refused-account',
+    } } as const;
+    const error = {
+      code: 'provider_endpoint_unauthorized',
+      providerError: createProviderErrorV1('provider_endpoint_unauthorized', { connectedAccountTarget }),
+    };
+    const get = async () => ({ run: {
+      runId: 'run-1', callId: 'call-1', sidechainId: 'sidechain-1', intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived',
+      ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
+      inputTurns: { occurrenceId: 'occurrence-1', last: {
+        turnId: 'turn-1', inputIds: ['workflow-input-1'], state: 'failed', error,
+      } },
+    } });
+
+    await expect(observeWorkflowDetachedExecutionRunInput({
+      runId: 'run-1', localInputId: 'workflow-input-1', get,
+    })).resolves.toMatchObject({ kind: 'failed', failureCause: { connectedAccountTarget } });
   });
 
   it('keeps an acknowledged Claude input failed when its process exits', async () => {

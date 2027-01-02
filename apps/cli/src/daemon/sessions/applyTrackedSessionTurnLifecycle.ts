@@ -199,7 +199,10 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
         sessionId: input.sessionId, turnId,
       });
     } catch { /* Diagnostics cannot release accepted turn custody. */ }
-    if (acceptedNativeBegin) return { status: 'recorded', activeTurnId: turnId };
+    if (acceptedNativeBegin) {
+      if (tracked.activeTurnId === turnId) tracked.lastAcceptedTurnId = turnId;
+      return { status: 'recorded', activeTurnId: turnId };
+    }
     markerUpdated = true;
   }
   if (!markerUpdated) {
@@ -221,6 +224,7 @@ export async function applyTrackedSessionTurnLifecycle(input: Readonly<{
     delete tracked.activeTurnId;
     clearTrackedRunnerAgentDaemonServiceAdmission(tracked);
   }
+  if (acceptedNativeBegin && tracked.activeTurnId === turnId) tracked.lastAcceptedTurnId = turnId;
   delete tracked.reattachedInterruptedTurnId;
   return { status: 'recorded', activeTurnId: nextActiveTurnId };
 }

@@ -44,6 +44,7 @@ export type ManagedProviderOperationAuthority = Readonly<{
   activate(input: ConnectedAccountInvocationPurposeBinding & Readonly<{
     /** The Session on this computer whose model requests this operation serves. */
     modelSourceSessionId?: string;
+    modelSourceRunId?: string;
     requestAuthUses: readonly QualifiedConnectedAccountRequestAuthUseV1[];
     memberPools?: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0]['memberPools'];
     bindingSelections?: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0]['bindingSelections'];
@@ -232,6 +233,7 @@ export function createManagedProviderOperationAuthority(input: Readonly<{
             subjectId: purposeLease.subjectId,
             uses: requestAuthUses,
             ...(operationInput.modelSourceSessionId ? { modelSourceSessionId: operationInput.modelSourceSessionId } : {}),
+            ...(operationInput.modelSourceRunId ? { modelSourceRunId: operationInput.modelSourceRunId } : {}),
             registerRedaction: redactionLease.add,
           });
           descriptor = await requestAuthHost.requestAuthRegistry.activate({

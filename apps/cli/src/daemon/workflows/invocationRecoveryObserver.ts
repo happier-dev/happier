@@ -63,7 +63,7 @@ import { findKeptScopedWorkflowStepSession } from '@/daemon/sessionRegistry';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
 import { stopsWorkflowOwnedWork, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
-import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
+import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, readWorkflowDetachedRunKeyRefusal, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readForgottenRunEnd, observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
 import { createWorkflowObservationClock, type WorkflowObservationClock } from './workflowDeadline';
@@ -319,6 +319,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   /** Null for a Run that no Machine ran. */
   machineId: string | null;
   progress: WorkflowProgressEnvelopeV1;
+  includeRequesterFailureCause?: true;
   getRun: (request: Readonly<{ runId: string; includeStructured: false }>,
     scope?: Readonly<{ sessionId: string | null; machineId: string | null }>) => Promise<unknown>;
   getOperation?: (operation: ActionCompletionOperation) => Promise<unknown>;
@@ -491,7 +492,10 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       if (!parsed.success || parsed.data.run.runId !== execution.runId) return runUnavailable;
       const nativeRun = parsed.data.run;
       const turn = resolveWorkflowDetachedExecutionRunInputTurn(nativeRun, execution.runId, execution.localInputId);
+      const requesterFailureCause = params.includeRequesterFailureCause && turn?.state === 'failed'
+        ? readWorkflowDetachedRunKeyRefusal(turn.error ?? undefined) : undefined;
       return {
+        ...(requesterFailureCause ? { requesterFailureCause } : {}),
         activity: turn ? turn.state === 'active' ? 'active' : 'not_active' : 'unknown',
         // An answer the usage limit ended stays as it is: only a new attempt goes on.
         canReattach: turn !== null

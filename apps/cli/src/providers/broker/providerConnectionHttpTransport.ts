@@ -18,6 +18,7 @@ export type RequestCredentialLease = Omit<RuntimeCredentialLease, 'credential'> 
   credential?: RuntimeCredentialLease['credential'];
   poolAccountId?: string;
   queryParameters?: Readonly<Record<string, string>>;
+  onSend?(): void;
   /** `readBody` keeps what it reads, so the caller still receives the whole response. */
   onResponse?(response: Readonly<{
     status: number;
@@ -198,6 +199,7 @@ export function createProviderConnectionHttpTransport(
             const url = new URL(target);
             for (const [name, value] of Object.entries(lease.queryParameters ?? {})) url.searchParams.set(name, value);
             signal.throwIfAborted();
+            lease.onSend?.();
             let received = await openHttp({
               url: url.href, validatedAddresses: input.endpoint.resolvedAddresses, headers,
               method: requestInput.method, body: requestInput.body, signal,

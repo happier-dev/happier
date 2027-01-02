@@ -646,6 +646,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       ?? (sessionOwner ? params.context.runtimeAccountId ?? params.context.guestSessionRequesterAccountId : undefined);
   }
 
+  function readRunObservationAccountId(
+    sessionId: string | null,
+    opts: Parameters<NonNullable<ActionExecutorDeps['executionRunGet']>>[2],
+  ): string | undefined {
+    if (sessionId === null) return opts?.requesterWorkAttributionV1?.accountId;
+    const caller = opts?.runtimeAccountContext;
+    // A bound Agent carries the turn's requester. The socket receipt names the Session's owner.
+    return isBoundAgentRunCaller(sessionId, caller) ? caller?.actionRequestAttributionV1?.requester?.accountId
+      : readSessionObservationAccountId(sessionId, caller);
+  }
+
   async function readRunResult(runId: string, sessionId: string, requesterAccountId: string | undefined) {
     if (!requesterAccountId || requesterAccountId !== params.context.runtimeAccountId) return undefined;
     const record = await readRetainedExecutionRunRecord(runId);
@@ -1479,12 +1490,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       await params.manager.recoverRetainedRuns();
       const listRequest = ExecutionRunListRequestSchema.parse(request);
+      const requester = readRunObservationAccountId(sessionId, opts);
       const list = params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1,
         readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext),
-        readDetachedWorkProof(sessionId, opts?.runtimeAccountContext));
+        readDetachedWorkProof(sessionId, opts?.runtimeAccountContext), requester);
       if (!list) return executionRunNotFound();
       if (sessionId === null) return list;
-      const requester = readSessionObservationAccountId(sessionId, opts?.runtimeAccountContext);
       if (!requester || requester !== params.context.runtimeAccountId) return list;
       const runs = await Promise.all(list.runs.map(async run => ({
         ...run,
@@ -1532,14 +1543,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await readObservedRun(parsed.runId, sessionId, opts, false)
         : admittedRun;
       if (!run) return executionRunNotFound();
-      const projected = await projectExecutionRunGetResponse(run, { ...parsed, includeStartEnvironmentReceipt: true }, params.manager);
+      const requesterAccountId = readRunObservationAccountId(sessionId, opts);
+      const projected = await projectExecutionRunGetResponse(run, {
+        ...parsed, includeStartEnvironmentReceipt: true, requesterAccountId, observedInputTurn,
+      }, params.manager);
       const offers = sessionId === null && parsed.includeStructured === true && projected.run.attention
         ? params.manager.projectDetachedRunOffers(run, projected.run.attention) : {};
-      const caller = opts?.runtimeAccountContext;
-      const requesterAccountId = sessionId === null ? opts?.requesterWorkAttributionV1?.accountId
-        // A bound Agent carries the turn's requester. The socket receipt names the Session's owner.
-        : isBoundAgentRunCaller(sessionId, caller) ? caller?.actionRequestAttributionV1?.requester?.accountId
-          : readSessionObservationAccountId(sessionId, caller);
       const usageLimitRecoveryTarget = projected.run.usageLimitRecovery && requesterAccountId
         ? params.manager.readUsageLimitRecoveryTarget(run.runId, requesterAccountId) : undefined;
       const transcript = parsed.transcript
@@ -1550,30 +1559,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           })
         : undefined;
       const result = sessionId === null ? undefined : await readRunResult(run.runId, sessionId, requesterAccountId);
-      const response = {
+      return {
         ...projected,
         ...(result ? { run: { ...projected.run, ...result } } : {}),
         ...offers,
         ...(transcript ? { transcript } : {}),
         ...(usageLimitRecoveryTarget ? { usageLimitRecoveryTarget } : {}),
-      };
-      if (!observedInputTurn) return response;
-      const projectedTurns = response.run.inputTurns;
-      return {
-        ...response,
-        ...(parsed.includeLatestToolResult !== false
+        ...(observedInputTurn && parsed.includeLatestToolResult !== false
           ? { latestToolResult: observedInputTurn.turn.result?.value ?? null }
           : {}),
-        run: {
-          ...response.run,
-          inputTurns: {
-            occurrenceId: observedInputTurn.occurrenceId,
-            ...(projectedTurns?.occurrenceId === observedInputTurn.occurrenceId && projectedTurns.current
-              ? { current: projectedTurns.current }
-              : {}),
-            last: observedInputTurn.turn,
-          },
-        },
       };
     },
     detachedExecutionRunSend: async (sessionId, request, actionOptions) => {
@@ -2091,7 +2085,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             if (!run) {
               return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
             }
-            const result = await projectExecutionRunGetResponse(run, { includeStructured: true }, params.manager);
+            const result = await projectExecutionRunGetResponse(run, {
+              includeStructured: true, requesterAccountId: readRunObservationAccountId(sessionId, opts),
+            }, params.manager);
             signal.throwIfAborted();
             if (result && !releaseWait) releaseWait = params.manager.observeRunWait?.(observedRunId, starter);
             return result

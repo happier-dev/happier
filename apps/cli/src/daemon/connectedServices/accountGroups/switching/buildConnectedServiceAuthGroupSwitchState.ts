@@ -169,6 +169,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         generation: input.group.generation,
         runtimeStateRevision: input.group.runtimeStateRevision,
         credentialRevision: activeProfile?.credentialRevision ?? null,
+        credentialRevisionsByProfileId: new Map([...profilesByAccountId].map(([profileId, profile]) => [profileId, profile.credentialRevision])),
         configurationRevision:
             activeProfile?.configurationRevision ?? null,
         policy: input.group.policy,

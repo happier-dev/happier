@@ -56,7 +56,7 @@ export type ManagedPurposeLaunchContext = Readonly<{
   signal?: AbortSignal;
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
   purposeBindings?: Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>;
-  connectedAccountRequestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
+  connectedAccountRequestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure' | 'beginProviderRequest'>;
   /** A Session given its accounts as grants has them only once it exists, so they are read when its Agent is prepared. */
   readSessionAccountPorts?: () => Pick<ManagedPurposeLaunchContext, 'purposeBindings' | 'connectedAccountRequestAuth' | 'accountAuthority'>;
   /** The picked model as its person's own device listed it. This Machine can't list that account's models. */
@@ -476,7 +476,7 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
         const opened = await openConnectedAccountProviderTransport({
           endpoint, purpose, materialization: use.materialization, bindingLease: lease,
           replayOwnedPoolRefusals: target.kind === 'group',
-          ...(scope.kind === 'session' ? { parentSessionId: scope.sessionId } : {}),
+          ...(scope.kind === 'session' ? { parentSessionId: scope.sessionId } : { runId: scope.executionRunId }),
           requestAuth: connectedAccountRequestAuth, signal,
           isCurrent: async currentSignal => !currentSignal?.aborted && await context.isSourceCurrent(),
           resolveAddresses: input.resolveProviderAddresses, transport: input.providerConnectionHttpTransport,

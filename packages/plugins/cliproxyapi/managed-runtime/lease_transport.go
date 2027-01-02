@@ -35,6 +35,7 @@ type RequestAuthCredentialContext struct {
 }
 
 type RequestAuthHeaders struct {
+	RequestEvidence   string                       `json:"-"`
 	Headers           map[string]string            `json:"headers"`
 	Facts             map[string]any               `json:"facts"`
 	ExpiresAt         int64                        `json:"expiresAt,omitempty"`
@@ -67,6 +68,7 @@ type ConnectedAccountConsumerFailure struct {
 }
 
 type ConnectedAccountAuthFailureRequest struct {
+	RequestEvidence   string                          `json:"-"`
 	CredentialContext RequestAuthCredentialContext    `json:"credentialContext"`
 	NormalizedFailure ConnectedAccountConsumerFailure `json:"normalizedFailure"`
 }
@@ -226,12 +228,24 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 		return nil, err
 	}
 	status := response.StatusCode
+	if status >= 200 && status < 300 && lease.RequestEvidence != "" {
+		if broker, ok := t.broker.(interface {
+			reportProviderSuccess(context.Context, RequestAuthHeaders)
+		}); ok {
+			// The broker bounds the report. The native caller can close its answer
+			// before the daemon finishes clearing the request's earlier refusal.
+			go broker.reportProviderSuccess(context.WithoutCancel(request.Context()), lease)
+		}
+	}
 	var quotaFailure *ConnectedAccountConsumerFailure
-	switch status {
-	case http.StatusUnauthorized:
+	switch {
+	case status == http.StatusUnauthorized || (status == http.StatusForbidden && refusal.credentialRejected && refusal.scope != "key_limit"):
+		failure := normalizedHTTPFailure("authentication", response)
+		failure.Evidence.ProviderCode = "provider_endpoint_unauthorized"
 		outcome, errReport := t.broker.ReportAuthFailure(request.Context(), ConnectedAccountAuthFailureRequest{
+			RequestEvidence:   lease.RequestEvidence,
 			CredentialContext: lease.CredentialContext,
-			NormalizedFailure: normalizedHTTPFailure("authentication", response),
+			NormalizedFailure: failure,
 		})
 		if errReport == nil &&
 			(outcome.Status == FailureStatusCurrentChanged ||
@@ -246,7 +260,7 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 				return t.roundTrip(retry, false)
 			}
 		}
-	case http.StatusTooManyRequests:
+	case status == http.StatusTooManyRequests:
 		failure := normalizedHTTPFailure("quota", response)
 		failure.Evidence.ProviderCode = refusal.code
 		failure.Evidence.ResetAtMS = refusal.resetAtMS
@@ -256,7 +270,7 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 			failure.Evidence.ResetAtMS = spent.resetAtMS
 		}
 		quotaFailure = &failure
-	case http.StatusPaymentRequired, http.StatusForbidden:
+	case status == http.StatusPaymentRequired || status == http.StatusForbidden:
 		// A 403 is about permission unless it names the key's own spending limit.
 		if refusal.code == "" || (status == http.StatusForbidden && refusal.scope != "key_limit") {
 			break
@@ -329,9 +343,10 @@ func normalizedHTTPFailure(class string, response *http.Response) ConnectedAccou
 }
 
 type providerLimitRefusal struct {
-	code      string
-	scope     string
-	resetAtMS *int64
+	code               string
+	scope              string
+	resetAtMS          *int64
+	credentialRejected bool
 	// resetsAt is the error's own reset in seconds.
 	resetsAt any
 }
@@ -381,6 +396,11 @@ func epochSecondsToMS(value any) *int64 {
 	return &milliseconds
 }
 
+// Keep this Provider credential verdict in sync with connectedAccountTransport.ts.
+var rejectedCredential = regexp.MustCompile(`\b(?:(?:invalid|expired|revoked) (?:api key|token|credentials?)(?: provided)?|(?:api key|token|credentials?) (?:(?:has|have) been |is |are )?(?:invalid|expired|revoked))\s*(?:$|[.!,:;])`)
+
+var rejectedCredentialCode = regexp.MustCompile(`^(?:(?:invalid|expired|revoked)_(?:api_key|token|credentials?)|(?:api_key|token|credentials?)_(?:invalid|expired|revoked))$`)
+
 // readProviderLimitRefusal reads which limit a refused request names and leaves
 // the body unchanged for the client. The daemon decides what the code means.
 func readProviderLimitRefusal(response *http.Response) (providerLimitRefusal, error) {
@@ -403,6 +423,7 @@ func readProviderLimitRefusal(response *http.Response) (providerLimitRefusal, er
 		Error struct {
 			Code     any `json:"code"`
 			Type     any `json:"type"`
+			Message  any `json:"message"`
 			ResetsAt any `json:"resets_at"`
 			Metadata struct {
 				LimitSource string `json:"limit_source"`
@@ -432,6 +453,14 @@ func readProviderLimitRefusal(response *http.Response) (providerLimitRefusal, er
 		refusal.code = code
 	}
 	refusal.scope = failure.Metadata.Scope
+	if message, ok := failure.Message.(string); ok {
+		refusal.credentialRejected = rejectedCredential.MatchString(strings.ToLower(message))
+	}
+	for _, candidate := range []any{failure.Code, failure.Type} {
+		if text, ok := candidate.(string); ok && rejectedCredentialCode.MatchString(strings.ToLower(strings.TrimSpace(text))) {
+			refusal.credentialRejected = true
+		}
+	}
 	refusal.resetsAt = failure.ResetsAt
 	if resetAt, errParse := time.Parse(time.RFC3339, failure.Metadata.ResetsAt); errParse == nil && resetAt.UnixMilli() >= 0 {
 		resetAtMS := resetAt.UnixMilli()

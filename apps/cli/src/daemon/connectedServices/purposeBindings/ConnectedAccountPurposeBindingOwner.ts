@@ -432,6 +432,7 @@ export function scopeConnectedAccountPurposeBindingLease(input: Readonly<{
   /** Exact Session captured by the host issuer, not an encoded diagnostic id. */
   parentSessionId?: string;
   modelSourceSessionId?: string;
+  modelSourceRunId?: string;
   validateCurrent?: ConnectedAccountRequestAuthSubject['validateCurrent'];
   registerRedaction: ConnectedAccountRequestAuthSubject['registerRedaction'];
   /**
@@ -484,6 +485,7 @@ export function scopeConnectedAccountPurposeBindingLease(input: Readonly<{
     bindingAuthority: input.lease.requestAuth,
     ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
     ...(input.modelSourceSessionId ? { modelSourceSessionId: input.modelSourceSessionId } : {}),
+    ...(input.modelSourceRunId ? { modelSourceRunId: input.modelSourceRunId } : {}),
     ...(input.validateCurrent ? { validateCurrent: input.validateCurrent } : {}),
     ...(input.legacyServiceKeyedCompatibility === true
       ? { legacyServiceKeyedCompatibility: true as const }

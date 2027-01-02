@@ -394,6 +394,22 @@ export function resolveWorkflowDetachedExecutionRunInputTurn(
     : turns?.last?.inputIds.includes(localInputId) ? turns.last : null;
 }
 
+export function readWorkflowDetachedRunKeyRefusal(
+  error: ExecutionRunError | undefined,
+): Exclude<ActionFailureCauseV1, { kind: 'unknown' }> | undefined {
+  const providerError = error?.providerError;
+  if (providerError?.code !== 'provider_endpoint_unauthorized') return undefined;
+  const target = providerError.connectedAccountTarget;
+  const cause = error?.failureCause ?? providerError.failureCause;
+  return {
+    ...(cause && !('kind' in cause) ? cause : {
+      phase: 'execution.run.start', errorClass: 'Error', errorCode: null, httpStatus: null,
+    }),
+    nativeErrorCode: providerError.code,
+    ...(target?.kind === 'account' ? { connectedAccountTarget: target } : {}),
+  };
+}
+
 /** One-shot exact-turn observation for restart/rejoin; scheduling and polling stay outside. */
 export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<{
   runId: string;
@@ -431,7 +447,8 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   }
   if (turn.state === 'failed') {
     const error = turn.error ?? response.run.error;
-    const failureCause = error?.failureCause ?? error?.providerError?.failureCause;
+    const failureCause = readWorkflowDetachedRunKeyRefusal(turn.error ?? undefined)
+      ?? error?.failureCause ?? error?.providerError?.failureCause;
     const kind = classifyWorkflowDetachedRunFailure(turn.error, response.run.error);
     if (kind === 'outcome_uncertain' && turn.error) {
       return { kind: 'outcome_uncertain', code: turn.error.code, ...(failureCause ? { failureCause } : {}),

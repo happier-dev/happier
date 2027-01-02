@@ -782,7 +782,7 @@ describe('switchSessionConnectedServiceAuth', () => {
   });
 
   it.each([{ profiles: ['backup'] }, { profiles: ['alternate', 'backup'] }])(
-    'keeps the active Codex answer on its original account when choosing $profiles',
+    'applies a Codex account choice during the active answer when choosing $profiles',
     async ({ profiles }) => {
       const sessionId = 'sess_1';
       const serviceId = 'happier.agent.codex/openai-codex';
@@ -791,28 +791,13 @@ describe('switchSessionConnectedServiceAuth', () => {
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         connectedServices: codexBindings('original'),
       } });
-      const deferred = Promise.withResolvers<void>();
-      const superseded = Promise.withResolvers<void>();
       const announced: unknown[] = [];
-      const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false, emitSessionEvent: (_, event) => {
-        if (typeof event !== 'object' || event === null || !('type' in event)) return;
-        if ('serviceId' in event) announced.push(event);
-        if (event.type === 'connected_service_account_switch_deferred') deferred.resolve();
-        if (event.type === 'connected_service_account_switch_deferral_superseded') superseded.resolve();
-      } });
+      const recordEvent = async (_sessionId: string, event: unknown) => { announced.push(event); };
+      const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false, emitSessionEvent: recordEvent });
       const core = createCore();
       const writes: ConnectedServiceBindingsV2[] = [];
       let activeAccount = 'original';
-      const releaseAnswer = Promise.withResolvers<void>();
-      const turn = async () => {
-        const account = activeAccount;
-        queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
-        await releaseAnswer.promise;
-        const reply = activeAccount === account ? account : 'interrupted by provider sign-in';
-        await queue.recordTurnLifecycleEvent({ sessionId, event: 'assistant_message_end' });
-        return reply;
-      };
-      const answer = turn();
+      queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
       const switchTo = (profileId: string) => switchSessionConnectedServiceAuth({
         core, getChildren: () => [tracked], turnDeferral: { queue },
         postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
@@ -824,35 +809,20 @@ describe('switchSessionConnectedServiceAuth', () => {
         persistSessionBindings: async ({ normalizedBindings }) => { writes.push(normalizedBindings); },
         restartSession: async () => { throw new Error('Hot apply should preserve the runner'); },
         hotApply: async () => { activeAccount = profileId; return { ok: true }; },
-        registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+        registerHotApplyTargets: () => {}, emitSessionEvent: recordEvent,
         request: { sessionId, agentId: 'codex', bindings: codexBindings(profileId) },
       });
 
       try {
-        const first = switchTo(profiles.at(0) ?? 'backup');
-        expect(await Promise.race([deferred.promise.then(() => 'deferred'), first])).toBe('deferred');
-        let last = first;
-        if (profiles.length > 1) {
-          const firstSettled = Promise.allSettled([first]);
-          last = switchTo('backup');
-          expect(await Promise.race([superseded.promise.then(() => 'superseded'), last])).toBe('superseded');
-          expect(await firstSettled).toEqual([{ status: 'fulfilled', value: { ok: false, errorCode: 'switch_cancelled', serviceId } }]);
+        for (const profileId of profiles) {
+          await expect(switchTo(profileId)).resolves.toMatchObject({ ok: true, action: 'hot_applied' });
+          expect(activeAccount).toBe(profileId);
         }
-        expect(activeAccount).toBe('original');
-        expect(writes).toEqual([]);
-        expect(announced).toMatchObject(profiles.map(toProfileId => ({ serviceId, groupId: null, toProfileId })));
-
-        releaseAnswer.resolve();
-        expect(await answer).toBe('original');
         expect(activeAccount).toBe('backup');
-        expect(await last).toMatchObject({ ok: true, action: 'hot_applied' });
-        expect(writes).toEqual([codexBindings('backup')]);
-
-        await expect(switchTo('original')).resolves.toMatchObject({ ok: true, action: 'hot_applied' });
-        expect(activeAccount).toBe('original');
+        expect(writes).toEqual(profiles.map(codexBindings));
+        expect(announced).not.toContainEqual(expect.objectContaining({ type: 'connected_service_account_switch_deferred' }));
       } finally {
-        releaseAnswer.resolve();
-        await answer;
+        await queue.recordTurnLifecycleEvent({ sessionId, event: 'assistant_message_end' });
       }
     },
   );

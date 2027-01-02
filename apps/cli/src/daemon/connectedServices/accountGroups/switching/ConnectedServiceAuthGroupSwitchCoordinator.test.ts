@@ -55,6 +55,121 @@ class TestGenerationConflictError extends Error {
 }
 
 describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
+  it.each([
+    { proof: 'unavailable', generationReported: true },
+    { proof: 'unsupported', generationReported: true },
+    { proof: 'unsupported', generationReported: false },
+    { proof: 'needs_reauth', generationReported: false },
+  ] as const)('tries the next key after an exact refusal ($proof, reported generation: $generationReported)', async ({ proof, generationReported }) => {
+    const profiles = ['primary', 'backup', 'reserve'];
+    const revisions = new Map(profiles.map((profile, index) => [profile, 'csr_' + String(index + 1).repeat(22)]));
+    let activeProfileId = 'primary';
+    let generation = 1;
+    const applied: (string | null)[] = [];
+    const probes: string[] = [];
+    const loadState = () => ({
+      ...state(activeProfileId, generation),
+      members: profiles.map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      credentialRevision: revisions.get(activeProfileId),
+      credentialRevisionsByProfileId: revisions,
+      ...(proof === 'needs_reauth' && activeProfileId === 'primary' ? {
+        memberStatesByProfileId: new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>([
+          ['primary', { credentialHealthStatus: 'needs_reauth' }],
+        ]),
+      } : {}),
+    });
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => loadState(),
+      probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
+        expect(profileIds).toEqual([activeProfileId]);
+        probes.push(activeProfileId);
+        if (activeProfileId === 'primary' && proof === 'unavailable') {
+          return { status: 'incomplete', reason: 'probe_unavailable', requestedProfileCount: 1, completedProfileCount: 0, retryAtMs: 50_000 };
+        }
+        return { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1,
+          credentialProof: { kind: activeProfileId === 'primary' ? 'unsupported' : 'rejected' } };
+      },
+      commitSwitch: async ({ toProfileId }) => {
+        activeProfileId = toProfileId;
+        generation++;
+        return loadState();
+      },
+      applyGeneration: async ({ activeProfileId }) => {
+        applied.push(activeProfileId);
+        return { ok: true };
+      },
+    });
+    const refusedCredentialRevisions = new Map<string, string | null>();
+    const failCurrent = () => {
+      const credentialRevision = revisions.get(activeProfileId);
+      if (!credentialRevision) throw new Error('Missing fixture revision');
+      const request = { sessionId: 'session', serviceId: 'openai-codex', groupId: 'main', reason: 'auth_expired' as const,
+        observedProfileId: activeProfileId, refusedCredentialRevisions, issuedFailureGroupGeneration: activeProfileId === 'primary' && !generationReported ? null : generation,
+        expectedFailureSource: { profileId: activeProfileId, credentialRevision, groupGeneration: generation },
+      };
+      return coordinator.switchAfterClassifiedFailure(request);
+    };
+    await expect(failCurrent()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup' });
+    await expect(failCurrent()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'reserve' });
+    expect(applied).toEqual(['backup', 'reserve']);
+    expect(probes).toEqual(proof === 'needs_reauth' ? ['backup'] : ['primary', 'backup']);
+  });
+
+  it.each([2, 3])('stops after each of %i refused credential revisions was tried once', async memberCount => {
+    const profiles = ['primary', 'backup', 'reserve'].slice(0, memberCount);
+    const revisions = new Map(profiles.map((profile, index) => [profile, 'csr_' + String(index + 1).repeat(22)]));
+    let activeProfileId = profiles[0];
+    let generation = 1;
+    let nowMs = 1_000;
+    const committed: string[] = [];
+    const probes: string[] = [];
+    const loadState = () => ({
+      ...state(activeProfileId, generation),
+      members: profiles.map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      credentialRevision: revisions.get(activeProfileId),
+      credentialRevisionsByProfileId: revisions,
+    });
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => nowMs,
+      loadState: async () => loadState(),
+      probeQuotaSnapshotsForGroup: async ({ profileIds, verifyCredentialRevision }) => {
+        expect(profileIds).toEqual([activeProfileId]);
+        expect(verifyCredentialRevision).toBe(revisions.get(activeProfileId));
+        probes.push(activeProfileId);
+        return { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1,
+          credentialProof: { kind: 'rejected' } };
+      },
+      commitSwitch: async ({ toProfileId }) => {
+        committed.push(toProfileId);
+        activeProfileId = toProfileId;
+        generation++;
+        return loadState();
+      },
+      applyGeneration: async () => ({ ok: true }),
+    });
+    const refusedCredentialRevisions = new Map<string, string | null>();
+    const failCurrent = () => {
+      const request = { sessionId: 'session', serviceId: 'openai-codex', groupId: 'main', reason: 'auth_expired' as const,
+        observedProfileId: activeProfileId, refusedCredentialRevisions };
+      return coordinator.switchAfterClassifiedFailure(request);
+    };
+    for (const profile of profiles.slice(1)) {
+      await expect(failCurrent()).resolves.toMatchObject({ status: 'switched', activeProfileId: profile });
+    }
+    await expect(failCurrent()).resolves.toMatchObject({ status: 'no_eligible_member', retryAtMs: null });
+    expect(committed).toEqual(profiles.slice(1));
+    expect(probes).toEqual(profiles);
+    nowMs += 5 * 60_000;
+    await expect(failCurrent()).resolves.toMatchObject({ status: 'no_eligible_member', retryAtMs: null });
+    expect(probes).toEqual(profiles);
+    revisions.set('primary', replacementCredentialRevision);
+    await expect(failCurrent()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'primary' });
+    expect(probes).toEqual(profiles);
+  });
+
   it.each([0, 80])('POOL-ELIG re-evaluates an expired allowance once and retains the fresh %s%% result without reconnect', async (remainingPct) => {
     let clock = 1_000_000;
     const resetAtMs = clock + 1_000;

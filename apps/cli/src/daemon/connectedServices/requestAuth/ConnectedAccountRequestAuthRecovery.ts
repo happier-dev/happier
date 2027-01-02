@@ -223,7 +223,7 @@ async function applySwitch(
             credentialRevision:
                 input.resolved.credentialRevision,
             groupGeneration: input.resolved.group.generation,
-            ...(input.failure.class === 'quota' && input.resolved.modelSelectedAlternate ? { memberOnly: true } : {}),
+            ...(input.resolved.modelSelectedAlternate && (input.failure.class === 'quota' || classification.limitCategory === 'auth_invalid') ? { memberOnly: true } : {}),
         },
         reason: decision.reason,
         ...(classification.retryAfterMs == null

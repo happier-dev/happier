@@ -18,7 +18,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { createRunSignInRequiredFailure, matchesScopedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { listExecutionRunMarkers, projectRetainedExecutionRunResult, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
-import { projectExecutionRunGetResponse, projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
+import { projectExecutionRunGetResponse, projectExecutionRunPublicState, projectExecutionRunStateForRequester } from '@/agent/runtime/bridges/executionRun/publicState';
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
@@ -291,7 +291,9 @@ async function getRetainedExecutionRun(
             effectAttempted: refusal.effectAttempted, failureCause: refusal.failureCause };
     }
     if (record.state.status === 'running' && !restingWithoutHost) return { ok: false, code: 'execution_run_target_unavailable' };
-    const data = await projectExecutionRunGetResponse(record.state, { ...params.request, includeStartEnvironmentReceipt: true }, {
+    const data = await projectExecutionRunGetResponse(record.state, {
+        ...params.request, includeStartEnvironmentReceipt: true, requesterAccountId,
+    }, {
         projectPublicState: projectExecutionRunPublicState,
         // Later follow-up Runs of the same Session settle findings, as they do while it runs.
         projectReviewFindings: async (run) => {
@@ -334,7 +336,8 @@ export async function listRetainedAttachedExecutionRuns(params: RetainedRunObser
     const checkedKeys = new Map<string, boolean>();
     let runsOmittedForProof = 0;
     const visible = applyExecutionRunListRequest(records.map(record => ({
-        ...projectExecutionRunPublicState(record.state), guestWorkKey: record.guestWorkKey,
+        ...projectExecutionRunStateForRequester(record.state, projectExecutionRunPublicState(record.state), params.requesterAccountId),
+        guestWorkKey: record.guestWorkKey,
     })), params.request, run => {
         if (allowsRetainedRunObservation(run, params, checkedKeys)) return true;
         if (run.guestWorkKey) runsOmittedForProof++;
@@ -432,7 +435,7 @@ async function buildExecutionRunListFallbackRuns(
         tryListTranscriptBackedExecutionRuns(params),
         listRetainedExecutionRunRecords(params.sessionId, params.requesterAccountId)
             .then(records => records.map(record => ({
-                ...projectExecutionRunPublicState(record.state),
+                ...projectExecutionRunStateForRequester(record.state, projectExecutionRunPublicState(record.state), params.requesterAccountId),
                 ...projectRetainedExecutionRunResult(record, params.sessionId, ownerAccountId),
             }))),
     ]);

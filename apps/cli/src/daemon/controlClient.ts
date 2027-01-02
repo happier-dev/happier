@@ -495,6 +495,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     requestedSwitch?: true;
     usageLimitContinuation?: true;
     inputLocalId?: string;
+    failedTurnId?: string;
   }>,
   options: DaemonControlRequestOptions = {},
 ): Promise<{ error?: string } | any> {
@@ -509,6 +510,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
     ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
     ...(body.modelSourceFailure ? { modelSourceFailure: body.modelSourceFailure } : {}),
+    ...(body.failedTurnId ? { failedTurnId: body.failedTurnId } : {}),
     ...(body.classification ? { classification: body.classification } : {}),
   };
   if (body.requestedSwitch) return await daemonPost(path, report, options);
@@ -557,6 +559,7 @@ export async function notifyDaemonConnectedServiceTurnLifecycle(
   const response = await daemonPost('/connected-service-turn-lifecycle', {
     sessionId: body.sessionId,
     ...(body.turnId ? { turnId: body.turnId } : {}),
+    ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
     event: body.event,
     ...(body.stopRequestedAtMs !== undefined ? { stopRequestedAtMs: body.stopRequestedAtMs } : {}),
     ...(body.terminalStatus ? { terminalStatus: body.terminalStatus } : {}),

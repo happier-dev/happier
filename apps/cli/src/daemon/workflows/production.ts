@@ -6,6 +6,7 @@ import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealScopedWorkflowOriginReport } from './sealScopedWorkflowOriginReport';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
+import { projectSharedActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -1687,7 +1688,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && (fact.reason === undefined || refreshed.reason === fact.reason)
         && (fact.reasonMessage === undefined || refreshed.reasonMessage === fact.reasonMessage)
         && (fact.reasonDetails === undefined || sameStrictJsonValue(refreshed.reasonDetails, fact.reasonDetails))
-        && (fact.failureCause === undefined || sameStrictJsonValue(refreshed.failureCause, fact.failureCause))
+        && (fact.failureCause === undefined || sameStrictJsonValue(refreshed.failureCause, projectSharedActionFailureCauseV1(fact.failureCause)))
         && (fact.runtimeIssueV1 === undefined || sameStrictJsonValue(refreshed.runtimeIssueV1, fact.runtimeIssueV1))
         && (!(updatesRootReason || retiresDaemonStop) || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.reason, progress.reason))
         && (effectiveFact.reading === undefined || sameStrictJsonValue(refreshed.reading, effectiveFact.reading))

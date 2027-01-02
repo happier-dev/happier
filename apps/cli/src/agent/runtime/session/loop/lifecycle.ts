@@ -13,8 +13,7 @@ import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { attributeConnectedAccountSignInFailure, withConnectedAccountSignInFailure } from '@/daemon/connectedServices/runtimeAuth/attributeConnectedAccountSignInFailure';
 import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { buildRuntimeAuthRecoveryAttemptTransitionLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { buildTurnSignInReportId } from '@/daemon/connectedServices/continuation/continuationLocalId';
+import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, buildTurnSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { buildUndatedUsageLimitIssueFingerprint, buildUsageLimitIssueFingerprint, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1004,7 +1003,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           const groupId = reported.groupId ?? (limitFailure && parsed?.kind === 'usage_limit'
             && parsed.serviceId === reported.serviceId && parsed.profileId === reported.profileId ? parsed.groupId : null);
           connectedService = { serviceId: reported.serviceId, profileId: reported.profileId, groupId };
-        } else if (eligible && admitted) {
+        } else if (eligible && admitted && (nativeModel || limitFailure)) {
           connectedService = {
             serviceId: admitted.serviceId,
             profileId: admitted.kind === 'group' ? admitted.activeProfileId : admitted.profileId,
@@ -1014,7 +1013,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           // An Agent that names no account of its own ran on the one this Session was started with.
           connectedService = { serviceId: parsed.serviceId, profileId: parsed.profileId, groupId: parsed.groupId };
         }
-        const serviceId = usageLimit?.connectedService?.serviceId ?? reported?.serviceId ?? admitted?.serviceId;
+        const serviceId = usageLimit?.connectedService?.serviceId ?? reported?.serviceId ?? (nativeModel || limitFailure ? admitted?.serviceId : undefined);
         if (signInFailure && connectedService) {
           issue = withConnectedAccountSignInFailure(initialIssue, connectedService);
         } else if (usageLimit || connectedService) {
@@ -1046,18 +1045,28 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const reportsScopedAccountLimit = params.scopedRequester === true && issue.source === 'usage_limit'
         && issue.usageLimit?.quotaScope === 'account' && failedAccount?.groupId === null && failedAccount.profileId !== null;
       // A foreground report can identify the service before the daemon attributes its Account.
-      const holdForFailureReport = reportsScopedAccountLimit || brokeredPool || (parsed
+      const providerPool = connectedModel && params.isActiveModelAccountPooled?.() === true;
+      const pooledSignIn = (parsed?.kind === 'auth_expired' || parsed?.kind === 'refresh_failed')
+        && parsed.groupId !== null && !params.scopedRequester
+        && parsed.connectedServiceRecovery !== 'unavailable' && isConnectedServiceAccountRecoveryApplicable(parsed);
+      const directSignIn = nativeSignInRefused && !params.scopedRequester && !sharedSignInResourceId
+        && parsed?.kind === 'auth_expired' && parsed.groupId === null && parsed.profileId !== null
+        && parsed.connectedServiceRecovery !== 'unavailable' && isConnectedServiceAccountRecoveryApplicable(parsed);
+      const holdForFailureReport = directSignIn || pooledSignIn || reportsScopedAccountLimit || brokeredPool || providerPool || (parsed
         ? parsed.kind === 'usage_limit'
           && (parsed.profileId !== null || parsed.groupId !== null || params.opts.startedBy === 'terminal')
           && parsed.connectedServiceRecovery !== 'unavailable'
           && isConnectedServiceAccountRecoveryApplicable(parsed)
-        : isRequestAuthFailure(initialIssue) && (connectedModel
-          ? params.isActiveModelAccountPooled?.() === true
-          : declaredServiceIds.some(serviceId => selections?.get(serviceId)?.kind === 'group')));
+        : !connectedModel && isRequestAuthFailure(initialIssue)
+          && declaredServiceIds.some(serviceId => selections?.get(serviceId)?.kind === 'group'));
       const signal = abortController.signal;
+      const recoveryScope = usageLimitRecoveryInputScope(event.turnId);
       const release = holdForFailureReport && !signal.aborted
         // Report custody and any later generation transition can overlap.
-        ? holdProviderInputForRecovery(inputConsumer, usageLimitRecoveryInputScope(event.turnId))
+        ? holdProviderInputForRecovery(inputConsumer, recoveryScope)
+        : undefined;
+      const waitForNewPersonMessage = (directSignIn || pooledSignIn) && release
+        ? params.session.observeNewPendingPersonMessage(signal)
         : undefined;
       const clear = () => {
         signal.removeEventListener('abort', clear);
@@ -1070,14 +1079,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const reportFailure = async (issue: SessionRuntimeIssueV1): Promise<boolean> => {
         const inputLocalId = runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId);
         const usageLimitContinuation = isContinuationLocalId(inputLocalId);
-        const requestAuthFailure = isRequestAuthFailure(issue);
+        const providerKeyRefusal = issue.code === 'provider_endpoint_unauthorized' && issue.usageLimit?.limitCategory === 'auth_invalid';
+        const requestAuthFailure = providerKeyRefusal || isRequestAuthFailure(issue);
         const brokerLimit = issue.teamCredential?.reasonCode === 'team_credential_usage_limit';
         const usageLimit = issue.usageLimit;
         // Sign-in attribution is for Turn readers. Recovery uses its original evidence.
-        const reference = (signInFailure && issue.source === 'auth_error' ? initialIssue.usageLimit : usageLimit)?.connectedService;
+        const reference = (signInFailure && issue.source === 'auth_error' && !providerKeyRefusal ? initialIssue.usageLimit : usageLimit)?.connectedService;
         const account = reference && (reference.profileId !== null || reference.groupId !== null) ? reference : null;
-        const pooled = account?.groupId || parsed?.groupId || brokeredPool
-          || (connectedModel && params.isActiveModelAccountPooled?.() === true);
+        const pooled = account?.groupId || parsed?.groupId || brokeredPool || providerPool;
         // The issue's display clock can be the host event time. An undated refusal cannot prove freshness.
         const runtimeIssueFingerprint = pooled && readDeclaredNativeRuntimeIssueOccurredAt(event.diagnostic.details) === null
           ? buildUndatedUsageLimitIssueFingerprint(issue)
@@ -1102,9 +1111,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         if (parsed?.connectedServiceRecovery === 'unavailable' && !reportsScopedSignInRefusal && !account) return false;
         const launchAccountMatches = parsed && account && parsed.serviceId === account.serviceId
           && parsed.groupId === account.groupId && parsed.profileId === account.profileId;
-        const classification = usageLimit && account && issue.source === 'usage_limit' ? {
+        const classification = usageLimit && account && (issue.source === 'usage_limit' || providerKeyRefusal) ? {
           ...(launchAccountMatches ? parsed : {}),
-          kind: 'usage_limit' as const,
+          kind: providerKeyRefusal ? 'auth_expired' as const : 'usage_limit' as const,
           serviceId: account.serviceId,
           groupId: account.groupId,
           profileId: account.profileId,
@@ -1124,13 +1133,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           sessionId: params.session.sessionId,
           classification,
           signal,
-          ...(classification.kind === 'usage_limit' && account ? {
+          ...((classification.kind === 'usage_limit' || providerKeyRefusal) && account ? {
             modelSourceFailure: { runtimeIssueFingerprint, turnId: event.turnId },
           } : {}),
+          ...(pooledSignIn ? { failedTurnId: event.turnId } : {}),
           ...(isSessionRuntimeIssueSignInFailure(issue) || readSessionRuntimeIssueNativeAuthAgentId(issue) ? {
             createReportId: () => buildTurnSignInReportId(event.turnId),
           } : {}),
-          ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
+          ...(inputLocalId && (classification.kind === 'usage_limit' || providerKeyRefusal || pooledSignIn) ? { inputLocalId } : {}),
           ...(classification.kind === 'usage_limit' && usageLimitRecoveryPreference ? { usageLimitRecoveryPreference } : {}),
           ...(presentsScopedWait ? {
             onScopedWaitPresentation: (wait, attemptId) => {
@@ -1162,6 +1172,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             logger.warn('[connected-services] Could not publish the end of the account wait');
           }
         }
+        const signInRetry = pooledSignIn && report.ok === true && report.statusCode === 'recovery_retry_scheduled';
         const retainInputHold = (keepPending && !handedPendingToHome) || (report.ok === true
           && readRuntimeAuthRecoveryDeferredRestartReason(report.result) !== null);
         if (shouldExit) return retainInputHold;
@@ -1181,6 +1192,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           }
         } catch {
           logger.warn('[connected-services] Failed-turn recovery reporting could not complete');
+        }
+        if (waitForNewPersonMessage && !retainInputHold
+          && (signInRetry || report.statusCode === 'recovery_action_reconnect_profile')) {
+          const stillHeld = () => {
+            const admission = inputConsumer.readProviderInputAdmission();
+            return admission?.kind === 'action_required' && admission.reason === 'generation_pending'
+              && admission.epochId === recoveryScope.epochId;
+          };
+          await waitForNewPersonMessage(stillHeld);
         }
         return retainInputHold;
       };
@@ -1206,9 +1226,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ...(params.opts.startedBy === 'daemon'
       ? {
           onAcceptedTurnLifecycle: async (input) => {
+            const inputLocalId = input.event === 'task_started' && input.turnId
+              ? runtimeForPromptLoop.readTurnStartingInputId?.(input.turnId) : null;
             const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
               sessionId: params.session.sessionId,
               ...input,
+              ...(inputLocalId ? { inputLocalId } : {}),
               ...(environment[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]
                 ? {
                     connectedServiceSelectionsEnvRaw:

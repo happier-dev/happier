@@ -233,7 +233,7 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
     }));
   });
 
-  it('keeps the standard continuation truthful for non-limit auth recovery', async () => {
+  it('admits a refused Provider prompt before waiting messages', async () => {
     const sendMessage = vi.fn(async (input: Readonly<{ localId?: string }>) => ({
       ok: true as const,
       sessionId: 'session-1',
@@ -260,7 +260,36 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
 
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       message: 'Continue where you left off',
+      pendingAdmissionMode: undefined,
+      continueBeforeQueuedInput: true,
     }));
+  });
+
+  it('sends the interrupted sign-in turn before an already queued user message', async () => {
+    const providerInputs: string[] = [];
+    const queuedUserInput = 'next user message';
+    const sendMessage = vi.fn<typeof import('./sendSessionContinuationMessage').sendSessionContinuationMessage>(async input => {
+      const offerContinuation = input.pendingAdmissionMode === undefined;
+      if (offerContinuation) providerInputs.push(input.message);
+      providerInputs.push(queuedUserInput);
+      return {
+        ok: true, sessionId: 'session-1', localId: input.localId, waited: false,
+        ...(!offerContinuation ? { suppressed: true as const } : {}),
+      };
+    });
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials, sendMessage });
+
+    await dispatcher.enqueueInterruptedOriginContinuation({
+      sessionId: 'session-1',
+      attemptId: 'switch-attempt-auth',
+      interruptedOriginId: 'failure-boundary-auth',
+      interruption: 'provider_failed_turn',
+      resumePromptMode: 'standard',
+      recoveryKind: 'auth_expired',
+      continueBeforeQueuedInput: true,
+    });
+
+    expect(providerInputs).toEqual(['Continue where you left off', queuedUserInput]);
   });
 
   it('reports atomic Pending admission suppression without a transcript pre-check', async () => {

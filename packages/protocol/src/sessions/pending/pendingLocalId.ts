@@ -1,4 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { ExternalActionRequestIdV1Schema } from '../../actions/externalActionRequestId.js';
 import { encodeBase64 } from '../../crypto/base64.js';
@@ -48,6 +49,15 @@ export const PendingLocalIdSchema = lazyZodSchema(() => z.string().apply((base) 
 export type PendingLocalId = z.infer<typeof PendingLocalIdSchema>;
 
 export const CONTINUATION_LOCAL_ID_PREFIX = 'connected-service-continuation:';
+
+/** A replay of this recovery attempt for the same interrupted input uses the same Pending ID. */
+export function createContinuationLocalId(sessionId: string, attemptId: string, interruptedOriginId: string): PendingLocalId {
+  if (!sessionId.trim() || !attemptId.trim() || !interruptedOriginId.trim()) {
+    throw new Error('connected_service_continuation_identity_invalid');
+  }
+  const identity = utf8ToBytes(JSON.stringify([sessionId, attemptId, interruptedOriginId]));
+  return PendingLocalIdSchema.parse(`${CONTINUATION_LOCAL_ID_PREFIX}${bytesToHex(sha256(identity)).slice(0, 32)}`);
+}
 
 /** One restricted recovery input for each ended turn. Replays use the same local ID. */
 export function deriveRestrictedSessionContinuationLocalId(sessionId: string, originalLocalId: string, endedTurnId: string): PendingLocalId {

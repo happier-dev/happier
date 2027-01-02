@@ -308,7 +308,7 @@ import { publishSessionWorkflowOriginInvalidation } from '@/agent/runtime/sessio
 import type { WorkflowRunReturnOffer } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { resolveWorkerReturnRecipient, type StartedByV1 } from '@happier-dev/protocol/sessions/relations/startedByV1';
 import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
+import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, projectExecutionRunStateForRequester, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
 import { ExecutionRunPermissionOfferSchema, ExecutionRunQuestionOfferSchema, isExecutionRunActive,
   type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readExecutionRunAttentionRequestIds } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -4254,6 +4254,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     requester: ExecutionRunState['requesterWorkAttributionV1'],
     protectedObservationAccountId: string | null | undefined,
     scopedWorkProof: DetachedWorkProof | null | undefined,
+    requesterAccountId?: string,
   ): ExecutionRunListResponse | null {
     if (scopeSessionId === null && !requester) return null;
     const selected: ExecutionRunState[] = [];
@@ -4276,7 +4277,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return false;
     });
     const runs = visible.map((run) => {
-      const state = this.projectPublicState(run);
+      const state = projectExecutionRunStateForRequester(run, this.projectPublicState(run), requesterAccountId);
       if (request.forRunnerReplacement === RUNNER_REPLACEMENT_RUN_LIST_REQUEST.forRunnerReplacement
         && state.turnInFlight === false && this.hasUnsettledRunInput(run.runId)) {
         return { ...state, turnInFlight: true };

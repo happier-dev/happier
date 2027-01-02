@@ -106,6 +106,9 @@ function fixture(overrides: Partial<RawSessionRecord> = {}, turnInputs: readonly
   http.get.mockImplementation(async (url: string) => {
     const turnRead = answerLatestTurnInputsRead(url, sessionId, rawSession.latestTurnId!, turnInputs);
     if (turnRead) return turnRead;
+    if (url.endsWith(`/v1/sessions/${sessionId}/turns?turnIds=${rawSession.latestTurnId}`)) {
+      return { status: 200, data: { v: 1, sessionId, updatedAt: 120, turns: [] } };
+    }
     if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
     if (url.includes('/messages/by-local-id/')) throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } } });
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
@@ -974,7 +977,10 @@ describe('continueSessionAfterUsageLimitReset', () => {
       failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
     });
     const signInAgain = async (overrides: Partial<RawSessionRecord> = {}, previousBindings = ownAccount,
-      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off', waitingWithHelpers = false, rejectedInput = false } = {}) => {
+      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off', waitingWithHelpers = false, rejectedInput = false,
+        interruptedOriginId = null, replacement = waitingWithHelpers,
+      }: { switchReason?: 'manual' | 'automatic_runtime_failure'; service?: import('@happier-dev/protocol').ConnectedAccountServiceKey; resumePromptMode?: 'standard' | 'off';
+        waitingWithHelpers?: boolean; rejectedInput?: boolean; interruptedOriginId?: string | null; replacement?: boolean } = {}) => {
       http.post.mockClear();
       const metadata = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined };
       fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata), ...overrides });
@@ -987,9 +993,9 @@ describe('continueSessionAfterUsageLimitReset', () => {
           status: 200, data: { ok: true, didUpdate: true, requestedAction: body.requestedAction },
         }));
       }
-      await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: null, resumePromptMode,
-        ...(waitingWithHelpers ? { pendingQueueDeliveryTiming: 'after_runtime_idle',
-          signInRepair: { refusedAt: 120, signal: new AbortController().signal,
+      await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId, resumePromptMode,
+        ...(waitingWithHelpers ? { pendingQueueDeliveryTiming: 'after_runtime_idle' } as const : {}),
+        ...(replacement ? { signInRepair: { refusedAt: 120, signal: new AbortController().signal,
             ...(rejectedInput ? { rejectedInput: { localId: 'refused', occurredAt: 120 } } : {}) } } as const : {}),
         resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input, interruptedSessionId: sessionId }),
       })({ sessionId, attemptId: 'signed-in', action: 'restart_requested', switchReason, previousBindings, serviceIds: new Set([service]) });
@@ -1142,6 +1148,17 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(prompts[0].deliveryMode).toBeUndefined();
     });
 
+    it('sends the refused pool Turn before a newer message when the person switches during its first refusal', async () => {
+      if (!active) http.post.mockImplementation(async (_url, body: { localId: string }) => ({
+        status: 200, data: { didWrite: true, terminal: false, managedActivationLocalId: body.localId },
+      }));
+      const prompts = await signInAgain({ lastRuntimeIssue: signedOut('pool-1') }, pool, {
+        waitingWithHelpers: true, replacement: false, interruptedOriginId: 'live-refusal-origin',
+      });
+      expect(prompts).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } })]);
+      expect(prompts[0].deliveryMode).toBeUndefined();
+    });
+
     it.runIf(active)('continues the interrupted Turn ahead of waiting messages while helpers still run', async () => {
       const prompts = await signInAgain({ runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
         runtimeActivityObservedAt: 140, runtimeActivityRevision: 3 }, ownAccount, { waitingWithHelpers: true });
@@ -1173,11 +1190,24 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect((await signInAgain({}, ownAccount, { resumePromptMode: 'off' })).map(body => body.deliveryMode)).toEqual(['queued_user_input_only']);
     });
 
+    it.runIf(!active)('keeps the refused Turn first in Pending after Stop and a choice, without waking the Session', async () => {
+      const stopped = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined,
+        sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 120 } };
+      const prompts = await signInAgain({ metadata: JSON.stringify(stopped) }, ownAccount, {
+        waitingWithHelpers: true, replacement: false,
+      });
+      expect(prompts).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } })]);
+      expect(prompts[0].deliveryMode).toBeUndefined();
+      expect(http.post).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(`/v2/sessions/${sessionId}/pending`), expect.anything(), expect.anything(),
+      );
+    });
+
     it('starts nothing that this very sign-in did not interrupt', async () => {
       const stopped = JSON.stringify({ ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined,
         sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 120 } });
       for (const changed of [
-        { metadata: stopped }, { archivedAt: 1 }, { lastRuntimeIssue: issue }, { lastRuntimeIssue: null },
+        ...(active ? [{ metadata: stopped }] : []), { archivedAt: 1 }, { lastRuntimeIssue: issue }, { lastRuntimeIssue: null },
         { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'cancelled' as const }, { latestTurnStatus: 'in_progress' as const },
       ]) expect(await signInAgain(changed), JSON.stringify(changed)).toEqual([]);
       // The refusal of another account, a lent one (named or not), another service, and no act of the person.

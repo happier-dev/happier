@@ -122,6 +122,144 @@ func TestHTTPBrokerBoundsAuthFailureReportsByTheCanonicalRecoveryTransportDeadli
 	}
 }
 
+func TestLeasedGatewayDeliversSuccessfulAnswerWhileSuccessReportIsPending(t *testing.T) {
+	capabilityPath := filepath.Join(t.TempDir(), "capability.json")
+	writeCapabilityV2(t, capabilityPath, testCapability(27), 32123)
+	broker, err := NewHTTPBroker(HTTPBrokerConfig{CapabilityPath: capabilityPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const evidence = "daemon-issued-request-evidence"
+	reportStarted := make(chan struct{})
+	releaseReport := make(chan struct{})
+	defer close(releaseReport)
+	broker.client.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Path {
+		case ConnectedAccountRequestAuthLookupPath:
+			response, err := brokerSuccessEnvelope(validLease("request-evidence", nil))
+			if err == nil {
+				response.Header.Set(providerRequestEvidenceHeader, evidence)
+			}
+			return response, err
+		case providerRequestSuccessPath:
+			if got := request.Header.Get(providerRequestEvidenceHeader); got != evidence {
+				return nil, fmt.Errorf("success evidence = %q", got)
+			}
+			close(reportStarted)
+			<-releaseReport
+			return brokerSuccessEnvelope(RequestAuthFailureOutcome{Status: FailureStatusCurrentUnchanged})
+		default:
+			return nil, fmt.Errorf("unexpected broker request: %s", request.URL.Path)
+		}
+	})
+	upstream := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader("the answer")), Request: request}, nil
+	})
+	provider, err := newLeaseRoundTripperProvider(
+		[]AuthEntry{testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")}, broker, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		request := httptest.NewRequest(http.MethodPost, "https://upstream.invalid/v1/responses", strings.NewReader("{}")).WithContext(ctx)
+		response, err := provider.RoundTripperFor(&coreauth.Auth{ID: "codex", Provider: "codex"}).RoundTrip(request)
+		if err == nil {
+			defer response.Body.Close()
+			var answer []byte
+			answer, err = io.ReadAll(response.Body)
+			if err == nil && (response.StatusCode != http.StatusOK || string(answer) != "the answer") {
+				err = fmt.Errorf("upstream answer: %d %q", response.StatusCode, answer)
+			}
+		}
+		finished <- err
+	}()
+	select {
+	case <-reportStarted:
+	case <-ctx.Done():
+		t.Fatal("the daemon did not receive the provider-success report")
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the success report held the model answer")
+	}
+}
+
+func TestLeasedGatewayReportsOnlyAnUpstreamKeyRefusalWithItsRequestEvidence(t *testing.T) {
+	for _, localDenial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("local-denial=%t", localDenial), func(t *testing.T) {
+			capabilityPath := filepath.Join(t.TempDir(), "capability.json")
+			writeCapabilityV2(t, capabilityPath, testCapability(27), 32123)
+			broker, err := NewHTTPBroker(HTTPBrokerConfig{CapabilityPath: capabilityPath})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const evidence = "daemon-issued-request-evidence"
+			var reported bool
+			broker.client.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+				switch request.URL.Path {
+				case ConnectedAccountRequestAuthLookupPath:
+					if localDenial {
+						return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header),
+							Body: io.NopCloser(strings.NewReader(`{"ok":false,"error":{"code":"request_auth_unauthorized"}}`))}, nil
+					}
+					if got := request.Header.Get(providerRequestEvidenceHeader); got != "1" {
+						t.Errorf("lookup evidence negotiation = %q", got)
+					}
+					response, err := brokerSuccessEnvelope(validLease("request-evidence", nil))
+					if err != nil {
+						return nil, err
+					}
+					response.Header.Set(providerRequestEvidenceHeader, evidence)
+					return response, nil
+				case ConnectedAccountRequestAuthFailurePath:
+					reported = true
+					if got := request.Header.Get(providerRequestEvidenceHeader); got != evidence {
+						t.Errorf("reported request evidence = %q", got)
+					}
+					return brokerSuccessEnvelope(RequestAuthFailureOutcome{Status: FailureStatusCurrentUnchanged})
+				default:
+					return nil, fmt.Errorf("unexpected broker path %s", request.URL.Path)
+				}
+			})
+			var reachedUpstream bool
+			entry := testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")
+			provider, err := newLeaseRoundTripperProvider([]AuthEntry{entry}, broker,
+				roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+					reachedUpstream = true
+					if request.Header.Get(providerRequestEvidenceHeader) != "" {
+						t.Error("private request evidence reached the provider")
+					}
+					return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header),
+						Body: io.NopCloser(strings.NewReader(`{"error":{"code":"invalid_api_key"}}`)), Request: request}, nil
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := provider.RoundTripperFor(&coreauth.Auth{ID: entry.ID, Provider: string(entry.Provider)})
+			request, err := http.NewRequest(http.MethodPost, "https://upstream.invalid/responses", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := transport.RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if reachedUpstream == localDenial || reported == localDenial {
+				t.Fatalf("reached upstream = %t, reported = %t", reachedUpstream, reported)
+			}
+		})
+	}
+}
+
 func TestHTTPBrokerLookupUsesContainingRequestLifetime(t *testing.T) {
 	t.Parallel()
 	capabilityPath := filepath.Join(t.TempDir(), "capability.json")

@@ -373,6 +373,16 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 input.observedProfileId?.trim()
                 || input.loaded.activeProfileId;
             if (!observedAccountId || (input.loaded.activeBorrowedProfile && observedAccountId === input.loaded.activeProfileId)) return;
+            if (input.expectedFailureSource?.memberOnly && input.reason === 'auth_expired') {
+                const expected = input.expectedFailureSource;
+                const listed = await api.listAccounts({
+                    token: params.token, service, requestPurpose: 'connected-accounts:auth-group',
+                });
+                assertExactAccountList(service, listed);
+                await assertCurrent();
+                if (expected.profileId !== observedAccountId || !listed.accounts.some(account =>
+                    account.ref.accountId === observedAccountId && account.credentialRevision === expected.credentialRevision)) return;
+            }
             const observedAtMs = input.replayedFailureObservedAtMs ?? params.nowMs();
             await updateConnectedServiceAuthGroupRuntimeStateWithRetry<
                 QualifiedConnectedAccountServiceRef,

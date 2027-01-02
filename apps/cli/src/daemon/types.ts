@@ -138,6 +138,8 @@ export interface TrackedSession {
   happySessionId?: string;
   /** Exact currently open runtime turn. Persisted marker state is authoritative. */
   activeTurnId?: string;
+  /** Most recently admitted turn on this runner, retained in memory through its terminal report. */
+  lastAcceptedTurnId?: string;
   /** Host-observed broker outcome for one admitted turn; never marker-persisted. */
   teamCredentialBrokerEvidence?: import('@/providers/broker/sessionBrokerApplicationEvidence').SessionBrokerApplicationEvidence;
   /** The verified runner's workspace-only relay on this Machine. Also witnesses that the Agent is local. */

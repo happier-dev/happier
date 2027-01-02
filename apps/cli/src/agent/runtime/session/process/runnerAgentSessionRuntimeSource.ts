@@ -1366,21 +1366,22 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 mcpRequestAuth,
                 async readTeamCredentialFailureEvidence(params) {
                     const usesRequestAuth = Boolean(sessionLaunchEnvironment[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV]);
-                    const readsDaemonEvidence = hasSessionTeamCredentialBinding || usesRequestAuth;
-                    if (params.sessionId === expectedAuthority.sessionId && managedGatewayEvidence) {
-                        const evidence = await managedGatewayEvidence.readFailureEvidence(params.turnId);
-                        if (evidence.managedGatewayFailure || evidence.providerLimit || !readsDaemonEvidence) return evidence;
-                    }
+                    const readsDaemonEvidence = hasSessionTeamCredentialBinding || usesRequestAuth || Boolean(managedGatewayEvidence);
+                    const gatewayEvidence = params.sessionId === expectedAuthority.sessionId
+                        ? await managedGatewayEvidence?.readFailureEvidence(params.turnId) : undefined;
+                    if (gatewayEvidence?.managedGatewayFailure || gatewayEvidence?.providerLimit) return gatewayEvidence;
                     if (!readsDaemonEvidence || params.sessionId !== expectedAuthority.sessionId) {
                         recordRunnerTeamCredentialRefusalRead({ authority: expectedAuthority,
                             turnId: params.turnId, outcome: 'miss', reason: 'unsupported' });
                         return null;
                     }
-                    return await readCurrentRunnerTeamCredentialBrokerFailureEvidence({
+                    const daemonEvidence = await readCurrentRunnerTeamCredentialBrokerFailureEvidence({
                         authority: expectedAuthority,
                         turnId: params.turnId,
                         ...(params.signal ? { signal: params.signal } : {}),
                     });
+                    return daemonEvidence?.denial || daemonEvidence?.requestAuthUsageLimit || daemonEvidence?.carrierFailure
+                        ? daemonEvidence : gatewayEvidence ?? daemonEvidence;
                 },
                 async admitSessionInput(params) {
                     return await admitCurrentRunnerSessionInput({

@@ -17,6 +17,7 @@ export type { ConnectedServiceContinuationInterruption } from './continuationRes
 
 export type RuntimeAuthRecoveryContinuationAdmission = Readonly<{
   armedAtMs: number;
+  failedTurnId?: string;
   isCurrent: () => boolean;
   readActiveTurnId: () => string | null;
   recordLocalId?: (localId: string, endedReason?: string) => Promise<boolean>;
@@ -109,6 +110,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
       afterUsageLimitReset?: boolean;
       continueBeforeQueuedInput?: true;
       runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
+      recordContinuationInput?: (localId: string) => void;
       isCurrent?: Parameters<typeof sendSessionMessage>[0]['canAdmitPendingInput'];
     }>): Promise<ConnectedServiceContinuationOutcome> {
       const deliver = async (prompt: string, queuedInputOnly?: boolean) => {
@@ -123,13 +125,21 @@ export function createConnectedServiceContinuationMessageDispatcher(
           if (input.isCurrent && !(await input.isCurrent(context))) return false;
           if (!recovery.isCurrent()) return false;
           const activeTurnId = recovery.readActiveTurnId();
-          const failedAtMs = session.lastRuntimeIssue?.occurredAt ?? session.latestTurnStatusObservedAt;
-          if (activeTurnId && session.latestTurnId && activeTurnId !== session.latestTurnId) return false;
-          if (session.latestTurnStatus === 'failed' && typeof failedAtMs === 'number' && Number.isFinite(recovery.armedAtMs)) {
-            return failedAtMs <= recovery.armedAtMs;
+          if (recovery.failedTurnId) {
+            if (activeTurnId && activeTurnId !== recovery.failedTurnId) return false;
+            if (session.latestTurnId === recovery.failedTurnId) {
+              if (session.latestTurnStatus === 'failed') return true;
+              if (session.latestTurnStatus === 'completed' || session.latestTurnStatus === 'cancelled') return false;
+            }
+          } else {
+            const failedAtMs = session.lastRuntimeIssue?.occurredAt ?? session.latestTurnStatusObservedAt;
+            if (activeTurnId && session.latestTurnId && activeTurnId !== session.latestTurnId) return false;
+            if (session.latestTurnStatus === 'failed' && typeof failedAtMs === 'number' && Number.isFinite(recovery.armedAtMs)) {
+              return failedAtMs <= recovery.armedAtMs;
+            }
+            if ((session.latestTurnStatus === 'completed' || session.latestTurnStatus === 'cancelled')
+              && typeof session.latestTurnStatusObservedAt === 'number' && session.latestTurnStatusObservedAt > recovery.armedAtMs) return false;
           }
-          if ((session.latestTurnStatus === 'completed' || session.latestTurnStatus === 'cancelled')
-            && typeof session.latestTurnStatusObservedAt === 'number' && session.latestTurnStatusObservedAt > recovery.armedAtMs) return false;
           // Failure publication may lag the local report. Retain recovery custody until the
           // same turn projects failed rather than claiming a continuation was delivered.
           const code = 'connected_service_continuation_turn_projection_pending';
@@ -139,19 +149,24 @@ export function createConnectedServiceContinuationMessageDispatcher(
         if (queuedInputOnly) await record?.('resume_prompt_off');
         const sent = await this.sendContinuationPrompt({
           sessionId: input.sessionId, prompt, localId, isCurrent: canContinue,
-          ...(!queuedInputOnly && record ? {
-            // Cancel can win while the record is being written.
+          ...(!queuedInputOnly && (record || input.recordContinuationInput) ? {
+            // Cancel can win while the quota record is being written.
             beforeContinuationAdmission: async admittedLocalId => {
               recordedLocalId = admittedLocalId;
-              await record();
-              return recovery?.isCurrent() !== false;
+              await record?.();
+              if (recovery?.isCurrent() === false) return false;
+              input.recordContinuationInput?.(admittedLocalId);
+              return true;
             },
+          } : {}),
+          ...(!queuedInputOnly && record ? {
             onContinuationSuppressed: () => record('suppressed_newer_user_input'),
             onContinuationRejected: record,
           } : {}),
           ...(queuedInputOnly ? { queuedInputOnly } : {}),
           continueBeforeQueuedInput: input.continueBeforeQueuedInput === true
-            || (input.recoveryKind === 'usage_limit' && input.interruption === 'provider_failed_turn'),
+            || (input.interruption === 'provider_failed_turn'
+              && (input.recoveryKind === 'usage_limit' || input.recoveryKind === 'auth_expired')),
           ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
         });
         return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : {

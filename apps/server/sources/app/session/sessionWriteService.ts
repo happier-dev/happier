@@ -124,7 +124,7 @@ import {
 import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed } from "./sessionTranscriptMessageInsert";
 import { parseStoredSessionTurnFacts, parseStoredSessionTurnTranscriptAnchors } from "./turns/parseSessionTurnState";
 import { deriveSessionTurnTranscriptAnchorProjection } from "./turns/sessionTurnTranscriptAnchorProjection";
-import { decideSessionTurnMutation, isSessionStopEligibleRefusal, resolveSessionTurnTerminalStatus } from "./turns/decideSessionTurnMutation";
+import { decideSessionTurnMutation, isSessionCredentialRefusal, isSessionStopEligibleRefusal, resolveSessionTurnTerminalStatus } from "./turns/decideSessionTurnMutation";
 import {
     applySessionTranscriptPublicationCeilingToProjection,
     buildSessionMessagePublicationWhere,
@@ -3927,7 +3927,7 @@ function createSessionTurnAppliedResult(params: {
         ...(params.latestTurnAuthorityInput ? { latestTurnAuthorityInput: params.latestTurnAuthorityInput } : {}),
         latestTurnStatus: params.state?.latestTurnStatus ?? sessionTurnRowStatus(params.turn),
         latestTurnStatusObservedAt: params.state?.latestTurnStatusObservedAt ?? params.latestTurnStatusObservedAt,
-        lastRuntimeIssue: params.state?.lastRuntimeIssue ?? sessionTurnRowRuntimeIssue(params.turn),
+        lastRuntimeIssue: params.state ? params.state.lastRuntimeIssue : sessionTurnRowRuntimeIssue(params.turn),
         recipientCursors: params.recipientCursors,
         recipientProjection: params.recipientProjection,
         deliveryAccess: params.deliveryAccess,
@@ -4273,6 +4273,9 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         }
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
         const lastRuntimeIssue = resolveSessionTurnLastRuntimeIssue(params.turnMutation, currentTurn);
+        // Stop clears the Session's failure. Keep the refused Turn's evidence for an explicit account choice.
+        const stoppedCredentialIssue = transition.cancelsCurrentRefusal ? sessionTurnRowRuntimeIssue(currentTurn) : null;
+        const keepsStoppedRefusal = isSessionCredentialRefusal(stoppedCredentialIssue);
         // Detaching the publisher leaves accepted work running at the cloud provider.
         const keepsAcceptedCloudTurn = params.preserveAcceptedCloudTurn && currentTurn?.status === "in_progress"
             && lastRuntimeIssue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE;
@@ -4403,7 +4406,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     updatedAt: observedAt,
                     ...(terminalStatus && !completesWaitingTurn ? { terminalAt: observedAt } : {}),
                     ...usageWaitWrite,
-                    ...(terminalStatus || keepsAcceptedCloudTurn ? { lastRuntimeIssueJson } : {}),
+                    ...((terminalStatus || keepsAcceptedCloudTurn) && !keepsStoppedRefusal ? { lastRuntimeIssueJson } : {}),
                     ...(terminalStatus ? { automationLifecycleFactsJson: 'automationLifecycleFacts' in params.turnMutation
                         && params.turnMutation.automationLifecycleFacts !== undefined
                         ? JSON.stringify(params.turnMutation.automationLifecycleFacts) : null } : {}),
@@ -4528,7 +4531,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 latestTurnId: targetTurnId,
                 latestTurnStatus: appliedTurn.status,
                 latestTurnStatusObservedAt: statusObservedAt,
-                lastRuntimeIssue: appliedTurn.lastRuntimeIssueJson ?? null,
+                lastRuntimeIssue: keepsStoppedRefusal ? null : appliedTurn.lastRuntimeIssueJson ?? null,
                 ...buildLegacyThinkingProjectionWriteData({
                     latestTurnStatus: appliedTurn.status,
                     latestTurnStatusObservedAt: statusObservedAt,
@@ -4582,7 +4585,13 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             turn: appliedTurn,
             receipt,
             latestTurnStatusObservedAt: toObservedAtNumber(statusObservedAt),
-            ...(!shouldMaterialize ? { state: materializedSessionTurnState(session) } : {}),
+            ...(!shouldMaterialize ? { state: materializedSessionTurnState(session) }
+                : keepsStoppedRefusal ? { state: {
+                    latestTurnId: targetTurnId,
+                    latestTurnStatus: sessionTurnRowStatus(appliedTurn),
+                    latestTurnStatusObservedAt: toObservedAtNumber(statusObservedAt),
+                    lastRuntimeIssue: null,
+                } } : {}),
             ...(shouldMaterialize && appliedTurn.status === "in_progress"
                 && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active")
                 && params.turnMutation.currentAuthorityInputId

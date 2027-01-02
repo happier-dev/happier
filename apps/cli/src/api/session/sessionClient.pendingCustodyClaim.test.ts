@@ -20,6 +20,7 @@ import {
 
 let sessionSocketStub: ApiSessionSocketStub | null = null;
 let userSocketStub: ApiSessionSocketStub | null = null;
+let reconnectSessionTransport: (() => Promise<void>) | undefined;
 
 
 vi.mock('./sockets', () => ({
@@ -52,7 +53,8 @@ vi.mock('@happier-dev/connection-supervisor', () => ({
     createManagedConnectionSupervisor: (params: { createTransport: () => unknown; onConnected?: () => Promise<void> | void }) => ({
         start: async () => {
             params.createTransport();
-            await params.onConnected?.();
+            reconnectSessionTransport = async () => { await params.onConnected?.(); };
+            await reconnectSessionTransport();
         },
         stop: async () => {},
     }),
@@ -63,9 +65,132 @@ afterEach(() => {
     vi.restoreAllMocks();
     sessionSocketStub = null;
     userSocketStub = null;
+    reconnectSessionTransport = undefined;
 });
 
 describe('ApiSessionClient Pending custody before a claim', () => {
+    it.each([
+        { name: 'new Send with runner 60 seconds ahead', offset: 60_000, duringReport: false, resend: false },
+        { name: 'old message with runner 60 seconds behind', offset: -60_000, duringReport: false, resend: false },
+        { name: 'new Send during the refusal report', offset: 0, duringReport: true, resend: false },
+        { name: 'Send again on a waiting row', offset: 0, duringReport: false, resend: true },
+    ])('holds old input and lifts for $name', async ({ offset, duringReport, resend }) => {
+        vi.resetModules();
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        sessionSocketStub = socket;
+        userSocketStub = createApiSessionSocketStub();
+        const axios = (await import('axios')).default;
+        const queued = { localId: 'already-waiting', personMessageAt: 115_000, deliveryStatus: { status: 'queued' } };
+        let pending: Array<{ localId: string; personMessageAt?: number; deliveryStatus: { status: string } }> = [queued];
+        let pendingVersion = 1;
+        const read = vi.fn();
+        vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (new URL(url).pathname !== '/v2/sessions/session-1/pending') return { status: 404, data: {} };
+            read(pendingVersion);
+            return { status: 200, data: { pending, pendingVersion } };
+        });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'token', createPlainSessionFixture({ id: 'session-1' }));
+        const cancel = new AbortController();
+        const released = vi.fn();
+        const runnerClock = vi.spyOn(Date, 'now').mockReturnValue(120_000 + offset);
+        const waitForNewPersonMessage = client.observeNewPendingPersonMessage(cancel.signal);
+        runnerClock.mockRestore();
+        const publish = () => socket.trigger('update', {
+            id: 'pending-' + pendingVersion, seq: pendingVersion, createdAt: pendingVersion,
+            body: { t: 'pending-changed', sid: 'session-1', pendingCount: pending.length, pendingBlockedCount: 0, pendingVersion },
+        });
+        const acceptPersonMessage = () => {
+            pendingVersion = 3;
+            const fresh = { ...queued, localId: resend ? queued.localId : 'new-person-message', personMessageAt: 125_000 };
+            pending = resend ? [fresh, ...pending.slice(1)] : [...pending, fresh];
+            publish();
+        };
+        let wait: Promise<void> | undefined;
+        try {
+            await vi.waitFor(() => expect(read).toHaveBeenCalledWith(1));
+            if (duringReport) acceptPersonMessage();
+            wait = waitForNewPersonMessage(() => true).then(released);
+            if (!duringReport) {
+                pendingVersion = 2;
+                pending = [queued, { localId: 'recovery-input', deliveryStatus: { status: 'queued' } }];
+                publish();
+                await vi.waitFor(() => expect(read).toHaveBeenCalledWith(2));
+                expect(released).not.toHaveBeenCalled();
+                acceptPersonMessage();
+            }
+            await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(1));
+        } finally {
+            cancel.abort();
+            await client.close();
+            await wait;
+        }
+    });
+
+    it.each(['baseline', 'update'])(
+        'keeps observing after a failed Pending %s read',
+        async failedRead => {
+            vi.resetModules();
+            const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+            sessionSocketStub = socket;
+            userSocketStub = createApiSessionSocketStub();
+            const axios = (await import('axios')).default;
+            const old = { localId: 'already-waiting', personMessageAt: 1, deliveryStatus: { status: 'queued' } };
+            const fresh = { ...old, localId: 'new-person-message', personMessageAt: 3 };
+            let pending = [old];
+            let pendingVersion = 7;
+            let offline = failedRead === 'baseline';
+            const read = vi.fn();
+            vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+                if (new URL(url).pathname !== '/v2/sessions/session-1/pending') return { status: 404, data: {} };
+                read(offline);
+                if (offline) throw new Error('Pending temporarily unreachable');
+                return { status: 200, data: { pending, pendingVersion } };
+            });
+            const { ApiSessionClient } = await import('./sessionClient');
+            const client = createTestApiSessionClient(ApiSessionClient, 'token', createPlainSessionFixture({ id: 'session-1' }));
+            const publish = () => socket.trigger('update', {
+                id: 'pending-' + pendingVersion, seq: pendingVersion, createdAt: pendingVersion,
+                body: { t: 'pending-changed', sid: 'session-1', pendingCount: pending.length, pendingBlockedCount: 0, pendingVersion },
+            });
+            publish();
+            const cancel = new AbortController();
+            const released = vi.fn();
+            const failed = vi.fn();
+            const wait = client.observeNewPendingPersonMessage(cancel.signal)(() => true).then(released, failed);
+            try {
+                await vi.waitFor(() => expect(read).toHaveBeenCalledWith(failedRead === 'baseline'));
+                pending = [old, fresh];
+                if (failedRead === 'update') {
+                    offline = true;
+                    pendingVersion += 1;
+                    publish();
+                    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(true));
+                }
+                expect(released).not.toHaveBeenCalled();
+                offline = false;
+                // Recovery can reconnect at the same Pending version without replaying the push.
+                expect(reconnectSessionTransport).toBeDefined();
+                await reconnectSessionTransport?.();
+                if (failedRead === 'baseline') {
+                    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(false));
+                    expect(released).not.toHaveBeenCalled();
+                    pendingVersion += 1;
+                    pending = [old, fresh, { ...fresh, localId: 'later-person-message' }];
+                    publish();
+                }
+                await vi.waitFor(() => {
+                    expect(failed).not.toHaveBeenCalled();
+                    expect(released).toHaveBeenCalledTimes(1);
+                });
+            } finally {
+                cancel.abort();
+                await client.close();
+                await wait;
+            }
+        },
+    );
+
     it('reopens the pending Run under its owning Session when another hosted Session delivers the Home update', async () => {
         vi.resetModules();
         const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });

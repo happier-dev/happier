@@ -11813,6 +11813,45 @@ definition:
   });
 });
 
+it('opens the exact refused key from a Workflow step only for the requester', async () => {
+  const snapshot = runSnapshot();
+  const root = storedRootInvocation(snapshot);
+  const index = WorkflowRunInvocationIndexV1Schema.parse({ ...root.index, sequence: '1',
+    id: '77777777-7777-4777-8777-777777777777', parentRecordId: root.index.id, lifecycle: 'failed' });
+  const failureCause = { phase: 'execution.run.start', errorClass: 'Error', errorCode: null, httpStatus: null,
+    nativeErrorCode: 'provider_endpoint_unauthorized', connectedAccountTarget: {
+      kind: 'account', account: { service: { pluginId: 'acme.provider', localId: 'vendor' }, accountId: 'private-refused-account' },
+    } } as const;
+  const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, blockKind: 'step',
+    invocationPath: { blockId: 'one', scope: [] }, logicalInvocationRecordId: index.id,
+    execution: { kind: 'detached_run', runId: 'child-run', localInputId: 'failed-input', runtimeSelection: {} },
+    reason: { code: 'provider_endpoint_unauthorized', failureCause } });
+  const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+      recordId: index.id, sequence: index.sequence, parentRecordId: root.index.id, memberOrdinal: index.memberOrdinal,
+      attempt: index.attempt }, progress,
+  }));
+  expect(contentEnvelope).not.toContain('private-refused-account');
+  const owner = createWorkflowAccountRunActionOwner({
+    ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') return snapshot;
+      if (operation.operation === 'invocations.get') return { invocation: { index, contentEnvelope, parentRevision: 0 } };
+      throw new Error('unexpected_storage_operation');
+    } }),
+    observeRecovery: async ({ includeRequesterFailureCause }) => ({
+      activity: 'not_active', canReattach: false, canContinueConversation: false,
+      ...(includeRequesterFailureCause ? { requesterFailureCause: failureCause } : {}),
+    }),
+  });
+  const get = (runtimeAccountId: string) => owner.execute({
+    actionId: 'workflow.run.invocations.get', input: { runId, invocationId: index.id }, context: { runtimeAccountId },
+  });
+  await expect(get('account-1')).resolves.toMatchObject({ invocation: { progress: { reason: { failureCause } } } });
+  const viewer = await get('read-only-viewer');
+  expect(viewer).toMatchObject({ invocation: { progress: { reason: { code: 'provider_endpoint_unauthorized' } } } });
+  expect(viewer).not.toHaveProperty('invocation.progress.reason.failureCause.connectedAccountTarget');
+});
+
 describe('exact Workflow invocation film detail', () => {
   it.each([
     { status: 'saving' },

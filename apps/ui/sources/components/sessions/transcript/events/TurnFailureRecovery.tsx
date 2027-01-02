@@ -34,7 +34,7 @@ export function useFailedTurn(issue: SessionRuntimeIssueV1): Readonly<{ failed: 
 export function TurnFailureRecovery({ issue, address, currentTurnAction, offerResend = true }: Readonly<{
     issue: SessionRuntimeIssueV1;
     address: SessionAddress | null;
-    currentTurnAction?: React.ReactNode;
+    currentTurnAction?: React.ReactNode | ((failed: SessionTurnV1) => React.ReactNode);
     offerResend?: boolean;
 }>) {
     const recoveryIsOnCard = useRuntimeIssueCoveredByVisibleUsageLimitCard(issue);
@@ -42,7 +42,7 @@ export function TurnFailureRecovery({ issue, address, currentTurnAction, offerRe
     if (!turn || !address || recoveryIsOnCard) return null;
     const { failed, newest } = turn;
     return <>
-        {newest ? currentTurnAction : null}
+        {newest ? (typeof currentTurnAction === 'function' ? currentTurnAction(failed) : currentTurnAction) : null}
         {offerResend ? <TurnFailureRecoveryActions issue={issue} address={address} failed={failed} newest={newest} /> : null}
     </>;
 }

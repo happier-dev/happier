@@ -2774,8 +2774,10 @@ export class ApiSessionClient extends EventEmitter {
                 // Relation pushes may have been missed while this Session socket was down.
                 this.notificationFactsHold?.invalidate('session');
                 const reason = this.hasConnectedOnce ? 'reconnect' : 'connect';
-                if (reason === 'reconnect' && this.readProtectedSessionSettings) {
-                    void this.refreshProtectedSessionSettings(null);
+                if (reason === 'reconnect') {
+                    if (this.readProtectedSessionSettings) void this.refreshProtectedSessionSettings(null);
+                    // A renewed Session can see Pending again even if its last known version is unchanged.
+                    this.emit('metadata-updated');
                 }
                 this.hasConnectedOnce = true;
                 return { reason, epoch: this.sessionConnectionEpoch };
@@ -4051,6 +4053,54 @@ export class ApiSessionClient extends EventEmitter {
 
     waitForMetadataUpdate(abortSignal?: AbortSignal): Promise<boolean> {
         return this.interactionApi.waitForMetadataUpdate(abortSignal);
+    }
+
+    /** Capture Home's Pending queue when input is held, before reporting a sign-in refusal. */
+    observeNewPendingPersonMessage(signal: AbortSignal): (stillHeld: () => boolean) => Promise<void> {
+        let readOnConnection: number;
+        let readAtPendingVersion: number | undefined;
+        const readQueued = async () => {
+            const state = this.getPendingQueueState();
+            readOnConnection = this.sessionConnectionEpoch;
+            readAtPendingVersion = state.known ? state.pendingVersion : undefined;
+            try {
+                const rows = await this.runSessionRequest(() => listPendingQueueV2DeliveryStatusesFromServer({
+                    token: this.token,
+                    sessionId: this.sessionId,
+                    signal,
+                }));
+                return new Map(rows.filter(row => row.status === 'queued').map(row => [row.localId, row.personMessageAt]));
+            } catch (error) {
+                if (!signal.aborted) {
+                    logger.debug('[pendingQueue] Could not read Pending after a sign-in refusal', {
+                        error: serializeAxiosErrorForLog(error),
+                    });
+                }
+                return undefined;
+            }
+        };
+        const initialRead = readQueued();
+        return async stillHeld => {
+            let baseline = await initialRead;
+            while (!signal.aborted && stillHeld()) {
+                const state = this.getPendingQueueState();
+                const pendingVersion = state.known ? state.pendingVersion : undefined;
+                if (readOnConnection === this.sessionConnectionEpoch && readAtPendingVersion === pendingVersion) {
+                    if (!await this.interactionApi.waitForMetadataUpdate(signal, 'session-only')) return;
+                    continue;
+                }
+
+                const queued = await readQueued();
+                if (!queued) continue;
+                if (!baseline) {
+                    baseline = queued;
+                    continue;
+                }
+                for (const [id, personMessageAt] of queued) {
+                    if (personMessageAt !== undefined && baseline.get(id) !== personMessageAt) return;
+                }
+            }
+        };
     }
 
     /**

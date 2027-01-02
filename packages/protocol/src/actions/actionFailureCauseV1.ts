@@ -6,6 +6,7 @@ import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errorIde
 import { isNodeTlsCertificateErrorCode } from '../connectivity/nodeTlsCertificateErrorCode.js';
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { ActionIdSchema } from './actionIds.js';
+import { QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { DeploymentTargetRoleFailureV1Schema } from '../plugins/contributions/deploymentTargetRoleFailureV1.js';
 import { ManagedRefusalCodeV1Schema } from '../machines/managed/managedRefusalCodeV1.js';
 import { REASONING_EFFORT_NOT_ALLOWED, TeamReasoningEffortRefusalV1Schema, type TeamReasoningEffortRefusalV1 } from '../providers/catalog/reasoningEffort.js';
@@ -163,6 +164,8 @@ type KnownActionFailureCauseV1 = Readonly<{
   nativeErrorCode?: string;
   /** Producer-projected public reason code; never raw vendor close prose. */
   nativeErrorReason?: string;
+  /** Private to the requester when the exact detached Run input rejected a Provider key. */
+  connectedAccountTarget?: z.infer<typeof QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema>;
   /** SHA-256 of normalized paths relative to the native runtime user's home. */
   codexLaunchPathIdentity?: z.infer<typeof CodexLaunchPathIdentitySchema>;
   /** Only the requester's refused Team Session start carries these values. */
@@ -197,6 +200,7 @@ export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = l
   requestId: z.optional(z.string().check(z.minLength(1))),
   nativeErrorCode: z.optional(ActionNativeErrorCodeV1Schema),
   nativeErrorReason: z.optional(ActionNativeErrorCodeV1Schema),
+  connectedAccountTarget: z.optional(QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema),
   codexLaunchPathIdentity: z.optional(CodexLaunchPathIdentitySchema),
   reasoningEffort: z.optional(TeamReasoningEffortRefusalV1Schema),
   diagnostic: z.optional(WorkflowTargetUnavailableDiagnosticV1Schema),
@@ -204,6 +208,7 @@ export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = l
   details: z.optional(SavedContentAuthorshipDetailsV1Schema),
   httpStatus: z.nullable(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
 }).check(z.refine(value => value.reasoningEffort === undefined || value.errorCode === REASONING_EFFORT_NOT_ALLOWED),
+  z.refine(value => value.connectedAccountTarget === undefined || value.nativeErrorCode === 'provider_endpoint_unauthorized'),
   z.refine(value => value.diagnostic === undefined || value.errorCode === 'target_unavailable'),
   z.refine(value => value.details === undefined || value.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED),
   z.refine(value => value.workflowInputReason === undefined
@@ -224,6 +229,12 @@ export const ActionFailureCauseV1AnswerSchema: typeof ActionFailureCauseV1Schema
   createAnswerReadSchema(ActionFailureCauseV1Schema);
 
 /** The same cause validator supplies nested authored Action result schemas. */
+export function projectSharedActionFailureCauseV1(cause: ActionFailureCauseV1 | undefined): ActionFailureCauseV1 | undefined {
+  if (!cause || !('connectedAccountTarget' in cause)) return cause;
+  const { connectedAccountTarget: _privateTarget, ...shared } = cause;
+  return shared;
+}
+
 export const ActionFailureCauseV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionFailureCauseV1Schema));
 
 /** Optional diagnostic reads degrade explicitly; unknown content is never retained. */

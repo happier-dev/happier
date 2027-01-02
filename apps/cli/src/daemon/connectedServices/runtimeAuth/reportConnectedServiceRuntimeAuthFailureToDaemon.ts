@@ -34,6 +34,7 @@ type RuntimeAuthFailureNotifyBody = Readonly<{
   requestedSwitch?: true;
   usageLimitContinuation?: true;
   inputLocalId?: string;
+  failedTurnId?: string;
 }>;
 
 type RuntimeAuthFailureNotifyOptions = Readonly<{
@@ -125,12 +126,14 @@ function buildStableRuntimeAuthFailureReportDedupeKey(input: Readonly<{
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification: ConnectedServiceRuntimeFailureClassification;
   requestedSwitch?: true;
+  failedTurnId?: string;
 }>): string {
   const { classification } = input;
   const { runtimeIssueFingerprint, ...source } = readRuntimeAuthFailureReportSourceIdentity(classification);
   return JSON.stringify({
     sessionId: input.sessionId,
     switchesThisTurn: input.switchesThisTurn,
+    ...(input.failedTurnId ? { failedTurnId: input.failedTurnId } : {}),
     kind: classification.kind ?? null,
     ...source,
     failure: runtimeIssueFingerprint ? readUsageLimitIssueFailureIdentity(runtimeIssueFingerprint) : null,
@@ -154,6 +157,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
   requestedSwitch?: true;
   usageLimitContinuation?: true;
   inputLocalId?: string;
+  failedTurnId?: string;
   signal?: AbortSignal;
   onScopedWaitScheduled?: (event: ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1, attemptId: string) => void;
   onScopedWaitPresentation?: (wait: SessionSharedUsageLimitWaitV1 | null, attemptId: string) => void;
@@ -194,6 +198,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     ...(input.usageLimitContinuation ? { usageLimitContinuation: true as const } : {}),
     ...(input.usageLimitRecoveryPreference === undefined ? {} : { usageLimitRecoveryPreference: input.usageLimitRecoveryPreference }),
     ...(input.inputLocalId ? { inputLocalId: input.inputLocalId } : {}),
+    ...(input.failedTurnId ? { failedTurnId: input.failedTurnId } : {}),
   };
 
   async function performReport(): Promise<ConnectedServiceRuntimeAuthFailureDaemonReport> {
@@ -258,6 +263,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     switchesThisTurn: input.switchesThisTurn ?? 0,
     ...(resumePromptMode ? { resumePromptMode } : {}),
     classification: sanitizedClassification,
+    ...(input.failedTurnId ? { failedTurnId: input.failedTurnId } : {}),
     ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
   });
   const resetAtMs = sanitizedClassification.runtimeIssueFingerprint ? null : sanitizedClassification.resetsAtMs ?? null;
