@@ -5,12 +5,22 @@ import { createTodoItemV1 } from '../../todos/todoSessionLinkV1.js';
 import { withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
 import { WorkflowRunSummaryV1Schema } from '../../workflows/workflowProgressV1.js';
 import type { ActionId } from '../actionIds.js';
-import { SCM_COMMIT_CREATE_ACTION_ID_V1 } from '../actionIds.js';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, SCM_COMMIT_CREATE_ACTION_ID_V1 } from '../actionIds.js';
 import { getActionSpec, isActionEffectHookableV1, listActionSpecsForSurface } from '../actionSpecs.js';
 import { projectDefaultSessionAllowedOutcome, projectSessionAllowedOutcome, readSessionAllowedOutcomeDeclaration } from './sessionAllowedOutcome.js';
 import { SESSION_ALLOWED_FLAG_BLOCKERS, SESSION_ALLOWED_OUTCOME_BY_WORD } from './sessionAllowedOutcomeWords.js';
 
 describe('the Session Allow outcome vocabulary', () => {
+  it.each([
+    { description: 'the prior round as the correction baseline', receipt: {}, expected: undefined },
+    { description: 'an unchanged correction', receipt: { unchanged: true }, expected: undefined },
+    { description: 'a prepared round', receipt: { retryFromRuns: { reviewer: null } }, expected: 'done' },
+  ])('projects the result for $description', ({ receipt, expected }) => {
+    const spec = getActionSpec(REVIEW_PREPARE_ROUND_ACTION_ID_V1);
+    const result = spec.outputSchema!.parse({ reviewRound: { reviewId: 'review', roundOrdinal: 1 }, ...receipt });
+    expect(projectSessionAllowedOutcome(spec, { ok: true, allowedInSession: true, result })).toBe(expected);
+  });
+
   it.each([
     ['execution.run.start', { runId: 'run', callId: 'call', sidechainId: 'side' }, undefined],
     ['execution.run.start', { runId: 'run', callId: 'call', sidechainId: 'side', createdByRequest: true }, 'done'],

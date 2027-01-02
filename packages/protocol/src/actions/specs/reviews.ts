@@ -134,7 +134,8 @@ function createReviewActionSpecs(): readonly [
     sessionAllowedOutcome(result) {
       if (!result.ok) return undefined;
       const output = ReviewPreparedRoundV1Schema.safeParse(result.result);
-      return output.success && !output.data.unchanged ? 'done' : undefined;
+      // Preparing the reviewers supplies their Run lineage. A bare binding only reuses a prior round.
+      return output.success && !output.data.unchanged && output.data.retryFromRuns !== undefined ? 'done' : undefined;
     },
   } satisfies PreNormalizedActionSpec,
   {
