@@ -51,18 +51,20 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     },
     // The status line takes the room the instruments leave and gives way first (owner 2026-11-10): from a zero
     // basis it can never push the trailing gauge onto a row of its own, so the strip stays one line on a phone.
+    // Every basis here that changes on a mounted strip comes from `width`: the phone and tablet Apps keep the first
+    // `flexBasis` of a mounted view, so a line given its own row would stay squeezed beside the row under it.
     connectionGroup: {
         flexDirection: 'row',
         alignItems: 'center',
         flexGrow: 1,
         flexShrink: 1,
-        flexBasis: 0,
+        width: 0,
         minWidth: 0,
         gap: theme.space.s6,
     },
     /** At the accessibility text sizes the line takes the strip's first row whole and wraps its words there. */
     connectionGroupStacked: {
-        flexBasis: '100%',
+        width: '100%',
     },
     /** A phone's strip, `wrapAction`: the sentence keeps a readable width, and an action without room beside it goes below. */
     connectionGroupWrapping: {
@@ -85,14 +87,14 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     },
     connectionTextWrapping: {
         flexGrow: 1,
-        flexBasis: 200,
+        width: 200,
     },
     connectionActions: {
         flexDirection: 'row',
         flexWrap: 'wrap',
         columnGap: theme.space.s12,
         rowGap: theme.space.s6,
-        flexBasis: '100%',
+        width: '100%',
         // Under the sentence's first letter, not under its dot.
         paddingLeft: theme.space.s12,
         paddingBottom: theme.space.s6,
@@ -126,7 +128,10 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     connectionTextKept: {
         flexShrink: 0,
     },
-    /** A name-labelled action shrinks (its text ellipsizes) before the sentence does. */
+    /**
+     * A name-labelled action shrinks (its text ellipsizes) before the sentence does. An action that may go below shrinks
+     * too: the phone and tablet Apps give a row's one flexible child no width of its own, so the row would never break.
+     */
     connectionActionHost: {
         flexShrink: 1,
         minWidth: 0,

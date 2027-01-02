@@ -232,7 +232,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const recovery = props.connectionStatus?.action;
     const connectionActions = recovery ? (
         <>
-            <View style={recovery.truncates ? instrumentStripStyles.connectionActionHost : undefined}>
+            <View style={recovery.truncates || wrapsAction ? instrumentStripStyles.connectionActionHost : undefined}>
                 <TextLinkButton testID={recovery.testID ?? 'agent-input-connection-recovery'}
                     tone="strong" size="meta" label={recovery.label} onPress={recovery.onPress} disabled={recovery.disabled} />
             </View>

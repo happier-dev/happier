@@ -183,19 +183,19 @@ describe('SessionInstrumentStrip', () => {
             const line = () => {
                 const group = tree!.root.findAll((n) => n.props?.testID === 'agent-input-connection-line' && n.props?.style != null)[0]!;
                 const words = tree!.root.findAll((n) => typeof n.type === 'string' && n.props?.testID === 'agent-input-connection-status-text')[0]!;
-                return { basis: StyleSheet.flatten(group.props.style).flexBasis, lines: words.props.numberOfLines };
+                return { width: StyleSheet.flatten(group.props.style).width, lines: words.props.numberOfLines };
             };
             modelStore.state.current = modelWith({ context: CONTEXT_MODEL });
             act(() => { tree = create(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} connectionStatus={ready} />); });
             layout(tree!, 360);
             // At the default size the line gives way beside the instruments (owner 2026-11-11).
-            expect(line()).toEqual({ basis: 0, lines: 1 });
+            expect(line()).toEqual({ width: 0, lines: 1 });
             act(() => tree!.unmount());
             // iOS's largest accessibility size (AX5), as React Native reports it.
             fontScale = 3.571;
             act(() => { tree = create(<SessionInstrumentStrip sessionId="s1" agentId={'claude' as never} connectionStatus={ready} />); });
             layout(tree!, 360);
-            expect(line()).toEqual({ basis: '100%', lines: undefined });
+            expect(line()).toEqual({ width: '100%', lines: undefined });
         } finally {
             Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
             dimensions.mockRestore();

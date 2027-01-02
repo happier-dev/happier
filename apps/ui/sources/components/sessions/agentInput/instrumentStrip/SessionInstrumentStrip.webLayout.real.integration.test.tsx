@@ -13,6 +13,7 @@ import {
   type WebLayoutMeasurement,
 } from '@/dev/testkit/render/measureWebLayout';
 import { buildSessionDraftSyncStatusBadge } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
+import { getStorage } from '@/sync/domains/state/storage';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 import type { AgentInputStatusBadge } from '../agentInputContracts';
@@ -322,6 +323,70 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
         }
       }
     });
+  });
+
+  // A Session column: a phone's, a narrow one, and the one a tablet leaves beside an open file (MTLS 2 Jan).
+  describe.each([[390, 358, 12], [300, 268, 12], [415, 359, 20], [760, 712, 20]] as const)('in a column of %i px', (column, width, contentInsetX) => {
+    const metrics = [['en', 1], ['de', 1.3]] as const;
+    const states = ['stopped', 'working', 'waiting', 'offline', 'usage limit'] as const;
+    afterEach(async () => {
+      await setPreferredLanguageFromSettings('en');
+      await act(async () => { getStorage().getState().applyLocalSettings({ uiFontScale: 1 }, { persist: false }); });
+    });
+
+    it.each(metrics.flatMap(([language, scale]) => states.map((state) => [language, scale, state] as const)))(
+      'reads as words with its action and the files in reach (%s, text %f, %s)', async (language, scale, state) => {
+        await preloadTranslations(language);
+        await setPreferredLanguageFromSettings(language);
+        await act(async () => { getStorage().getState().applyLocalSettings({ uiFontScale: scale }, { persist: false }); });
+        changedLines.current = { hasLineChanges: false, hasAnyChanges: true, isComplete: true, linesAdded: 0, linesRemoved: 0, changedFiles: 3 } as typeof changedLines.current;
+        const line = {
+          stopped: { text: t('sessionInfo.inactiveNextMessageCanRestart'), wrapText: true, action: t('sessionInfo.keepSessionStopped') },
+          working: { text: t('agentInput.permissionMode.earlierRights', { agent: 'Codex' }), wrapText: true, action: t('agentInput.permissionMode.earlierRightsStop') },
+          waiting: { text: t('session.pendingActivation.messageWaitingForResume'), wrapText: true, action: t('session.pendingActivation.actions.resume') },
+          offline: { text: t('machineDetailPage.pairAgain.signedOut'), wrapText: true, action: t('machineDetailPage.pairAgain.action') },
+          'usage limit': { text: t('session.usageLimitRecovery.banner.title'), wrapText: false, action: null },
+        }[state];
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+          root!.render(
+            <View testID="frame" style={{ width }}>
+              <SessionInstrumentStrip
+                contentInsetX={contentInsetX}
+                onGitPress={() => {}}
+                connectionStatus={{ text: line.text, color: '#888', dotColor: '#888', wrapText: line.wrapText,
+                  ...(line.action ? { action: { label: line.action, onPress: () => {} } } : {}) }}
+                statusRegions={[{ node: <View testID="region" style={{ width: 75, height: 16 }} /> }]}
+              />
+            </View>,
+          );
+        });
+        const layout = await measureWebLayout(host, {
+          viewport: { width: column, height: 400 },
+          // The App grows its text in a browser through its stylesheet, which this page has not.
+          ...(scale > 1 ? { minimumFontSize: 16 } : {}),
+          settle: (replay) => act(replay),
+        });
+        const words = layout.rect('agent-input-connection-status-text');
+        // A short state stays one line and may end in "…" (owner 2026-11-11); a sentence with an action never does.
+        if (line.wrapText) expect(words.clipped).toBe(false);
+        // A line of the text is never higher than 18 at the normal size. Larger words may take a third line.
+        const textLine = 18 * scale;
+        expect(words.height).toBeLessThanOrEqual((scale > 1 ? 3 : 2) * textLine);
+        const pressable = [
+          ...(line.action ? [layout.rect('agent-input-connection-recovery')] : []),
+          // A strip under 300 keeps the files behind its "•••" chip.
+          ...(width >= 300 ? [layout.rect('session-instrument-git')] : []),
+        ];
+        for (const entry of pressable) {
+          expect(entry.receivesPointer).toBe(true);
+          expect(entry.clipped).not.toBe(true);
+          expect(entry.height).toBeLessThanOrEqual(textLine * 1.5);
+          expect(entry.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
+        }
+      });
   });
 
   it('keeps a wrapping sentence as far from the message box as a sentence of one line', async () => {
