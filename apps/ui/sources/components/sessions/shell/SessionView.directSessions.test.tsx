@@ -8592,7 +8592,8 @@ describe('SessionView (direct sessions)', () => {
 
   it('counts only the messages still waiting in the queue, not the one being delivered', async () => {
     const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
-    storageState.sessions.s1 = { ...storageState.sessions.s1, metadata };
+    storageState.sessions.s1 = { ...storageState.sessions.s1, metadata,
+      latestTurnId: 'previous-turn', latestTurnStatus: 'completed', latestTurnStatusObservedAt: 1 };
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1', pendingRowsBySessionId: { s1: [
       { localId: 'delivering-input', messageRole: 'user',
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'First' } } },
