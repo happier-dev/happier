@@ -160,8 +160,9 @@ function projectCollectionReceipt(deployment: DeploymentReceiptHeaderV1,
     const facts = content ? projectDeploymentReceiptSourceFactsV1(content) : null;
     if (!content || !facts) return { ...deployment, title, steps };
     const { actor, commitSubject, source } = facts;
+    const serverJoin = projectDeploymentServerJoinV1({ deployment, content });
     return { ...deployment, title, steps, commitSubject, source, ...(actor ? { actor } : {}),
-        ...(projectDeploymentServerJoinV1({ deployment, content })?.outcome === 'failed' ? { failedServerJoin: true as const } : {}) };
+        ...(serverJoin ? { serverJoin } : {}) };
 }
 
 type OpenedArtifactContent = Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>>;

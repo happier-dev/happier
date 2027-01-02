@@ -518,7 +518,7 @@ export function deploymentStateNotice(
  */
 export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentationInput & Readonly<{
   currentDeployment?: (Pick<DeploymentReceiptHeaderV1, 'state'> & Partial<Pick<DeploymentReceiptHeaderV1, 'id' | 'operation'>>
-    & Readonly<{ failedServerJoin?: true }>) | null;
+    & Readonly<{ serverJoin?: DeploymentServerJoinV1 }>) | null;
   runtimeTargetLink?: Pick<DeploymentTargetLinkHeaderV1, 'activeDeploymentId'> | null;
 }>): Readonly<{ tone: 'danger' | 'warning' | null; text: string; causeTitle?: string }> | null {
   const latest = item.currentDeployment ?? null;
@@ -528,7 +528,7 @@ export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentatio
   // in amber and its second line says what couldn't be done. That version being down comes first.
   if (state === 'failed' && servingId && servingId !== latest?.id) {
     if (deploymentHealthFact(item.healthAggregate).tone !== 'danger') {
-      return { tone: 'warning', text: deploymentStateLabel(state), causeTitle: latest?.failedServerJoin
+      return { tone: 'warning', text: deploymentStateLabel(state), causeTitle: latest?.serverJoin?.outcome === 'failed'
         ? t('projects.deployments.receipt.couldntAddAServer') : deploymentFailedAttemptTitle(latest?.operation) };
     }
   } else if (state === 'failed' || state === 'outcome_unknown' || state === 'queued' || state === 'running') return deploymentRailState(state);

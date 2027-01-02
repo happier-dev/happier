@@ -10,7 +10,10 @@ import { getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1,
 import { areDeploymentSourceLabelsEqualV1, projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
 import type { HostedDeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { DeploymentServerJoinV1 } from '../controller/deploymentDetailContracts.js';
 import { deriveDeploymentMemberVersionsV1 } from './deploymentStepProjection.js';
+
+export type { DeploymentServerJoinV1 } from '../controller/deploymentDetailContracts.js';
 
 type Version = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 }>;
 type ServingVersion = Readonly<{ deploymentId: string; revision: DeploymentReviewRevisionV1 | null; requestedAtMs: number }>;
@@ -195,16 +198,6 @@ export function projectDeploymentServingMembersV1(
         return [member.machineId, { health, version }];
     }));
 }
-
-/** One more server for the release already serving; the servers that serve it are left alone. */
-export type DeploymentServerJoinV1 = Readonly<{
-    outcome: 'failed' | 'succeeded';
-    machineIds: readonly string[];
-    /** Untouched servers recorded with the release that served before this attempt. */
-    servingMachineIds: readonly string[];
-    /** The attempt asked for the release already serving, so adding the server was all it had to do. */
-    sameRelease: boolean;
-}>;
 
 /** Exact operands for the existing deployments.logs.read stage-log owner. */
 export type DeploymentReceiptLogFactV1 = Readonly<{

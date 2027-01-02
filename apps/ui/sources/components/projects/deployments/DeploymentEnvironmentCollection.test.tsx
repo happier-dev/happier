@@ -140,3 +140,38 @@ it('keeps a Deployment row on the admitted Home when the same Machine id is publ
     storage.setState(previous);
   }
 });
+
+it('names the added Machine in the by-project list', async () => {
+  const serverId = await homes.addHome({ name: 'Fleet', serverUrl: 'https://fleet-rows.test', accountId: 'owner' });
+  const account = await captureLazyActionAccountContext(serverId);
+  const previous = storage.getState();
+  const items = [{
+    environment: createDeploymentEnvironmentHeaderV1({ serverId, id: 'fleet' }),
+    title: 'Fleet app',
+    liveVersionTitle: 'Previous release',
+    currentDeployment: {
+      ...createDeploymentReceiptHeaderV1({ environmentId: 'fleet', state: 'running_unverified' }), title: 'Manage servers',
+      serverJoin: { outcome: 'succeeded' as const, machineIds: ['second'], servingMachineIds: ['first'], sameRelease: true },
+    },
+  }];
+  let list: ReturnType<typeof useDeploymentEnvironmentRowParts> = [];
+  function Capture() {
+    list = useDeploymentEnvironmentRowParts(items, 'list', account.accountLifetime);
+    return null;
+  }
+  let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+  try {
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+      id: 'second', metadata: { ...createMachineFixture().metadata!, displayName: 'Second server' },
+    })]);
+    screen = await renderScreen(<Capture />);
+    const expected = t('projects.deployments.receipt.addedServer', { server: 'Second server' });
+    expect(list[0]?.deploymentTitle).toBe(expected);
+  } finally {
+    await screen?.unmount();
+    standardCleanup();
+    account.dispose();
+    await homes.reset();
+    storage.setState(previous);
+  }
+});

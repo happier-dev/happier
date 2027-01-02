@@ -27,7 +27,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { selectDeploymentSingleDataMachineV1, type DeploymentReadControllerV1 } from '@happier-dev/deployments';
 
-import { deploymentActionRefusalRemedy, deploymentEnvironmentRunsVersion, deploymentReceiptAtMs, deploymentRevisionLabel, deploymentSettledStateLabel, deploymentStrategyLabel, deploymentEnvironmentRowState } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, deploymentEnvironmentRunsVersion, deploymentReceiptAtMs, deploymentRevisionLabel, deploymentSettledStateLabel, deploymentStrategyLabel, deploymentEnvironmentRowState, deploymentServerJoinTitle } from './deploymentPresentation';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { deploymentStepCaption } from './DeploymentStepStrip';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
@@ -219,7 +219,8 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
   presentation: 'row' | 'rail' = 'row') {
   const machineIds = React.useMemo(() => items.flatMap((item) => {
     const member = selectDeploymentSingleDataMachineV1(item.runtimeTargetLink ?? null);
-    return member ? [member.machineId] : [];
+    const joined = item.currentDeployment?.serverJoin?.machineIds ?? [];
+    return member ? [member.machineId, ...joined] : joined;
   }), [items]);
   const machineNames = useMachineDisplayNamesById(machineIds, { serverId: lifetime?.scope.serverId });
   // A platform Environment says which platform it runs on (lab d4), read once for every row.
@@ -237,6 +238,9 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
       // Live health and the latest attempt through the one Environment state rule the page also reads (D11). A removed
       // Environment runs nothing: it never needs the person, and its state says when it went.
       const latest = removed ? null : deploymentEnvironmentRowState(item);
+      const join = currentDeployment?.serverJoin;
+      const joinedTitle = !removed && join?.outcome === 'succeeded' && join.sameRelease
+        ? deploymentServerJoinTitle(join, id => machineNames[id] ?? null) : null;
       // Compose and runtime Machine names belong to native runtime membership, never to its controller.
       const strategy = runtimeTargetLink?.targetKind === 'ownServer' ? deploymentStrategyLabel(item.railpack === true) : null;
       const platform = runtimeTargetLink?.source.kind === 'plugin' ? platformTitle(runtimeTargetLink.source) : null;
@@ -279,9 +283,8 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         liveAddress: liveAddress ?? null,
         /** Who did the latest deploy (its captured actor) for the row's who-and-what line; null when none was captured. */
         actor: currentDeployment?.actor ?? null,
-        // What was deployed last: its commit subject (the latest attempt's source facts), else its receipt's title, else
-        // what is live; never one that only repeats the row's name.
-        deploymentTitle: [currentDeployment?.commitSubject, currentDeployment?.title, liveVersionTitle]
+        // A server join names who was added. Other deployments show the first version title that adds to the row's name.
+        deploymentTitle: joinedTitle ?? [currentDeployment?.commitSubject, currentDeployment?.title, liveVersionTitle]
           .find((candidate): candidate is string => !!candidate && !isSameDeploymentName(candidate, title)) ?? null,
         state: latest,
         primarySavedCheck: removed

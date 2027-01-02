@@ -714,6 +714,54 @@ describe('deployment scoped read transport', () => {
         }
     });
 
+    it('keeps the added server in the collection when the release has no health check', async () => {
+        const serverId = await addDeploymentArtifactHome({ name: 'Fleet', serverUrl: 'https://collection-fleet.test',
+            serverIdentityId: 'srv_collection_fleet', accountId: 'owner', mode: 'plain' });
+        const { environment, content: environmentContent } = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ serverId, buildMachineId: 'first', controllerMachineId: 'first' }),
+        });
+        const members = [
+            { machineId: 'first', installationId: 'install-first' },
+            { machineId: 'second', installationId: 'install-second' },
+        ];
+        const fixture = createDeploymentReceiptDetailV1();
+        const deployment = createOpenedReceiptHeaderV1({ environmentId: environment.id, state: 'running_unverified',
+            predecessorDeploymentId: 'serving', contentArtifactId: 'server-join-artifact' });
+        const content = DeploymentOwnServerContentV1Schema.parse({ ...fixture.content,
+            machines: ['first', 'second'], buildMachineId: 'first', machineResults: [
+                { machineId: 'first', installationId: 'install-first', steps: [], activation: 'pending', health: 'unknown', currentDeploymentId: 'serving' },
+                { machineId: 'second', installationId: 'install-second', steps: [], activation: 'pending', health: 'unverified',
+                    restoration: 'succeeded', currentDeploymentId: 'serving' },
+            ], ownServer: {
+                approvedInputBasis: { v: 1, environmentId: environment.id, environmentRevision: 1,
+                    targetLinkId: deployment.targetLinkId, targetLinkRevision: 1, sourceIntent: fixture.content.sourceIntent,
+                    manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+                    services: ['app'], profiles: [], members, bindings: [], images: [] },
+                rollbackTarget: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'a'.repeat(40) } },
+            },
+        });
+        const account = await (await import('@/sync/ops/actions/actionAccountContext')).captureLazyActionAccountContext(serverId);
+        try {
+            await account.createArtifactDocument({ artifactId: environment.contentArtifactId ?? undefined,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Fleet app' }, body: JSON.stringify(environmentContent) });
+            await account.createArtifactDocument({ artifactId: deployment.contentArtifactId,
+                header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Manage servers' }, body: JSON.stringify(content) });
+            homes.answer(serverId, '/v1/deployments/environments', { body: DeploymentEnvironmentListResultV1Schema.parse({
+                ok: true, items: [environment], currentDeployments: [deployment],
+                runtimeTargetLinks: [createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving',
+                    machines: members.map(member => member.machineId), members: members.map(member => ({ ...member, state: 'active' as const })),
+                })], nextCursor: null,
+            }) });
+            const lifetime = account.accountLifetime;
+            const page = await createDeploymentReadTransport(lifetime).listEnvironments(lifetime.scope,
+                {}, { signal: new AbortController().signal });
+            if (!page.ok) throw new Error(page.failure.code);
+            expect(DeploymentEnvironmentCollectionV1Schema.parse(page.value).items[0]?.currentDeployment).toMatchObject({
+                title: 'Manage servers', serverJoin: { outcome: 'succeeded', machineIds: ['second'], servingMachineIds: ['first'], sameRelease: true },
+            });
+        } finally { account.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('projects %s live addresses from the serving receipt and current Domains in one batch, including latest commit facts', async mode => {
         const serverId = await addDeploymentArtifactHome({ name: 'Live address', serverUrl: 'https://live-address.test',
             serverIdentityId: 'srv_live_address', accountId: 'account-owner', mode });

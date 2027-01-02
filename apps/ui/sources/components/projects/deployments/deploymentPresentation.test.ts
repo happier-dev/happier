@@ -206,7 +206,8 @@ describe('a server that could not join', () => {
 
     it('is what the Projects list says beside the version that keeps serving', () => {
         expect(deploymentEnvironmentRowState({ runtimeTargetLink: { activeDeploymentId: 'serving' },
-            currentDeployment: { id: 'join', state: 'failed', operation: 'deploy', failedServerJoin: true } }))
+            currentDeployment: { id: 'join', state: 'failed', operation: 'deploy',
+                serverJoin: { outcome: 'failed', machineIds: ['server-b'], servingMachineIds: ['server-a'], sameRelease: true } } }))
             .toEqual({ tone: 'warning', text: deploymentStateLabel('failed'), causeTitle: unnamed });
     });
 });

@@ -24,6 +24,17 @@ import { DeploymentPendingAdmissionV1Schema } from '@happier-dev/protocol/deploy
 
 const collectionCoverage = z.optional(z.enum(['complete', 'partial']));
 
+/** Result of adding servers, derived once from the opened receipt. */
+const DeploymentServerJoinV1Schema = z.strictObject({
+    outcome: z.enum(['failed', 'succeeded']),
+    machineIds: z.readonly(z.array(DeploymentIdentifierV1Schema)),
+    /** Untouched servers recorded with the release that served before this attempt. */
+    servingMachineIds: z.readonly(z.array(DeploymentIdentifierV1Schema)),
+    /** The attempt asked for the release already serving. */
+    sameRelease: z.boolean(),
+});
+export type DeploymentServerJoinV1 = Readonly<z.infer<typeof DeploymentServerJoinV1Schema>>;
+
 /** Private Environment configuration facts stay with the opened page, never public metadata. */
 export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
     items: z.array(z.strictObject({ environment: DeploymentEnvironmentHeaderV1Schema, title: z.string(),
@@ -66,8 +77,7 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
             commitSubject: z.optional(z.nullable(z.string())),
             source: z.optional(z.nullable(DeploymentReviewRevisionV1Schema)),
             steps: z.optional(z.nullable(z.array(DeploymentStepV1Schema))),
-            /** The attempt could not add a server; the ones already serving were left alone. */
-            failedServerJoin: z.optional(z.literal(true)),
+            serverJoin: z.optional(DeploymentServerJoinV1Schema),
         }))) })),
     nextCursor: z.nullable(DeploymentIdentifierV1Schema),
     /** Canonical collection total when explicitly requested and available. */

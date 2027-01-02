@@ -95,7 +95,7 @@ function row(
           settledAtMs: input.state === 'running' || input.state === 'queued' ? undefined : NOW - input.ageHours * HOUR + 60_000,
           }),
           ...(input.steps ? { steps: input.steps } : {}),
-          ...(input.serverNotAdded ? { failedServerJoin: true as const } : {}),
+          ...(input.serverNotAdded ? { serverJoin: { outcome: 'failed' as const, machineIds: [], servingMachineIds: [], sameRelease: true } } : {}),
           ...(input.state === 'running' ? { actor: { actorKind: 'person' as const, accountId: 'account-owner' } } : {}),
         }
       : null,
