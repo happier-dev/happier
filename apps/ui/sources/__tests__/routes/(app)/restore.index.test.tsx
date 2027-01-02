@@ -25,14 +25,19 @@ vi.mock('@/utils/navigation/safeRouterBack', () => ({
     safeRouterBack: vi.fn(),
 }));
 
+async function renderSignedOutRestore() {
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { default: RestoreIndex } = await import('@/app/(app)/restore');
+    return renderScreen(<InjectedAuthProvider credentials={null}><RestoreIndex /></InjectedAuthProvider>);
+}
+
 describe('/restore route', () => {
     afterEach(() => {
         standardCleanup();
     });
 
     it('exposes the unauthenticated restore route selector surface', async () => {
-        const { default: RestoreIndex } = await import('@/app/(app)/restore');
-        const screen = await renderScreen(<RestoreIndex />);
+        const screen = await renderSignedOutRestore();
 
         expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
         expect(screen.findByTestId('restore-route-content')).toBeTruthy();
@@ -41,8 +46,7 @@ describe('/restore route', () => {
     });
 
     it('composes the signed-out restore step in the welcome split workflow pane', async () => {
-        const { default: RestoreIndex } = await import('@/app/(app)/restore');
-        const screen = await renderScreen(<RestoreIndex />);
+        const screen = await renderSignedOutRestore();
 
         expect(screen.findByTestId('unauth-shell-restore-wizard')).toBeTruthy();
         expect(screen.findByTestId('unauth-shell-workflow-pane')).toBeTruthy();
@@ -69,8 +73,7 @@ describe('/restore route', () => {
         const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
         const { RESTORE_LINK_ENTRY_HREF } = await import('@/components/terminalConnect/terminalLinkProblem');
         router.setParams({ view: new URLSearchParams(RESTORE_LINK_ENTRY_HREF.split('?')[1]).get('view') ?? '' });
-        const { default: RestoreIndex } = await import('@/app/(app)/restore');
-        const screen = await renderScreen(<RestoreIndex />);
+        const screen = await renderSignedOutRestore();
 
         expect(screen.findByType(RestoreIndexEmbedded as never)?.props.initialView).toBe('paste');
     });
