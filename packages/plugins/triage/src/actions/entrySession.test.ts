@@ -1550,7 +1550,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             { ...start, destination: { ...destination, creationKey: 'creation-key-2' } }, context,
         ));
         expect(conflict).toMatchObject({
-            type: 'creationFailed', failureCode: 'task_version_conflict',
+            type: 'creationFailed', failureCode: 'task_claimed',
         });
         expect(calls).toEqual(['tasks.internal.read']);
         expect(takeWrites).toBe(3);
