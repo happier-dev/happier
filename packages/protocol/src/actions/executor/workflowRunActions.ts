@@ -3357,7 +3357,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
           anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
-        admission: workflowStartAdmission(args.context, source, projectTarget, originSessionId, readAgentStartContext),
+        admission: workflowStartAdmission(args.context, source, projectTarget, originSessionId, readAgentStartContext,
+          reviewedSnapshot?.workCapacityShareV1 ?? args.context.approvedActionReplay?.workflowRunWorkCapacityShareV1),
         context: {
         actionCaller: args.context.actionCaller ?? { kind: 'host' },
         ...(metadata ? { metadata } : {}), source, inputs: resolvedInputs, machineId: projectTarget.machineId,
@@ -4874,11 +4875,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     projectTarget: Pick<WorkflowAcceptedSnapshotV1['workspaceTarget']['project'], 'machineId' | 'directory'>,
     originSessionId: string | undefined,
     readAgentStartContext: () => ReturnType<typeof resolveActionAgentStartContextV1>,
+    admittedWorkCapacityShareV1?: WorkflowAcceptedSnapshotV1['workCapacityShareV1'],
   ): WorkflowMaterializationAdmissionV1 => {
     if (context.surface !== 'agent') return { kind: 'user' };
     return {
       kind: 'agent',
-      needsRunWorkCapacityAdmission: context.agentStartWorkCapacityV1 !== undefined,
+      needsRunWorkCapacityAdmission: admittedWorkCapacityShareV1 === undefined && context.agentStartWorkCapacityV1 !== undefined,
+      admittedWorkCapacityShareV1,
       admitRun: async ({ permissionCeiling, frozenChildrenSavedBy }) => admitActionAgentStartV1(context, {
         kind: 'workflow_run', facts: { machineId: projectTarget.machineId, directory: projectTarget.directory,
           permissionMode: permissionCeiling }, ...(originSessionId ? { targetSessionId: originSessionId } : {}),
@@ -7611,9 +7614,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(args.input.onComplete ? { onComplete: args.input.onComplete } : {}),
       }, [])?.input;
     }
-    const approvalPreview = prepared.repositoryReview || replayReviewInput !== undefined
+    const workflowRunWorkCapacityShareV1 = prepared.repositoryReview ? undefined : prepared.snapshot.workCapacityShareV1;
+    const approvalPreview = prepared.repositoryReview || replayReviewInput !== undefined || workflowRunWorkCapacityShareV1 !== undefined
       ? { ...credentialPreview,
         ...(prepared.repositoryReview ? { repositoryWorkflowReview: StrictJsonValueSchema.parse(prepared.repositoryReview) } : {}),
+        ...(workflowRunWorkCapacityShareV1 === undefined ? {} : { workflowRunWorkCapacityShareV1 }),
         ...(replayReviewInput === undefined ? {} : { actionArgs: replayReviewInput }),
       } : credentialPreview;
     const children = readWorkflowApprovedOperationLeaves(prepared.snapshot).flatMap(({ leaf, step }) => {

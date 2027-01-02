@@ -33,6 +33,7 @@ import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js'
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { readWorkflowRunRequesterStartV1 } from '../workflows/workflowDefinitionV1.js';
+import { SessionWorkCapacityLimitV1Schema } from '../sessions/work/workCapacityV1.js';
 import { deriveActionActorV1, isFromAnotherPersonV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1, readOwnerAppRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
@@ -3261,8 +3262,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const approvedGatewayMove = approvedByOwner && actionId === 'providers.connections.update'
       && readRecord(request.actionArgs).gatewayPlacement !== undefined;
     const workflowRunUpdateRevision = readWorkflowRunUpdateApprovalRevision(actionId, request.preview);
-    const repositoryWorkflowReview = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-      ? readRecord(readRecord(request.preview).hostReviewedContent).repositoryWorkflowReview : undefined;
+    const workflowStartReview = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+      ? readRecord(readRecord(request.preview).hostReviewedContent) : undefined;
+    const repositoryWorkflowReview = workflowStartReview?.repositoryWorkflowReview;
+    const workflowRunWorkCapacityShareV1 = workflowStartReview && origin?.success && origin.data.surface === 'agent'
+      ? SessionWorkCapacityLimitV1Schema.safeParse(workflowStartReview.workflowRunWorkCapacityShareV1).data
+      : undefined;
     // The effect retains the original Agent or MCP caller. Only the exact
     // prepared Start's remembered consent spends the person's signed decision.
     const repositoryWorkflowDecisionAuthorization = repositoryWorkflowReview !== undefined
@@ -3485,6 +3490,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(workflowRunUpdateRevision ? { workflowRunUpdateRevision } : {}),
           ...(scopedRequesterSessionStart ? { scopedRequesterSessionStart: true as const } : {}),
           ...(workflowProposalInputs ? { workflowProposalInputs } : {}),
+          ...(workflowRunWorkCapacityShareV1 === undefined ? {} : { workflowRunWorkCapacityShareV1 }),
           ...(actionId && sessionFieldBasis?.success ? { sessionStateFieldBasis: { actionId, basis: sessionFieldBasis.data } } : {}),
           ...(actionId && request.environmentApprovalScope !== undefined ? {
             environmentApproval: { actionId, scope: request.environmentApprovalScope },

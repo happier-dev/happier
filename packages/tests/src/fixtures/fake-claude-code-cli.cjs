@@ -114,7 +114,8 @@ function captureEnvironmentAttestation() {
 }
 
 const echoesAndDrivesSessionMcp = scenario === 'echo-user-text-with-session-mcp';
-const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp;
+const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp
+  || scenario === 'daemon-runtime-continuity';
 const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;
 const usesPrivateMcpConfig = drivesSessionMcp || Boolean(hostedAskTool)
   || scenario === 'organise-offer' || scenario === 'delegate-evidence-json';

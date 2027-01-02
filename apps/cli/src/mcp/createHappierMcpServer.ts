@@ -39,10 +39,12 @@ import { createHappierActionIngressExecutor, refuseSessionPlanConfinement } from
 import { readSessionToolConfinement } from '@/agent/permissions/permissionToolIdentifier';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import type { SessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { withManagedMessageWorkCapacity, withSessionWorkCapacity } from '@/mcp/runtime/sessionWorkCapacity';
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -1145,14 +1147,29 @@ function createHappierMcpToolRuntime(
         ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns,
           readRetainedCrewRunStarts: client.getSessionRoleContext?.()?.readRetainedCrewRunStarts } : {}),
       };
-      const readFinishedWorkflowLoans = async (runIds: string[]) => {
+      const readFinishedWorkflowLoans = async (runIds: readonly string[], approvalArtifactIds?: SessionWorkCapacityV1['workflowApprovalArtifactIds']) => {
         const finished = new Set<string>();
+        const readContext = { ...actionContext, actionRequestId: undefined };
         await Promise.all(runIds.map(async runId => {
-          const result = await accountExecutor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId },
-            { ...actionContext, actionRequestId: undefined }).catch(() => null);
-          const opened = result?.ok ? WorkflowRunGetResultV1Schema.safeParse(result.result) : null;
-          if (opened?.success && opened.data.run.origin.originSessionId === client.sessionId
-            && isTerminalAutomationRunStateV3(opened.data.run.state)) finished.add(runId);
+          const result = await accountExecutor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId }, readContext).catch(() => null);
+          if (result?.ok) {
+            const opened = WorkflowRunGetResultV1Schema.safeParse(result.result);
+            if (opened.success && opened.data.run.origin.originSessionId === client.sessionId
+              && isTerminalAutomationRunStateV3(opened.data.run.state)) finished.add(runId);
+            return;
+          }
+          const artifactIds = approvalArtifactIds?.[runId];
+          if (result?.errorCode !== 'run_not_found' || !artifactIds?.length) return;
+
+          const closed = await Promise.all(artifactIds.map(async artifactId => {
+            const approval = await accountExecutor.execute(APPROVAL_REQUEST_GET_ACTION_ID_V1, { artifactId }, readContext).catch(() => null);
+            const opened = approval?.ok ? ApprovalRequestGetResultV1Schema.safeParse(approval.result) : null;
+            return opened?.success && opened.data.artifactId === artifactId
+              && 'actionId' in opened.data.request && opened.data.request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+              && (opened.data.request.status === 'rejected' || opened.data.request.status === 'canceled'
+                || opened.data.request.status === 'failed');
+          }));
+          if (closed.every(Boolean)) finished.add(runId);
         }));
         return finished;
       };

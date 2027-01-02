@@ -1611,6 +1611,8 @@ export type ActionExecutorContext = Readonly<{
     pluginInstallReview?: import('../actionApprovalPresentation.js').PluginInstallApprovalPendingReview;
     /** Private repository Workflow bytes retained by the ordinary person-review Artifact. */
     repositoryWorkflowReview?: import('../../json/strictJsonValue.js').JsonValue;
+    /** Run capacity held by the original agent start while this approval was pending. */
+    workflowRunWorkCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
     /** Original signed Run inputs for a person's admitted proposal edit. */
     workflowProposalInputs?: Readonly<{ original: unknown }>;
     /** Same-requester approval decision's signed port, consumed only by the repository Start trust grant. */

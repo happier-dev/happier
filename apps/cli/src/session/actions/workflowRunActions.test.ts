@@ -42,6 +42,11 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { withSessionWorkCapacity } from '@/mcp/runtime/sessionWorkCapacity';
+import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { readSessionWorkCapacityV1, writeSessionWorkCapacityLimitV1ToMetadata } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 
 const definition = {
   version: 1 as const,
@@ -220,6 +225,110 @@ describe('workflow Run Actions', () => {
     // A recorded request names whom a question goes to, whether or not they pressed.
     if (!cause) expect(resolveApprovalRequesterConfirmationV1({ actionId: 'artifact.create', required: false, input: {},
       context: { ...step, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account-1' } }).ok).toBe(person);
+  });
+
+  it.each([
+    { source: 'saved', ask: true },
+    { source: 'inline', ask: true },
+    { source: 'saved', ask: false },
+    { source: 'inline', ask: false },
+  ] as const)('uses the lead’s admitted share for a $source Workflow (Ask: $ask)', async ({ source, ask }) => {
+    const runId = '72111111-1111-4111-8111-111111111117';
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const sessionId = 'calling-session';
+    const project = { machineId: 'machine-1', directory: '/repo' };
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const authored = { version: 1, defaults: definition.defaults, blocks: [
+      { kind: 'step', id: 'check', document: { text: 'Check the work', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } },
+    ] };
+    const checked = validateWorkflowDefinition(authored);
+    if (!checked.valid || !checked.normalizedDefinition) throw new Error(JSON.stringify(checked.issues));
+    const saved = checked.normalizedDefinition;
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: source === 'saved'
+      ? { kind: 'saved', definitionId: 'routine', revision }
+      : { kind: 'inline', definition: authored } });
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { approvalRequiredSurfaces: ask ? ['agent'] : [] },
+    } });
+    const context: ActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', actionRequestId: 'lead-start',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      runtimeAccountId: 'account-1', serverId: 'home', serverIdentityId: 'home',
+      defaultSessionId: sessionId, defaultSessionMachineId: project.machineId, callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: project.machineId, project },
+      actionsSettings,
+    };
+    let metadata = writeSessionWorkCapacityLimitV1ToMetadata(createTestMetadata(), 2);
+    const host: HappyMcpSessionClient = {
+      sessionId, getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+      getMetadataSnapshot: () => metadata,
+      updateMetadata: async update => { metadata = update(metadata); },
+      readWorkingManagedSessionCount: async () => 0,
+      readActiveExecutionRunCount: () => 0,
+    };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId: project.machineId, origin: { kind: 'direct' } });
+    const owner = createWorkflowRunActionOwner({
+      storage, resolveAccountId: async () => 'account-1',
+      definitions: { get: async () => ({ definitionId: 'routine', definition: saved, revision, metadata: { title: 'Routine' } }) },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } } }),
+    });
+    let approval: ApprovalRequest | null = null;
+    const actions = createActionExecutor({
+      resolveAgentStartContext: resolveCallingSessionStart,
+      actionAutomations: createActionAutomationPortV1({ accountId: 'account-1',
+        seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+      prepareHostReviewedChildren: async request => request.actionId === actionId
+        ? owner.prepareStartApproval({ actionId, input: WorkflowRunStartRequestV1Schema.parse(request.input), context: request.context }, {}) : null,
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'routine-approval' }; },
+      approvalsGet: async () => approval,
+      sessionSendMessage: async sent => ({ status: 'accepted', localId: sent.localId! }),
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!approval) throw new Error('missing_approval');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const decision = decideApprovalRequestTransition(approval, next, { expectedStatus });
+        if (!decision.ok) return decision;
+        approval = next;
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const start = (loseAnswer = false) => withSessionWorkCapacity(host, undefined, undefined, async capacity => {
+      const result = await actions.execute(actionId, input, { ...context, agentStartWorkCapacityV1: capacity });
+      if (loseAnswer) throw new Error('lost_start_answer');
+      return result;
+    }, async () => new Set(), runId);
+    if (!ask) await expect(start(true)).rejects.toThrow('lost_start_answer');
+    const beforeRetry = storage.acceptedEnvelope();
+    const result = await start();
+    expect(readSessionWorkCapacityV1(metadata)?.workflowShares).toEqual({ [runId]: 2 });
+    if (ask) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { artifactId: 'routine-approval' } });
+      expect(storage.acceptedEnvelope()).toBeNull();
+      const person: ActionExecutorContext = { ...context, surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
+      const decide = { artifactId: 'routine-approval', decision: 'approve' as const };
+      const approved = await actions.execute('approval.request.decide', decide, person);
+      expect(approved, JSON.stringify(approved)).toMatchObject({
+        ok: true, result: { status: 'executed', execution: { ok: true, result: { admission: 'created' } } },
+      });
+      const accepted = storage.acceptedEnvelope();
+      expect(await actions.execute('approval.request.decide', decide, person)).toMatchObject({
+        ok: true, result: { status: 'executed', execution: { ok: true, result: { admission: 'created' } } },
+      });
+      expect(storage.acceptedEnvelope()).toEqual(accepted);
+    } else {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'existing' } });
+      expect(storage.acceptedEnvelope()).toEqual(beforeRetry);
+    }
+    const envelope = storage.acceptedEnvelope();
+    if (!envelope) throw new Error('accepted_snapshot_not_stored');
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(envelope) })).toMatchObject({
+      kind: 'available', content: { workCapacityShareV1: 2 },
+    });
   });
 
   it.each(['same-invocation', 'unchanged-replay', 'changed-replay'] as const)(

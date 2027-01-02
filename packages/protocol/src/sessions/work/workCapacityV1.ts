@@ -22,6 +22,8 @@ export const SessionWorkCapacityV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   limit: z.nullable(SessionWorkCapacityLimitV1Schema),
   workflowShares: z.optional(workCapacityShares()),
+  workflowApprovalArtifactIds: z.optional(z.record(z.string().check(z.minLength(1)),
+    z.array(z.string().check(z.minLength(1))).check(z.minLength(1)))),
   requestedWorkflowShares: z.optional(z.record(z.string().check(z.minLength(1)), z.nullable(SessionWorkCapacityLimitV1Schema))),
 }));
 
@@ -41,7 +43,7 @@ export function writeSessionWorkCapacityLimitV1ToMetadata<T extends Record<strin
   const current = readSessionWorkCapacityV1(metadata);
   if (current?.limit === limit) return metadata;
   if (limit === null) {
-    return writeWorkflowWorkCapacityV1(metadata, { v: 1, limit, workflowShares: current?.workflowShares,
+    return writeWorkflowWorkCapacityV1(metadata, { ...current, v: 1, limit,
       requestedWorkflowShares: Object.fromEntries(Object.keys(current?.workflowShares ?? {}).map(runId => [runId, null])),
     });
   }
@@ -53,11 +55,11 @@ export function writeSessionWorkCapacityLimitV1ToMetadata<T extends Record<strin
     remaining -= requested;
     if (requested < share) requestedWorkflowShares[runId] = requested;
   }
-  return writeWorkflowWorkCapacityV1(metadata, { v: 1, limit, workflowShares: current?.workflowShares, requestedWorkflowShares });
+  return writeWorkflowWorkCapacityV1(metadata, { ...current, v: 1, limit, requestedWorkflowShares });
 }
 
 function writeWorkflowWorkCapacityV1<T extends Record<string, unknown>>(metadata: T, capacity: SessionWorkCapacityV1): T {
-  const { workflowShares, requestedWorkflowShares, ...limit } = capacity;
+  const { workflowShares, requestedWorkflowShares, workflowApprovalArtifactIds, ...limit } = capacity;
   const hasShares = workflowShares && Object.keys(workflowShares).length > 0;
   if (limit.limit === null && !hasShares) {
     if (metadata.workCapacityV1 === undefined) return metadata;
@@ -67,6 +69,7 @@ function writeWorkflowWorkCapacityV1<T extends Record<string, unknown>>(metadata
   }
   return { ...metadata, workCapacityV1: { ...limit,
     ...(hasShares ? { workflowShares } : {}),
+    ...(workflowApprovalArtifactIds && Object.keys(workflowApprovalArtifactIds).length > 0 ? { workflowApprovalArtifactIds } : {}),
     ...(requestedWorkflowShares && Object.keys(requestedWorkflowShares).length > 0 ? { requestedWorkflowShares } : {}),
   } };
 }
@@ -105,6 +108,18 @@ export function confirmSessionWorkflowWorkCapacityV1<T extends Record<string, un
   });
 }
 
+export function retainSessionWorkflowWorkCapacityApprovalV1<T extends Record<string, unknown>>(
+  metadata: T,
+  { runId, artifactId }: Readonly<{ runId: string; artifactId: string }>,
+): T {
+  const capacity = readSessionWorkCapacityV1(metadata);
+  const retained = capacity?.workflowApprovalArtifactIds?.[runId] ?? [];
+  if (!capacity || capacity.workflowShares?.[runId] === undefined || retained.includes(artifactId)) return metadata;
+  return writeWorkflowWorkCapacityV1(metadata, { ...capacity,
+    workflowApprovalArtifactIds: { ...capacity.workflowApprovalArtifactIds, [runId]: [...retained, artifactId] },
+  });
+}
+
 export function forgetSessionWorkflowWorkCapacityV1<T extends Record<string, unknown>>(
   metadata: T,
   runIds: ReadonlySet<string>,
@@ -113,6 +128,8 @@ export function forgetSessionWorkflowWorkCapacityV1<T extends Record<string, unk
   if (!capacity?.workflowShares || !Object.keys(capacity.workflowShares).some(runId => runIds.has(runId))) return metadata;
   return writeWorkflowWorkCapacityV1(metadata, { ...capacity,
     workflowShares: Object.fromEntries(Object.entries(capacity.workflowShares).filter(([runId]) => !runIds.has(runId))),
+    workflowApprovalArtifactIds: Object.fromEntries(Object.entries(capacity.workflowApprovalArtifactIds ?? {})
+      .filter(([runId]) => !runIds.has(runId))),
     requestedWorkflowShares: Object.fromEntries(Object.entries(capacity.requestedWorkflowShares ?? {}).filter(([runId]) => !runIds.has(runId))),
   });
 }

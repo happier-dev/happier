@@ -1,12 +1,16 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { forgetSessionWorkflowWorkCapacityV1, readSessionWorkCapacityV1, type SessionWorkCapacityAdmissionV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { forgetSessionWorkflowWorkCapacityV1, readSessionWorkCapacityV1, retainSessionWorkflowWorkCapacityApprovalV1, type SessionWorkCapacityAdmissionV1, type SessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 
 type Reservation = { references: number };
-type ReadFinishedWorkflowLoans = (runIds: string[]) => Promise<ReadonlySet<string>>;
+type ReadFinishedWorkflowLoans = (runIds: readonly string[], approvalArtifactIds?: SessionWorkCapacityV1['workflowApprovalArtifactIds']) =>
+  Promise<ReadonlySet<string>>;
 type WorkflowLoanAttempt = { references: number; mayReturn: boolean };
 type Admission = Readonly<{
   capacity: SessionWorkCapacityAdmissionV1 | undefined;
@@ -50,11 +54,26 @@ class SessionWorkCapacity {
   private async readCurrentLimit(client: HappyMcpSessionClient, readFinished: ReadFinishedWorkflowLoans, runId?: string) {
     const current = readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
     if (current?.limit != null && current.workflowShares && Object.keys(current.workflowShares).length > 0) {
-      const finished = await readFinished(Object.keys(current.workflowShares).filter(id => id !== runId));
-      if (finished.size > 0) await client.updateMetadata(metadata => forgetSessionWorkflowWorkCapacityV1(metadata, finished));
+      const approvalArtifactIds = current.workflowApprovalArtifactIds;
+      const candidates = Object.keys(current.workflowShares).filter(id => id !== runId && !this.loanAttempts.has(id));
+      const finished = await readFinished(candidates, approvalArtifactIds);
+      if (finished.size > 0) {
+        await client.updateMetadata(metadata => {
+          const latest = readSessionWorkCapacityV1(metadata)?.workflowApprovalArtifactIds;
+          const unchanged = new Set([...finished].filter(id => isDeepStrictEqual(latest?.[id], approvalArtifactIds?.[id])));
+          return forgetSessionWorkflowWorkCapacityV1(metadata, unchanged);
+        });
+      }
       return readSessionWorkCapacityV1(client.getMetadataSnapshot?.());
     }
     return current;
+  }
+
+  private beginLoanAttempt(runId: string, mayReturn: boolean): WorkflowLoanAttempt {
+    const attempt = this.loanAttempts.get(runId) ?? { references: 0, mayReturn };
+    attempt.references++;
+    this.loanAttempts.set(runId, attempt);
+    return attempt;
   }
 
   private async readManagedPlaces(client: HappyMcpSessionClient, signal: AbortSignal | undefined) {
@@ -130,9 +149,8 @@ class SessionWorkCapacity {
       if (current?.limit == null) return { capacity: undefined, reservation: undefined };
       const heldShare = runId === undefined ? undefined : current.workflowShares?.[runId];
       if (runId && heldShare !== undefined) {
-        const loanAttempt = this.loanAttempts.get(runId);
-        if (loanAttempt) loanAttempt.references += 1;
-        return { capacity: { freePlaces: heldShare, requestedPlaces: heldShare }, reservation: undefined, loanAttempt };
+        return { capacity: { freePlaces: heldShare, requestedPlaces: heldShare }, reservation: undefined,
+          loanAttempt: this.beginLoanAttempt(runId, false) };
       }
       const repeated = this.starting.get(key);
       if (repeated) {
@@ -176,8 +194,7 @@ class SessionWorkCapacity {
             workflowShares: { ...latest.workflowShares, [runId]: share },
           } };
         });
-        const loanAttempt = granted ? { references: 1, mayReturn: true } : undefined;
-        if (loanAttempt) this.loanAttempts.set(runId, loanAttempt);
+        const loanAttempt = capacity?.requestedPlaces === undefined ? undefined : this.beginLoanAttempt(runId, granted);
         return { capacity, reservation: undefined, loanAttempt };
       }
       const reservation = { references: 1 };
@@ -187,6 +204,7 @@ class SessionWorkCapacity {
     const admitted = await admission.catch(() => null);
     if (!admitted) return actionTargetUnavailable('work_capacity_unavailable');
     let reservation = admitted.reservation;
+    let approvalArtifactId: string | undefined;
     const release = () => {
       if (!reservation) return;
       if (--reservation.references === 0) this.starting.delete(key);
@@ -198,24 +216,31 @@ class SessionWorkCapacity {
       if (admitted.loanAttempt && (result.ok || result.effectAttempted !== false || result.errorCode === 'approval_request_created')) {
         admitted.loanAttempt.mayReturn = false;
       }
+      if (runId && result.ok) {
+        const ask = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        if (ask.success && ask.data.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) approvalArtifactId = ask.data.artifactId;
+      }
       return result;
     } catch (error) {
       if (admitted.loanAttempt) admitted.loanAttempt.mayReturn = false;
       throw error;
     } finally {
-      if (runId && admitted.loanAttempt) {
-        const attempt = admitted.loanAttempt;
-        const settle = this.nextAdmission.then(async () => {
-          attempt.references -= 1;
-          if (attempt.references > 0) return;
-          this.loanAttempts.delete(runId);
-          if (attempt.mayReturn) {
+      const attempt = admitted.loanAttempt;
+      if (runId && (attempt || approvalArtifactId)) {
+        const artifactId = approvalArtifactId;
+        // Keep the initiating Action's typed result if the metadata write fails.
+        await this.serializeAdmission(async () => {
+          let mayReturn = false;
+          if (attempt && --attempt.references === 0) {
+            this.loanAttempts.delete(runId);
+            mayReturn = attempt.mayReturn;
+          }
+          if (artifactId) {
+            await client.updateMetadata(metadata => retainSessionWorkflowWorkCapacityApprovalV1(metadata, { runId, artifactId }));
+          } else if (mayReturn) {
             await client.updateMetadata(metadata => forgetSessionWorkflowWorkCapacityV1(metadata, new Set([runId])));
           }
-        });
-        this.nextAdmission = settle.catch(() => undefined);
-        // Keep the initiating Action's typed result even when returning the loan fails.
-        await this.nextAdmission;
+        }).catch(() => undefined);
       }
       release();
     }

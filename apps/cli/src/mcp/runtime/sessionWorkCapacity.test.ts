@@ -25,12 +25,13 @@ it('loans every free place before handoff and returns them after the exact Run e
     readWorkingManagedSessionCount: async () => 1,
     readActiveExecutionRunCount: () => 0,
   };
-  const readFinished = async (ids: string[]) => new Set(ids.filter(id => id === runId && ended));
+  const readFinished = async (ids: readonly string[]) => new Set(ids.filter(id => id === runId && ended));
   const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
   const baseline = { machineId: 'home-computer', directory: '/workspace' };
   const agentStartContext = { caller, baseline, ledSubtreeSessionIds: [], workDepthLimit: null,
     roles: {}, callerPermissionCeiling: 'read-only' as const };
-  const startWorkflow = (id: string) => withSessionWorkCapacity(host, undefined, undefined, async capacity => {
+  const startWorkflow = (id: string, beforeStart?: () => Promise<void>) => withSessionWorkCapacity(host, undefined, undefined, async capacity => {
+    await beforeStart?.();
     const admitted = admitAgentStartV1(SessionAgentSpawnPolicyV1StrictSchema.parse({}), {
       kind: 'workflow_run', facts: { ...baseline, permissionMode: 'read-only' },
     }, { ...agentStartContext, workCapacityV1: capacity });
@@ -67,6 +68,20 @@ it('loans every free place before handoff and returns them after the exact Run e
   expect.soft(readSessionWorkCapacityV1(metadata)?.workflowShares).toEqual(shares);
 
   ended = true;
+  const retryEntered = Promise.withResolvers<void>();
+  const finishRetry = Promise.withResolvers<void>();
+  const retry = startWorkflow(runId, async () => {
+    retryEntered.resolve();
+    await finishRetry.promise;
+  });
+  await retryEntered.promise;
+  try {
+    expect(await startDirectRun()).toMatchObject({ ok: false, errorCode: 'work_capacity_exhausted' });
+    expect(readSessionWorkCapacityV1(metadata)?.workflowShares).toEqual(shares);
+  } finally {
+    finishRetry.resolve();
+    await retry;
+  }
   expect(await startDirectRun()).toMatchObject({ ok: true, result: { runId: 'direct-run' } });
   expect(readSessionWorkCapacityV1(metadata)).toEqual({ v: 1, limit: 6 });
 });

@@ -164,7 +164,8 @@ type WorkflowChildrenSavedByV1 = NonNullable<WorkflowAcceptedSnapshotV1['frozenC
 
 export type WorkflowMaterializationAdmissionV1 =
   | Readonly<{ kind: 'user' }>
-  | Readonly<{ kind: 'agent'; needsRunWorkCapacityAdmission?: boolean; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
+  | Readonly<{ kind: 'agent'; needsRunWorkCapacityAdmission?: boolean;
+    admittedWorkCapacityShareV1?: WorkflowAcceptedSnapshotV1['workCapacityShareV1']; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1> }>
   | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1;
     /** A trusted repository trigger's normal policy when the Run takes no values from the occurrence. */
@@ -2582,7 +2583,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   }
   const frozenChildrenSavedBy = Object.fromEntries(forest.childSavedBy);
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
-  let workCapacityShareV1: number | undefined;
+  let workCapacityShareV1 = input.admission.kind === 'agent' ? input.admission.admittedWorkCapacityShareV1 : undefined;
   let machineDriveReach = input.context.authorization.machineDriveReach;
   let machineDriveReachCallerMachineId = input.context.authorization.machineDriveReachCallerMachineId;
   let callerLimits = input.context.authorization.callerLimits;
@@ -2591,7 +2592,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (!admitted) return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable' } };
     if (!admitted.ok) return { ok: false, error: admitted.refusal };
     workDepth = admitted.stamped.workDepth;
-    workCapacityShareV1 = admitted.stamped.workCapacityShareV1;
+    workCapacityShareV1 ??= admitted.stamped.workCapacityShareV1;
     callerLimits = admitted.stamped.callerLimits;
     if (admitted.stamped.machineDriveReach) {
       machineDriveReach = admitted.stamped.machineDriveReach;
