@@ -8,7 +8,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { addWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { createCheckImproveCompanion, deleteUnusedCheckCompanion, readCheckImproveCompanion, type HomeCheckImprove } from './homeCheckLook';
 import { sync } from '@/sync/sync';
@@ -275,7 +276,8 @@ export function useCheckEdit(props: Readonly<{
         try {
             // Saying no to the review is no failure: the check stays as it is.
             if (await run() === false) return false;
-            if (!accountLifetime) fireAndForget(sync.refreshAutomations());
+            // The App's own list holds the checks of the Home it is on, however the window was given its Account.
+            if (!accountLifetime || areServerAccountScopesEqual(accountLifetime.scope, getActiveServerAccountScope())) fireAndForget(sync.refreshAutomations());
             return true;
         } catch (error) {
             setStatus(resolveWorkflowProblemPresentation(error).message || fallback);

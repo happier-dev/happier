@@ -2008,6 +2008,9 @@ it('saves the chosen statement from the number editor without a chart or install
     const [saved] = automations.creates;
     expect(saved).toMatchObject({ enabled: true, assignments: [expect.objectContaining({ machineId: MACHINE })] });
     expect(JSON.stringify(saved)).toContain('"statementKey":{"kind":"literal","value":"selected-statement"}');
+    // The App's own list has it at once.
+    const [id] = [...automations.rows.keys()];
+    await app.until(() => id! in storage.getState().automations);
 });
 
 it('saves the same statement binding from its plugin page and Monitoring, with typed refusals before save', async () => {
