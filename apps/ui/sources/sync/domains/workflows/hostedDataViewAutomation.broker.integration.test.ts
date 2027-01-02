@@ -1215,7 +1215,7 @@ it.each([
                 function CheckWindow({ record }: Pick<React.ComponentProps<typeof CheckForm>, 'record'>) {
                     const [chrome, setChrome] = useState<Parameters<NonNullable<React.ComponentProps<typeof CheckForm>['setChrome']>>[0] | null>(null);
                     const experiment = companionCheck === 'experiment';
-                    const readsCompanion = experiment || companionCheck === 'deadline' || ownResponse;
+                    const readsCompanion = experiment || companionCheck === 'deadline' || companionCheck === 'undo' || ownResponse;
                     const look = useHomeCheckLook(readsCompanion && record?.looker === 'home'
                         ? { automationId: record.set.automationId, triggerId: record.triggerId } : null, accountLifetime);
                     if (look.kind === 'loading') return null;
@@ -1627,6 +1627,9 @@ it.each([
                     const reopened = await getWorkflowDefinition({ definitionId: armed.target.ref, accountLifetime });
                     expect(reopened.definition).toEqual({ ...saved.definition,
                         homeViewCheck: { ...restoredCheck, viewRef: source.viewRef, granularity } });
+                    await useWindow(back, async window => {
+                        await vi.waitFor(() => expect(window.findByTestId(`view-check-look-step-${step.id}-customize`), window.getTextContent()).not.toBeNull());
+                    });
                     return;
                 }
 

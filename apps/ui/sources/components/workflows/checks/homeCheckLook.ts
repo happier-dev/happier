@@ -2,7 +2,7 @@ import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 import { bindReviewedExperimentCommandsV1, readSavedExperimentCommandsV1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import * as React from 'react';
 import type { z } from 'zod';
-import { AutomationTriggerIdSchema, type AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationTriggerIdSchema, AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, type HomeViewCheckBindingV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -126,7 +126,7 @@ export function useHomeCheckLook(
     check: HomeCheckIdentity | null, lifetime: ServerAccountScopeLifetime | null,
     related?: Pick<ReturnType<typeof useWorkflowTriggerSets>, 'sets' | 'status'>,
 ): HomeCheckLookRead {
-    const account = useWorkflowTriggerSets(check && !related ? ACCOUNT_AUTOMATIONS : null, lifetime);
+    const account = useWorkflowTriggerSets(check && !related ? { homeViewCheckSource: AutomationTriggerReferenceV1Schema.parse(check) } : null, lifetime);
     const { sets, status } = related ?? account;
     const set = check ? findHomeCheckLookSet(sets, check) : undefined;
     const { definitionId, machineId } = readHomeCheckLookTarget(set);
@@ -278,7 +278,7 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
 
 /** Capture the saved Workflow before removing its source, so Undo can bind it to the new check. */
 export async function prepareHomeCheckLookRemoval(check: HomeCheckIdentity, accountLifetime: ServerAccountScopeLifetime) {
-    const sets = await listWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, { accountLifetime });
+    const sets = await listWorkflowTriggerSets({ homeViewCheckSource: check }, { accountLifetime });
     const set = findHomeCheckLookSet(sets, check);
     if (!set) return undefined;
     const trigger = findHomeCheckLookTrigger(set, check);

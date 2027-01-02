@@ -11,7 +11,7 @@ import { HostedWorkerSecretPinV1Schema } from '@happier-dev/protocol/account/set
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationSharedChartCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -22,7 +22,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactHttpReadV1Schema, ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -1762,6 +1762,123 @@ it('keeps what looks into a check of the Home in a Workflow of its own, and find
     const changed = await getWorkflowDefinition({ definitionId: stored.saved.definitionId, accountLifetime: lifetime });
     expect(changed.definition).toMatchObject({ homeViewCheck: check, blocks: [{ document: { text: 'Say what changed.' } }] });
     await read.unmount();
+});
+
+const companionCheck = { automationId: 'home-check', triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' };
+
+it.each([
+    { count: 2, unreadable: false }, { count: 20, unreadable: false }, { count: 2, unreadable: true },
+])('reads just the editor and Delete companion with $count other checks (unreadable: $unreadable)', async ({ count, unreadable }) => {
+    await restoreOrders([60, 41]);
+    const setup = captureActiveServerAccountScopeLifetime()!;
+    const { prepareHomeCheckLookRemoval, saveHomeCheckLook, useHomeCheckLook } = await import('./homeCheckLook');
+    const { createCheckLookStep } = await import('./useCheckEdit');
+    const step = { ...createCheckLookStep('Orders', true), execution: { permissionMode: 'read-only' as const,
+        agentTarget: { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } } };
+    const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+    const checks = [companionCheck, ...Array.from({ length: count }, (_, index) => ({
+        // The first unrelated trigger belongs to the same Automation as the selected trigger.
+        automationId: index === 0 ? companionCheck.automationId : `other-check-${index}`,
+        triggerId: `3f1d4b0a-52f5-4c0e-8c1e-${String(index).padStart(12, '0')}`,
+    }))];
+    for (const [index, check] of checks.entries()) {
+        await saveHomeCheckLook(check, { stored: null, step, name: `Orders ${index}`, machineId: MACHINE, source }, setup);
+    }
+    const workflows = [...automations.rows.values()].map(row => {
+        const artifact = row.workflowDefinitionId && account.home.artifacts(setup.scope.serverId).read(row.workflowDefinitionId);
+        if (!artifact) throw new Error('Expected the saved companion Workflow');
+        return artifact;
+    });
+    const [selected, other] = workflows;
+    if (!selected || !other) throw new Error('Expected a selected and an unrelated companion');
+    const knownWorkflows = new Set(workflows.map(workflow => workflow.id));
+
+    // Give each entry point the persisted state of a fresh device, without write receipts or the other entry point's reads.
+    for (const phase of ['editor', 'delete'] as const) {
+        await account.reset();
+        await restoreOrders([60, 41]);
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { serverId } = lifetime.scope;
+        const artifacts = account.home.artifacts(serverId);
+        for (const workflow of workflows) artifacts.replaceStoredRow(workflow);
+        if (unreadable) artifacts.requireTeamSignIn(other.id, 'different-team');
+
+        const lists: Array<{ source: unknown; rows: number }> = [];
+        for (const route of ['POST /v3/automations/query', 'GET /v3/automations']) {
+            account.home.answer(serverId, route, { select: async (raw, request) => {
+                const response = await automations.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected the Automation boundary');
+                const body: unknown = await response.json();
+                const page = (raw && typeof raw === 'object' && 'details' in raw ? AutomationDefinitionDetailsResponseSchema : AutomationDefinitionListResponseSchema).safeParse(body);
+                if (page.success) {
+                    const detail = AutomationDefinitionDetailsRequestSchema.safeParse(raw);
+                    lists.push({ source: detail.success ? detail.data.homeViewCheckSource : undefined, rows: page.data.automations.length });
+                }
+                return { status: response.status, body };
+            } });
+        }
+        const start = account.home.requests.length;
+        if (phase === 'editor') {
+            const editor = await renderHook(() => useHomeCheckLook({ ...companionCheck }, lifetime));
+            try {
+                await vi.waitFor(() => expect(editor.getCurrent()).toMatchObject({
+                    kind: 'ready', look: { saved: { definitionId: selected.id }, step: { document: step.document } },
+                }));
+                await editor.rerender();
+            } finally { await editor.unmount(); }
+        } else {
+            expect(await prepareHomeCheckLookRemoval(companionCheck, lifetime)).toBeDefined();
+        }
+        const workflowReads = account.home.requests.slice(start).flatMap(({ path, method, input }) => {
+            const route = path.split('?')[0];
+            if (route === '/v1/artifacts/read' && method === 'POST') {
+                const batch = ArtifactReadBatchHttpInputV1Schema.parse(input);
+                const ids = batch.artifactIds.filter(id => knownWorkflows.has(id));
+                return ids.length ? [{ ids, headers: 'projection' in batch }] : [];
+            }
+            const id = /^\/v1\/artifacts\/([^/]+)$/.exec(route ?? '')?.[1];
+            return method === 'GET' && id && knownWorkflows.has(id) ? [{ ids: [id], headers: false }] : [];
+        });
+        const bodies = [...new Set(workflowReads.filter(read => !read.headers).flatMap(read => read.ids))];
+        if (!unreadable) console.info('CHECK-93', JSON.stringify({ count, phase, lists: lists.length,
+            rows: lists.reduce((total, list) => total + list.rows, 0), workflowRequests: workflowReads.length, bodies: bodies.length }));
+        expect.soft(lists, phase).toEqual([{ source: companionCheck, rows: 1 }]);
+        expect.soft([...new Set(workflowReads.flatMap(read => read.ids))], phase).toEqual([selected.id]);
+        expect.soft(bodies, phase).toEqual([selected.id]);
+    }
+});
+
+it.each(['empty', 'refused', 'retired'] as const)('settles an %s companion read for the editor and Delete', async outcome => {
+    await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { prepareHomeCheckLookRemoval, useHomeCheckLook } = await import('./homeCheckLook');
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error',
+        errorCode: 'credential_scope_denied', httpStatus: 403 };
+    if (outcome === 'refused') {
+        account.home.answer(lifetime.scope.serverId, 'POST /v3/automations/query', {
+            status: 403, body: { error: 'credential_scope_denied', failureCause },
+        });
+    } else if (outcome === 'retired') {
+        await account.reset();
+    }
+    const start = account.home.requests.length;
+    const editor = await renderHook(() => useHomeCheckLook(companionCheck, lifetime));
+    try {
+        if (outcome === 'retired') {
+            await expect(prepareHomeCheckLookRemoval(companionCheck, lifetime)).rejects.toMatchObject({
+                name: 'WorkflowActionError', rawCode: 'action_account_scope_changed',
+            });
+            expect(account.home.requests.slice(start)).toEqual([]);
+        } else if (outcome === 'refused') {
+            await vi.waitFor(() => expect(editor.getCurrent()).toEqual({ kind: 'closed' }));
+            await expect(prepareHomeCheckLookRemoval(companionCheck, lifetime)).rejects.toMatchObject({
+                name: 'WorkflowActionError', code: 'run_access_denied', failure: { failureCause },
+            });
+        } else {
+            await vi.waitFor(() => expect(editor.getCurrent()).toEqual({ kind: 'ready', look: null }));
+            await expect(prepareHomeCheckLookRemoval(companionCheck, lifetime)).resolves.toBeUndefined();
+        }
+    } finally { await editor.unmount(); }
 });
 
 it('saves Slack alone on a Home companion and deletes it when Slack is removed', async () => {
