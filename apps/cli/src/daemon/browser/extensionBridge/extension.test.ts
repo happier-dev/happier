@@ -1636,7 +1636,8 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     { failures: 51, olderErrors: 0, latestConsole: false, truncated: true },
     { failures: 0, olderErrors: 50, latestConsole: true, truncated: true },
     { failures: 1, olderErrors: 20, latestConsole: true, truncated: true },
-  ])('keeps the latest console and HTTP failures with $failures HTTP failures and $olderErrors older errors', async ({ failures, olderErrors, latestConsole, truncated }) => {
+    { failures: 2, olderErrors: 1, latestConsole: true, truncated: true, oversized: true },
+  ])('keeps the latest console and HTTP failures ($failures requests, $olderErrors older errors, oversized=$oversized)', async ({ failures, olderErrors, latestConsole, truncated, oversized }) => {
     const vm = await import('node:vm');
     const mock = createMockChrome();
     const tab = { id: 30, url: 'https://example.com/broken', title: 'Broken page', groupId: -1, windowId: 1 };
@@ -1662,26 +1663,36 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
           type: 'error', args: [{ type: 'string', value: `Older failure ${i} ${'x'.repeat(failures === 1 ? 980 : 1)}` }],
         });
       }
+      const latestError = oversized ? 'Latest failure ' + 'x'.repeat(18_000) : 'Latest failure';
       if (latestConsole) mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
-        type: 'error', args: [{ type: 'string', value: 'Latest failure' }],
+        type: 'error', args: [{ type: 'string', value: latestError }],
       });
       await expect(controller.triggerActiveTabCapture({ mode: 'console_errors', destination: 'active_session' }))
         .resolves.toEqual({ ok: true });
       const submitted = mock.postedNativeMessages.find((message): message is { kind: string; payload: { errors: { text: string; source: string }[] } } =>
         !!message && typeof message === 'object' && 'kind' in message && message.kind === 'capture_submit');
       expect(submitted?.payload.errors).toHaveLength(Math.min(50, failures + olderErrors + Number(latestConsole)));
-      if (latestConsole) expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'console', text: 'Latest failure' }));
+      if (latestConsole) expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'console', text: latestError }));
       if (failures) expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'resource', text: expect.stringContaining(`failure-${failures - 1}`) }));
       const bridge = createExtensionCdpControlTransport();
       try {
+        const captured = Promise.withResolvers<ReturnType<typeof captureBrowserContext>>();
         bridge.subscribeCaptures(capture => {
-          const context = captureBrowserContext(redactExtensionBridgeCapturePayload(capture));
-          const portable = buildBrowserCaptureComposerAttachment(context, 'console-test', 'Browser capture');
-          expect(portable.value).toMatchObject({ contexts: expect.arrayContaining([
-            expect.objectContaining({ kind: 'browserConsoleSummary', truncated }),
-          ]) });
+          captured.resolve(captureBrowserContext(redactExtensionBridgeCapturePayload(capture)));
         });
         await expect(bridge.handleCaptureSubmit(submitted)).resolves.toEqual({ captured: true });
+        const context = await captured.promise;
+        const portable = buildBrowserCaptureComposerAttachment(context, 'console-test', 'Browser capture');
+        expect(portable.value).toEqual(context);
+        const summary = context.contexts.find(item => item.kind === 'browserConsoleSummary');
+        if (summary?.kind !== 'browserConsoleSummary') throw new Error('Expected captured console summary');
+        expect(summary.truncated).toBe(truncated);
+        if (latestConsole) expect(summary.summary).toContain('Latest failure');
+        if (failures) expect(summary.summary).toContain(`failure-${failures - 1}`);
+        if (oversized) {
+          expect(summary.summary).not.toContain('Older failure');
+          expect(summary.summary).not.toContain('failure-0');
+        }
       } finally { bridge.dispose(); }
     } finally { controller.disconnect(); }
   });

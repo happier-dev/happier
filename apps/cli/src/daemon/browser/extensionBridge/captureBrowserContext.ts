@@ -26,7 +26,11 @@ export function captureBrowserContext(
 ): BrowserContextMessagePayloadV1 {
   const facts = factsOf(capture.payload);
   const sourceViewId = randomUUID();
-  const fields: Array<{ value: string; set: (value: string, truncated: boolean) => void }> = [];
+  const fields: Array<{
+    value: string;
+    onOverflow?: () => string;
+    set: (value: string, truncated: boolean) => void;
+  }> = [];
   const capturedAtMs = typeof facts.capturedAt === 'number' && Number.isSafeInteger(facts.capturedAt) && facts.capturedAt >= 0
     ? facts.capturedAt : Date.now();
   const base = {
@@ -48,11 +52,12 @@ export function captureBrowserContext(
     kind: 'browserPageTextSummary' | 'browserDomSnapshotSummary' | 'browserConsoleSummary',
     value: string,
     alreadyTruncated = false,
+    onOverflow?: () => string,
   ) {
     if (!value) return;
     const item = { ...itemBase(), kind, summary: '', truncated: true };
     contexts.push(item);
-    fields.push({ value, set: (content, truncated) => {
+    fields.push({ value, onOverflow, set: (content, truncated) => {
       item.summary = content;
       item.truncated = alreadyTruncated || truncated;
     } });
@@ -93,14 +98,19 @@ export function captureBrowserContext(
       const lines = Array.isArray(facts.errors)
         ? facts.errors.map((entry) => {
           const error = factsOf(entry);
-          return text(error.text) || text(error.message);
-        }).filter(Boolean)
+          return { text: text(error.text) || text(error.message), resource: error.source === 'resource' };
+        }).filter(line => line.text)
         : [];
-      const consoleText = lines.join('\n') || text(facts.text);
+      const consoleText = lines.map(line => line.text).join('\n') || text(facts.text);
       if (!consoleText) {
         throw new ExtensionBridgeTransportError('capture_console_empty', 'Happier saw no console errors on this page.');
       }
-      summary('browserConsoleSummary', consoleText, facts.errorsTruncated === true);
+      // The extension supplies failed requests newest first. Reserve room for the first one when the summary overflows.
+      summary('browserConsoleSummary', consoleText, facts.errorsTruncated === true, () => {
+        const newestRequest = lines.find(line => line.resource);
+        if (!newestRequest || newestRequest === lines[0]) return consoleText;
+        return [newestRequest, ...lines.filter(line => line !== newestRequest)].map(line => line.text).join('\n');
+      });
       break;
     }
   }
@@ -120,10 +130,10 @@ export function captureBrowserContext(
   // The portable composer record owns the byte limit. Spend its remaining budget on capture text.
   const fits = () => Buffer.byteLength(JSON.stringify(result)) <= MAX_COMPOSER_ATTACHMENT_VALUE_JSON_BYTES_V1;
   if (!fits()) delete page.url;
-  for (const { value, set } of fields) {
+  for (const { value, onOverflow, set } of fields) {
     set(value, false);
     if (fits()) continue;
-    const points = Array.from(value);
+    const points = Array.from(onOverflow?.() ?? value);
     let low = 0;
     let high = points.length - 1;
     while (low < high) {
