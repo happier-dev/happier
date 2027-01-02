@@ -512,9 +512,6 @@ test.describe('ui e2e: plugin settings reload', () => {
     test.describe.configure({ mode: 'serial' });
 
     const suiteDir = run.testDir('settings-plugins-details-suite');
-    const uiWebMode = String(process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'metro').trim().toLowerCase() === 'metro'
-        ? 'metro'
-        : 'export';
 
     let server: StartedServer | null = null;
     let ui: StartedUiWeb | null = null;
@@ -538,7 +535,6 @@ test.describe('ui e2e: plugin settings reload', () => {
             ...process.env,
             EXPO_PUBLIC_DEBUG: '1',
             EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-settings-plugins-details-${run.runId}`,
-            HAPPIER_E2E_UI_WEB_MODE: uiWebMode,
         };
         test.setTimeout(resolvePackedCandidateBrowserQaBeforeAllTimeoutMs({
             candidateManifestPath,
@@ -647,7 +643,7 @@ test.describe('ui e2e: plugin settings reload', () => {
 
     test('installs an archive-backed plugin through the real daemon capability, suppresses mismatched-source updates, and reloads it from the detail route', async ({ page }) => {
         test.setTimeout(540_000);
-        if (!server || !uiBaseUrl) {
+        if (!server || !ui || !uiBaseUrl) {
             throw new Error('missing server/ui fixtures');
         }
 
@@ -702,7 +698,7 @@ test.describe('ui e2e: plugin settings reload', () => {
                 serverUrl: server.baseUrl,
                 auth,
                 mode: 'dataKey',
-                storageScope: `e2e-settings-plugins-details-${run.runId}`,
+                storageScope: ui.storageScope,
             }));
 
             const daemonServerUrl = server.baseUrl;
@@ -878,7 +874,7 @@ test.describe('ui e2e: plugin settings reload', () => {
 
     test('runs packed Voice catalog and client auth through the authenticated AppShell and revokes them on disable and uninstall', async ({ page }) => {
         test.setTimeout(900_000);
-        if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
+        if (!server || !ui || !uiBaseUrl) throw new Error('missing server/ui fixtures');
         const serverBaseUrl = server.baseUrl;
 
         const testDir = resolve(join(suiteDir, 't2-packed-voice-appshell'));
@@ -914,7 +910,7 @@ test.describe('ui e2e: plugin settings reload', () => {
             serverUrl: server.baseUrl,
             auth,
             mode: 'dataKey',
-            storageScope: `e2e-settings-plugins-details-${run.runId}`,
+            storageScope: ui.storageScope,
         }));
 
         const cliEnv: NodeJS.ProcessEnv = {
@@ -1669,7 +1665,7 @@ test.describe('ui e2e: plugin settings reload', () => {
                 cliRuntime: packedCandidate
                     ? `packed-candidate:${packedCandidate.attestation.cliVersion}:${packedCandidate.attestation.cliIntegrity}`
                     : 'current-source',
-                uiRuntimeMode: ui?.mode ?? uiWebMode,
+                uiRuntimeMode: ui.mode,
                 uiRuntimeSourceFingerprint: uiSourceFingerprint,
             },
         });
@@ -1684,6 +1680,7 @@ test.describe('ui e2e: plugin settings reload', () => {
         test.skip(!packedCandidate, 'requires HAPPIER_PLUGIN_PLATFORM_CANDIDATE_MANIFEST');
         if (
             !server
+            || !ui
             || !uiBaseUrl
             || !packedCandidate
             || !packedNovelConnectedAccount
@@ -1721,7 +1718,7 @@ test.describe('ui e2e: plugin settings reload', () => {
             serverUrl: server.baseUrl,
             auth,
             mode: 'dataKey',
-            storageScope: `e2e-settings-plugins-details-${run.runId}`,
+            storageScope: ui.storageScope,
         }));
 
         daemon = await startTestDaemon({

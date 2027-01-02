@@ -41,7 +41,6 @@ test.describe('ui e2e: mTLS auto-redirect', () => {
     EXPO_PUBLIC_DEBUG: '1',
     EXPO_PUBLIC_HAPPY_SERVER_URL: '',
     EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
-    HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'metro',
     HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
   };
 

@@ -29,7 +29,6 @@ test.describe('ui e2e: setup control panel flow (deterministic runner)', () => {
         EXPO_PUBLIC_HAPPY_SERVER_URL: '',
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
         EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE: 'dev',
-        HAPPIER_E2E_UI_WEB_MODE: 'metro',
     };
 
     test.beforeAll(async () => {

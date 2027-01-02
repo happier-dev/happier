@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 
 import { resolveUiWebSourceFingerprint } from './uiWebSourceFingerprint';
 
+export const CACHED_UI_WEB_STORAGE_SCOPE = '';
+
 export function resolveUiWebExportMode(env: NodeJS.ProcessEnv): 'development' | 'production' {
   return String(env.HAPPIER_E2E_UI_WEB_EXPORT_NODE_ENV ?? '').trim().toLowerCase() === 'development'
     ? 'development'
@@ -23,7 +25,7 @@ function buildUiWebExportEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     EXPO_PUBLIC_HAPPIER_SERVER_URL: '',
     EXPO_PUBLIC_HAPPY_SERVER_URL: '',
     EXPO_PUBLIC_SERVER_URL: '',
-    EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: '',
+    EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: CACHED_UI_WEB_STORAGE_SCOPE,
     EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON: '',
   };
 }

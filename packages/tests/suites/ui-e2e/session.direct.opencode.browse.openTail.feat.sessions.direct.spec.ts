@@ -129,7 +129,6 @@ test.describe('ui e2e: direct OpenCode sessions browse/open/tail', () => {
         EXPO_PUBLIC_DEBUG: '1',
         EXPO_PUBLIC_HAPPY_SERVER_URL: appServer.baseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
-        HAPPIER_E2E_UI_WEB_MODE: 'metro',
       },
     });
 

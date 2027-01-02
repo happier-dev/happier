@@ -11,7 +11,7 @@ import { runLoggedCommand } from './spawnProcess';
 import { buildUiWebExpoProcessEnv, readPositiveEnvInt } from './uiWebEnv';
 import type { StartedUiWeb } from './uiWebTypes';
 import { terminateProcessTreeByPid } from './processTree';
-import { buildUiWebExportCacheKey, buildUiWebTransformIdentity, resolveUiWebExportMode } from './uiWebExportCacheKey';
+import { buildUiWebExportCacheKey, buildUiWebTransformIdentity, CACHED_UI_WEB_STORAGE_SCOPE, resolveUiWebExportMode } from './uiWebExportCacheKey';
 import { redactHarnessLogText } from './harnessLogRedaction';
 import { type TestProcessLease, withTestProcessLease } from './testProcessLease';
 import {
@@ -374,7 +374,7 @@ function buildExportEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     EXPO_PUBLIC_HAPPIER_SERVER_URL: '',
     EXPO_PUBLIC_HAPPY_SERVER_URL: '',
     EXPO_PUBLIC_SERVER_URL: '',
-    EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: '',
+    EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: CACHED_UI_WEB_STORAGE_SCOPE,
     EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON: '',
     HAPPIER_UI_METRO_CACHE_VERSION_BUST: buildUiWebTransformIdentity(env),
   });
@@ -929,6 +929,7 @@ async function startStaticUiServer(params: {
   distDir: string;
   port?: number;
   runtimeConfig: UiWebRuntimeConfig;
+  storageScope: string;
 }): Promise<StartedUiWeb> {
   const port = typeof params.port === 'number' && Number.isFinite(params.port) && params.port > 0
     ? params.port
@@ -1001,6 +1002,7 @@ async function startStaticUiServer(params: {
 
   return {
     mode: 'export',
+    storageScope: params.storageScope,
     baseUrl: `http://127.0.0.1:${port}`,
     proc: null,
     stop: async () => {
@@ -1029,6 +1031,7 @@ export async function startUiWebExport(params: {
     distDir,
     port: params.port,
     runtimeConfig: buildRuntimeConfig(params.env),
+    storageScope: CACHED_UI_WEB_STORAGE_SCOPE,
   });
 }
 
@@ -1040,10 +1043,12 @@ export async function startExistingUiWebExport(params: {
 }): Promise<StartedUiWeb> {
   const distDir = resolvePath(params.distDir);
   await assertCompleteUiWebExportDir(distDir);
+  // The caller supplies the scope that was baked into this prebuilt artifact.
   return await startStaticUiServer({
     testDir: params.testDir,
     distDir,
     port: params.port,
     runtimeConfig: buildRuntimeConfig(params.env),
+    storageScope: params.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE ?? '',
   });
 }

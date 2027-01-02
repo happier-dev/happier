@@ -399,6 +399,7 @@ describe('startUiWeb baseUrl resolution', () => {
       expect(spawnCallCount).toBe(0);
       const html = await fetch(started.baseUrl).then((response) => response.text());
       expect(html).toContain('cached');
+      expect(started.storageScope).toBe('');
     } finally {
       await started.stop();
     }
@@ -627,7 +628,11 @@ describe('startUiWeb baseUrl resolution', () => {
 
     try {
       const started = await Promise.race([
-        startUiWeb({ testDir, port: 19006, env: { HAPPIER_E2E_UI_WEB_MODE: 'metro' } }),
+        startUiWeb({
+          testDir,
+          port: 19006,
+          env: { HAPPIER_E2E_UI_WEB_MODE: 'metro', EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: 'e2e-metro-test' },
+        }),
         new Promise<never>((_, reject) => {
           setTimeout(() => {
             const calledUrls = fetchMock.mock.calls
@@ -639,6 +644,7 @@ describe('startUiWeb baseUrl resolution', () => {
         }),
       ]);
       expect(new URL(started.baseUrl).port).toBe('19006');
+      expect(started.storageScope).toBe('e2e-metro-test');
       await started.stop();
     } finally {
       if (typeof originalFetch === 'function') {

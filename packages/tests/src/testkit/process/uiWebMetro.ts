@@ -1060,6 +1060,7 @@ async function startUiWebMetroSingleAttempt(params: UiWebMetroStartParams): Prom
   return {
     mode: 'metro',
     baseUrl,
+    storageScope: expoEnv.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE ?? '',
     proc,
     stop,
   };
