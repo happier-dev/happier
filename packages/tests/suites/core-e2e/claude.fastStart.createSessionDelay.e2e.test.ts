@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { V2SessionRecordSchema } from '@happier-dev/protocol';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -320,6 +320,11 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
       terminal.write('\x03');
       await waitFor(() => exitCode !== undefined, { timeoutMs: 30_000, context: 'the terminal closes before birth' });
       expect(screen.match(/Session ended before its Home confirmed the start/g)).toHaveLength(1);
+      const nativeTranscripts = (await readdir(join(agent.configDir, 'projects'), { recursive: true }))
+        .filter(path => path.endsWith('.jsonl'));
+      expect(nativeTranscripts).toHaveLength(1);
+      const nativeSessionId = basename(nativeTranscripts[0]!, '.jsonl');
+      expect(screen).toContain(`happier claude --resume ${nativeSessionId}`);
       const journals = await readdir(join(cliHome, 'servers'), { recursive: true });
       expect(journals.some(path => path.includes('session-mutations') && path.endsWith('.json'))).toBe(true);
       const upgraded = () => recorder.entries().filter(request => request.upgraded && request.upgradedResponseWireBytes > 0).length;

@@ -33,6 +33,8 @@ import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrat
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { clearCommandHomeWait, endSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import { configuration } from '@/configuration';
+import { findCatalogEntry } from '@/agent/catalog/registry';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { formatProcessOwnerTag, PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
 import { joinCurrentWindowsSessionProcessCustody } from '@/subprocess/supervision/processCustody';
 import { buildToolIdleTimeoutEnvironmentOverlay } from '@/processes/toolIdleTimeouts';
@@ -1294,6 +1296,7 @@ async function runHostedSessionRuntime(
     invocationOwner?.onAgentOpened?.();
   };
   const birthAdmission = runtimeOpts.pendingBirthAdmission;
+  let runtimeForInFlightSteer: HostSessionRuntimeHookRuntime | null = null;
   let settlePendingBirth!: (ready: boolean) => void;
   let pendingBirthUnsettled = birthAdmission !== undefined;
   // The admitted birth owns the first local terminal launch until Home settles it.
@@ -1310,6 +1313,14 @@ async function runHostedSessionRuntime(
       pendingBirthUnsettled = false;
       settlePendingBirth(false);
       process.stderr.write('Session ended before its Home confirmed the start. Queued messages remain on this computer.\n');
+      const nativeSessionId = runtimeForInFlightSteer?.readSessionIdentity().sessionId;
+      const agent = findCatalogEntry(config.policyAgentId);
+      // Print a copyable argument only when it needs no quoting on any supported shell.
+      if (agent?.vendorResumeSupport === 'supported' && agent.cliSubcommand && nativeSessionId
+        && /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(nativeSessionId)) {
+        const command = `${readCliToolName()} ${agent.cliSubcommand} --resume ${nativeSessionId}`;
+        process.stderr.write(`When your Home is back, continue this conversation from the same folder:\n  ${command}\n`);
+      }
     }, { once: true });
   }
   const submitPendingBirth = async () => {
@@ -1492,7 +1503,6 @@ async function runHostedSessionRuntime(
   let currentControlRpcRegistrar: ReturnType<typeof createSwapAwareRpcHandlerRegistrar> | null = null;
   let rebindPermissionModeQueueSession: ((session: ApiSessionClient) => void) | null = null;
   let pendingPermissionModeQueueSessionSwap: ApiSessionClient | null = null;
-  let runtimeForInFlightSteer: HostSessionRuntimeHookRuntime | null = null;
   let readMcpToolContext: () => McpToolPolicyContext | null = () => null;
   let runtimeForSessionRollback: HostSessionRuntimeHookRuntime | null = null;
   let runtimeActivityProjection: HostRuntimeActivityProjection | null = null;
