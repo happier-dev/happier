@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -812,7 +813,13 @@ exit 0
     HAPPIER_INSTALLER_ACTION: 'payload-reversion',
   };
 
-  const res = spawnSync('bash', [installerPath], { env, encoding: 'utf8' });
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  // Same lock bytes as server-v0.2.30 writes during a payload mutation.
+  const legacyLock = `${JSON.stringify({ pid: exited.pid, token: randomUUID(), acquiredAt: Date.now() })}\n`;
+  await writeFile(`${cliRoot}.mutation.lock`, legacyLock);
+  const res = spawnSync('bash', [installerPath], { env, encoding: 'utf8', timeout: 5_000 });
+  assert.ifError(res.error);
   const stdout = String(res.stdout ?? '');
   const stderr = String(res.stderr ?? '');
   assert.equal(res.status, 0, `payload reversion failed:\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}\n`);

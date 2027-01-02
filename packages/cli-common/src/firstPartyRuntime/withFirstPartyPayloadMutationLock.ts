@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile, unlink } from 'node:fs/promises';
 
 import type { FirstPartyInstallLayout } from './installLayout.js';
 import { FIRST_PARTY_MUTATION_LOCK_SUFFIX } from './installLayoutContract.js';
@@ -104,6 +104,54 @@ function reportReleaseFailure(error: unknown): void {
   process.stderr.write(`[happier] ${error instanceof Error ? error.message : String(error)}${cause}\n`);
 }
 
+async function readLockEntry(path: string) {
+  return await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
+async function isReleasedLockHolderGone(path: string): Promise<boolean> {
+  const owner: unknown = await readFile(path, 'utf8').then(
+    (raw) => {
+      try {
+        return JSON.parse(raw) as unknown;
+      } catch {
+        return null;
+      }
+    },
+    () => null,
+  );
+  if (!owner || typeof owner !== 'object' || !('pid' in owner) || typeof owner.pid !== 'number'
+    || !('token' in owner) || typeof owner.token !== 'string' || !('acquiredAt' in owner)
+    || typeof owner.acquiredAt !== 'number') return false;
+
+  const { observeProcessLivenessSync } = await import('../../processInstance.mjs');
+  const observed = observeProcessLivenessSync(owner.pid);
+  return observed.status === 'dead' && observed.reason !== 'invalid_pid';
+}
+
+async function reclaimReleasedLockFile(path: string, staleMs: number): Promise<void> {
+  const original = await readLockEntry(path);
+  if (!original?.isFile()) return;
+
+  // Released 0.2 published a PID record here. The 0.3 lock is a directory at the same path.
+  const mayReclaim = Date.now() - original.mtimeMs > staleMs || await isReleasedLockHolderGone(path);
+  const current = await readLockEntry(path);
+  if (!current || current.isDirectory()) return;
+  if (!mayReclaim || !current.isFile() || original.dev !== current.dev || original.ino !== current.ino) {
+    throw Object.assign(new Error('The previous installer still holds the lock.'), { code: 'ELOCKED' });
+  }
+
+  try {
+    await unlink(path);
+  } catch (error) {
+    // Another installer may have removed the file and acquired a directory in our place.
+    const successor = await readLockEntry(path);
+    if (successor && !successor.isDirectory()) throw error;
+  }
+}
+
 async function withProperLockfile<T>(params: Readonly<{
   target: string;
   lockfilePath: string;
@@ -126,21 +174,23 @@ async function withProperLockfile<T>(params: Readonly<{
   const lockfilePath = params.lockfilePath;
   await mkdir(params.lockParentDir, { recursive: true });
   let compromisedError: Error | null = null;
-  const release = await properLockfile.lock(installRoot, {
-    lockfilePath,
-    realpath: false,
-    stale: params.staleMs,
-    update: PAYLOAD_MUTATION_LOCK_UPDATE_MS,
-    retries: {
-      retries: 600,
-      factor: 1.1,
-      minTimeout: 25,
-      maxTimeout: 250,
-    },
-    onCompromised: (error) => {
-      compromisedError = error;
-    },
-  }).catch((error: unknown) => {
+  const release = await reclaimReleasedLockFile(lockfilePath, params.staleMs).then(() =>
+    properLockfile.lock(installRoot, {
+      lockfilePath,
+      realpath: false,
+      stale: params.staleMs,
+      update: PAYLOAD_MUTATION_LOCK_UPDATE_MS,
+      retries: {
+        retries: 600,
+        factor: 1.1,
+        minTimeout: 25,
+        maxTimeout: 250,
+      },
+      onCompromised: (error) => {
+        compromisedError = error;
+      },
+    }),
+  ).catch((error: unknown) => {
     if (!isFirstPartyLockHeldError(error)) throw error;
     throw Object.assign(new Error(
       'Another install or update on this machine is still running, or was interrupted a few minutes ago; nothing was changed. Try again in a few minutes.',

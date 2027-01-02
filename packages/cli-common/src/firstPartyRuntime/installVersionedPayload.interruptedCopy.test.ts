@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import { installVersionedPayload } from './installVersionedPayload.js';
 import { resolveFirstPartyInstallLayout } from './installLayout.js';
 import { readInstalledVersionMarkers } from './versionMarkers.js';
 
-it('promotes the exact payload on retry beside a prior interrupted copy', async () => {
+it('promotes the exact payload on retry and removes only the abandoned copy directory', async () => {
   const home = await mkdtemp(join(tmpdir(), 'happier-interrupted-payload-copy-'));
   const options = { componentId: 'happier-cli', processEnv: { ...process.env, HAPPIER_FIRST_PARTY_INSTALL_HOME: home } } as const;
   const layout = resolveFirstPartyInstallLayout(options);
@@ -26,6 +26,10 @@ it('promotes the exact payload on retry beside a prior interrupted copy', async 
     expect(await readFile(join(layout.currentPath, binary), 'utf8')).toBe('previous payload');
 
     await writePayload(interrupted, 'interrupted copy');
+    const unrelated = join(layout.versionsDir, `.${requestedVersion}.tmp-481-unrelated`);
+    await writePayload(unrelated, 'unrelated directory');
+    const matchingFile = join(layout.versionsDir, `.${requestedVersion}.tmp-482-4fdab01c-c36b-4484-8cbf-a493ca2acd7c`);
+    await writeFile(matchingFile, 'regular file');
     const incoming = join(home, 'incoming-payload');
     await writePayload(incoming, 'verified incoming payload');
     await installVersionedPayload({ ...options, payloadRoot: incoming, versionId: requestedVersion });
@@ -35,7 +39,9 @@ it('promotes the exact payload on retry beside a prior interrupted copy', async 
       previousVersionId: oldVersion,
     });
     expect(await readFile(join(layout.currentPath, binary), 'utf8')).toBe('verified incoming payload');
-    expect(await readFile(join(interrupted, binary), 'utf8')).toBe('interrupted copy');
+    await expect(lstat(interrupted)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(unrelated, binary), 'utf8')).toBe('unrelated directory');
+    expect(await readFile(matchingFile, 'utf8')).toBe('regular file');
   } finally {
     await rm(home, { recursive: true, force: true });
   }

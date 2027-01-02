@@ -1007,12 +1007,23 @@ release_cli_payload_mutation_lock() {
 acquire_cli_payload_mutation_lock() {
   local install_root="$1"
   local lock_path="${install_root}.mutation.lock"
-  local attempt=0
+  local attempt=0 holder_pid probe_error
 
   while ! mkdir "${lock_path}" 2>/dev/null; do
     if [[ -d "${lock_path}" ]] && [[ -n "$(find "${lock_path}" -mmin +10 -prune -print 2>/dev/null || true)" ]]; then
       rmdir "${lock_path}" 2>/dev/null || true
       continue
+    fi
+    if [[ -f "${lock_path}" && ! -L "${lock_path}" ]]; then
+      # Released 0.2 wrote a compact JSON PID record. A denied signal probe still means held.
+      holder_pid="$(sed -nE 's/^\{"pid":([1-9][0-9]*),"token":"[0-9a-f-]+","acquiredAt":[0-9]+\}$/\1/p' "${lock_path}" 2>/dev/null || true)"
+      if [[ -n "$(find "${lock_path}" -type f -mmin +9 -prune -print 2>/dev/null || true)" ]] ||
+        { [[ "${holder_pid}" =~ ^[1-9][0-9]{0,9}$ ]] && (( holder_pid <= 2147483647 )) &&
+          probe_error="$(LC_ALL=C kill -0 "${holder_pid}" 2>&1 || true)" &&
+          [[ "${probe_error}" == *"No such process" ]]; }; then
+        # A concurrent 0.3 installer may already have put its directory here.
+        if rm -f -- "${lock_path}" 2>/dev/null; then continue; fi
+      fi
     fi
     attempt=$((attempt + 1))
     if (( attempt >= 600 )); then

@@ -2,13 +2,18 @@ import { withDesktopResourceOwnership } from './desktopResourceOwnership.js';
 import { randomUUID } from 'node:crypto';
 import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 import { existsSync } from 'node:fs';
-import { lstat, rename } from 'node:fs/promises';
+import { lstat, readdir, realpath, rename } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 import type { FirstPartyComponentId } from './componentCatalog.js';
 import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { listInstalledVersionIdsNewestFirst } from './listInstalledVersionIdsNewestFirst.js';
 import { promoteVersionedPayloadWithoutLock, type FirstPartyPayloadPromotionResult } from './promoteVersionedPayload.js';
 import { MutagenEngineArtifactError } from './mutagenEngineArtifact.js';
+import { removeRuntimePayloadPath } from './copyRuntimePayloadTree.js';
+import { isValidFirstPartyVersionId } from './installLayoutContract.js';
+import { toRuntimeFsPath } from './runtimeFsPath.js';
+import { isCanonicalAbsolutePathInsideRoot } from '../path/expandHomeDirPath.js';
 import { readInstalledPayloadPointerVersionId } from './syncInstalledPayloadPointer.js';
 import { pruneRetainedVersions } from './pruneRetainedVersions.js';
 import { warnFirstPartyRetentionAfterInstallFailed } from './retentionWarning.js';
@@ -334,6 +339,36 @@ async function installVersionedPayloadOnce(
   return promotion;
 }
 
+// Match only the temporary version directory produced by replaceRuntimePayloadTree.
+const INTERRUPTED_COPY_NAME = /^\.(.+)\.tmp-([1-9][0-9]{0,9})-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+/** The caller holds the root's mutation lock, so no other installer is staging here. */
+async function removeInterruptedVersionCopies(versionsDir: string, incomingPath: string): Promise<boolean> {
+  const entries = await readdir(toRuntimeFsPath(versionsDir), { withFileTypes: true }).catch((error: unknown) => {
+    if (readErrorCode(error) === 'ENOENT') return [];
+    throw error;
+  });
+  const abandoned = entries.filter((entry) => {
+    const match = entry.isDirectory() ? INTERRUPTED_COPY_NAME.exec(entry.name) : null;
+    return match && isValidFirstPartyVersionId(match[1]) && Number(match[2]) <= 0x7fff_ffff;
+  });
+  if (abandoned.length === 0) return true;
+
+  // An explicitly supplied stage can itself be inside the versions directory.
+  if (isCanonicalAbsolutePathInsideRoot(versionsDir, resolve(incomingPath))) return true;
+  const [physicalVersions, physicalIncoming] = await Promise.all([
+    realpath(toRuntimeFsPath(versionsDir)),
+    realpath(toRuntimeFsPath(incomingPath)),
+  ]);
+  if (isCanonicalAbsolutePathInsideRoot(physicalVersions, physicalIncoming)) return true;
+
+  let complete = true;
+  for (const directory of abandoned) {
+    await removeRuntimePayloadPath(joinPathForPathShape(versionsDir, directory.name)).catch(() => { complete = false; });
+  }
+  return complete;
+}
+
 /**
  * Everything an install changes to make a version the running one — the versioned payload, the
  * `current`/`previous` pointers and markers, the command shims and the default-channel record —
@@ -354,6 +389,8 @@ export async function activateVersionedPayload(
     await pruneInstalledVersions({ ...params, currentVersionId: markers.currentVersionId,
       previousVersionId: markers.previousVersionId, pendingVersionId: params.versionId });
   }
+  const interruptedCopyCleanupComplete = await removeInterruptedVersionCopies(layout.versionsDir, params.payloadRoot)
+    .catch(() => false);
   // Once promotion starts, finish its shims and markers as one locked operation.
   params.onProgress?.({ phase: 'installing' });
   const promotion = await promoteVersionedPayloadWithoutLock({
@@ -378,6 +415,7 @@ export async function activateVersionedPayload(
   });
 
   await activateInstalledShims(layout, releaseChannel, params.processEnv);
+  if (!interruptedCopyCleanupComplete) warnFirstPartyRetentionAfterInstallFailed(params.onWarning);
   return promotion;
 }
 
