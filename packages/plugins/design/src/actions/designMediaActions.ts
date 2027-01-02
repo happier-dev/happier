@@ -9,7 +9,7 @@ import {
     decodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import {
-    createDesignImageAsset, decodeDesignImageAsset, DESIGN_SVG_IMPORT_MODES, DesignUploadedImageV1Schema, readDesignWorkspaceImageFolder,
+    decodeDesignImageAsset, DESIGN_SVG_IMPORT_MODES, DesignUploadedImageV1Schema, importDesignImageAsset, readDesignWorkspaceImageFolder,
     readGoogleFontAssets, type DesignSvgImportDiagnostic,
 } from '../artifacts/designMediaImport.js';
 import { readDesignAssetImportFilesV1, type DesignAssetImportDiagnosticV1 } from '../artifacts/designAssetImportFiles.js';
@@ -128,7 +128,7 @@ async function readDesignAssetImportMedia(
     const assets: DesignPackageAssetV1[] = [];
     for (const file of imported.files) {
         try {
-            assets.push(createDesignImageAsset(file.mime, file.bytes, input.svgMode ?? 'editable'));
+            assets.push(importDesignImageAsset(file, input.svgMode, diagnostic => diagnostics.push(diagnostic)));
         } catch (error) {
             if (file.source === 'selected') throw error;
             if (error instanceof PluginError && error.code === 'design_package_invalid') {

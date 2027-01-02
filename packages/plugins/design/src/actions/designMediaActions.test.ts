@@ -262,7 +262,9 @@ describe('Design media mutation', () => {
         }
     });
 
-    it.each(['editable', 'keep-original'] as const)('reports checkout folder SVG conversion and stores the requested bytes (%s)', async svgMode => {
+    it.each((['folder', 'selected file', 'ZIP'] as const).flatMap(sourceKind =>
+        (['editable', 'keep-original'] as const).map(svgMode => ({ sourceKind, svgMode })),
+    ))('reports SVG conversion and stores the requested bytes for $sourceKind ($svgMode)', async ({ sourceKind, svgMode }) => {
         const signal = new AbortController().signal;
         const artifactId = 'import-work';
         const revision = { headerVersion: 1, bodyVersion: 1 };
@@ -277,10 +279,15 @@ describe('Design media mutation', () => {
             { name: 'README.md', kind: 'file' }, { name: 'nested', kind: 'directory' },
         ]);
         const admitCheckout = vi.fn(async () => ({ readFiles, listDirectory }));
+        const svgPath = 'media/icons/logo.svg';
+        const bytes = sourceKind === 'ZIP' ? await writeZipEntriesV1([
+            { path: 'media/icons/mark.PNG', bytes: png }, { path: svgPath, bytes: svg },
+        ]) : svg;
         let retained: Uint8Array | undefined;
         const context = {
             signal, accountScope: { serverId: 'home', accountId: 'installed-account' },
             services: {
+                fs: { readFile: async () => bytes },
                 worktreeEnvironment: { admitCheckout },
                 actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                     import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
@@ -294,29 +301,37 @@ describe('Design media mutation', () => {
             },
         } as unknown as PluginInvocationContext;
 
-        const result = await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision, source }, context);
-        expect(admitCheckout.mock.calls).toEqual([[{ workspaceId: source.workspaceId, machineId: source.machineId, access: 'read' }]]);
-        expect(listDirectory.mock.calls).toEqual([[source.path]]);
-        expect(readFiles.mock.calls).toEqual([[['media/icons/mark.PNG', 'media/icons/logo.svg']]]);
+        const request = { artifactId, expectedRevision: revision, ...(sourceKind === 'folder'
+            ? { source }
+            : { path: sourceKind === 'ZIP' ? 'media.zip' : svgPath,
+                mime: sourceKind === 'ZIP' ? 'application/zip' : 'image/svg+xml', svgMode }) };
+        const result = await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run(request, context);
+        if (sourceKind === 'folder') {
+            expect(admitCheckout.mock.calls).toEqual([[{ workspaceId: source.workspaceId, machineId: source.machineId, access: 'read' }]]);
+            expect(listDirectory.mock.calls).toEqual([[source.path]]);
+            expect(readFiles.mock.calls).toEqual([[['media/icons/mark.PNG', svgPath]]]);
+        }
         const saved = decodeDesignPackageV1(retained!);
         expect(JSON.parse(saved.snapshot).assets).toEqual(result.assetIds);
-        expect([...saved.assets.values()].map(({ mime }) => mime)).toEqual(['image/png', 'image/svg+xml']);
-        expect([...saved.assets.values()][0]?.bytes).toEqual(png);
-        const converted = [...saved.assets.values()][1]?.bytes;
+        const assets = [...saved.assets.values()];
+        expect(assets.map(({ mime }) => mime)).toEqual(sourceKind === 'selected file' ? ['image/svg+xml'] : ['image/png', 'image/svg+xml']);
+        if (sourceKind !== 'selected file') expect(assets[0]?.bytes).toEqual(png);
+        const converted = assets.at(-1)?.bytes;
         if (svgMode === 'editable') {
             expect(new TextDecoder().decode(converted)).not.toContain('Fixture label');
-            expect(result).toMatchObject({ diagnostics: [expect.objectContaining({ path: 'media/icons/logo.svg',
-                message: 'Unsupported element <textPath>.' })] });
+            expect(result).toMatchObject({ diagnostics: [{ path: svgPath,
+                code: 'svg_feature_dropped', message: 'Unsupported element <textPath>.' }] });
         } else {
             expect(converted).toEqual(svg);
             expect(result).not.toHaveProperty('diagnostics');
         }
 
-        const denial = Object.assign(new Error('Checkout access denied'), { code: 'access_denied' });
-        admitCheckout.mockRejectedValueOnce(denial);
-        await expect(designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision, source }, context))
-            .rejects.toBe(denial);
-        expect(listDirectory).toHaveBeenCalledTimes(1);
+        if (sourceKind === 'folder') {
+            const denial = Object.assign(new Error('Checkout access denied'), { code: 'access_denied' });
+            admitCheckout.mockRejectedValueOnce(denial);
+            await expect(designMediaActions[DESIGN_ACTION_IDS.assetsImport].run(request, context)).rejects.toBe(denial);
+            expect(listDirectory).toHaveBeenCalledTimes(1);
+        }
     });
 
     it.each(['session', 'checkout', 'zip', 'iconify', 'npm', 'linked system'] as const)(

@@ -4172,7 +4172,7 @@ it('previews another design as a template, copies its frames through the frame A
   expect(restored).toEqual([expect.objectContaining({ bodyVersion: 1 })]);
 });
 
-it('places imported checkout uploads after reopening even though the scene has not used them yet', async () => {
+it.each(['editable', 'keep-original'] as const)('places imported checkout uploads after reopening (%s SVG)', async mode => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-gallery-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -4241,13 +4241,21 @@ it('places imported checkout uploads after reopening even though the scene has n
   const previewSources = choices().map(choice => choice.querySelector('img')?.src);
   expect(previewSources.every(Boolean)).toBe(true);
   expect(new Set(previewSources).size).toBe(2);
-  for (const index of [0, 1]) {
+  for (const [index, svg] of [false, true].entries()) {
     const choice = await vi.waitFor(() => {
-      expect(choices()[index]).toBeDefined();
-      expect(choices()[index]?.getAttribute('aria-disabled')).not.toBe('true');
-      return choices()[index]!;
+      const match = choices().find(item => Boolean(item.textContent?.includes('SVG')) === svg);
+      expect(match).toBeDefined();
+      expect(match?.getAttribute('aria-disabled')).not.toBe('true');
+      return match!;
     });
     await act(async () => choice.click());
+    if (svg) {
+      const confirm = await vi.waitFor(() => button(reopened.root, 'Import into design'));
+      const original = reopened.root.querySelector<HTMLInputElement>('input[type=radio][value=keep-original]');
+      expect(reopened.root.querySelector('input[type=radio][value=editable]:checked')).toBeTruthy();
+      if (mode === 'keep-original') await act(async () => original!.click());
+      await act(async () => confirm.click());
+    }
     const placed = await vi.waitFor(() => {
       expect(placements).toHaveLength(index + 1);
       return placements[index]!;
@@ -4262,11 +4270,14 @@ it('places imported checkout uploads after reopening even though the scene has n
 
   const published = decodeDesignRepoManifest(await readFile(manifestPath)).value;
   const member = Object.values(published.frames).flatMap(frame => frame.assetIds ?? []);
-  expect(member.sort()).toEqual(Object.keys(published.assets).sort());
+  expect(member.sort()).toEqual(Object.entries(published.assets)
+    .filter(([, asset]) => mode === 'keep-original' || asset.mime !== 'image/svg+xml').map(([id]) => id).sort());
   await reopened.unmount();
   const finalStudio = await mountStudio({ subPath: REPO_PATH, workAction });
-  expect([...finalStudio.root.querySelectorAll('[data-dce-placement]')].some(placement =>
-    placement.shadowRoot?.querySelectorAll('img[data-sc-layer]').length === 2)).toBe(true);
+  const scene = [...finalStudio.root.querySelectorAll('[data-dce-placement]')].map(placement => placement.shadowRoot)
+    .find(shadow => shadow?.querySelector('img[data-sc-layer]'));
+  expect(scene?.querySelectorAll('img[data-sc-layer]')).toHaveLength(mode === 'editable' ? 1 : 2);
+  if (mode === 'editable') expect(scene?.querySelector('svg[data-sc-layer] rect[data-sc-layer]')).toBeTruthy();
 });
 
 it('freezes preference-only and checkout-only changes from Studio Share and keeps unchanged bytes stable', async () => {

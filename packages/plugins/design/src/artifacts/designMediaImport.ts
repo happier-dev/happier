@@ -179,6 +179,16 @@ type Checkout = NonNullable<Awaited<ReturnType<NonNullable<WorktreeEnvironment['
 
 export type DesignSvgImportDiagnostic = Readonly<{ path: string; code: 'svg_feature_dropped'; message: string }>;
 
+export function importDesignImageAsset(
+    { path, mime, bytes }: Readonly<{ path: string; mime: DesignImageMime; bytes: Uint8Array }>,
+    svgMode: DesignSvgImportMode | undefined,
+    report: (diagnostic: DesignSvgImportDiagnostic) => void,
+): DesignPackageAssetV1 {
+    return createDesignImageAsset(mime, bytes, svgMode, (_offset, message) => {
+        report({ path, code: 'svg_feature_dropped', message });
+    });
+}
+
 export async function readDesignWorkspaceImageFolder(
     checkout: Pick<Checkout, 'listDirectory' | 'readFiles'>,
     path: string,
@@ -199,9 +209,7 @@ export async function readDesignWorkspaceImageFolder(
         const bytes = contents[index];
         if (!bytes) throw new PluginError({ code: 'design_source_unavailable', message: 'An image in the selected folder is unavailable.',
             details: { path: file.path } });
-        return createDesignImageAsset(file.mime, bytes, svgMode, (_offset, message) => {
-            diagnostics.push({ path: file.path, code: 'svg_feature_dropped', message });
-        });
+        return importDesignImageAsset({ ...file, bytes }, svgMode, diagnostic => diagnostics.push(diagnostic));
     });
     return { assets, diagnostics };
 }

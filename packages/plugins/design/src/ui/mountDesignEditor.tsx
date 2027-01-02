@@ -5749,10 +5749,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     { originalFile, workAssetId, onReopened }: { originalFile?: File; workAssetId?: string; onReopened?: () => void } = {},
   ): Promise<DesignImageInsertResult> {
     try {
-      // An image swaps for one picture, so SVG art keeps its original bytes there.
-      const review = prepareDesignMediaImport(target?.replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
-      if (review.issues.length) {
-        return { review: { ...review, originalFile,
+      const isSvg = item.mime === 'image/svg+xml';
+      const checkoutSvg = repo && isSvg && !target?.replace ? workAssetId : undefined;
+      // Preserve the indexed image for review, or when replacing a single image.
+      const review = prepareDesignMediaImport(isSvg && (checkoutSvg || target?.replace)
+        ? { ...item, svgMode: 'keep-original' } : item);
+      if (checkoutSvg || review.issues.length) {
+        return { review: { ...review, originalFile, ...(checkoutSvg ? { workAssetId: checkoutSvg } : {}),
           ...(item.credit || item.rights ? { metadata: { author: item.credit ?? undefined, licence: item.rights } } : {}),
         } };
       }
@@ -5768,13 +5771,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function insertLocalAssets(
-    items: readonly Readonly<{ prepared: PreparedMediaGroup['prepared']; originalFile?: File }>[],
+    items: readonly Readonly<{ prepared: PreparedMediaGroup['prepared']; originalFile?: File; workAssetId?: string }>[],
     target: DesignLayerInsertTarget,
     onPlaced: () => void,
     keepRetry: (retry: () => Promise<void>) => void,
   ): Promise<readonly string[] | undefined> {
     const groups: PreparedMediaGroup[] = [];
     const canStageFile = repo && input.hostApi?.version?.().actionFileUploads;
+    const workAssetId = items.length === 1 ? items[0]?.workAssetId : undefined;
     let offset = 0;
     while (offset < items.length) {
       const { prepared, originalFile } = items[offset++]!;
@@ -5786,12 +5790,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           offset++;
         }
       }
-      const pickedFile = canStageFile && prepared.asset
+      const pickedFile = canStageFile && prepared.asset && prepared.asset.assetId !== workAssetId
         ? originalFile ?? new File([new Uint8Array(prepared.asset.bytes)], 'imported-image', { type: prepared.asset.mime })
         : undefined;
       groups.push({ prepared, pickedFile, additionalLayers });
     }
-    return insertPreparedMedia(groups, target, { onPlaced, keepRetry });
+    return insertPreparedMedia(groups, target, { workAssetId, onPlaced, keepRetry });
   }
 
   type PreparedMediaGroup = Readonly<{

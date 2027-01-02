@@ -29,6 +29,7 @@ export type DesignAssetImportSelection = Readonly<{
 export type DesignAssetImportItem = Readonly<ReturnType<typeof prepareDesignMediaImport> & {
   metadata?: DesignAssetImportMetadataV1;
   originalFile?: File;
+  workAssetId?: string;
 }>;
 
 type PickedFile = DesignAssetImportFileV1 & Readonly<{ originalFile?: File }>;
