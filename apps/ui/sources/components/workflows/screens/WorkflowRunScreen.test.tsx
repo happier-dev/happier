@@ -9391,7 +9391,7 @@ describe('WorkflowRunScreen', () => {
             .toMatchObject({ kind: 'reported_failure', code: 'execution_run_target_unavailable' });
         if (width === 1440) {
             await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failed.id));
-            expect(header()).toBeUndefined();
+            expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
             await act(async () => readContentProps()?.onDeselectInvocation?.());
         }
         expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
