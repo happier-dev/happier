@@ -28,6 +28,7 @@ import { readVoiceTranscriptMessageText } from './voiceTranscriptMessageText';
 import { buildVoiceTranscriptNoteMeta, readVoiceContinuationProvenance, type VoiceContinuationProvenance } from './voiceTranscriptNoteMeta';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     createCanonicalVoiceTranscriptProjector,
     deriveCanonicalVoiceTranscriptEntryId,
@@ -45,7 +46,7 @@ type VoiceTranscriptStateLike = Readonly<{
 
 type VoiceTranscriptProjectorDeps = Readonly<{
     getState: () => VoiceTranscriptStateLike;
-    persistFinal?: (input: PersistSessionTranscriptMessageInput) => void | Promise<unknown>;
+    persistFinal?: (input: PersistSessionTranscriptMessageInput, accountLifetime?: ServerAccountScopeLifetime) => void | Promise<unknown>;
     nowMs?: () => number;
 }>;
 
@@ -389,7 +390,8 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
     const persistCanonicalFinal = (
         input: PersistSessionTranscriptMessageInput,
         attemptIdentity: string,
-        source?: RealtimeConversationTurnSource | null,
+        source: RealtimeConversationTurnSource | null | undefined,
+        accountLifetime: ServerAccountScopeLifetime | undefined,
     ): void => {
         if (!deps.persistFinal) return;
         const attemptKey = canonicalPersistenceAttemptKey({
@@ -398,7 +400,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         });
         const invoke = (): Promise<void> => {
             try {
-                return Promise.resolve(deps.persistFinal?.(input)).then(() => undefined);
+                return Promise.resolve(accountLifetime ? deps.persistFinal?.(input, accountLifetime) : deps.persistFinal?.(input)).then(() => undefined);
             } catch (error) {
                 return Promise.reject(error);
             }
@@ -482,6 +484,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         localId?: string;
         createdAt?: number;
         persistBeforeProjection?: boolean;
+        accountLifetime?: ServerAccountScopeLifetime;
     }>): NormalizedMessage | null => {
         const conversationSessionId = normalizeNonEmptyString(params.conversationSessionId);
         // The ordinary transcript format requires a text body. Its non-relative
@@ -562,7 +565,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                     source: params.source ?? undefined,
                 }),
                 messageRole: params.role === 'user' ? 'user' : 'agent',
-            }, canonicalItem.attemptIdentity, params.source);
+            }, canonicalItem.attemptIdentity, params.source, params.accountLifetime);
             return message;
         }
         return upsertProjectedMessage(
@@ -584,13 +587,17 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
     let localCapture: Readonly<{ sessionId: string; item: CanonicalVoiceTranscriptItem }> | null = null;
     const canonicalListeners = new Map<string, Set<() => void>>();
     const canonicalSourceByConversation = new Map<string, RealtimeConversationTurnSource>();
-    const canonicalAttemptByConversation = new Map<string, CanonicalVoiceTranscriptAttempt>();
+    type CanonicalWriteContext = Readonly<{
+        source?: RealtimeConversationTurnSource | null;
+        accountLifetime?: ServerAccountScopeLifetime;
+    }>;
+    const canonicalAttemptByConversation = new Map<string, CanonicalVoiceTranscriptAttempt & Pick<CanonicalWriteContext, 'accountLifetime'>>();
     type AdmittedCanonicalPersistenceEvent = Readonly<{
         canonicalAdmission: CanonicalVoiceTranscriptPersistenceAdmission;
         conversationSessionId: string;
         projector: ReturnType<typeof createCanonicalVoiceTranscriptProjector>;
         sourceKey: string;
-        source: RealtimeConversationTurnSource | null;
+        writeContext: CanonicalWriteContext;
     }>;
     const admittedCanonicalPersistenceEvents = new WeakMap<
         AdmittedCanonicalVoiceTranscriptPersistenceEvent,
@@ -601,9 +608,9 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
     // callback cannot accidentally read a newer generation's mutable source.
     // Keeping this scoped to commit also lets a pending final and correction
     // share one row without overwriting each other's custody.
-    const admittedCanonicalPersistenceEventSourceByKey = new Map<
+    const admittedCanonicalPersistenceEventWriteContextByKey = new Map<
         string,
-        RealtimeConversationTurnSource | null
+        CanonicalWriteContext
     >();
     const admittedCanonicalPersistenceEventSourceKey = (
         conversationSessionId: string,
@@ -657,14 +664,15 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         );
     };
 
-    const sourceForCanonicalItem = (
+    const writeContextForCanonicalItem = (
         conversationSessionId: string,
         item: CanonicalVoiceTranscriptItem,
-    ): RealtimeConversationTurnSource | null | undefined => {
+    ): CanonicalWriteContext => {
         const sourceKey = admittedCanonicalPersistenceEventSourceKey(conversationSessionId, item);
-        return admittedCanonicalPersistenceEventSourceByKey.has(sourceKey)
-            ? admittedCanonicalPersistenceEventSourceByKey.get(sourceKey) ?? null
-            : canonicalSourceByConversation.get(conversationSessionId);
+        return admittedCanonicalPersistenceEventWriteContextByKey.get(sourceKey) ?? {
+            source: canonicalSourceByConversation.get(conversationSessionId),
+            accountLifetime: canonicalAttemptByConversation.get(conversationSessionId)?.accountLifetime,
+        };
     };
 
     const publishCanonicalSnapshot = (conversationSessionId: string): void => {
@@ -688,7 +696,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                     text: item.text,
                     role: item.role,
                     canonicalItem: item,
-                    source: sourceForCanonicalItem(conversationSessionId, item),
+                    ...writeContextForCanonicalItem(conversationSessionId, item),
                 });
             },
             onDiagnostic: (diagnostic) => {
@@ -705,7 +713,8 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
     };
 
     type NoteTextInput = Readonly<{ conversationSessionId: string; text: string; continuation?: VoiceContinuationProvenance;
-        backendTarget?: BackendTargetRefV1; localId?: string; createdAt?: number; persist?: boolean }>;
+        backendTarget?: BackendTargetRefV1; localId?: string; createdAt?: number; persist?: boolean;
+        accountLifetime?: ServerAccountScopeLifetime }>;
     function projectNoteText(params: NoteTextInput & { continuation: VoiceContinuationProvenance }): Promise<NormalizedMessage>;
     function projectNoteText(params: NoteTextInput & { continuation?: undefined }): NormalizedMessage | null;
     function projectNoteText(params: NoteTextInput): NormalizedMessage | null | Promise<NormalizedMessage>;
@@ -720,10 +729,14 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             try {
                 const localId = message?.localId;
                 if (!message || !localId || !deps.persistFinal) throw new Error('voice_continuation_persist_unavailable');
-                await deps.persistFinal({ sessionId: params.conversationSessionId, localId, createdAt: message.createdAt,
+                const input: PersistSessionTranscriptMessageInput = {
+                    sessionId: params.conversationSessionId, localId, createdAt: message.createdAt,
                     messageRole: 'agent', rawRecord: { ...buildRealtimeConversationRawRecord({ id: localId, role: 'assistant',
                         text: params.continuation ? 'Voice continued.' : params.text,
-                        backendTarget: params.backendTarget }), meta: message.meta } });
+                        backendTarget: params.backendTarget }), meta: message.meta },
+                };
+                if (params.accountLifetime) await deps.persistFinal(input, params.accountLifetime);
+                else await deps.persistFinal(input);
                 return message;
             } catch (error) {
                 recordVoiceRuntimeFailure('voice.transcript', 'transcript_dropped', 'continuation_persist_failed',
@@ -780,6 +793,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                     canonicalAttemptByConversation.set(params.conversationSessionId, Object.freeze({
                         epoch: result.item.epoch,
                         attemptIdentity: result.item.attemptIdentity,
+                        accountLifetime: canonicalAttemptByConversation.get(params.conversationSessionId)?.accountLifetime,
                     }));
                 }
                 publishCanonicalSnapshot(params.conversationSessionId);
@@ -819,7 +833,10 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                 conversationSessionId: params.conversationSessionId,
                 projector,
                 sourceKey,
-                source: params.source ?? null,
+                writeContext: {
+                    source: params.source ?? null,
+                    accountLifetime: canonicalAttemptByConversation.get(params.conversationSessionId)?.accountLifetime,
+                },
             }));
             return admission;
         },
@@ -828,9 +845,8 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         ): string | null => {
             const admitted = admittedCanonicalPersistenceEvents.get(admission);
             if (!admitted) return null;
-            const hadPreviousSource = admittedCanonicalPersistenceEventSourceByKey.has(admitted.sourceKey);
-            const previousSource = admittedCanonicalPersistenceEventSourceByKey.get(admitted.sourceKey);
-            admittedCanonicalPersistenceEventSourceByKey.set(admitted.sourceKey, admitted.source);
+            const previousContext = admittedCanonicalPersistenceEventWriteContextByKey.get(admitted.sourceKey);
+            admittedCanonicalPersistenceEventWriteContextByKey.set(admitted.sourceKey, admitted.writeContext);
             try {
                 const committed = admitted.projector.commitAdmittedPersistenceEvent(
                     admitted.canonicalAdmission,
@@ -843,6 +859,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                     canonicalAttemptByConversation.set(admitted.conversationSessionId, Object.freeze({
                         epoch: committed.item.epoch,
                         attemptIdentity: committed.item.attemptIdentity,
+                        accountLifetime: admitted.writeContext.accountLifetime,
                     }));
                     publishCanonicalSnapshot(admitted.conversationSessionId);
                 }
@@ -853,13 +870,13 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                 });
             } finally {
                 admittedCanonicalPersistenceEvents.delete(admission);
-                if (hadPreviousSource) {
-                    admittedCanonicalPersistenceEventSourceByKey.set(
+                if (previousContext) {
+                    admittedCanonicalPersistenceEventWriteContextByKey.set(
                         admitted.sourceKey,
-                        previousSource ?? null,
+                        previousContext,
                     );
                 } else {
-                    admittedCanonicalPersistenceEventSourceByKey.delete(admitted.sourceKey);
+                    admittedCanonicalPersistenceEventWriteContextByKey.delete(admitted.sourceKey);
                 }
             }
         },
@@ -888,10 +905,10 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             localCapture = null;
             publishCanonicalSnapshot(previousSessionId);
         },
-        beginCanonicalAttempt: (conversationSessionId: string): CanonicalVoiceTranscriptAttempt => {
+        beginCanonicalAttempt: (conversationSessionId: string, accountLifetime?: ServerAccountScopeLifetime): CanonicalVoiceTranscriptAttempt => {
             const attempt = getCanonicalProjector(conversationSessionId).beginAttempt();
             namedCanonicalDropsByConversation.delete(conversationSessionId);
-            canonicalAttemptByConversation.set(conversationSessionId, attempt);
+            canonicalAttemptByConversation.set(conversationSessionId, { ...attempt, accountLifetime });
             publishCanonicalSnapshot(conversationSessionId);
             return attempt;
         },
@@ -900,7 +917,10 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             const reset = projector.resetEpoch(epoch);
             if (reset) {
                 const attempt = projector.currentAttempt();
-                if (attempt) canonicalAttemptByConversation.set(conversationSessionId, attempt);
+                if (attempt) canonicalAttemptByConversation.set(conversationSessionId, {
+                    ...attempt,
+                    accountLifetime: canonicalAttemptByConversation.get(conversationSessionId)?.accountLifetime,
+                });
                 publishCanonicalSnapshot(conversationSessionId);
             }
             return reset;
@@ -949,25 +969,19 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
 
 export const voiceTranscriptProjector = createVoiceTranscriptProjector({
     getState: () => storage.getState(),
-    persistFinal: (input) => {
+    persistFinal: async (input, admittedLifetime) => {
         const continuation = readVoiceContinuationProvenance(input.rawRecord.meta);
-        const lifetime = continuation ? captureActiveServerAccountScopeLifetime() : null;
-        const assertContinuationHome = () => {
-            if (continuation && (!lifetime?.isCurrent() || lifetime.scope.serverId !== continuation.conversation.serverId
-                || storage.getState().sessions[input.sessionId]?.serverId !== continuation.conversation.serverId)) {
-                throw new Error('Voice continuation transcript Home or Account changed');
-            }
-        };
-        assertContinuationHome();
-        return import('@/sync/sync').then(({ sync }) => {
-            assertContinuationHome();
-            return sync.persistSessionTranscriptMessage(input);
-        }).then(() => {
-            if (input.rawRecord.role === 'user' && input.rawRecord.content.type === 'text') {
-                const text = input.rawRecord.content.text;
-                fireAndForget(import('@/voice/persistence/voiceConversationTitle').then(({ publishVoiceConversationFirstHumanTitle }) =>
-                    publishVoiceConversationFirstHumanTitle(input.sessionId, text)), { tag: 'voice.firstHumanTitle' });
-            }
-        });
+        const lifetime = admittedLifetime ?? (continuation ? captureActiveServerAccountScopeLifetime() : null);
+        if (continuation && lifetime?.scope.serverId !== continuation.conversation.serverId) {
+            throw new Error('Voice continuation Home unavailable');
+        }
+        const { sync } = await import('@/sync/sync');
+        if (lifetime) await sync.persistSessionTranscriptMessage(input, lifetime);
+        else await sync.persistSessionTranscriptMessage(input);
+        if (input.rawRecord.role === 'user' && input.rawRecord.content.type === 'text') {
+            const text = input.rawRecord.content.text;
+            fireAndForget(import('@/voice/persistence/voiceConversationTitle').then(({ publishVoiceConversationFirstHumanTitle }) =>
+                publishVoiceConversationFirstHumanTitle(input.sessionId, text, lifetime ?? undefined)), { tag: 'voice.firstHumanTitle' });
+        }
     },
 });

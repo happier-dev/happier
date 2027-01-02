@@ -120,6 +120,7 @@ export type BundledDirectMediaBindingOwnership = Readonly<{
 export type BundledDirectMediaConversation = Readonly<{
   conversationSessionId: string;
   bindingOwnership?: BundledDirectMediaBindingOwnership;
+  accountLifetime?: ServerAccountScopeLifetime;
 }>;
 
 export type BundledVoiceProviderMediaPort = Readonly<{
@@ -333,6 +334,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   }>): Promise<void>;
   beginTranscriptAttempt(input: Readonly<{
     conversationSessionId: string;
+    accountLifetime?: ServerAccountScopeLifetime;
     retiringTranscriptDrain?: BundledRetiringDirectMediaTranscriptDrain;
   }>): Readonly<{
     epoch: number;

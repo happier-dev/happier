@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/protocol/voice/realtime/events';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { t } from '@/text';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
@@ -61,6 +62,7 @@ export function appendVoiceConversationNoteText(params: Readonly<{
     conversationSessionId: string;
     text: string;
     continuation?: VoiceContinuationProvenance;
+    accountLifetime?: ServerAccountScopeLifetime;
     backendTarget?: BackendTargetRefV1;
     localId?: string;
     createdAt?: number;
@@ -69,11 +71,16 @@ export function appendVoiceConversationNoteText(params: Readonly<{
     return projector.projectNoteText(params);
 }
 
-export function appendVoiceServiceContinuationNotice(conversationSessionId: string, service: string): void {
+export function appendVoiceServiceContinuationNotice(
+    conversationSessionId: string,
+    service: string,
+    accountLifetime: ServerAccountScopeLifetime,
+): void {
     fireAndForget(
         Promise.resolve(appendVoiceConversationNoteText({
             conversationSessionId,
             text: t('voiceSurface.earlierConversationUnavailable', { service }),
+            accountLifetime,
             persist: true,
         })),
         { tag: 'voice.transcript.continuation_notice.persist' },
@@ -135,9 +142,10 @@ export { isCanonicalVoiceTranscriptPersistenceEvent } from './canonicalProjector
 
 export function beginCanonicalVoiceTranscriptAttempt(params: Readonly<{
     conversationSessionId: string;
+    accountLifetime?: ServerAccountScopeLifetime;
 }>): CanonicalVoiceTranscriptAttempt | null {
     const conversationSessionId = normalizeText(params.conversationSessionId);
-    return conversationSessionId ? projector.beginCanonicalAttempt(conversationSessionId) : null;
+    return conversationSessionId ? projector.beginCanonicalAttempt(conversationSessionId, params.accountLifetime) : null;
 }
 
 export function resetCanonicalVoiceTranscriptEpoch(params: Readonly<{

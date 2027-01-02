@@ -415,6 +415,7 @@ export async function executeVoiceConversationAction(
     if (!voiceSessionManager.matchesAttempt(current.voice.attemptId)) return unavailable('stale_voice_attempt');
     let startFailureCode: string | null = null;
     let started: ReturnType<typeof voiceSessionManager.start> | null = null;
+    const continuationNoticeLifetime = continueTranscriptInLocal ? captureActiveServerAccountScopeLifetime() : null;
     const startConversation = async (startMuted?: boolean, signal?: AbortSignal) => {
         const selection = conversationSelection ?? resolveVoiceRestartSelection(current);
         const admitted = voiceSessionManager.start(current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null,
@@ -559,8 +560,10 @@ export async function executeVoiceConversationAction(
             || (holdAttemptId && holdAttemptId !== resultVoice.attemptId)) return unavailable('stale_voice_attempt');
         if (admittedHold && deps.voiceHold && 'admit' in deps.voiceHold) deps.voiceHold.admit(admittedHold);
         keepHold = true;
-        if (continueTranscriptInLocal && started && resultVoice.status === 'connected' && resultVoice.conversationSessionAddress) {
-            appendVoiceServiceContinuationNotice(resultVoice.conversationSessionAddress.sessionId, current.serviceTitle);
+        if (started && resultVoice.status === 'connected' && resultVoice.conversationSessionAddress
+            && continuationNoticeLifetime?.isCurrent()
+            && areServerProfileIdentifiersEquivalent(continuationNoticeLifetime.scope.serverId, resultVoice.conversationSessionAddress.serverId)) {
+            appendVoiceServiceContinuationNotice(resultVoice.conversationSessionAddress.sessionId, current.serviceTitle, continuationNoticeLifetime);
         }
         return startFailureCode
             ? { status: 'unavailable', code: startFailureCode, voice: resultVoice }

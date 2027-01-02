@@ -10,6 +10,7 @@ import { createSessionMetadataHttpBoundary, type SessionMetadataHttpBoundary } f
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { selectVoiceTranscriptEntriesForConversationSession } from './voiceTranscriptSelectors';
 import {
@@ -143,7 +144,9 @@ describe('voiceConversationTranscript', () => {
         const sessionId = 'carrier-s1';
         const { t } = await import('@/text');
         const notice = t('voiceSurface.earlierConversationUnavailable', { service: 'Happier Voice' });
-        appendVoiceServiceContinuationNotice(sessionId, 'Happier Voice');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the mounted Home Account');
+        appendVoiceServiceContinuationNotice(sessionId, 'Happier Voice', accountLifetime);
         await vi.waitFor(() => expect(writes).toHaveLength(1));
 
         const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');

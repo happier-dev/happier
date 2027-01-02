@@ -165,6 +165,7 @@ import {
 import { bindSocketErrorToRealtimeStore } from '@/sync/runtime/connectivity/bindSocketErrorToRealtimeStore';
 import { isTransientConnectivityError, RetryableServerResponseError, shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { readServerFetchWriteTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import {
     loadSyncTuning,
@@ -18896,45 +18897,63 @@ class Sync {
 
     public persistSessionTranscriptMessage = async (
         input: PersistSessionTranscriptMessageInput,
+        accountLifetime?: ServerAccountScopeLifetime,
     ): Promise<void> => {
-        const scope = getActiveServerAccountScope();
+        const scope = accountLifetime?.scope ?? getActiveServerAccountScope();
         if (!scope) {
             throw new Error('Voice transcript persistence requires an active server-account scope');
         }
         const activeCredentials = this.credentials;
         const activeEncryption = this.encryption;
-        if (!activeCredentials) {
-            throw new Error('Voice transcript persistence requires active account credentials');
+        if (accountLifetime?.isCurrent() === false) {
+            throw new Error('Voice transcript persistence server-account scope changed');
         }
-        const { isCapturedActiveServerCredentialAdmitted } = await import('@/sync/runtime/orchestration/connectionManager');
+        const useActiveReader = areServerAccountScopesEqual(getActiveServerAccountScope(), scope);
         const resolvedAuthority = await captureServerRequestAuthorityForServerAccountScope({
             scope,
             activeRequest: this.requestViaConfiguredSocket,
         });
         try {
-        if (!isCapturedActiveServerCredentialAdmitted(resolvedAuthority.scope.serverId, resolvedAuthority.context.credentials, activeCredentials)) {
-            throw new Error('Voice transcript persistence server-account credentials changed');
+        let authority = resolvedAuthority;
+        if (useActiveReader) {
+            const { isCapturedActiveServerCredentialAdmitted } = await import('@/sync/runtime/orchestration/connectionManager');
+            if (!activeCredentials || !isCapturedActiveServerCredentialAdmitted(scope.serverId, resolvedAuthority.context.credentials, activeCredentials)) {
+                throw new Error('Voice transcript persistence server-account credentials changed');
+            }
+            authority = { ...resolvedAuthority, context: { ...resolvedAuthority.context, encryption: activeEncryption } };
         }
-        const authority: ServerAccountRequestAuthority = {
-            ...resolvedAuthority,
-            context: {
-                ...resolvedAuthority.context,
-                encryption: activeEncryption,
-            },
-        };
         const assertAuthorityCurrent = (): void => {
-            if (!this.isServerAccountSessionAuthorityCurrent(authority)) {
+            if (!(accountLifetime?.isCurrent() ?? this.isServerAccountSessionAuthorityCurrent(authority))) {
                 throw new Error('Voice transcript persistence server-account scope changed');
             }
         };
         assertAuthorityCurrent();
 
-        let session = storage.getState().sessions[input.sessionId] ?? null;
-        let readSessionEncryption = () => authority.context.encryption?.getSessionEncryption(input.sessionId) ?? null;
+        const readLocalSession = () => accountLifetime
+            ? selectHomeQualifiedSession(storage.getState(), input.sessionId, scope.serverId, getActiveServerAccountScope()?.serverId)
+            : storage.getState().sessions[input.sessionId] ?? null;
+        let session: Pick<Session, 'encryptionMode'> | null = readLocalSession();
+        let readSessionEncryption = () => this.readSessionContentReader(authority.context.encryption, scope.serverId)
+            ?.getSessionEncryption(input.sessionId) ?? null;
         let sessionEncryption = session?.encryptionMode === 'plain'
             ? null
             : readSessionEncryption();
-        if (!session || (session.encryptionMode !== 'plain' && !sessionEncryption)) {
+        if ((!session || (session.encryptionMode !== 'plain' && !sessionEncryption)) && accountLifetime) {
+            // The same Session id may be open on another Home. A scoped read can
+            // borrow this Home's mode and key without replacing that transcript.
+            const snapshot = await readSessionSnapshotForAuthority({
+                authority, sessionId: input.sessionId, isCurrent: accountLifetime.isCurrent,
+                admittedE2ee: session && session.encryptionMode !== 'plain' ? true : undefined,
+                includeTurns: false, includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false,
+            }).catch((error: unknown) => {
+                if (error instanceof SessionSnapshotReadError && error.errorCode === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+                    throw new AccountModeDowngradeUnverifiedError(error.message, { resourceKind: 'session' });
+                }
+                throw error;
+            });
+            session = snapshot.session;
+            sessionEncryption = session.encryptionMode === 'plain' ? null : readSessionEncryption();
+        } else if (!session || (session.encryptionMode !== 'plain' && !sessionEncryption)) {
             const hydration = await this.ensureSessionVisibleForMessageRoute(
                 input.sessionId,
                 {
@@ -18955,7 +18974,7 @@ class Sync {
             ) {
                 throw new Error(`Session ${input.sessionId} not found`);
             }
-            session = storage.getState().sessions[input.sessionId] ?? null;
+            session = readLocalSession();
             sessionEncryption = session?.encryptionMode === 'plain'
                 ? null
                 : readSessionEncryption();
@@ -18965,9 +18984,10 @@ class Sync {
         }
         assertAuthorityCurrent();
         const sessionEncryptionMode = session.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-        const isTranscriptHistorySession = isVoiceTranscriptHistorySession({
-            active: session.active,
-            metadata: readSessionOwnerMetadataView(session),
+        const localSession = readLocalSession();
+        const isTranscriptHistorySession = localSession !== null && isVoiceTranscriptHistorySession({
+            active: localSession.active,
+            metadata: readSessionOwnerMetadataView(localSession),
         });
         let receivedAuthoritativeSessionNotFound = false;
         const persisted = await (async () => {
@@ -19014,7 +19034,7 @@ class Sync {
         // still in flight. The server-side whole-session deletion remains
         // authoritative: never recreate a local transcript bucket from a late
         // ACK for the deleted carrier (or any other deleted session).
-        if (!storage.getState().sessions[input.sessionId]) {
+        if (!readLocalSession()) {
             return;
         }
         this.commitAckedSessionMessage(input.sessionId, persisted.message, {

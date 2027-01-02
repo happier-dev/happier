@@ -197,6 +197,7 @@ export function createBundledRealtimeProviderRuntime(
       targetSessionAddress: SessionAddress | null;
       retiringTranscriptDrain: BundledRetiringDirectMediaTranscriptDrain | null;
       bindingOwnership: BundledDirectMediaBindingOwnership | null;
+      accountLifetime?: Parameters<BundledRealtimeProviderRuntimeHost['beginTranscriptAttempt']>[0]['accountLifetime'];
     }> | null;
     transcriptCarrierRebindPromise: Promise<void> | null;
     transcriptCarrierRebindDrain: BundledRetiringDirectMediaTranscriptDrain | null;
@@ -504,8 +505,11 @@ export function createBundledRealtimeProviderRuntime(
     if (!config.providerTitle || !attempt.replayConnected || attempt.replayNoteRecorded
       || attempt.releasePromise || !transcript?.conversationSessionId || activeTranscriptAttempt !== transcript
       || !replay?.hadEarlierWords || replay.replayed || attempt.retainedConversationAvailable) return;
+    const accountLifetime = attempt.directMediaConversation?.accountLifetime
+      ?? host.resolveProviderConversationAccountLifetime({ providerId, conversationSessionId: transcript.conversationSessionId });
+    if (!accountLifetime?.isCurrent()) return;
     attempt.replayNoteRecorded = true;
-    appendVoiceServiceContinuationNotice(transcript.conversationSessionId, config.providerTitle);
+    appendVoiceServiceContinuationNotice(transcript.conversationSessionId, config.providerTitle, accountLifetime);
   };
   const protocol: VoiceRealtimeProtocolAdapter = Object.freeze({
     ...config.protocol,
@@ -529,7 +533,10 @@ export function createBundledRealtimeProviderRuntime(
             input.signal.throwIfAborted();
             if (activeTranscriptAttempt !== transcript || attempt.directMediaConversation !== carrier
               || attempt.releasePromise || !isCurrentGeneration()) return undefined;
-            const projection = host.beginTranscriptAttempt({ conversationSessionId: carrier.conversationSessionId });
+            const projection = host.beginTranscriptAttempt({
+              conversationSessionId: carrier.conversationSessionId,
+              ...(carrier.accountLifetime ? { accountLifetime: carrier.accountLifetime } : {}),
+            });
             if (!projection) throw new Error('voice_transcript_attempt_epoch_unavailable');
             transcript.epoch = projection.epoch;
             transcript.attemptIdentity = projection.attemptIdentity;
@@ -562,7 +569,7 @@ export function createBundledRealtimeProviderRuntime(
   const beginTranscriptProjection = (input: Readonly<{
     controlSessionId: string;
     attemptId: number;
-  }>): Readonly<{
+  }>, carrier?: Parameters<BundledRealtimeProviderRuntimeHost['beginTranscriptAttempt']>[0]): Readonly<{
     conversationSessionId: string;
     epoch: number;
     attemptIdentity: string;
@@ -577,7 +584,7 @@ export function createBundledRealtimeProviderRuntime(
     ) {
       throw new Error('voice_transcript_attempt_ownership_mismatch');
     }
-    const conversationSessionId = host.resolveConversationSessionId(
+    const conversationSessionId = carrier?.conversationSessionId ?? host.resolveConversationSessionId(
       input.controlSessionId,
       providerId,
     );
@@ -594,7 +601,7 @@ export function createBundledRealtimeProviderRuntime(
         attemptIdentity: transcriptAttempt.attemptIdentity,
       });
     }
-    const attempt = host.beginTranscriptAttempt({ conversationSessionId });
+    const attempt = host.beginTranscriptAttempt(carrier ?? { conversationSessionId });
     if (attempt === null) throw new Error('voice_transcript_attempt_epoch_unavailable');
     transcriptAttempt.controllerAttemptId = input.attemptId;
     transcriptAttempt.conversationSessionId = conversationSessionId;
@@ -664,9 +671,10 @@ export function createBundledRealtimeProviderRuntime(
           });
           attempt.directMediaConversation = Object.freeze({
             controlSessionId: input.controlSessionId, conversationSessionId: acquired.conversationSessionId,
-            transcriptAttemptIdentity: beginTranscriptProjection(input).attemptIdentity,
+            transcriptAttemptIdentity: beginTranscriptProjection(input, acquired).attemptIdentity,
             targetSessionAddress, retiringTranscriptDrain: null,
             bindingOwnership: acquired.bindingOwnership ?? null,
+            accountLifetime: acquired.accountLifetime,
           });
           abortIfRequested(input.signal);
         })();
@@ -1433,6 +1441,7 @@ export function createBundledRealtimeProviderRuntime(
                 }
                 const nextAttempt = host.beginTranscriptAttempt({
                   conversationSessionId: acquired.conversationSessionId,
+                  ...(acquired.accountLifetime ? { accountLifetime: acquired.accountLifetime } : {}),
                   ...(retiringTranscriptDrain ? { retiringTranscriptDrain } : {}),
                 });
                 if (!nextAttempt) {
@@ -1448,6 +1457,7 @@ export function createBundledRealtimeProviderRuntime(
                   targetSessionAddress: directMediaConversation.targetSessionAddress,
                   retiringTranscriptDrain,
                   bindingOwnership: acquired.bindingOwnership ?? null,
+                  accountLifetime: acquired.accountLifetime,
                 });
                 if (resourceAttempt.transcriptCarrierRebindDrain === retiringTranscriptDrain) {
                   resourceAttempt.transcriptCarrierRebindDrain = null;

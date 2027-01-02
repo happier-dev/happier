@@ -158,7 +158,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createVoiceContinuationProjection, readVoiceContinuationArrival } from '@/voice/transcript/voiceContinuationProjection';
 import { appendVoiceConversationNoteText } from '@/voice/transcript/voiceConversationTranscript';
-import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
+import { readVoiceRuntimeAttemptBindingAccountLifetime, voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { getDeviceAnalyticsId } from '@/track/settingsAnalytics/deviceAnalyticsIdentity';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -416,13 +416,15 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
       }
       const session = binding ? storage.getState().sessions[binding.conversationSessionId] : null;
       const lifetime = captureActiveServerAccountScopeLifetime();
+      const conversationLifetime = binding ? readVoiceRuntimeAttemptBindingAccountLifetime(binding) ?? lifetime : null;
       const exactHome = binding && session?.serverId === binding.conversationSessionAddress.serverId
-        && lifetime?.isCurrent() && lifetime.scope.serverId === binding.conversationSessionAddress.serverId;
+        && conversationLifetime?.isCurrent() && conversationLifetime.scope.serverId === binding.conversationSessionAddress.serverId;
       const targetSessionAddress = controller.getAttemptTargetSessionAddress();
       const exactTargetHome = targetSessionAddress && lifetime?.isCurrent()
         && lifetime.scope.serverId === targetSessionAddress.serverId;
-      setVoiceSessionSnapshot(snapshot, binding, (exactHome || exactTargetHome) && lifetime ? {
-        accountScope: lifetime.scope, targetSessionAddress,
+      const snapshotLifetime = exactHome ? conversationLifetime : exactTargetHome ? lifetime : null;
+      setVoiceSessionSnapshot(snapshot, binding, snapshotLifetime ? {
+        accountScope: snapshotLifetime.scope, targetSessionAddress,
         conversationScope: exactHome ? readVoiceConversationScopeMetadata(session ? readSessionOwnerMetadataView(session) : null) : null,
       } : null);
       const note = continuation.update({ snapshot, binding, deviceId: snapshot.canStop && exactHome ? getDeviceAnalyticsId() : null,
@@ -434,7 +436,8 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
           readStoredSessionMessagesForAddress(storage.getState(), note.continuation.conversation), note.continuation.conversation, note.continuation.deviceId,
         )) recordVoiceSessionArrival(snapshot.adapterId, snapshot.sessionId);
         void Promise.resolve(appendVoiceConversationNoteText({ conversationSessionId: note.continuation.conversation.sessionId,
-          text: 'Voice continued.', backendTarget: snapshot.agentRuntime?.backendTarget, ...note })).then(
+          text: 'Voice continued.', backendTarget: snapshot.agentRuntime?.backendTarget,
+          accountLifetime: conversationLifetime ?? undefined, ...note })).then(
           () => continuation.settle(note, true),
           () => continuation.settle(note, false),
         );

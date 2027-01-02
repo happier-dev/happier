@@ -656,39 +656,26 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     targetSessionAddress: SessionAddress | null;
     accountLifetime: ServerAccountScopeLifetime | null;
   }>) => {
-    if (!generation.isCurrent()) {
-      return Object.freeze({ conversationSessionId: input.conversationSessionAddress.sessionId });
+    const conversation = { conversationSessionId: input.conversationSessionAddress.sessionId };
+    Object.defineProperty(conversation, 'accountLifetime', { value: input.accountLifetime ?? undefined });
+    if (generation.isCurrent()) {
+      const bindingOwnership =
+        createVoiceRuntimeAttemptBindingOwner(input.accountLifetime) as BundledDirectMediaBindingOwnership;
+      bindVoiceRuntimeAttemptBinding({
+        owner: bindingOwnership,
+        binding: {
+          adapterId: input.adapterId,
+          controlSessionId: input.controlSessionId,
+          conversationSessionId: input.conversationSessionAddress.sessionId,
+          conversationSessionAddress: input.conversationSessionAddress,
+          lifetime: 'runtime_attempt',
+          transcriptMode: 'synthetic',
+          targetSessionAddress: input.targetSessionAddress,
+          updatedAt: Date.now(),
+        },
+      });
+      Object.defineProperty(conversation, 'bindingOwnership', { value: bindingOwnership });
     }
-    const bindingOwnership =
-      createVoiceRuntimeAttemptBindingOwner(input.accountLifetime) as BundledDirectMediaBindingOwnership;
-    bindVoiceRuntimeAttemptBinding({
-      owner: bindingOwnership,
-      binding: {
-        adapterId: input.adapterId,
-        controlSessionId: input.controlSessionId,
-        conversationSessionId: input.conversationSessionAddress.sessionId,
-        conversationSessionAddress: input.conversationSessionAddress,
-        lifetime: 'runtime_attempt',
-        transcriptMode: 'synthetic',
-        targetSessionAddress: input.targetSessionAddress,
-        updatedAt: Date.now(),
-      },
-    });
-    const conversation = {
-      conversationSessionId: input.conversationSessionAddress.sessionId,
-    } as Readonly<{
-      conversationSessionId: string;
-      bindingOwnership?: BundledDirectMediaBindingOwnership;
-    }>;
-    // Keep the ownership closure out of the observable direct-media result
-    // shape. Runtime composition can read it, while consumers see the same
-    // stable carrier contract and it cannot leak into persistence/telemetry.
-    Object.defineProperty(conversation, 'bindingOwnership', {
-      configurable: false,
-      enumerable: false,
-      value: bindingOwnership,
-      writable: false,
-    });
     return Object.freeze(conversation);
   };
   const resolveProviderConversationAccountLifetime = (input: Readonly<{
@@ -985,6 +972,9 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         const accountLifetime = exactCarrierAddress
           ? await captureCarrierAccount(exactCarrierAddress.serverId)
           : captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime?.isCurrent()) {
+          throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
+        }
         const start = input.start;
         const { memorySnapshot, rememberedId } = start && accountLifetime && requestedTargetSessionAddress === null
           && input.adapterId === HAPPIER_HOSTED_VOICE_PROVIDER_ID
@@ -1063,7 +1053,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           }
           if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
           if (targetCarrierAddress) {
-            throw new Error(`Voice transcript target session ${targetCarrierAddress.sessionId} could not be hydrated`);
+            throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
           }
         }
         const conversationSessionId = await resolveDirectMediaTranscriptSession({
@@ -1077,8 +1067,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
               scopeCurrentness: accountLifetime?.isCurrent,
             });
             if (hydrated.kind !== 'available' || hydrated.sessionId !== sessionId || !ownsCarrier(exactCarrierAddress)) {
-              if (continuationSessionAddress) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
-              throw new Error(`Voice transcript target session ${sessionId} could not be hydrated`);
+              throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
             }
           },
           ensureHistorySession: async () => {
@@ -1114,9 +1103,6 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         // binding and live UI/machine state are authoritative, so the retired
         // tail may use the resolved carrier only for canonical projection and
         // must never publish a new runtime binding.
-        if (!generation.isCurrent()) {
-          return Object.freeze({ conversationSessionId });
-        }
         return bind(conversationSessionAddress);
       };
       return targetCarrierAddress
@@ -1488,16 +1474,14 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     },
     beginTranscriptAttempt: ({
       conversationSessionId,
+      accountLifetime,
       retiringTranscriptDrain,
-    }: Readonly<{
-      conversationSessionId: string;
-      retiringTranscriptDrain?: BundledRetiringDirectMediaTranscriptDrain;
-    }>) => {
+    }: Parameters<BundledRealtimeProviderRuntimeHost['beginTranscriptAttempt']>[0]) => {
       if (
         !generation.isCurrent()
         && !hasRetiringDirectMediaTranscriptDrain(retiringTranscriptDrain)
       ) return null;
-      return beginCanonicalVoiceTranscriptAttempt({ conversationSessionId });
+      return beginCanonicalVoiceTranscriptAttempt({ conversationSessionId, accountLifetime });
     },
     presentHostedLeaseNotice(input: Readonly<{
       controlSessionId: string;
