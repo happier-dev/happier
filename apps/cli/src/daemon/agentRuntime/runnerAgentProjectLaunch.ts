@@ -288,6 +288,10 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                                     await assertCurrent();
                                     return !runtime.isCurrent || await runtime.isCurrent();
                                 } });
+                        }).catch((error: unknown) => {
+                            // Asked again after the Home was away: a failed read is not an answer to keep.
+                            installedSecretOperation = undefined;
+                            throw error;
                         });
                         operationContext = await installedSecretOperation;
                     }
@@ -301,7 +305,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                     let inheritedBindings = selected.secretReferenceOverlay?.bindings;
                     if (selected.profileId) {
                         const profiles = await readAccountLaunchProfiles(readProfileSettingsFromAccountSnapshot(snapshot), credentials,
-                            signal, snapshot.profileCatalog, operationContext);
+                            signal, snapshot.profileCatalog?.status === 'unavailable' ? undefined : snapshot.profileCatalog, operationContext);
                         await assertCurrent();
                         const profile = profiles.visibleProfiles.find(profile => profile.id === selected.profileId && profile.enabled !== false);
                         // A ready catalog can omit the retained Session's Preset. It then contributes no Project defaults.

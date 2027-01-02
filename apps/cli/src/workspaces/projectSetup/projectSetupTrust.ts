@@ -1,5 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { type AxiosResponse } from 'axios';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { randomBytes } from 'node:crypto';
 import {
@@ -65,8 +66,8 @@ export function resolveProjectTeardownConsent(trust: Pick<ProjectTrustValueV1, '
         : { kind: 'pendingApproval', code: 'project_setup_consent_required', reason: trust ? 'changed' : 'absent', reviewedEffectDigest };
 }
 
-function fail(code: string): never {
-    throw Object.assign(new Error(code), { code });
+function fail(code: string, options?: ErrorOptions): never {
+    throw Object.assign(new Error(code, options), { code });
 }
 function requirePresentUserConsent(authority: ActionRequiredAuthority, refusal: 'project_setup_consent_required' | 'present_user_required'): void {
     if (authority !== 'present_user') fail(refusal);
@@ -151,7 +152,7 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         }
         const credentials = workflowTrustReadCredentials ?? input.credentials ?? fail('project_trust_encryption_material_unavailable');
         const currentness = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials, serverBaseUrl: baseUrl, signal: input.signal })
-            .catch(() => fail('project_trust_storage_unavailable'));
+            .catch((cause: unknown) => fail('project_trust_storage_unavailable', { cause }));
         const admitted = await resolveCliAccountContentStorageForIdentity({ currentness, credentials, signal: input.signal, predecessor: 'read',
             predecessorHistoryHome: { serverBaseUrl: baseUrl } })
             .catch(() => fail('project_trust_encryption_material_unavailable'));
@@ -179,7 +180,7 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
         } catch (error) {
             // A change that was sent stays unknown, also when the person stops waiting for it.
             if (operation !== 'mutate' && input.signal?.aborted) throw error;
-            return fail(operation === 'mutate' ? 'outcome_unknown' : 'project_trust_storage_unavailable');
+            return operation === 'mutate' ? fail('outcome_unknown') : fail('project_trust_storage_unavailable', { cause: error });
         }
         // A returned refusal is definitive; a transport failure after issuing a mutation is not.
         if (response.status < 200 || response.status >= 300) {
@@ -189,7 +190,8 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                 : typeof body?.error === 'string' && body.error.trim()
                     ? body.error.trim()
                     : null;
-            return fail(typedCode ?? 'project_trust_storage_unavailable');
+            return typedCode ? fail(typedCode)
+                : fail('project_trust_storage_unavailable', { cause: createHttpStatusError(response.status, 'project_trust_request_failed') });
         }
         // The Home's answer to a change stands; only a read is withheld from a caller that is gone.
         if (operation !== 'mutate') await assertCurrent();

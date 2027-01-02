@@ -36,6 +36,7 @@ import { projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/proto
 import { readProjectDefinitionFile, readProjectDefinitionFileBytes } from './nativeDefinitionFiles';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import type { StoredCredentials } from '@/persistence';
+import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { createProjectSetupTrustClient, type ProjectCheckoutTeardownConsent } from './projectSetupTrust';
 import { createProjectSetupSuccessStore, type ProjectSetupSuccessBasis } from './projectSetupSuccess';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -61,6 +62,8 @@ export type ProjectSetupPreparationInput = Readonly<{
     /** Resolved by the accepted Workspace/Project row owner, never from Action input. */
     projectAssociation: Readonly<{ workspace: MachineWorkspaceRefV1; project: QualifiedProjectTrustProjectV1 }>;
     requester: ProjectAccountRowsInput & Readonly<{ serverHttpBaseUrl: string }>;
+    /** A starting Session's read of the remembered consent goes on when this connection is back. */
+    homeConnection?: HomeReadConnection;
     /** Admitted requester credentials for Account content reads alongside signed row authority. */
     requesterContentCredentials?: StoredCredentials;
     /** Already opened detail retained by the same review/preparation; never Action input. */
@@ -767,7 +770,8 @@ export async function admitReviewedProjectSetup(input: ProjectSetupPreparationIn
             const settings = input.requireRememberedConsent ? null : readProjectActionApprovalSettings(input);
             const remembered = input.checkoutTeardownConsent
                 ? await input.checkoutTeardownConsent(plan.reviewedEffectDigest)
-                : await createProjectSetupTrustClient(input.requester).resolveConsent(plan.project, plan.reviewedEffectDigest);
+                : await readAfterHomeReconnect(input.homeConnection, input.signal, () =>
+                    createProjectSetupTrustClient(input.requester).resolveConsent(plan.project, plan.reviewedEffectDigest));
             if (remembered.kind === 'trusted') {
                 consent = 'trusted';
             } else if (remembered.reason === 'absent' && settings

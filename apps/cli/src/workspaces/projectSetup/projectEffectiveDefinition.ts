@@ -3,6 +3,7 @@ import type { ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectS
 import type { ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { readProjectManifest } from './projectManifestFile';
 import { readAcceptedProjectSetupForProject } from './projectAcceptedSetup';
 
@@ -12,6 +13,7 @@ export type PendingProjectSharedSetupInput = NonNullable<Parameters<typeof resol
 export async function readProjectEffectiveDefinition(input: Readonly<{
     root: string; serverHttpBaseUrl: string;
     project: Readonly<{ serverId: string; projectId: string }>; signal?: AbortSignal;
+    homeConnection?: HomeReadConnection;
     /** The Project's organization row when its caller already read it, null when there is none. */
     organization?: ProjectAccountOrganizationV1 | null;
     repositorySnapshot?: ProjectManifestInspectionSnapshot | Promise<ProjectManifestInspectionSnapshot>;

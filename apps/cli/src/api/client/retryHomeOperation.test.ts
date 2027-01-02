@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
-import { AxiosError, AxiosHeaders } from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { parseAccountEncryptionCurrentnessResponse } from '@/api/client/accountEncryptionCurrentness';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { exchangeAfterHomeReconnect, readAfterHomeReconnect, retryHomeOperation, type HomeReadConnection } from './retryHomeOperation';
 
 afterEach(() => {
@@ -155,6 +156,29 @@ describe.each([
     }
   });
 });
+
+it.each([['server_restarting', 2], ['database_connection_unavailable', 2], ['artifact_content_unavailable', 1]] as const)(
+  'reads an Artifact again after HTTP 503 %s only when that passes', async (refusal, calls) => {
+    const home = homeConnection();
+    const controller = new AbortController();
+    const request = vi.spyOn(axios, 'get').mockImplementationOnce(async () => {
+      home.change({ phase: 'offline' });
+      return { status: 503, data: { error: refusal, statusCode: 503 }, headers: {} };
+    }).mockResolvedValue({ status: 404, data: { error: 'Artifact not found' }, headers: {} });
+    const store = createAccountArtifactStore({ credentials: { token: 'synthetic-token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    const settled = vi.fn();
+    const result = readAfterHomeReconnect(home.connection, controller.signal,
+      () => store.read('artifact', { includeSharedAudience: false })).catch((error: unknown) => error).finally(settled);
+    try {
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toHaveBeenCalledTimes(calls === 1 ? 1 : 0);
+      home.change({ phase: 'online', lastConnectedAt: 2 });
+      await result;
+      expect(request).toHaveBeenCalledTimes(calls);
+    } finally { controller.abort(); }
+  });
 
 describe('post-claim Home recovery', () => {
   it('redelivers repeatable work until success within a cancellable operation without a separate deadline', async () => {

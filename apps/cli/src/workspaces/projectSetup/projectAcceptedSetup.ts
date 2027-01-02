@@ -3,6 +3,7 @@ import type { ProjectAccountOrganizationV1, ProjectRequestRowsV1 } from '@happie
 import { createCredentialedAccountArtifactStore, type AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { readRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readPublishedProjectSetupV1, type PublishedProjectSetupV1 } from '@happier-dev/protocol/projects/projectSetupChangeV1';
@@ -72,14 +73,17 @@ export async function readSessionCarriedProjectSetup(rows: ProjectRequestRowsV1,
 export async function readAcceptedProjectSetupForProject(input: Readonly<{
     account: ProjectAccountRowsInput; project: Readonly<{ serverId: string; projectId: string }>;
     serverHttpBaseUrl: string; signal?: AbortSignal;
+    /** A starting Session's reads go on when this connection is back. */
+    homeConnection?: HomeReadConnection;
     organization?: ProjectAccountOrganizationV1 | null;
 }>): Promise<AcceptedProjectSetupResult> {
     // An encrypted guest's own device opened it for this request: this computer can't.
     const sent = findCarriedProjectSetup(input.account.carriedProject?.rows ?? input.account.authorization?.requesterAccountProjection?.projectRequestRows?.sent, input.project);
     if (sent?.openedSetup) return { ...sent.openedSetup, kind: 'ready' };
-    const organization = input.organization === undefined ? (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readProjectAccountRows({ ...input.account,
+    const readHome = <T>(read: () => Promise<T>) => readAfterHomeReconnect(input.homeConnection, input.signal, read);
+    const organization = input.organization === undefined ? (await readHome(() => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readProjectAccountRows({ ...input.account,
         serverId: input.project.serverId, selection: { key: { kind: 'project-organization', serverId: input.project.serverId,
-            projectKey: input.project.projectId } }, signal: input.signal }))).organizations[0]?.value ?? null : input.organization;
+            projectKey: input.project.projectId } }, signal: input.signal })))).organizations[0]?.value ?? null : input.organization;
     // The common no-setup path acquires neither Artifact crypto nor a content reader.
     if (!organization?.setupContent) return readAcceptedProjectSetup({ organization, signal: input.signal, readArtifact: async () => null });
     const authorization = input.account.authorization;
@@ -88,13 +92,13 @@ export async function readAcceptedProjectSetupForProject(input: Readonly<{
     if (!credentials) return { kind: 'unavailable', code: 'project_requester_credentials_unavailable' };
     const artifacts = createCredentialedAccountArtifactStore(credentials);
     return runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readAcceptedProjectSetup({ organization, signal: input.signal,
-        readArtifact: artifactId => artifacts.read(artifactId, { signal: input.signal, includeSharedAudience: false,
+        readArtifact: artifactId => readHome(() => artifacts.read(artifactId, { signal: input.signal, includeSharedAudience: false,
             ...(authorization ? { prepareRecipients: false, authorizationHeaders: async request => {
                 const headers = await authorization.requesterHttpProjection?.createRequestHeaders({ ...request,
                     effectActionId: input.account.effectActionId ?? authorization.binding.actionId, signal: input.signal });
                 if (!headers) throw Object.assign(new Error('project_requester_authority_unavailable'), { code: 'project_requester_authority_unavailable' });
                 return { ...headers, [requesterAccountEncryptionMode]: requester!.accountEncryptionCurrentness.mode };
             } } : {}),
-        }),
+        })),
     }));
 }

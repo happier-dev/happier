@@ -2,7 +2,7 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import axios from '@/api/client/credentialAxios';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody, readServerRefusalCode } from '@/api/client/httpStatusError';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, withSavedSecretOwnerKeys } from '@/api/encryption/resourceDataKey';
@@ -190,7 +190,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         const message = `saved_secret_catalog_http_${response.status}`;
         throw isAuthenticationStatus(response.status)
           ? createAuthenticationHttpStatusError(response.status, message, response.data)
-          : createHttpStatusError(response.status, message);
+          : createHttpStatusError(response.status, message, undefined, readServerRefusalCode(response.data));
       }
       const parsed = savedSecretMaterialsAnswer.parse(response.data);
       // Corrupt rows have repair metadata but no canonical reference or material envelope.

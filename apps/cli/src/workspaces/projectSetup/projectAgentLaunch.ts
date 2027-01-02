@@ -6,6 +6,7 @@ import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
 import type { MachineWorkspaceRefV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
+import { hasSessionStartHomeWaits } from '@/api/client/silentHomeWait';
 import type { ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { configuration } from '@/configuration';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -140,17 +141,20 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
         logger.debug('[ProjectSetup] launch phase', { phase: 'association', durationMs: Math.round(performance.now() - associationStartedAt) });
         if (!association) return { kind: 'notAssociated' };
         const prepare = async (): Promise<ProjectAgentLaunchPreparation> => {
+            // A start typed in a terminal never waits here: its person sees the refusal and types it again.
+            const homeConnection = hasSessionStartHomeWaits() ? undefined : input.homeConnection;
             input.onPhase?.('manifest');
             const definition = await readProjectEffectiveDefinition({ root: association.workspace.rootPath,
-                account: input.account, project: association.project, serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
+                account: input.account, project: association.project, serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal, homeConnection });
             const requirements = definition.effectiveDefinition.effectiveManifest?.environmentVariables ?? [];
             input.onPhase?.('secret_inputs');
             const secretsStartedAt = performance.now();
-            const environmentBindings = await resolveProjectRequesterSecretBindings(input.account, {
+            const environmentBindings = await readAfterHomeReconnect(homeConnection, input.signal, () => resolveProjectRequesterSecretBindings(input.account, {
                 project: association.project, requirements,
                 environmentBindings: selectProjectRequesterSecretBindings(input.environmentBindings, requirements),
-            }, input.signal);
-            const secretInputs = input.resolveSecretInputs ? await input.resolveSecretInputs(environmentBindings, requirements) : { ...input, environmentBindings };
+            }, input.signal));
+            const secretInputs = input.resolveSecretInputs
+                ? await readAfterHomeReconnect(homeConnection, input.signal, () => input.resolveSecretInputs!(environmentBindings, requirements)) : { ...input, environmentBindings };
             logger.debug('[ProjectSetup] launch phase', { phase: 'secret_inputs', durationMs: Math.round(performance.now() - secretsStartedAt) });
             const preparation: ProjectSetupPreparationInput = {
                 acceptedSetup: definition.acceptedSetup,
@@ -161,6 +165,7 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
                 workspace: association.workspace, projectAssociation: association,
                 requesterIdentity: input.requesterIdentity,
                 requester: { ...input.account, serverHttpBaseUrl: input.serverHttpBaseUrl },
+                ...(homeConnection ? { homeConnection } : {}),
                 purpose: 'setup', nativeIo: input.nativeIo ?? projectNativeSystemIo,
                 platform: input.platform ?? { os: process.platform === 'win32' ? 'windows' : process.platform, arch: process.arch },
                 successHomeDir: input.successHomeDir ?? configuration.happyHomeDir,
@@ -175,6 +180,7 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
             };
             input.onPhase?.('setup_preparation');
             const outcome = await prepareProjectSetup({ ...preparation, repositorySnapshot: definition.snapshot }, presentation);
+            input.signal?.throwIfAborted();
             return outcome.kind === 'refused' ? outcome : { kind: 'prepared', preparation, outcome };
         };
         return await (input.withProjectWorkspaceSource?.(association.workspace, prepare) ?? prepare());

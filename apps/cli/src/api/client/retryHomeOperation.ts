@@ -85,7 +85,8 @@ export function isHomeReconnectInterruption(error: unknown): boolean {
       || (readiness.status === 'server_unreachable' && readiness.failure?.retryable !== false);
   }
   if (error instanceof Error && 'code' in error) {
-    if (error.code === 'account_encryption_currentness_unavailable' || error.code === 'account_storage_currentness_unavailable' || error.code === 'server_unreachable') {
+    if (error.code === 'account_encryption_currentness_unavailable' || error.code === 'account_storage_currentness_unavailable' || error.code === 'server_unreachable'
+      || error.code === 'project_trust_storage_unavailable' || error.code === 'profile_catalog_unavailable' || error.code === 'unreachable') {
       return error.cause !== undefined && error.cause !== error && isHomeReconnectInterruption(error.cause);
     }
     if (isPluginError(error) && error.code === 'project_requester_home_unavailable') return error.retryable === true;

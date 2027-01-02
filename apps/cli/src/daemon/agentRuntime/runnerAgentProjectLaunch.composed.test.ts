@@ -16,6 +16,7 @@ import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInst
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgentLaunch';
 import { rememberAdmittedProjectSetupConsentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectSetupConsent';
@@ -473,6 +474,20 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
         resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
         prepareAgentNativeLaunch: admitted.prepareAgentNativeLaunch });
+      return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
+    },
+    /** A Session of the computer's own Account, which follows the connection of its Home. */
+    async launchForComputerOwner(homeConnection: HomeReadConnection) {
+      const own = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', followsSessionTurns: true, isCurrent: () => true,
+        ...(options.projectSecret === 'profile' ? { references: { profileId: 'native-profile' } } : {}),
+        readInstalledHomeConnection: () => homeConnection,
+        resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context),
+        resolveInstalledAccountRuntime: () => factory({ operationRuntime, terminalSessions }, { signal }) });
+      onTestFinished(() => own.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: own.prepareAgentNativeLaunch });
       return await authorizePluginExecLaunchForHost(exec, { executable, cwd },
         { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
     },
@@ -1040,6 +1055,59 @@ it.each([['nobody named', true, false], ['their own name', true, true], ['the na
     if (named) expect(git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toContain('Guest Person <guest@example.test>');
     else if (isForAnotherPerson) expect(() => git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toThrow(/empty ident/i);
     else expect(git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toContain('Owner Here <owner@example.test>');
+  } finally { await launch.release(); }
+});
+
+/** Restarts the Home at the chosen calls of one read, counted from the first call after `arm`. */
+function restartingHome(matches: (path: string) => boolean) {
+  let state: ReturnType<HomeReadConnection['read']> = { phase: 'online', lastConnectedAt: 1 };
+  const listeners = new Set<(next: typeof state) => void>();
+  const publish = (next: typeof state) => { state = next; for (const listener of listeners) listener(next); };
+  let calls = 0;
+  let restarts = 0;
+  return {
+    connection: { read: () => state, subscribe(listener) { listeners.add(listener); listener(state); return () => { listeners.delete(listener); }; } } satisfies HomeReadConnection,
+    restarts: () => restarts,
+    arm(at: readonly number[]) {
+      const cut = (url: unknown) => {
+        if (!matches(new URL(String(url)).pathname) || !at.includes(++calls)) return;
+        restarts++;
+        publish({ phase: 'offline', lastConnectedAt: restarts });
+        setTimeout(() => publish({ phase: 'online', lastConnectedAt: restarts + 1 }), 20);
+        throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+      };
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      const post = vi.mocked(axios.post).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (...args) => { cut(args[0]); return await get(...args); });
+      vi.mocked(axios.post).mockImplementation(async (...args) => { cut(args[0]); return await post(...args); });
+    },
+  };
+}
+
+it('starts one Agent when the Home restarts twice during the same start', async () => {
+  const h = await harness();
+  // The Project's row is read for the preparation and again right before the Agent starts.
+  const home = restartingHome(path => path.endsWith('/project-rows/read'));
+  home.arm([1, 3]);
+  const launch = await h.launchForComputerOwner(home.connection);
+  try {
+    expect(home.restarts()).toBe(2);
+    expect(h.nativeEffects()).toBe(1);
+  } finally { await launch.release(); }
+});
+
+it.each([
+  ['the Account settings', 'saved', '/v1/account/settings'],
+  ['the saved secrets', 'saved', '/v1/account/saved-secrets/resources/materials'],
+  ['the Presets', 'profile', '/v1/account/entity-rows/profiles'],
+] as const)('goes on with the same start when the Home restarts while it reads %s', async (_read, projectSecret, route) => {
+  const h = await harness({ projectSecret, hostToolchain: true });
+  const home = restartingHome(path => path === route || path === route.replace('/v1/', '/v2/'));
+  home.arm([1]);
+  const launch = await h.launchForComputerOwner(home.connection);
+  try {
+    expect(home.restarts()).toBe(1);
+    expect(launch.env.TOKEN).toBe(projectSecret === 'saved' ? 'private-project-value' : 'private-invocation-value');
   } finally { await launch.release(); }
 });
 

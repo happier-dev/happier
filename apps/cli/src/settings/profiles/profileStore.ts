@@ -5,6 +5,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/ac
 import type { ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PROFILE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/profiles/profileActionIdsV1';
+import { createHttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { randomBytes } from 'node:crypto';
 import { loadProfileCatalogV1, openActiveProfileCatalogRecordV1, type ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
@@ -40,8 +41,9 @@ import { resolveCliHomeTarget } from '@/server/homeTarget';
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export class ProfileAccountTransportError extends Error {
-  constructor(readonly code: 'unauthorized' | 'forbidden' | 'unsupported' | 'unreachable' | 'outcome_unknown' | 'scope-retired', message: string) {
-    super(message);
+  constructor(readonly code: 'unauthorized' | 'forbidden' | 'unsupported' | 'unreachable' | 'outcome_unknown' | 'scope-retired', message: string,
+    options?: ErrorOptions) {
+    super(message, options);
     this.name = 'ProfileAccountTransportError';
   }
 }
@@ -176,6 +178,7 @@ function createProfileRowTransport(input: Readonly<{
         response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
           : response.status === 404 ? 'unsupported' : 'unreachable',
         'Profile Account transport unavailable',
+        { cause: createHttpStatusError(response.status, 'profile_read_unavailable', undefined, readServerRefusalCode(response.data)) },
       );
     }
     return response.data as unknown;

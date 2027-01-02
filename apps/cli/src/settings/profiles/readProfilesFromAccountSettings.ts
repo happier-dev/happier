@@ -36,8 +36,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 export class ProfileCatalogUnavailableError extends Error {
   readonly code = 'profile_catalog_unavailable';
-  constructor(readonly status: 'loading' | 'partial' | 'unavailable') {
-    super(`Account Profile catalog is ${status}`);
+  constructor(readonly status: 'loading' | 'partial' | 'unavailable', options?: ErrorOptions) {
+    super(`Account Profile catalog is ${status}`, options);
     this.name = 'ProfileCatalogUnavailableError';
   }
 }
@@ -209,8 +209,11 @@ export async function readAccountLaunchProfiles(settings: unknown, credentials: 
     };
     await assertCurrent();
     const { readAuthoringMemoryLastUsedProfile } = await import('./readAuthoringMemoryLastUsedProfile');
-    const catalog = profileCatalog ?? await (await import('./hydrateProfileCatalog')).reobserveActiveProfileCatalog({ credentials, signal, operationContext });
+    let readFailure: unknown;
+    const catalog = profileCatalog ?? await (await import('./hydrateProfileCatalog')).reobserveActiveProfileCatalog({ credentials, signal, operationContext,
+      onReadFailure: error => { readFailure = error; } });
     await assertCurrent();
+    if (catalog.status !== 'ready' && readFailure !== undefined) throw new ProfileCatalogUnavailableError(catalog.status, { cause: readFailure });
     const captured = readSnapshot();
     if (!captured) throw new ProfileCatalogUnavailableError('unavailable');
     const source = operationContext ? readProfileSettingsFromAccountSnapshot({ ...captured, profileCatalog: catalog })

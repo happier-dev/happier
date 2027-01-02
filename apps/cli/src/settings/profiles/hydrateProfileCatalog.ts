@@ -23,7 +23,9 @@ const pending = new Map<string, Promise<ProfileCatalogSnapshotV1>>();
 const reloadAfterPending = new Set<string>();
 /** Demand-load one existing Account lifetime; newer preference revisions do not retire it. */
 export function refreshActiveProfileCatalog(input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal;
-  operationContext?: SavedSecretOperationContextV1 }>): Promise<ProfileCatalogSnapshotV1> {
+  operationContext?: SavedSecretOperationContextV1;
+  /** What stopped the read whose answer is `unavailable`. */
+  onReadFailure?(error: unknown): void }>): Promise<ProfileCatalogSnapshotV1> {
   return refreshProfileCatalogInHome(input, false);
 }
 
@@ -72,6 +74,7 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
         if (context && !await context.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' };
         catalog = await store.readProfileCatalog({ migrateSkills: true });
       } catch (error) {
+        input.onReadFailure?.(error);
         const code = error instanceof Error && 'code' in error ? error.code : undefined;
         catalog = { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled'
           : !current() || code === 'scope-retired' ? 'scope-retired'
