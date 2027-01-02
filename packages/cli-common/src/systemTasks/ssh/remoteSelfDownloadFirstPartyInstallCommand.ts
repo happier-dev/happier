@@ -1,7 +1,6 @@
 import { ReleaseAssetError, resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { lookupSha256 } from '@happier-dev/release-runtime/checksums';
-import { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from '@happier-dev/release-runtime/minisign';
 import { fetchGitHubReleaseByTag, GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
 import { formatGuestCliLibatomicFailure, GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING,
   readGuestCliLibatomicInstallCommand } from '@happier-dev/protocol/ssh/commandFailure';
@@ -87,7 +86,7 @@ export function throwIfGuestCliLibatomicMissing(result: Readonly<{ status: numbe
 }
 
 type FetchImpl = NonNullable<Parameters<typeof fetchGitHubReleaseByTag>[0]['fetchImpl']>;
-type VerifyMinisignImpl = typeof verifyMinisign;
+type VerifyMinisignImpl = typeof import('@happier-dev/release-runtime/minisign').verifyMinisign;
 
 const REMOTE_DOWNLOAD_FUNCTION = 'if command -v curl >/dev/null 2>&1; then download() { curl -fsSL "$1" -o "$2"; }; elif command -v wget >/dev/null 2>&1; then download() { wget -qO "$2" "$1"; }; else echo "missing required command: curl or wget" >&2; exit 127; fi';
 
@@ -255,6 +254,7 @@ async function resolveCheckedInstallPlan(params: Readonly<{
   const [checksumsText, checksumsSig] = params.readReleaseTextAsset
     ? await Promise.all([readTextAsset(bundle.checksums.url), readTextAsset(bundle.checksumsSig.url)])
     : [await readTextAsset(bundle.checksums.url), await readTextAsset(bundle.checksumsSig.url)];
+  const { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } = await import('@happier-dev/release-runtime/minisign');
   const verify = params.verifyMinisign ?? verifyMinisign;
   const minisignPublicKey = String(params.minisignPublicKey ?? '').trim() || DEFAULT_MINISIGN_PUBLIC_KEY;
   if (!verify({
