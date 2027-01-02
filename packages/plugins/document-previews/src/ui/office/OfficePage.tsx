@@ -17,6 +17,7 @@ import { OfficeParagraphFrame } from './OfficeWord.js';
 import { OfficeParts } from './OfficeParts.js';
 import { OfficeSelectionBar } from './OfficeSelectionBar.js';
 import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingNotice, OfficeTypingSeat } from './OfficeTyping.js';
+import { OfficeShut } from './OfficeShut.js';
 import { OfficeSlides } from './OfficeSlides.js';
 import { OfficePictureBefore, OfficeSlideTextBefore } from './OfficeSlideBefore.js';
 import { OfficePictureChoice } from './OfficePictureChoice.js';
@@ -261,6 +262,17 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         && review.state === 'could_not_check' && !review.change && !review.checkingChangeId);
     const typed = reviewBlocksTyping || computerAway ? null : typeable;
     const { typing } = office;
+    // A save is said once the file holds it. Words where a number is counted have their card instead, until the number is back.
+    const typingPhase = typed?.phase;
+    const uncounted = useRef(false);
+    useEffect(() => {
+        if (!typingPhase || typingPhase.kind === 'saving') return;
+        const countsAgain = uncounted.current;
+        uncounted.current = typingPhase.kind === 'saved' && typingPhase.broken !== undefined;
+        if (typingPhase.kind !== 'saved' || typingPhase.copyName) return;
+        if (uncounted.current) setSaid(null);
+        else setSaid(last => ({ text: copy(countsAgain ? 'typing.countsAgain' : 'typing.saved'), turn: (last?.turn ?? 0) + 1, kept: true }));
+    }, [typingPhase]);
     // While a workbook's next version opens, its cells can't be searched.
     const find = ready && !(file.format === 'xlsx' && viewer.opening) ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
@@ -270,7 +282,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         else setFindingWorkbook(true);
     } : undefined, wordMenu);
     // On a phone the pencil beside the file's name types here; the bar keeps its room for Copy. A letter's bar keeps the pencil, as its words are mostly typed.
-    const typesFromHead = narrow && hostedHead && file.format !== 'docx';
+    const typesFromHead = narrow && hostedHead && file.format !== 'docx' && !typeable?.viewOnly;
     // Somebody types into one cell; several are for a message.
     const severalCells = pointed?.place.format === 'xlsx' && pointed.place.range.includes(':');
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
@@ -363,13 +375,16 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const tooLarge = failed?.code === 'tooLarge' && failed.sizeBytes !== undefined;
     const password = failed?.code === 'office_password';
     const unsupported = failed?.code === 'unsupported';
-    const failure = failed ? <ErrorState kind="unavailable" accessibilitySemantics="status" testID={tooLarge ? 'document-preview-tooLarge' : 'office-unavailable'}
-        title={copy(tooLarge ? 'tooLarge' : password ? 'officePage.password' : unsupported ? 'unsupported' : 'unavailable')}
-        description={tooLarge ? copy('tooLargeDescription', {
-            size: formatHappierDataBytes(failed.sizeBytes!, { kind: 'storage', locale }),
-            limit: formatHappierDataBytes(HARD_OPENABLE_CONTENT_MAX_BYTES_V1, { kind: 'storage', locale }),
-        }) : copy(password || unsupported ? 'handoff' : 'retryOrMenu')}
-        onRetry={tooLarge || password || unsupported ? undefined : () => { void office.checkReview(); }} />
+    const tooLargeWords = tooLarge ? copy('tooLargeDescription', {
+        size: formatHappierDataBytes(failed.sizeBytes!, { kind: 'storage', locale }),
+        limit: formatHappierDataBytes(HARD_OPENABLE_CONTENT_MAX_BYTES_V1, { kind: 'storage', locale }),
+    }) : null;
+    const failure = tooLargeWords ? <OfficeShut format={file.format} badge="arrows-down-up" testID="document-preview-tooLarge" title={copy('tooLarge')} words={tooLargeWords} />
+        : password ? <OfficeShut format={file.format} badge="lock" testID="office-unavailable" title={copy('officePage.password')} words={copy('officePage.withoutPassword')} />
+        : failed ? <ErrorState kind="unavailable" accessibilitySemantics="status" testID="office-unavailable"
+        title={copy(unsupported ? 'unsupported' : 'unavailable')}
+        description={copy(unsupported ? 'handoff' : 'retryOrMenu')}
+        onRetry={unsupported ? undefined : () => { void office.checkReview(); }} />
         // Neither the viewer nor the simple view shows this file, and nothing reads it any more.
         : viewer.status === 'failed' && content.status === 'ready' && !content.preview ? <ErrorState kind="unavailable" accessibilitySemantics="status"
             testID="office-viewer-failed" title={copy('unavailable')} description={copy('retryOrMenu')} onRetry={office.startViewer} /> : null;
@@ -383,7 +398,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}
         data-previous-picture-may-remain={office.previousPictureMayRemain}
         style={parts?.shape ? { '--office-slide-shape': parts.shape } as CSSProperties : undefined}>
-        <OfficeTypingNotice state={typed} />
+        <OfficeTypingNotice state={typed} sheet={parts?.labels[parts.current]} />
         {ready && ((!deck && parts && parts.labels.length > 0) || localTyping) ? <div className="office-top">
             {ready && !deck && parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
             {localTyping ? <OfficeTypingActions {...localTyping} narrow={narrow} /> : null}

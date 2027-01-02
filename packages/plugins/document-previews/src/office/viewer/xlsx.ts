@@ -576,6 +576,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             readCharts();
         },
         read: typing.read,
+        cannotType: () => typing.cannotType(sheets[current]?.name),
         formatNumber: typing.formatNumber,
         relocate: typing.relocate,
         edit: typing.edit,

@@ -26,6 +26,20 @@
 .office-viewer [data-testid="xlsx-sheet-tabs"] { display: none !important; }
 .office-quick { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 0 14px 14px; }
 .office-quick iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
+/* A file that stays closed here. */
+.office-shut { position: absolute; inset: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 24px 24px 90px; text-align: center; }
+.office-shut::before, .office-shut::after { content: ''; flex: 1; }
+.office-shut-file {
+    flex: none; position: relative; display: grid; place-items: center; width: 96px; height: 116px; margin-bottom: 22px; border-radius: 12px;
+    box-shadow: 0 0 0 1px var(--o-edge), 0 1px 2px rgb(0 0 0 / .05);
+}
+.office-page[data-theme=dark] .office-shut-file > svg { filter: brightness(1.7) saturate(.8); }
+.office-shut-file > i {
+    position: absolute; right: -12px; bottom: -10px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%;
+    background: var(--o-float); box-shadow: 0 0 0 1px var(--o-edge), 0 1px 3px rgb(0 0 0 / .08); color: var(--o-quiet);
+}
+.office-shut > h3 { flex: none; margin: 0; max-width: 332px; font-size: 20px; line-height: 26px; font-weight: 600; text-wrap: balance; }
+.office-shut > p { flex: none; margin-top: 6px; max-width: 332px; color: var(--o-quiet); font-size: 14px; line-height: 20px; text-wrap: pretty; }
 .office-note { flex: none; padding: 8px 16px; color: var(--o-quiet); }
 
 /* The viewer draws a sheet only on white. In the dark it is turned with everything on it, hues kept, so the file's own colours stay what they are;

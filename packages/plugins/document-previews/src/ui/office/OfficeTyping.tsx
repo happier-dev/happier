@@ -28,7 +28,7 @@ export function OfficeTypingActions({ typing, state, narrow }: Props & Readonly<
     const saving = state.phase.kind === 'saving';
     const asks = !saving && state.phase.kind !== 'ready';
     if (!state.editing && state.drafts.length === 0) {
-        return <div className="office-typing-actions">
+        return state.viewOnly ? null : <div className="office-typing-actions">
             <Button testID="office-edit" variant="secondary" size="small" title={copy('typing.edit')} onPress={() => { void typing.begin(); }} />
         </div>;
     }
@@ -106,6 +106,8 @@ function useHint(state: OfficeTypingState, narrow: boolean): { text: ReactNode; 
     const copy = useDocumentPreviewCopy();
     const editable = state.editing?.editable;
     if (!editable) return { text: copy(narrow ? 'typing.tapPlace' : 'typing.clickPlace') };
+    // The line over the sheet says it.
+    if (!editable.ok && editable.reason === 'locked') return null;
     if (!editable.ok) return { text: copy(why[editable.reason]) };
     const broken = state.following.filter(item => item.broken);
     if (broken.length > 0) return { text: copy(broken.some(item => item.total) ? 'typing.breaksTotal' : 'typing.breaks'), need: true };
@@ -116,10 +118,18 @@ function useHint(state: OfficeTypingState, narrow: boolean): { text: ReactNode; 
     return { text: <>{before}<b>{total.after}</b>{after}</> };
 }
 
-/** Over the file while somebody else's save waits for an answer. */
-export function OfficeTypingNotice({ state }: Readonly<{ state: OfficeTypingState | null }>) {
+/** Over the file: somebody else's save waits for an answer, or why nothing can be typed in the sheet that shows. */
+export function OfficeTypingNotice({ state, sheet }: Readonly<{ state: OfficeTypingState | null; sheet?: string }>) {
     const copy = useDocumentPreviewCopy();
-    if (state?.phase.kind !== 'changed') return null;
+    if (!state) return null;
+    if (state.phase.kind !== 'changed') {
+        const { cannot, editing } = state;
+        const reason = editing ? editing.editable?.ok === false && editing.editable.reason === 'locked' ? 'locked' : undefined
+            : cannot?.reason === 'locked' && cannot.sheet !== sheet ? undefined : cannot?.reason;
+        return reason ? <div className="office-typing-cannot" data-testid="office-typing-cannot" role="status">
+            <OfficeGlyph name={reason === 'macros' ? 'info' : 'lock'} size={16} /><span>{copy(why[reason])}</span>
+        </div> : null;
+    }
     return <p className="office-typing-notice" data-testid="office-typing-changed" role="status">
         <OfficeGlyph name="people" size={17} color="var(--o-need)" />
         <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {copy(state.onlyHere ? 'typing.notKept' : 'typing.kept')}</span>

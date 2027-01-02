@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { initWasm, openWorkbook } from '@betteroffice/xlsx';
 import { beforeAll, expect, it } from 'vitest';
 
@@ -12,8 +13,9 @@ const input = { format: 'xlsx', sheet: 'Inputs', range: 'B6' } as const;
 
 beforeAll(async () => { await initWasm(); });
 
-async function withWorkbook(path: string, run: (typing: ReturnType<typeof xlsxTyping>, save: () => Uint8Array) => Promise<void>) {
-    const bytes = await readFile(new URL(path, import.meta.url));
+async function withWorkbook(path: string, run: (typing: ReturnType<typeof xlsxTyping>, save: () => Uint8Array) => Promise<void>,
+    prepare = (file: Uint8Array): Uint8Array => file) {
+    const bytes = prepare(await readFile(new URL(path, import.meta.url)));
     const workbook = openWorkbook(bytes);
     const typing = xlsxTyping(() => workbook);
     typing.opened(bytes, new AbortController().signal);
@@ -77,6 +79,39 @@ it('refuses locked cells, formula cells and macros before typing', async () => {
     await withWorkbook('./fixtures/sheet-macro.xlsm', async typing => {
         expect(await typing.read(input)).toEqual({ ok: false, reason: 'macros' });
     });
+});
+
+/** The same protected workbook, with B6 left open for typing. */
+function withOpenCell(bytes: Uint8Array) {
+    const parts = unzipSync(bytes);
+    const change = (path: string, from: string, to: string) => {
+        const text = strFromU8(parts[path]!);
+        expect(text).toContain(from);
+        parts[path] = strToU8(text.replace(from, to));
+    };
+    change('xl/styles.xml', '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>',
+        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyProtection="1"><protection locked="0"/></xf>');
+    change('xl/worksheets/sheet1.xml', '<c r="B6">', '<c r="B6" s="1">');
+    return zipSync(parts);
+}
+
+it('says before anybody types whether a workbook or its sheet takes no typing at all', async () => {
+    await withWorkbook('./fixtures/sheet-macro.xlsm', async typing => {
+        expect(await typing.cannotType('Inputs')).toEqual({ reason: 'macros' });
+    });
+    await withWorkbook('../fixtures/office/sheet-plain.xlsx', async typing => {
+        expect(await typing.cannotType('Inputs')).toBeNull();
+    });
+    await withWorkbook('../fixtures/office/sheet-protected.xlsx', async typing => {
+        expect(await typing.cannotType('Inputs')).toEqual({ reason: 'locked', sheet: 'Inputs' });
+        // Only the sheet that is protected.
+        expect(await typing.cannotType('Summary')).toBeNull();
+    });
+    await withWorkbook('../fixtures/office/sheet-protected.xlsx', async typing => {
+        expect(await typing.cannotType('Inputs')).toBeNull();
+        expect(await typing.read(input)).toMatchObject({ ok: true });
+        expect(await typing.read({ ...input, range: 'B7' })).toEqual({ ok: false, reason: 'locked' });
+    }, withOpenCell);
 });
 
 it('leaves a restored blank cell empty when another draft is saved', async () => {

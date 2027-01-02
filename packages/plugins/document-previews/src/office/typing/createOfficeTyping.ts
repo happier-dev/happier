@@ -41,6 +41,8 @@ export type CreateOfficeTypingOptions = Edition & {
     locale: string;
     signal?: AbortSignal;
     canWrite?: () => boolean;
+    /** Nothing in this file can be typed here. */
+    viewOnly?: boolean;
     /** A locally adopted edition. The page can reuse these bytes for its quick preview. */
     onOpened?: (edition: Edition, savedFrom?: string) => void;
     replacementNotice?: {
@@ -72,7 +74,7 @@ function rebaseParagraph(place: Extract<OfficePlace, { format: 'docx' }>, text: 
 
 const ready = { kind: 'ready' } as const;
 
-export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened, replacementNotice, typedWords, onTyped }: CreateOfficeTypingOptions): OfficeTyping {
+export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened, replacementNotice, typedWords, onTyped, viewOnly }: CreateOfficeTypingOptions): OfficeTyping {
     let opened = { bytes, revision, ref };
     /** The version the drafts were typed on: behind `opened` while words from before wait for an answer. */
     let typedOn = revision;
@@ -87,7 +89,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
     let following: Following | undefined;
     const entries = new Map<string, Entry>();
     const listeners = new Set<() => void>();
-    let state: OfficeTypingState = { canSave: typeof host.saveOpenableContent === 'function', phase: ready, editing: null, drafts: [], following: [] };
+    let state: OfficeTypingState = { canSave: typeof host.saveOpenableContent === 'function', ...viewOnly && { viewOnly }, phase: ready, editing: null, drafts: [], following: [] };
 
     /** A cell two people typed in is tinted in the newer file, where it stands now, until the person answers. */
     function tintAsked(phase: OfficeTypingState['phase']) {
@@ -489,16 +491,22 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         begin(place, label) {
             return enqueue(async () => {
                 if (canWrite?.() === false || !state.canSave || !editablePhase()) return;
+                // What is typed already keeps its field and its Save, whichever sheet shows.
+                const cannot = state.editing || entries.size ? null : await adapter.cannotType?.();
+                if (cannot) {
+                    publish({ cannot });
+                    return;
+                }
                 if (state.phase.kind === 'saved') clearFollowing();
                 active = undefined;
                 if (!place) {
-                    publish({ editing: { place: null, editable: null }, phase: ready });
+                    publish({ editing: { place: null, editable: null }, phase: ready, cannot: undefined });
                     return;
                 }
                 const entry = entries.get(keyOf(place));
                 const editable = entry?.base ?? await adapter.read(place);
                 if (editable.ok) active = { place, base: editable, label: label ?? entry?.draft.label ?? '', applied: entry };
-                publish({ phase: ready, editing: { place,
+                publish({ phase: ready, cannot: undefined, editing: { place,
                     editable: entry && editable.ok ? { ...editable, typed: entry.draft.typed, shown: entry.draft.shown } : editable } });
             });
         },

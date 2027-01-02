@@ -3,9 +3,10 @@ import type { XlsxAsyncEditorApi } from '@betteroffice/xlsx-react';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import type { OfficeTypingAdapter } from '../viewer/adapter.js';
-import { rejectMacros } from '../xlsx.js';
+import { hasOpenCellStyle, rejectMacros } from '../xlsx.js';
 import { cellPosition, consequenceOrder } from '../xlsxFormulaOrder.js';
 import { cellDateOrder } from './cellInput.js';
+import type { OfficeCannotType } from './typing.js';
 
 type Methods = Pick<XlsxAsyncEditorApi, 'readCells' | 'exportStructured' | 'validateEdits' | 'applyEdits'>;
 type Editor = { [K in keyof Methods]: (...args: Parameters<Methods[K]>) =>
@@ -59,6 +60,7 @@ function setValue(sheetId: string, ref: string, value: string | number | boolean
 export function xlsxTyping(editor: () => Editor) {
     let edition: { bytes: Uint8Array; signal: AbortSignal } | undefined;
     let macroCheck: Promise<boolean> | undefined;
+    let openCells: Promise<boolean> | undefined;
     let baseline: Promise<WorkbookHandle> | undefined;
     const changed = new Map<string, ChangedAddress>();
 
@@ -67,6 +69,7 @@ export function xlsxTyping(editor: () => Editor) {
         baseline = undefined;
         edition = undefined;
         macroCheck = undefined;
+        openCells = undefined;
         changed.clear();
     }
 
@@ -97,6 +100,14 @@ export function xlsxTyping(editor: () => Editor) {
         const reply = await editor().readCells({ ranges });
         if (!reply.ok) throw new PluginError({ code: reply.failure.code });
         return reply;
+    }
+
+    /** Whether nothing can be typed in the sheet that shows. A protected sheet can still have cells that are open. */
+    async function cannotType(shown: string | undefined): Promise<OfficeCannotType | null> {
+        if (await macros()) return { reason: 'macros' };
+        const sheet = (await readCells()).sheets.find(({ name }) => name === shown);
+        if (!sheet || sheet.editable || (sheet.kind && sheet.kind !== 'worksheet') || !edition) return null;
+        return await (openCells ??= hasOpenCellStyle(edition.bytes, edition.signal)) ? null : { reason: 'locked', sheet: sheet.name };
     }
 
     const typing: Required<Pick<OfficeTypingAdapter, 'read' | 'edit' | 'following' | 'relocate' | 'formatNumber'>> = {
@@ -216,5 +227,5 @@ export function xlsxTyping(editor: () => Editor) {
             });
         },
     };
-    return { ...typing, opened, dispose };
+    return { ...typing, cannotType, opened, dispose };
 }

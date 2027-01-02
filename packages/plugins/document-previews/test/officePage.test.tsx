@@ -2092,6 +2092,28 @@ it.each(['access_denied', 'tooLarge', 'office_password'] as const)('surfaces %s 
     expect(page.loadAdapter).not.toHaveBeenCalled();
 });
 
+it('says what helps with a file that has a password', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    page.setBytes(Buffer.concat([
+        Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.from('EncryptedPackage\0EncryptionInfo\0', 'utf16le'),
+    ]));
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+        plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal,
+        hostApi: { ...page.options.host,
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext() { return { async dispose() {} }; },
+        } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('[data-testid="office-unavailable"]')?.textContent)
+        .toBe('This file has a passwordUse the file menu to download the original. Saved without the password, it opens here too.'));
+});
+
 it('discovers the review of the next edited edition while the earlier review is open', async () => {
     const page = await setup();
     const next = { ...change, changeId: '01234567-1234-1234-1234-123456789012' };

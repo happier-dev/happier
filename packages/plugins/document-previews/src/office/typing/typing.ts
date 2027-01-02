@@ -46,9 +46,16 @@ export type OfficeConflictPlace = Readonly<{ draft: OfficeDraft; now: string | n
 
 type UnconfirmedCurrent = Extract<OpenableContentSaveResult, { status: 'unconfirmed' }>['current'];
 
+/** Why nothing at all can be typed: in this workbook, or in the sheet that shows. */
+export type OfficeCannotType = Readonly<{ reason: 'macros' } | { reason: 'locked'; sheet: string }>;
+
 export type OfficeTypingState = Readonly<{
     /** The host lets this file be saved from here. */
     canSave: boolean;
+    /** Known when the file opens: it can only be viewed here, so Edit isn't offered. */
+    viewOnly?: boolean;
+    /** Said after somebody wanted to type where nothing can be typed. */
+    cannot?: OfficeCannotType;
     /** null: not editing. `place` is null while nothing is selected yet. */
     editing: Readonly<{ place: OfficePlace | null; editable: OfficeEditable | null }> | null;
     drafts: readonly OfficeDraft[];

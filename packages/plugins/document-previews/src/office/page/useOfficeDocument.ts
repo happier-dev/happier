@@ -500,6 +500,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 }
                 if (onDevice && !file.readOnlySnapshot && adapter.read && adapter.following) {
                     const typedWords = host.saveOpenableContent ? await onDevice.read() : null;
+                    // Edit is offered once it is known that something can be typed; a press still says what this check couldn't.
+                    const viewOnly = (await adapter.cannotType?.().catch(() => null))?.reason === 'macros';
                     if (signal.aborted || revision !== edition.revision) return;
                     typingEdition = new AbortController();
                     const typingSignal = typingEdition.signal;
@@ -522,7 +524,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                                 }, { signal: typingSignal }));
                             },
                         },
-                        typedWords, onTyped: onDevice.keep });
+                        typedWords, onTyped: onDevice.keep, viewOnly });
                     const typedAt = typedWords?.revision === edition.revision ? typedWords.words.at(-1)?.place : undefined;
                     if (typedAt) void adapter.goTo(typedAt).catch(() => undefined);
                 }

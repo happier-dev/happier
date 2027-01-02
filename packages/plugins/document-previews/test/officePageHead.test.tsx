@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { HostedFileHead, HostedFileHeadPress, RenderContext } from '@happier-dev/plugin-sdk/ui';
 
 import type { OfficeRemarks, OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
+import type { OfficeCannotType } from '../src/office/typing/typing.js';
 import type { OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
@@ -41,7 +42,8 @@ type Waiting = { change: object | null; opened: Promise<void> };
 /** `review` is what the App answers about the kept letter's change. */
 type Letter = Readonly<{ bytes: Uint8Array; review?: object; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
 
-function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept: boolean | { changeId: string } = false, versioned = false) {
+function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept: boolean | { changeId: string } = false, versioned = false,
+    sheet?: Readonly<{ cannot?: OfficeCannotType; locked?: boolean; counted?: boolean }>) {
     const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const, inspectArtifactReview: true as const,
         ref: { kind: 'artifact', handle: 'kept-file' } as const, ...(typeof kept === 'object' && kept) } : file;
     let bytes = letter?.bytes ?? workbook('12');
@@ -53,6 +55,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     let lostAll = false;
     let changed: (() => void) | undefined;
     let unreadable = false;
+    let showSheet = (_current: number) => {};
     const review = letter?.review && Buffer.from(JSON.stringify(letter.review));
     let at: OfficeSelection | null = null;
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
@@ -84,9 +87,15 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         openRemarks() { comment?.({ rects: [], remarks: [], placeless: [lost] }, true); },
         closeRemarks() { comment?.(null, lostAll); },
         find,
-        onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
-        async read() { return { ok: true, input: letter ? 'lines' : 'text', typed: value, shown: value }; },
-        async following() { return []; },
+        onParts: listener => { listener({ labels: ['Prices', 'Delivery'], current: 0 }); showSheet = current => listener({ labels: ['Prices', 'Delivery'], current }); return () => {}; }, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
+        async cannotType() { return sheet?.cannot ?? null; },
+        async read() { if (sheet?.cannot || sheet?.locked) return { ok: false, reason: sheet.cannot?.reason ?? 'locked' };
+            if (sheet?.counted) return { ok: true, input: 'number', typed: value, shown: '€' + value, cellValue: Number(value) };
+            return { ok: true, input: letter ? 'lines' : 'text', typed: value, shown: value }; },
+        async following() {
+            return sheet?.counted && Number.isNaN(Number(value)) ? [{ place: { ...place, range: 'B9' }, label: 'Prices, B9', before: '€12', after: '#VALUE!', broken: true, total: true }] : [];
+        },
+        async formatNumber(_place, number) { return '€' + number; },
         async edit(edit) { if (edit.kind === 'setCells') value = String(edit.cells[0]?.value); if (edit.kind === 'replaceText') value = edit.text; },
         async save() { return workbook(value); },
     });
@@ -97,6 +106,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         /** Somebody else wrote it, and it can't be read from here. */
         arriveUnreadable: () => act(async () => { unreadable = true; changed?.(); }),
         select: (range: string = place.range) => act(async () => { at = { kind: 'cells', place: { ...place, range }, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
+        showSheet: (index: number) => act(async () => { showSheet(index); }),
         /** Somebody presses words that others commented. */
         pressComment: (pressed: OfficeRemarks) => act(async () => { comment?.(pressed, false); }),
         /** None of the letter's comments has a place to press. */
@@ -312,6 +322,75 @@ it.each(['wide', 'narrow'] as const)('offers to type into one cell, not into sev
     expect(page.element('office-type')).toBeNull();
     await file.select();
     await vi.waitFor(() => expect(page.element('office-type')).not.toBeNull());
+});
+
+it.each(['wide', 'narrow'] as const)('offers no Edit for a workbook with macros, and says why to somebody who wants to type (%s)', async width => {
+    pageIs(width);
+    const file = fileFixture(undefined, undefined, undefined, false, false, { cannot: { reason: 'macros' } });
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const page = await file.open({ setHead, async onHeadPress() { return { dispose() {} }; } });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view' })));
+    expect(setHead.mock.calls.some(([head]) => head?.edit)).toBe(false);
+    expect(page.element('office-typing-cannot')).toBeNull();
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-type')).not.toBeNull());
+    await page.press('office-type');
+    await vi.waitFor(() => expect(page.element('office-typing-cannot')?.textContent).toBe('This workbook has macros, so it can only be viewed here.'));
+    expect(page.element('office-typing-seat')).toBeNull();
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view' }));
+});
+
+it('opens no typing in a protected sheet and says so over that sheet only', async () => {
+    const file = fileFixture(undefined, undefined, undefined, false, false, { cannot: { reason: 'locked', sheet: 'Prices' } });
+    const page = await file.open();
+    await page.press('office-edit');
+    await vi.waitFor(() => expect(page.element('office-typing-cannot')?.textContent).toContain('This sheet is protected'));
+    expect(page.element('office-edit')).not.toBeNull();
+    expect(page.element('office-typing-cancel')).toBeNull();
+    await file.showSheet(1);
+    expect(page.element('office-typing-cannot')).toBeNull();
+});
+
+it('says at the top, and nowhere else, that the cell somebody presses while typing is locked', async () => {
+    const file = fileFixture(undefined, undefined, undefined, false, false, { locked: true });
+    const page = await file.open();
+    await page.press('office-edit');
+    await vi.waitFor(() => expect(page.element('office-typing-cancel')).not.toBeNull());
+    expect(page.element('office-typing-cannot')).toBeNull();
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-typing-cannot')?.textContent).toContain('This sheet is protected'));
+    expect(page.element('office-typing-hint')).toBeNull();
+});
+
+it('says Saved once the file holds what was typed, not before', async () => {
+    const file = fileFixture();
+    const page = await file.open();
+    await file.select();
+    await page.press('office-type');
+    await vi.waitFor(() => expect(page.element('office-typing-field')).not.toBeNull());
+    await page.type('19');
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof file.saveOpenableContent>>>();
+    file.saveOpenableContent.mockImplementationOnce(() => answer.promise);
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(file.saveOpenableContent).toHaveBeenCalled());
+    expect(page.element('office-kept')).toBeNull();
+    await act(async () => { answer.resolve({ status: 'saved', revision: 'rev2' }); });
+    await vi.waitFor(() => expect(page.element('office-kept')?.textContent).toBe('Saved'));
+});
+
+it('doesn’t leave Saved beside words that stop the total, and says when it counts again', async () => {
+    const file = fileFixture(undefined, undefined, undefined, false, false, { counted: true });
+    const page = await file.open();
+    await file.select();
+    await page.press('office-type');
+    await vi.waitFor(() => expect(page.element('office-typing-field')).not.toBeNull());
+    await page.type('about 19');
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(page.element('office-typing-use-number')).not.toBeNull());
+    expect(page.element('office-kept')).toBeNull();
+    file.saveOpenableContent.mockImplementationOnce(async () => ({ status: 'saved', revision: 'rev3' }));
+    await page.press('office-typing-use-number');
+    await vi.waitFor(() => expect(page.element('office-kept')?.textContent).toBe('The total counts again'));
 });
 
 it('leaves the letters over a whole column free', async () => {

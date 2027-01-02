@@ -1,5 +1,5 @@
 import type { OfficePlace } from '../address.js';
-import type { OfficeEditable, OfficeFollowing } from '../typing/typing.js';
+import type { OfficeCannotType, OfficeEditable, OfficeFollowing } from '../typing/typing.js';
 
 /** Relative to the adapter's container, in CSS pixels. */
 export type OfficeRect = Readonly<{ x: number; y: number; width: number; height: number }>;
@@ -76,6 +76,8 @@ export type OfficeParts = Readonly<{
 export type OfficeTypingAdapter = Readonly<{
     open(bytes: Uint8Array): Promise<void>;
     read(place: OfficePlace, mode?: 'current'): Promise<OfficeEditable>;
+    /** Asked when the file opens and when somebody wants to type: why nothing can be typed where they are, or null. */
+    cannotType?(): Promise<OfficeCannotType | null>;
     edit(edit: OfficeTypedEdit): Promise<void>;
     following(edits: readonly OfficeTypedEdit[]): Promise<readonly OfficeFollowing[]>;
     save(): Promise<Uint8Array>;
@@ -122,6 +124,7 @@ export type OfficeAdapter = Readonly<{
     edit(edit: OfficeTypedEdit): Promise<void>;
     save(): Promise<Uint8Array>;
     read?: OfficeTypingAdapter['read'];
+    cannotType?: OfficeTypingAdapter['cannotType'];
     formatNumber?: OfficeTypingAdapter['formatNumber'];
     following?: OfficeTypingAdapter['following'];
     paragraphs?: OfficeTypingAdapter['paragraphs'];

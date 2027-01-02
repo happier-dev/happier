@@ -46,6 +46,14 @@ export async function rejectMacros(bytes: Uint8Array, signal: AbortSignal): Prom
     }
 }
 
+/** Whether a style leaves its cells open for typing while their sheet is protected. */
+export async function hasOpenCellStyle(bytes: Uint8Array, signal: AbortSignal): Promise<boolean> {
+    const archive = new DocumentArchive(bytes);
+    if (!archive.find('xl/styles.xml')) return false;
+    const formats = element(await xmlPart(archive, 'xl/styles.xml', signal), 'cellXfs');
+    return !!formats && elements(formats, 'xf').some(format => /^(?:0|false)$/u.test(attribute(element(format, 'protection'), 'locked') ?? ''));
+}
+
 function richText(node: XmlElement): string {
     return elements(node).flatMap(part => {
         if (part.name === 't') return [textContent(part)];

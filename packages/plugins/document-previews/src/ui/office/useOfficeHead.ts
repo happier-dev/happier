@@ -25,7 +25,7 @@ export function useOfficeHead(
     // The words are in no file until they are saved, also while a card asks what to do with them.
     const unsaved = (mode === 'editing' || mode === 'saving' || mode === 'asks') && !!state?.drafts.length;
     const canFind = mode === 'view' && openFind !== undefined;
-    const canEdit = mode === 'view' && state !== null && !computerAway;
+    const canEdit = mode === 'view' && state !== null && !state.viewOnly && !computerAway;
     const offered = mode === 'view' || mode === 'asks' ? rows : undefined;
     const shown = ownAnswers && (mode === 'editing' || mode === 'saving') ? 'asks' : mode;
     const head = useMemo<HostedFileHead | null>(() => shown && {
