@@ -8,10 +8,7 @@ import type { StoredCredentials } from '../../../../apps/cli/src/persistence';
 
 import { decryptDataKeyBase64 } from './rpcCrypto';
 import { decryptLegacyBase64 } from './messageCrypto';
-import {
-    fetchSessionV2,
-    fetchSessionsV2,
-} from './sessions';
+import { fetchSessionV2 } from './sessions';
 import { unwrapSerializedJsonValue } from './unwrapSerializedJsonValue';
 
 type SessionMetadataAccountAccess =
@@ -153,9 +150,8 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
         throw new Error(`Expected explicit Session content mode for layout-one metadata (${params.sessionId})`);
     }
 
-    const sessionList = await fetchSessionsV2(params.baseUrl, params.token, { limit: 200 });
-    const sessionRow = sessionList.sessions.find((session) => session.id === params.sessionId) ?? null;
-    if (!sessionRow?.dataEncryptionKey) {
+    const { dataEncryptionKey } = sessionBefore;
+    if (typeof dataEncryptionKey !== 'string' || !dataEncryptionKey) {
         throw new Error(`Expected encrypted session data key for handoff metadata read (${params.sessionId})`);
     }
 
@@ -164,11 +160,11 @@ export async function readDecryptedSessionMetadataV2(params: Readonly<{
         const { openServedSessionDataEncryptionKey } = await import('../../../../apps/cli/src/api/client/openSessionDataEncryptionKey');
         const opened = await openServedSessionDataEncryptionKey({
             credential: params.credentials,
-            session: { ...sessionBefore, dataEncryptionKey: sessionRow.dataEncryptionKey },
+            session: { ...sessionBefore, dataEncryptionKey },
         });
         if (opened) candidateSecrets.push(opened.key);
     } else {
-        const envelope = new Uint8Array(Buffer.from(sessionRow.dataEncryptionKey, 'base64'));
+        const envelope = new Uint8Array(Buffer.from(dataEncryptionKey, 'base64'));
         if (envelope.length === 32) candidateSecrets.push(envelope);
         for (const machineKey of machineKeys) {
             const opened = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: machineKey });
