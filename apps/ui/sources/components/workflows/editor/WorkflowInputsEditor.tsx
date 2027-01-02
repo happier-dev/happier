@@ -30,6 +30,8 @@ import {
     describeWorkflowInputRepair,
     describeWorkflowInputValueType,
 } from '@/components/workflows/presentation/workflowBlockedReasonText';
+import { formatWorkflowValueReference } from '@/components/workflows/presentation/workflowValuePresentation';
+import { WorkflowYesNoChoice } from '@/components/workflows/presentation/WorkflowYesNoChoice';
 import { isWorkflowBrowserSizeInput } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { WorkflowBrowserSizeField } from '@/components/workflows/run/WorkflowBrowserSizeField';
 
@@ -106,6 +108,8 @@ const styles = StyleSheet.create((theme) => ({
     sheetTrigger: { marginLeft: -theme.space.s6 },
     defaultCell: { flexDirection: 'row', alignItems: 'center' },
     defaultText: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+    yesNo: { gap: theme.space.s4, minWidth: 0 },
+    repair: { ...Typography.variant('meta'), color: theme.colors.state.danger.textForeground },
     typeText: { ...Typography.variant('body'), color: theme.colors.text.primary, flexShrink: 1 },
     foot: {
         flexDirection: 'row',
@@ -270,8 +274,10 @@ function WorkflowInputRow(props: Readonly<{
     });
     const previousMonth = readPreviousMonthDefault(input) !== null;
     const typeLabel = (title: string | undefined) => previousMonth ? t('workflows.inputs.typeMonth') : title ?? '';
+    // A Yes or no default is chosen in its own control, never typed or taken from a month.
+    const yesNo = input.valueType === 'boolean' && !input.multiple;
     // Only an input typed in place can take its month from the start; a choice keeps its own options.
-    const takesMonth = previousMonth || input.inputType === undefined && input.optionsSourceId === undefined && input.enum === undefined;
+    const takesMonth = previousMonth || !yesNo && input.inputType === undefined && input.optionsSourceId === undefined && input.enum === undefined;
     const selectDefault = (id: string) => {
         setDefaultOpen(false);
         if ((id === PREVIOUS_MONTH) === previousMonth) return;
@@ -305,6 +311,15 @@ function WorkflowInputRow(props: Readonly<{
             </HappierPressable>
         )}
     />;
+    const yesNoDefault = (testID: string) => <View style={styles.yesNo}>
+        <WorkflowYesNoChoice testIDPrefix={testID} accessibilityLabel={t('workflows.inputs.defaultValue')}
+            value={unresolvedDefaultText !== undefined ? null : input.default === undefined || typeof input.default === 'boolean' ? input.default : null}
+            unsetLabel={t('workflows.inputs.noDefault')}
+            onChange={(next) => changeDefault(next === undefined ? '' : String(next))} />
+        {defaultInvalid ? <Text testID={`${testID}-repair`} style={styles.repair}>{t('workflows.condition.mismatchYesNo', {
+            source: t('workflows.inputs.defaultValue'), value: formatWorkflowValueReference({ blocks: [] }, { kind: 'literal', value: unresolvedDefaultText }),
+        })}</Text> : null}
+    </View>;
     // A required input has no fallback: a run must supply it, so its Default cell says so quietly.
     // A saved test's browser size is known by its name and always has one: only the size itself is changed here.
     const size = isWorkflowBrowserSizeInput(input);
@@ -312,6 +327,7 @@ function WorkflowInputRow(props: Readonly<{
         ? <WorkflowBrowserSizeField testID={`${rowId}-size`} value={input.default} onChange={(next) => props.onChange({ ...inputWithoutUnresolvedDefault, default: next })} />
         : input.required
         ? <Text style={styles.quiet} accessibilityLabel={t('workflows.inputs.defaultValue')}>{'\u2014'}</Text>
+        : yesNo ? yesNoDefault(`${rowId}-default`)
         : <InputCell testID={`${rowId}-default`} value={defaultText} onChangeText={changeDefault}
             accessibilityLabel={defaultRepair ?? t('workflows.inputs.defaultValue')} placeholder={t('workflows.inputs.defaultValue')}
             invalid={defaultInvalid} />;
@@ -383,9 +399,9 @@ function WorkflowInputRow(props: Readonly<{
                         <Text aria-hidden style={styles.cardRequiredLabel}>{t('workflows.inputs.required')}</Text>
                     </View>
                     {plainDefault ? <View style={workflowEditorStyles.settingsCardField}>
-                        <FieldTextInput testID={`${rowId}-default`} value={defaultText} onChangeText={changeDefault}
+                        {yesNo ? yesNoDefault(`${rowId}-default`) : <FieldTextInput testID={`${rowId}-default`} value={defaultText} onChangeText={changeDefault}
                             placeholder={t('workflows.inputs.defaultValue')} accessibilityLabel={t('workflows.inputs.defaultValue')}
-                            error={defaultRepair} />
+                            error={defaultRepair} />}
                     </View> : size ? <View style={workflowEditorStyles.settingsCardField}>{typedDefaultCell}</View> : null}
                     {defaultMenu}
                 </View>
@@ -443,7 +459,7 @@ function WorkflowInputRow(props: Readonly<{
                                         <Text style={styles.sheetLabel}>{t('workflows.inputs.defaultColumn')}</Text>
                                         {previousMonth ? <View style={styles.sheetTrigger}>{defaultMenu}</View> : <View style={styles.defaultCell}>
                                             <View style={styles.defaultText}>
-                                                {size ? typedDefaultCell : input.required ? <Text style={styles.quiet}>{t('workflows.inputs.required')}</Text> : (
+                                                {size ? typedDefaultCell : input.required ? <Text style={styles.quiet}>{t('workflows.inputs.required')}</Text> : yesNo ? yesNoDefault(`${rowId}-default-sheet`) : (
                                                     <FieldTextInput testID={`${rowId}-default-sheet`} value={defaultText} onChangeText={changeDefault}
                                                         placeholder={t('workflows.inputs.defaultValue')} accessibilityLabel={t('workflows.inputs.defaultValue')}
                                                         error={defaultRepair} />

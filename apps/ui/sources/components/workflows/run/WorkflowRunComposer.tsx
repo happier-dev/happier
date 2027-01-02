@@ -84,7 +84,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/agentInputContracts';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { WorkflowYesNoChoice } from '@/components/workflows/presentation/WorkflowYesNoChoice';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useKeyboardShortcutHandlers } from '@/keyboard';
@@ -2184,35 +2184,11 @@ export function WorkflowRunInputs(
                   supportingText={repair ?? state}
                 >
                   <View style={styles.choice}>
-                    <SegmentedTabBar<'unset' | 'yes' | 'no'>
-                      role="radiogroup"
-                      segmentSizing="content"
+                    <WorkflowYesNoChoice
                       accessibilityLabel={title}
-                      activeTabId={
-                        field.value === true
-                          ? 'yes'
-                          : field.value === false
-                            ? 'no'
-                            : 'unset'
-                      }
-                      tabs={[
-                        ...(!definition.required
-                          ? [
-                              {
-                                id: 'unset' as const,
-                                label: t('workflows.page.blocks.notSet'),
-                              },
-                            ]
-                          : []),
-                        { id: 'yes' as const, label: t('common.yes') },
-                        { id: 'no' as const, label: t('common.no') },
-                      ]}
-                      onSelectTab={(value) =>
-                        props.onChangeValue(
-                          definition.name,
-                          value === 'unset' ? undefined : value === 'yes',
-                        )
-                      }
+                      value={typeof field.value === 'boolean' ? field.value : undefined}
+                      {...(definition.required ? {} : { unsetLabel: t('workflows.page.blocks.notSet') })}
+                      onChange={(value) => props.onChangeValue(definition.name, value)}
                       disabled={props.pending}
                       testIDPrefix={id}
                     />

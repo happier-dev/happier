@@ -50,6 +50,28 @@ it.each([150, 420])('keeps an optional input\'s default field inside the pane (%
     expect(field.right).toBeLessThanOrEqual(pane.right + 0.5);
 });
 
+/** No default, Yes and No stand in the Default column of the table, or the card's line, and never over what follows. */
+it.each([['table', 680], ['table', 1000], ['cards', 400], ['cards', 350]] as const)('keeps a Yes or no default inside its place in the %s (%spx)', async (presentation, width) => {
+    const { WorkflowInputsEditor } = await import('./WorkflowInputsEditor');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(
+        <View testID="pane" style={{ width }}>
+            <WorkflowInputsEditor testIDPrefix="editor" onChange={() => {}} presentation={presentation}
+                inputs={[{ name: 'ready', valueType: 'boolean', required: false, default: true, description: 'Is the greenhouse ready?' }]} />
+        </View>,
+    ));
+    const layout = await measureWebLayout(host, { viewport: { width: 1100, height: 600 }, settle: replay => act(replay), texts: ['Yes'] });
+    const pane = layout.rect('pane');
+    const yes = layout.textRects('Yes')[0]!;
+    expect(yes.clipped).toBe(false);
+    const choice = [...layout.rects.keys()].filter((id) => id.startsWith('editor-input-0-default')).flatMap((id) => layout.rects.get(id)!);
+    const right = presentation === 'table' ? layout.rect('editor-input-0-description').left : pane.right;
+    expect(choice.length).toBeGreaterThan(0);
+    for (const part of choice) expect(part.right).toBeLessThanOrEqual(right + 0.5);
+});
+
 it('shows a phone\'s input type whole beside its name', async () => {
     const { WorkflowInputsEditor } = await import('./WorkflowInputsEditor');
     const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');

@@ -13,6 +13,7 @@ import { WorkflowInputsEditor } from './WorkflowInputsEditor';
 import {
   createWorkflowEditorDraft,
   type WorkflowEditorDraft,
+  type WorkflowEditorInput,
 } from '@/sync/domains/workflows/workflowEditorDraft';
 
 vi.mock('react-native', async () => {
@@ -155,6 +156,37 @@ describe('Workflow inputs table', () => {
     expect(drafts.at(-1)?.inputs.map((input) => input.name)).toEqual(['base']);
     await screen.unmount();
   });
+});
+
+it.each(['table', 'cards', 'phone'] as const)('offers a Yes or no input its default as the start form does, in the %s', async (place) => {
+  const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');
+  const inputs: { current: readonly WorkflowEditorInput[] } = { current: [
+    // Its type was text until now; that default stays in the draft until one is chosen.
+    { name: 'ready', valueType: 'boolean', required: false, unresolvedDefaultText: 'yes' },
+  ] };
+  const Host = () => {
+    const [value, setValue] = React.useState(inputs.current);
+    return <WorkflowDocumentGridContext.Provider value={place === 'phone' ? 'compact' : 'wide'}>
+      <WorkflowInputsEditor inputs={value} testIDPrefix="wf" {...(place === 'cards' ? { presentation: 'cards' as const } : {})}
+        onChange={(next) => { inputs.current = next; setValue(next); }} />
+    </WorkflowDocumentGridContext.Provider>;
+  };
+  const screen = await renderScreen(<Host />);
+  // A phone opens the row's own sheet by itself while the default needs the person.
+  const id = place === 'phone' ? 'wf-input-0-default-sheet' : 'wf-input-0-default';
+  const chosen = () => screen.root.findAll((node) => node.props?.testIDPrefix === id && 'activeTabId' in node.props)[0]?.props.activeTabId;
+  expect(chosen()).toBeNull();
+  expect(screen.findByTestId(`${id}-repair`)).not.toBeNull();
+
+  await screen.pressByTestIdAsync(`${id}:yes`);
+  expect(inputs.current[0]).toEqual({ name: 'ready', valueType: 'boolean', required: false, default: true });
+  expect(chosen()).toBe('yes');
+  expect(screen.findByTestId(`${id}-repair`)).toBeNull();
+  await screen.pressByTestIdAsync(`${id}:no`);
+  expect(inputs.current[0]?.default).toBe(false);
+  await screen.pressByTestIdAsync(`${id}:unset`);
+  expect(inputs.current[0]?.default).toBeUndefined();
+  expect(chosen()).toBe('unset');
 });
 
 it('takes an input from the month before the start, and gives it back', async () => {
