@@ -38,6 +38,36 @@ test('uses the chooser from Project Files even while another Session is focused'
     }));
 });
 
+test('gives the Agent every cell of a wide sheet, also those the piece has no room for', async ({ onTestFinished }) => {
+    const kit = await createPluginTestkit({ manifest, module: { activate } });
+    onTestFinished(() => kit.dispose());
+    const ref = { kind: 'session' as const, sessionId: 'session' };
+    const applyComposer = vi.fn<PluginUiHostApi['applyComposer']>().mockResolvedValue({ status: 'applied', revision: 2 });
+    const host = {
+        activeComposer: async () => ref,
+        readComposer: vi.fn<PluginUiHostApi['readComposer']>().mockResolvedValue({ status: 'ready', snapshot: {
+            v: 1, ref, revision: 1, text: '', state: { editable: true }, attachments: [], references: [],
+        } as never }),
+        applyComposer,
+        focusComposer: vi.fn<PluginUiHostApi['focusComposer']>().mockResolvedValue({ status: 'focused' }),
+    };
+    const rows = Array.from({ length: 10 }, (_, index) => index + 1);
+    await addOfficeSelectionToMessage(host, {
+        address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'riverbank', machineId: 'machine', path: 'prices.xlsx' },
+            sha256: 'a'.repeat(64), place: { format: 'xlsx', sheet: 'Prices', range: 'A1:XFD1048576' }, label: 'Prices, the whole sheet' },
+        cells: rows.flatMap(row => [{ ref: `A${row}`, value: `Clay ${row}`, text: `Clay ${row}` },
+            ...['B', 'C', 'D', 'E', 'F'].map(column => ({ ref: `${column}${row}`, value: row, text: `€${row}`, name: `Clay ${row}` }))]),
+        outline: ['Prices'],
+    }, ref);
+    const operation = applyComposer.mock.lastCall?.[1].operations[0];
+    if (operation?.kind !== 'attachment.add') throw new Error('Expected the page to attach the sheet');
+    const result = await kit.registration('composerAttachments', 'office-selection')!.resolveForDispatch!({ sessionId: ref.sessionId, localId: 'office-selection',
+        attachments: [{ value: operation.value.value, key: operation.value.key, instanceId: 'sheet' }] }, {} as never);
+    const context = result.attachments[0]!.status === 'ready' ? result.attachments[0]!.context : '';
+    expect(rows.map(row => `F${row} Clay ${row}: €${row} (stored value ${row})`).filter(line => !context.split('\n').includes(line))).toEqual([]);
+    expect(context).not.toContain('more cells');
+});
+
 test.each([
     ['lets people choose', { status: 'applied' }, { status: 'applied' }],
     ['says that none is there', { status: 'refused', reason: { code: 'composerUnavailable', message: 'Unavailable' } }, { status: 'composerUnavailable' }],

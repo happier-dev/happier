@@ -6,8 +6,11 @@ import { useDocumentPreviewCopy } from '../copy.js';
 export { activate } from '../../office/composer/officeSelectionDragSource.js';
 
 const shownRows = 6;
-// Names and words end in "…" long before a number loses a digit.
-const wordsGiveWay = 1000;
+// The names of the rows are one of them.
+const shownColumnCount = 4;
+// Names and words end in "…" long before a number loses a digit. So large that a column of numbers does not even lose
+// the fraction of a pixel that would cut its heading.
+const wordsGiveWay = 1_000_000;
 // Holds a line its height where the words of a title stand over it.
 const noText = '\u00a0';
 // The words of a letter or a slide keep a document's face, so they do not read as the App's own text.
@@ -44,9 +47,15 @@ export function OfficeSelectionCutout({ value }: Readonly<{ value: OfficeSelecti
     const lines = [...rows.entries()];
     const more = lines.length - shownRows;
     const shown = lines.slice(0, more === 1 ? shownRows + 1 : shownRows);
-    const shownColumns = [...columns].sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).slice(0, 3);
+    const allColumns = [...columns].sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
     const textAt = (line: { texts: Map<string, string> }, column: string) => line.texts.get(column) ?? '';
     const numbered = new Set(value.cells.filter(cell => typeof cell.value === 'number').map(cell => cell.ref.replace(/[0-9]+$/u, '')));
+    // A pointed row or sheet brings its own names, so no column beside it has to say what a row is.
+    const leading = value.cells.filter(cell => cell.ref.replace(/[0-9]+$/u, '') === allColumns[0]);
+    const ownNames = !numbered.has(allColumns[0] ?? '') && leading.some(cell => cell.text) && leading.every(cell => !cell.name);
+    const shownColumns = allColumns.slice(0, ownNames ? shownColumnCount : shownColumnCount - 1);
+    const moreColumns = allColumns.length - shownColumns.length;
+    const moreRows = more > 1 ? more : 0;
     const [firstColumn = '', ...nextColumns] = shownColumns;
     // A title has nothing beside it: it runs over the next columns, as in the sheet, and does not widen its own.
     const hasNext = (line: { texts: Map<string, string> }) => nextColumns.some(column => textAt(line, column) !== '');
@@ -57,29 +66,32 @@ export function OfficeSelectionCutout({ value }: Readonly<{ value: OfficeSelecti
     const cellStyle = { minHeight: 21, justifyContent: 'center', paddingHorizontal: 9, borderTopWidth: 1, borderTopColor: colors.divider } as const;
     return <View testID="office-attachment" style={{ maxWidth: 280 }}>
         <View style={{ flexDirection: 'row' }}>
-            <View style={{ flexGrow: 1, flexShrink: named ? wordsGiveWay : 0, minWidth: 48 }}>
+            {ownNames ? null : <View style={{ flexGrow: 1, flexShrink: named ? wordsGiveWay : 0, minWidth: 48 }}>
                 {shown.map(([row, line]) => <View key={row} style={cellStyle}>
                     <Text variant="meta" tone="secondary" numberOfLines={1} value={line.name} />
                 </View>)}
-            </View>
-            <View style={{ flexDirection: 'row', flexShrink: hasWords ? wordsGiveWay : 1, minWidth: 0 }}>
+            </View>}
+            <View style={{ flexDirection: 'row', flexGrow: ownNames ? 1 : 0, flexShrink: hasWords ? wordsGiveWay : 1, minWidth: 0 }}>
                 <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.focus, opacity: 0.09 }} />
-                {shownColumns.map(column => <View key={column} style={{ flexShrink: numbered.has(column) ? 1 : wordsGiveWay, minWidth: 0 }}>
+                {shownColumns.map(column => <View key={column} style={{ flexGrow: ownNames && column === firstColumn ? 1 : 0,
+                    flexShrink: numbered.has(column) ? 1 : wordsGiveWay, minWidth: ownNames && column === firstColumn ? 48 : 0 }}>
                     {shown.map(([row, line]) => <View key={row} style={{ ...cellStyle, borderLeftColor: colors.divider,
-                        ...(titles.has(row) && column !== firstColumn ? { paddingLeft: 10 } : { borderLeftWidth: 1 }),
+                        ...(ownNames && column === firstColumn ? {} : titles.has(row) && column !== firstColumn ? { paddingLeft: 10 } : { borderLeftWidth: 1 }),
                         alignItems: numbered.has(column) ? 'flex-end' : 'flex-start' }}>
                         <Text variant="meta" emphasis="semiBold" numberOfLines={1} value={titles.has(row) ? noText : textAt(line, column)} />
                     </View>)}
                 </View>)}
-                {titles.size > 0 ? <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 1, pointerEvents: 'none' }}>
+                {titles.size > 0 ? <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: ownNames ? 0 : 1, pointerEvents: 'none' }}>
                     {shown.map(([row, line]) => <View key={row} style={{ ...cellStyle, borderTopColor: 'transparent', alignItems: 'flex-start' }}>
                         <Text variant="meta" emphasis="semiBold" numberOfLines={1} value={titles.has(row) ? textAt(line, firstColumn) : noText} />
                     </View>)}
                 </View> : null}
             </View>
         </View>
-        {more > 1 ? <View style={{ borderTopWidth: 1, borderTopColor: colors.divider, paddingHorizontal: 9, paddingTop: 3, paddingBottom: 5 }}>
-            <Text variant="meta" tone="secondary" value={copy('officePage.moreRows', { count: more })} />
+        {moreRows || moreColumns ? <View style={{ borderTopWidth: 1, borderTopColor: colors.divider, paddingHorizontal: 9, paddingTop: 3, paddingBottom: 5 }}>
+            <Text variant="meta" tone="secondary" value={copy(moreRows
+                ? moreColumns === 0 ? 'officePage.moreRows' : moreColumns === 1 ? 'officePage.moreRowsAndColumn' : 'officePage.moreRowsAndColumns'
+                : moreColumns === 1 ? 'officePage.moreColumn' : 'officePage.moreColumns', { count: moreRows || moreColumns, columns: moreColumns })} />
         </View> : null}
     </View>;
 }
