@@ -166,7 +166,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const context = element('div', { 'data-comments-context': '' });
     context.hidden = true;
     const contextText = element('span');
-    context.append(contextText, button('Remove pin', () => { client.discardPostDraft(); setPicked([]); render(); }, { 'aria-label': 'Remove pin', 'data-icon': 'close' }));
+    context.append(contextText, button('Remove pin', () => { setPicked([]); render(); }, { 'aria-label': 'Remove pin', 'data-icon': 'close' }));
     const text = element('textarea', { rows: '2', 'aria-label': 'Comment', placeholder: 'Add a comment…' });
     const who = element('div', { 'data-comments-who': '' });
     const nameField = element('label');
@@ -365,7 +365,12 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!result.ok) { await failWrite(result.failure); return false; }
             showPostedComment(result.value);
             selected = result.value.id;
-            if (!rootDraftChanged && picked === submittedPins) {
+            const samePins = picked.length === submittedPins.length && picked.every(({ pin }, index) => {
+                const submitted = submittedPins[index]!.pin;
+                return pin.frameId === submitted.frameId && pin.nodeId === submitted.nodeId
+                    && pin.x === submitted.x && pin.y === submitted.y;
+            });
+            if (!rootDraftChanged && samePins) {
                 text.value = '';
                 setPicked([]);
             }
@@ -936,7 +941,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
 
     const pick = (pin: PublicShareReviewPin, label: string) => {
         if (!canPost()) return;
-        client.discardPostDraft();
         setPicked([{ pin, label }]);
         setCollapsed(false);
         render();

@@ -1631,6 +1631,65 @@ it.each(["pin", "reply", "identical root text"] as const)("preserves the next %s
   }
 });
 
+it.each(["pending confirmation", "lost response", "different paragraph"] as const)(
+  "keeps the identity of the selected quote on %s", async journey => {
+    const panel = document.createElement("aside");
+    const controller = new AbortController();
+    onTestFinished(() => controller.abort());
+    const first = createDeferred<Response>();
+    const quote = (prefix: string, start: number) => encodeMarkdownTextQuoteAnchor(
+      { kind: "text_quote", exact: "Welcome", prefix }, { start, end: start + 7, totalLength: 80 },
+    );
+    type Post = { localId: string; content: ReturnType<typeof plainComment>["content"] };
+    const posts: Post[] = [];
+    const stored = new Map<string, ReturnType<typeof plainComment>>();
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_, init) => {
+      if (init?.method !== "POST") return Response.json({ ...openReview, nextBeforeSeq: null, comments: [...stored.values()] });
+      const body: Post = JSON.parse(String(init.body));
+      posts.push(body);
+      const comment = stored.get(body.localId) ?? { ...plainComment(`posted-${stored.size}`, "", stored.size + 1), content: body.content };
+      stored.set(body.localId, comment);
+      if (posts.length === 1) return first.promise;
+      return Response.json({ comment });
+    });
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("No comments yet"));
+    const form = panel.querySelector("form")!;
+    const composer = form.querySelector("textarea")!;
+    const send = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+    const enter = () => typeIn(form, "textarea", "Check this greeting");
+    typeIn(form, 'input[autocomplete="name"]', "Guest");
+    layer.pick!(quote("First paragraph: ", 17), "Welcome");
+    enter();
+    send();
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+
+    if (journey === "pending confirmation") {
+      layer.pick!(quote("First paragraph: ", 17), "Welcome");
+      first.resolve(Response.json({ comment: [...stored.values()][0] }));
+    } else {
+      first.reject(new TypeError("Response lost after Home saved the comment"));
+      await vi.waitFor(() => expect(panel.textContent).toContain("Happier could not be reached"));
+      layer.pick!(journey === "lost response" ? quote("First paragraph: ", 17) : quote("Second paragraph: ", 50), "Welcome");
+      send();
+    }
+
+    await vi.waitFor(() => expect(composer.value).toBe(""));
+    expect(stored.size).toBe(journey === "different paragraph" ? 2 : 1);
+    if (journey === "lost response") expect(posts[1]).toEqual(posts[0]);
+    if (journey === "different paragraph") expect(posts[1]?.localId).not.toBe(posts[0]?.localId);
+    if (journey === "different paragraph") return;
+
+    layer.pick!(quote("First paragraph: ", 17), "Welcome");
+    enter();
+    send();
+    await vi.waitFor(() => expect(composer.value).toBe(""));
+    expect(stored.size).toBe(2);
+    expect(posts.at(-1)?.localId).not.toBe(posts[0]?.localId);
+  },
+);
+
 it("keeps the next edit when an earlier one finishes, and says the panel is open after choosing a pin", async () => {
   const saved = createDeferred<Response>();
   const pin = { frameId: "frame", nodeId: "first", x: 0.25, y: 0.5 };
