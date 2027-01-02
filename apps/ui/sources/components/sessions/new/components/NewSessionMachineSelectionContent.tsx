@@ -115,6 +115,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
      * so opening the page does not scroll it down to this list.
      */
     presentation?: 'inline';
+    /** Content before the search and machine rows that scrolls with the list. */
+    bodyHeader?: React.ReactNode;
     /** Content after the last machine that scrolls with the list, so a long list cannot clip it (see `SelectionList` `bodyFooter`). */
     bodyFooter?: React.ReactNode;
     /** Exposes the list to an agent's UI commands under this scope, as `MachineSelector` does. */
@@ -278,6 +280,8 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
             roster
             inputSuffix={showKindFilter ? <View style={styles.filterSlot}>{kindHeader.filterButton}</View> : undefined}
             inputAccessoryRow={showKindFilter && kindHeader.tokenRow ? <View style={styles.tokenRow}>{kindHeader.tokenRow}</View> : undefined}
+            inputPlacement={props.bodyHeader != null ? 'body' : undefined}
+            bodyHeader={props.bodyHeader}
             bodyFooter={props.bodyFooter}
             // Narrowing by Kind or by search changes the rows, not the popover: it keeps its size and its anchored place.
             heightBehavior={

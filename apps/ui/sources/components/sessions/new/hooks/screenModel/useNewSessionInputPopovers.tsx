@@ -238,6 +238,10 @@ export function useNewSessionInputPopovers(params: Readonly<{
         project: params.project,
         temporaryComputers: cloudSelected ? undefined : temporaryComputers,
         destinations: cloudDestinations,
+        bodyHeader: cloudWhere && effectiveCloudWhereStep === 'controller' ? (
+            <CloudWhereStepHeader cloud={cloudWhere} title={t('newSession.cloudWhere.startedFrom')}
+                onBack={() => setCloudWhereStep('cloud')} />
+        ) : undefined,
         onOpenMachinePresets: params.onOpenMachinePresets,
         onOpenAddMachine: params.onOpenAddMachine,
         onOpen: params.onMachinePickerOpen,
@@ -250,19 +254,15 @@ export function useNewSessionInputPopovers(params: Readonly<{
             ...standardMachinePopover,
             // The Where picker with a cloud destination is the composer's own picker width (providers-gaps r4 cl-list/cl-step).
             maxWidthCap: AGENT_INPUT_POPOVER_WIDTH_PX,
+            scrollEnabled: effectiveCloudWhereStep === 'cloud',
             renderContent: props => effectiveCloudWhereStep === 'cloud' ? (
                 <CloudWhereStep cloud={cloudWhere} onBack={() => setCloudWhereStep('list')}
                     onChooseController={() => setCloudWhereStep('controller')} />
-            ) : effectiveCloudWhereStep === 'controller' ? (
-                <>
-                    <CloudWhereStepHeader cloud={cloudWhere} title={t('newSession.cloudWhere.startedFrom')}
-                        onBack={() => setCloudWhereStep('cloud')} />
-                    {typeof standardMachinePopover.renderContent === 'function'
-                        ? standardMachinePopover.renderContent({ ...props, requestClose: () => setCloudWhereStep('cloud') })
-                        : standardMachinePopover.renderContent}
-                </>
             ) : typeof standardMachinePopover.renderContent === 'function'
-                ? standardMachinePopover.renderContent(props) : standardMachinePopover.renderContent,
+                ? standardMachinePopover.renderContent(effectiveCloudWhereStep === 'controller'
+                    ? { ...props, requestClose: () => setCloudWhereStep('cloud') }
+                    : props)
+                : standardMachinePopover.renderContent,
             onRequestOpen: () => {
                 setCloudWhereStep(null);
                 standardMachinePopover.onRequestOpen?.();

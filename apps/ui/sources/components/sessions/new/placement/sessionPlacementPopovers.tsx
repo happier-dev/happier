@@ -202,6 +202,7 @@ export type SessionMachineChoiceParams = Readonly<{
   }>;
   /** Places that are not one of your Machines (an Agent's own cloud), listed after the Machines. */
   destinations?: NewSessionMachineSelectionContentProps['destinations'];
+  bodyHeader?: MachineSelectionContentProps['bodyHeader'];
   /** Existing Machines presets route, the managed group's trailing destination. */
   onOpenMachinePresets?: () => void;
   /** Existing Add a machine route, the machine list's last row. */
@@ -248,6 +249,7 @@ type MachinePopoverRenderParams = Readonly<{
   executionTarget: SessionAuthoringExecutionTargetV2 | null;
   temporaryComputers: SessionMachineChoiceParams['temporaryComputers'];
   destinations: SessionMachineChoiceParams['destinations'];
+  bodyHeader: SessionMachineChoiceParams['bodyHeader'];
   managedMachines: SessionMachineChoiceParams['managedMachines'];
   selectedManagedMachine: SessionMachineChoiceParams['selectedManagedMachine'];
   managedPlacementPreset: SessionMachineChoiceParams['managedPlacementPreset'];
@@ -351,6 +353,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       selectedServerId={renderParams.selectedServerId}
       temporaryComputers={temporaryComputers}
       destinations={renderParams.destinations}
+      bodyHeader={renderParams.bodyHeader}
       managedMachines={renderParams.managedMachines}
       selectedManagedMachine={renderParams.selectedManagedMachine}
       managedPlacementPreset={renderParams.managedPlacementPreset}
@@ -542,6 +545,7 @@ export function useSessionMachineChoicePopover(
     executionTarget,
     temporaryComputers: params.temporaryComputers,
     destinations: params.destinations,
+    bodyHeader: params.bodyHeader,
     managedMachines: params.managedMachines,
     selectedManagedMachine: params.selectedManagedMachine,
     managedPlacementPreset: params.managedPlacementPreset,
@@ -587,6 +591,7 @@ export function useSessionMachineChoicePopover(
         />
       ),
       ...LARGE_PICKER_LAYOUT,
+      scrollEnabled: false,
       onRequestOpen: () => {
         if (Platform.OS === 'web' && store.current.measureWebPickerReady) {
           store.journey?.cancel();
