@@ -37,6 +37,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { LaunchProfileArtifactReferenceV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
@@ -44,6 +45,7 @@ import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRo
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -83,6 +85,7 @@ import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { startCliAuthLoginForTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
 import { loadTerminalEnrollmentApprover } from '../../src/testkit/daemon/projectDaemonEnrollment';
+import { OFFICE_ACTION_REFS } from '../../../plugins/document-previews/src/office/officeActionIds';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/adapter';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
@@ -491,6 +494,70 @@ it.each(appWorkflowCases)(
     }, { surface: 'coreAction', confirmation: 'direct' });
   }, 600_000,
 );
+
+it('reads a checkout from a manually started Code step on a Full guest placement', async () => {
+  const { owner, guest } = people.plain;
+  const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
+  const guestId = accountIdOf(guest);
+  const ownerId = accountIdOf(owner);
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: guestId },
+  })).toMatchObject({ kind: 'saved' });
+
+  const { machineId } = machine.target;
+  const onMachine = {
+    executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } },
+  } as const;
+  const bytes = await readFile(join(repoRootDir(), 'packages/plugins/document-previews/test/office/fixtures/b.pptx'));
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await initGitRepo({ repoDir: machine.workspaceDir });
+  await writeFile(join(machine.workspaceDir, 'report.pptx'), bytes);
+
+  await guest.withPersonActionClient(async execute => {
+    const act = async (actionId: ActionId, input: unknown) => {
+      const result = await execute(actionId, input, onMachine);
+      if (!result.ok) throw new Error(`${actionId} refused: ${JSON.stringify(result)}`);
+      return result.result;
+    };
+    const opened = OpenProjectResultV1Schema.parse(await act('projects.open', {
+      ...machine.target, source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' },
+    }));
+    if (opened.kind !== 'opened') throw new Error(`Project open: ${opened.kind}`);
+    const args = { address: { v: 1, source: { kind: 'workspaceFile', machineId,
+      workspaceId: opened.workspace.workspaceId, path: 'report.pptx' },
+      place: { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:1' }, label: 'Picture 1' } };
+    const action = OFFICE_ACTION_REFS.inspect;
+    const direct = await act('action.invoke', { action, input: args });
+    expect(direct).toMatchObject({ kind: 'inspected', address: { sha256 } });
+
+    const runId = randomUUID();
+    const recorded = fixture.requestProxy;
+    if (!recorded) throw new Error('Expected the Home request recorder');
+    const beforeStart = recorded.entries().length;
+    const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+        kind: 'code', id: 'read-checkout', input: [],
+        code: `return await tools.call(${JSON.stringify({ source: 'happier', tool: formatQualifiedPluginActionId(action), args })});`,
+      }] } },
+    }));
+    expect(run.id).toBe(runId);
+    const outcome = await act('workflow.run.wait', { runId, timeoutSeconds: 180, conditions: ['terminal', 'attention'] });
+    const details = WorkflowInvocationListResultV1Schema.parse(await act(
+      'workflow.run.invocations.list', { runId, includeContent: true },
+    )).invocationDetails;
+    const code = details?.find(row => row.progress.invocationPath.blockId === 'read-checkout');
+    expect(outcome, JSON.stringify(code?.progress.reason)).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    expect(code?.progress.result).toEqual(direct);
+    const checkoutRequests = recorded.entries().slice(beforeStart).filter(row => row.path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`));
+    const checkoutAccounts = checkoutRequests.map(row => {
+      const authorization = row.headers.authorization;
+      return typeof authorization === 'string' ? readAccountIdFromToken(authorization.replace(/^Bearer /u, '')) : null;
+    });
+    expect(checkoutAccounts).toContain(guestId);
+    expect(checkoutAccounts).not.toContain(ownerId);
+  });
+}, 600_000);
 
 it("starts a plain guest's saved Workflow with their Preset on a Restricted computer", async () => {
   const { owner, guest } = people.plain;
