@@ -1231,8 +1231,95 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('keeps heard words when Hosted corrects a partially synthesized reply to empty', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
+    const { defaultVoiceBridgeLimits } = await import('../../../../../packages/voice-realtime-bridge/src/limits');
+    const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
+    const { getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+    const heard = 'Already heard.';
+    const unfinished = 'I can check.';
+    const sentPartialAudio = createDeferred<void>();
+    const audioFinals: unknown[] = [];
+    let disposeBridge: (() => void) | undefined;
+    let question: string | undefined;
+    let replies = 0;
+    let eventId = 0;
+
+    class BridgeSocket extends XaiVoiceWebSocket {
+      private readonly wire = new EventEmitter();
+
+      override send(frame: string) {
+        super.send(frame);
+        disposeBridge ??= openVoiceSession(this.wire as Parameters<typeof openVoiceSession>[0], 'spoken-correction', 'conversation', {
+          async *llm() {
+            if (++replies === 1) {
+              yield { text: heard };
+              return;
+            }
+            if (replies === 2) {
+              yield { text: `${unfinished} Starting now` };
+              await sentPartialAudio.promise;
+              yield { calls: [{ id: 'list-while-speaking', type: 'function',
+                function: { name: 'listSessions', arguments: '{"limit":1}' } }] };
+            }
+          },
+          stt(emit) {
+            return { append() {
+              if (!question) return;
+              const text = question;
+              question = undefined;
+              emit({ type: 'start' });
+              emit({ type: 'final', text });
+            }, commit() {}, close() {} };
+          },
+          tts: { async *synthesize(text, signal) {
+            if (text === heard) {
+              yield Buffer.alloc(4800);
+              return;
+            }
+            if (signal.aborted) return;
+            yield Buffer.alloc(480);
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+          } },
+        }, defaultVoiceBridgeLimits, (type, fields) => {
+          this.emit('message', { data: JSON.stringify({ ...fields, type, event_id: String(++eventId) }) });
+          if (replies === 2 && type === 'response.output_audio.delta') sentPartialAudio.resolve();
+          if (type === 'response.output_audio_transcript.done') audioFinals.push(fields && 'transcript' in fields ? fields.transcript : undefined);
+        }, code => { throw new Error(code); });
+        this.wire.emit('message', Buffer.from(frame));
+      }
+    }
+
+    serveHostedVoiceCalls();
+    const call = await openHostedVoiceCall(environment, true, BridgeSocket);
+    try {
+      const binding = getVoiceSessionPresentedBinding();
+      if (!binding) throw new Error('Expected the mounted conversation');
+      const assistants = () => readCanonicalVoiceTranscriptSnapshot(binding.conversationSessionId)
+        .filter(row => row.role === 'assistant' && row.final && row.text).map(row => row.text);
+      const persistedAssistants = () => selectVoiceTranscriptEntriesForConversationSession(storage.getState(), binding.conversationSessionId)
+        .filter(row => row.kind === 'assistant').map(row => row.text);
+      await vi.waitFor(() => expect(call.speaker.processor.onaudioprocess).not.toBeNull());
+      const input = Float32Array.from({ length: 2400 }, (_, index) => 0.19 * Math.sin(index / 10));
+      question = 'Tell me the first result.';
+      call.speaker.emitInput(input);
+      await vi.waitFor(() => expect(persistedAssistants()).toEqual([heard]));
+      for (const source of call.speaker.sources) source.onended?.();
+      question = 'Can you check another thing?';
+      call.speaker.emitInput(input);
+      await vi.waitFor(() => expect(audioFinals).toEqual([heard, '']));
+      await settleHostedVoiceEvents();
+      expect(assistants()).toEqual([heard]);
+      expect(persistedAssistants()).toEqual([heard]);
+    } finally {
+      await call.close();
+      disposeBridge?.();
+    }
+  });
+
   it.each(['idle Stop', 'playback only', 'spoken overlap', 'protected correction',
-    'unconfirmed overlap', 'acoustic false start', 'hold while thinking', 'hold while speaking'] as const)(
+    'unconfirmed overlap', 'acoustic false start', 'hold while thinking', 'hold while speaking', 'manual Stop', 'manual Stop speaking'] as const)(
     'keeps Hosted playback and transport consistent during %s', async mode => {
       const context = new TestVoiceAudioContext();
       const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
@@ -1316,12 +1403,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await vi.waitFor(() => expect(context.sources).toHaveLength(1));
         const source = context.sources[0]!;
         await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
-        if (mode === 'hold while speaking') {
-          expect(composed.adapter.getSnapshot().mode).toBe('speaking');
-          await verifyHeldInputInterruptsReply();
-          await vi.waitFor(() => expect(source.stop).toHaveBeenCalled());
-          return;
-        }
         stage = 'attach the shared microphone to WebVAD';
         await vi.waitFor(() => expect(hostedVadBoundary.start).toHaveBeenCalledOnce());
         const assistantReply = 'Here is the whole answer before you continue';
@@ -1344,6 +1425,17 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         context.currentTime = 0.25;
 
         stage = mode;
+        if (mode === 'hold while speaking' || mode === 'manual Stop' || mode === 'manual Stop speaking') {
+          expect(composed.adapter.getSnapshot().mode).toBe('speaking');
+          if (mode === 'hold while speaking') await verifyHeldInputInterruptsReply();
+          else await composed.adapter.interrupt({ sessionId: composed.controlSessionId, replyOnly: mode === 'manual Stop speaking' });
+          await vi.waitFor(() => expect(source.stop).toHaveBeenCalledOnce());
+          await vi.waitFor(() => expect(socket.sent.map(frame => JSON.parse(frame))
+            .filter(event => event.type === 'conversation.item.truncate'))
+            .toEqual([expect.objectContaining({ item_id: 'assistant', audio_end_ms: 250 })]));
+          return;
+        }
+
         if (mode === 'playback only') {
           context.emitInput(new Float32Array(2_400));
           expect(source.stop).not.toHaveBeenCalled();

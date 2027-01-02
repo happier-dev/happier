@@ -151,6 +151,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   }
 
   const protocol = createOpenAiRealtimeProtocolAdapter({
+    mode,
     onInputCommitted: () => { answeringTypedTurn = false; },
     usesPcm: () => activePcmAttemptId !== null,
     observeHostTextPlayback: (event) => hostedHostText?.observe(event)?.status === 'unavailable',

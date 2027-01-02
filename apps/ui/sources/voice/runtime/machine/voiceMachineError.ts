@@ -1,4 +1,4 @@
-import { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
+import { CODEX_REALTIME_RETRY_UNAVAILABLE, CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import { isHostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
@@ -131,7 +131,7 @@ export function isVoiceMachineErrorKind(value: unknown): value is VoiceMachineEr
 
 /** Shared typed-refusal and retained reason classification for Local Voice and unknown-error ingress. */
 export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: VoiceMachineErrorKind): VoiceMachineErrorKind {
-    if (reason === 'audio_user_gesture_required') return 'service_temporarily_unavailable';
+    if (reason === 'audio_user_gesture_required' || reason === CODEX_REALTIME_RETRY_UNAVAILABLE) return 'service_temporarily_unavailable';
     if (reason === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE) return 'feature_unavailable';
     if (reason === 'agent_signed_out') return 'authentication_required';
     if (readSessionInputHeldCauseV1(reason) !== null || reason === 'VOICE_AGENT_TARGET_SESSION_INACTIVE'

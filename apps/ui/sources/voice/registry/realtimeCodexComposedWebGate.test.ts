@@ -1460,6 +1460,57 @@ describe('realtime_codex normal web composed gate', () => {
     }
   });
 
+  it('reports the retained Codex stop before acquiring the microphone and starts once it closes', async () => {
+    const diagnosticCode = 'codex_realtime_retry_unavailable';
+    let closeObserved = false;
+    const watched = createDeferred<unknown>();
+    rpcBoundary.sessionRpc.mockImplementation(async ({ method }) => {
+      if (method.endsWith('.inspect')) {
+        return closeObserved
+          ? { ok: true, status: 'available', transport: 'webrtc' }
+          : { ok: false, status: 'unavailable', reason: 'session_unavailable', code: diagnosticCode, message: diagnosticCode };
+      }
+      if (method.endsWith('.start')) {
+        return { ok: true, status: 'started', transport: { kind: 'webrtc', answerSdp: 'v=0\r\na=retry-answer\r\n' } };
+      }
+      if (method.endsWith('.watch')) return await watched.promise;
+      if (method.endsWith('.stop')) {
+        watched.resolve({ ok: true, status: 'terminal', event: { kind: 'terminal', reason: 'stopped' } });
+        return { ok: true, status: 'stopped' };
+      }
+      throw new Error(`unexpected session RPC: ${method}`);
+    });
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const hostLease = createBundledConversationRuntimeHostLease();
+    const host = Object.freeze({ ...hostLease.host, getPlatform: () => 'web' as const, createMicSession: browser.createMicSession });
+    const runtime = await activateCodexEntry({ host, authorityHost: hostLease.host });
+    registerVoiceAdapters([runtime.adapter]);
+    const requestedTargetSessionAddress = { serverId: activeServerId, sessionId: 'codex-direct-session' };
+    const input = { sessionId: requestedTargetSessionAddress.sessionId, requestedTargetSessionAddress };
+
+    try {
+      await expect(runtime.adapter.start(input)).rejects.toMatchObject({ code: diagnosticCode });
+      expect(runtime.adapter.getSnapshot()).toMatchObject({
+        status: 'error', errorMessage: diagnosticCode, errorRecoveryAction: 'retry', errorPresentation: 'error',
+      });
+      expect(browser.micSession.ensureActive).not.toHaveBeenCalled();
+      expect(browser.peers).toHaveLength(0);
+      expect(rpcBoundary.sessionRpc.mock.calls.map(([request]) => request.method.split('.').at(-1))).toEqual(['inspect']);
+
+      closeObserved = true;
+      const starting = runtime.adapter.start(input);
+      const peer = await browser.peerCreated();
+      await peer.dataChannelCreated;
+      peer.channel.open();
+      await starting;
+      expect(runtime.adapter.getSnapshot().status).toBe('connected');
+    } finally {
+      await runtime.dispose();
+      hostLease.revoke();
+      browser.restore();
+    }
+  });
+
   it('preserves a safe start diagnostic through the canonical machine and excludes raw provider text', async () => {
     const rawProviderText = 'upstream rejected /Users/private/repository token=secret';
     rpcBoundary.sessionRpc.mockImplementation(async (input: Readonly<{
@@ -1524,11 +1575,11 @@ describe('realtime_codex normal web composed gate', () => {
   });
 
   it.each([
-    'codex_realtime_retry_unavailable',
-    'codex_realtime_runtime_restart_required',
+    { diagnosticCode: 'codex_realtime_retry_unavailable', state: { status: 'error', errorCode: 'service_temporarily_unavailable', errorPresentation: 'error' } },
+    { diagnosticCode: 'codex_realtime_runtime_restart_required', state: { status: 'disconnected', errorCode: 'provider_error', errorPresentation: 'notice' } },
   ] as const)(
-    'keeps the %s start diagnostic as a generic user-retryable provider failure',
-    async (diagnosticCode) => {
+    'keeps the $diagnosticCode start failure user-retryable',
+    async ({ diagnosticCode, state }) => {
       rpcBoundary.sessionRpc.mockImplementation(async (input: Readonly<{
         method: string;
       }>) => {
@@ -1564,11 +1615,9 @@ describe('realtime_codex normal web composed gate', () => {
           message: diagnosticCode,
         });
         expect(runtime.adapter.getSnapshot()).toMatchObject({
-          status: 'disconnected',
-          errorCode: 'provider_error',
+          ...state,
           errorMessage: diagnosticCode,
           errorRecoveryAction: 'retry',
-          errorPresentation: 'notice',
         });
         expect(rpcBoundary.sessionRpc.mock.calls.filter(
           ([input]) => String((input as Readonly<{ method?: unknown }>).method).endsWith('.start'),
@@ -1582,11 +1631,11 @@ describe('realtime_codex normal web composed gate', () => {
   );
 
   it.each([
-    'codex_realtime_retry_unavailable',
-    'codex_realtime_runtime_restart_required',
+    { diagnosticCode: 'codex_realtime_retry_unavailable', state: { status: 'error', errorCode: 'service_temporarily_unavailable', errorPresentation: 'error' } },
+    { diagnosticCode: 'codex_realtime_runtime_restart_required', state: { status: 'disconnected', errorCode: 'provider_error', errorPresentation: 'notice' } },
   ] as const)(
-    'matches that generic user-retryable policy when %s arrives after start',
-    async (diagnosticCode) => {
+    'keeps $diagnosticCode user-retryable when it arrives after start',
+    async ({ diagnosticCode, state }) => {
       let resolveWatch!: (value: unknown) => void;
       rpcBoundary.sessionRpc.mockImplementation(async (input: Readonly<{
         method: string;
@@ -1645,11 +1694,9 @@ describe('realtime_codex normal web composed gate', () => {
           },
         });
         await waitForTestEvent(runtime.adapter.subscribe!, () => expect(runtime.adapter.getSnapshot()).toMatchObject({
-          status: 'disconnected',
-          errorCode: 'provider_error',
+          ...state,
           errorMessage: diagnosticCode,
           errorRecoveryAction: 'retry',
-          errorPresentation: 'notice',
         }));
         expect(runtime.adapter.getSnapshot().errorFailureCause).toEqual(failureCause);
         expect(rpcBoundary.sessionRpc.mock.calls.filter(

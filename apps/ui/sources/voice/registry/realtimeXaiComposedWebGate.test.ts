@@ -971,6 +971,56 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     }
   });
 
+  it('replays the call made without native resumption when it is turned back on', async () => {
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({
+      sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+      conversationSelection: { kind: 'continue', conversationSessionAddress: {
+        serverId: getActiveServerSnapshot().serverId, sessionId: XAI_HISTORY_SESSION_ID,
+      } },
+    });
+    const stop = () => composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+    const nativeId = 'conv-before-resumption-disabled';
+    const words = 'I said this while resumption was disabled.';
+    try {
+      await start();
+      FakeWebSocket.instances[0]!.emitConversationId(nativeId);
+      await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
+        'happier.voice.xai/realtime-grok',
+      )?.conversationId).toBe(nativeId));
+      await stop();
+
+      await environment.installSettings(false, 'original');
+      await start();
+      const withoutResume = FakeWebSocket.instances[1]!;
+      expect(new URL(withoutResume.url).searchParams.has('conversation_id')).toBe(false);
+      withoutResume.emit('message', { data: JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed', item_id: 'without-resume',
+        event_id: 'without-resume-final', transcript: words,
+      }) });
+      await waitForTestEvent(storage.subscribe, () => expect(
+        selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+          .map(entry => entry.text),
+      ).toContain(words));
+      await stop();
+
+      await environment.installSettings(true, 'original');
+      await start();
+      const reenabled = FakeWebSocket.instances[2]!;
+      expect(new URL(reenabled.url).searchParams.has('conversation_id')).toBe(false);
+      expect(reenabled.sent.map(raw => JSON.parse(raw))).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'conversation.item.create', item: expect.objectContaining({
+          role: 'user', content: [expect.objectContaining({ text: words })],
+        }) }),
+      ]));
+      await stop();
+    } finally {
+      await composed.dispose();
+    }
+  });
+
   it('starts fresh with memory Off even when the selected Grok carrier has a native conversation', async () => {
     await environment.installSettings(true);
     const composed = await environment.createRuntime();

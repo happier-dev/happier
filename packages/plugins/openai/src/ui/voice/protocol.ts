@@ -43,7 +43,7 @@ type OpenAiDecodedMediaEvent =
   | Readonly<{ type: 'conversation.item.input_audio_transcription.delta'; item_id: string; delta?: string }>
   | Readonly<{ type: 'conversation.item.input_audio_transcription.completed'; item_id: string; transcript: string }>
   | Readonly<{ type: 'response.output_audio_transcript.delta'; response_id?: string; item_id: string; delta: string }>
-  | Readonly<{ type: 'response.output_audio_transcript.done'; response_id?: string; item_id: string; transcript: string }>
+  | Readonly<{ type: 'response.output_audio_transcript.done'; response_id?: string; item_id: string; transcript?: string }>
   | Readonly<{ type: 'response.output_text.delta' | 'response.output_text.done'; response_id?: string; item_id: string; text: string }>;
 
 function nonEmptyString(value: unknown): value is string {
@@ -53,6 +53,7 @@ function nonEmptyString(value: unknown): value is string {
 function decodeOpenAiMediaEvent(
   candidate: Record<string, unknown>,
   wireType: string,
+  mode: 'hosted' | 'external',
 ): OpenAiDecodedMediaEvent | null {
   const type = normalizeOpenAiRealtimeEventType(wireType);
   switch (type) {
@@ -101,8 +102,14 @@ function decodeOpenAiMediaEvent(
       const itemId = candidate.item_id;
       const transcript = candidate.transcript;
       const responseId = candidate.response_id;
-      if (!nonEmptyString(itemId) || typeof transcript !== 'string' || (responseId !== undefined && !nonEmptyString(responseId))) return null;
-      return responseId === undefined ? { type, item_id: itemId, transcript } : { type, response_id: responseId, item_id: itemId, transcript };
+      if (!nonEmptyString(itemId) || (responseId !== undefined && !nonEmptyString(responseId))) return null;
+      if (typeof transcript !== 'string' && (mode !== 'hosted' || transcript !== undefined)) return null;
+      return {
+        type,
+        item_id: itemId,
+        ...(responseId === undefined ? {} : { response_id: responseId }),
+        ...(transcript === undefined ? {} : { transcript }),
+      };
     }
     default:
       return null;
@@ -327,6 +334,7 @@ export function createOpenAiPcmSessionUpdate(
 }
 
 export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
+  mode?: 'hosted' | 'external';
   preflight?: (
     params: Parameters<NonNullable<RealtimeVoiceProviderProtocol['preflight']>>[0],
   ) => Promise<VoiceRealtimePreflight>;
@@ -340,6 +348,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
   /** The provider took a spoken turn into the conversation. */
   onInputCommitted?: () => void;
 }>): RealtimeVoiceProviderProtocol {
+  const mode = input.mode ?? 'external';
   const transcriptLadder = createVoiceTranscriptLadderMapper();
   const outputItemByResponseId = new Map<string, string | null>();
   let activeOutputResponseId: string | null = null;
@@ -438,7 +447,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
         });
         return Object.freeze([...finals, ...turnEvents]);
       }
-      const event = decodeOpenAiMediaEvent(candidate, candidate.type);
+      const event = decodeOpenAiMediaEvent(candidate, candidate.type, mode);
       if (!event) return [];
       const result: VoiceRealtimeCanonicalEvent[] = [];
       const startsConversation = event.type === 'session.created' || event.type === 'conversation.created';
@@ -501,7 +510,9 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
           result.push(mapped);
         }
       } else if (event.type === 'response.output_audio_transcript.done') {
-        const mapped = transcriptEvent({ itemId: event.item_id, eventId, role: 'assistant', incoming: text(event.transcript), mode: 'final' });
+        // Hosted sends an explicit empty correction when no synthesized words survived.
+        const incoming = mode === 'hosted' && event.transcript === '' ? '' : text(event.transcript);
+        const mapped = transcriptEvent({ itemId: event.item_id, eventId, role: 'assistant', incoming, mode: 'final' });
         if (mapped) {
           publishOutputItemIdentity(event.response_id, event.item_id, result);
           result.push(mapped);

@@ -1,5 +1,5 @@
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
+import type { CODEX_REALTIME_RETRY_UNAVAILABLE, CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import type { VoiceAdapterConversationBinding } from '@/voice/session/types';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -17,7 +17,7 @@ export type AgentRealtimeVoiceBindingDeclineCode = Extract<
   | 'unsupported_runtime'
   | 'update_required'
   | 'feature_unavailable'
-> | typeof CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE | 'VOICE_AGENT_TARGET_MACHINE_OFFLINE';
+> | typeof CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE | typeof CODEX_REALTIME_RETRY_UNAVAILABLE | 'VOICE_AGENT_TARGET_MACHINE_OFFLINE';
 
 /**
  * Whether an Agent-realtime conversation can be bound to a session, and — when

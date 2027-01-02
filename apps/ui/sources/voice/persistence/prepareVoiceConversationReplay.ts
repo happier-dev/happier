@@ -7,7 +7,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readCanonicalVoiceTranscriptAttemptKey } from '@/voice/transcript/canonicalProjector';
 import { hasVoiceTranscriptNoteMeta } from '@/voice/transcript/voiceTranscriptNoteMeta';
-import { isSameVoiceReplayRecipient, readVoiceReplayStretch, writeVoiceReplayStretch, type VoiceReplayRecipient } from './voiceProviderConversationMetadata';
+import { isSameVoiceReplayRecipient, readVoiceReplayStretch, writeVoiceReplayStretch, type VoiceReplayRecipient, type VoiceReplayStretch } from './voiceProviderConversationMetadata';
 
 type VoiceReplayCarrier = Readonly<{
   sequence: number;
@@ -40,6 +40,7 @@ export function prepareVoiceConversationReplay(input: VoiceReplayCarrier & Reado
   let sequence = input.sequence;
   let hadEarlierWords = false;
   let transcriptReadable = false;
+  let latestSpokenAttemptId: string | undefined;
   let replayed = false;
   let eligibleTurns: readonly VoiceReplayTextTurn[] = [];
   let persistence: Promise<unknown> = Promise.resolve();
@@ -75,7 +76,24 @@ export function prepareVoiceConversationReplay(input: VoiceReplayCarrier & Reado
       });
       hadEarlierWords = words.length > 0;
       report();
-      return words;
+      const stretch = prior;
+      if (!stretch || stretch.providerId !== input.providerId) return [];
+
+      const attemptIndexes = new Map(stretch.attemptIds.map((id, index) => [id, index]));
+      let latestSpokenIndex = -1;
+      const matchingWords = words.filter(({ seq, localId, role, meta }) => {
+        if ((seq ?? 0) <= stretch.afterSeq) return false;
+        const attemptId = readCanonicalVoiceTranscriptAttemptKey(localId, role);
+        const index = attemptId ? attemptIndexes.get(attemptId) : undefined;
+        if (index === undefined) return false;
+        const origin = readConversationTurnOriginV1FromMessageMeta(meta);
+        if (origin?.channel !== 'realtime_conversation' || !origin.source
+          || `${origin.source.pluginId}/${origin.source.contributionId}` !== input.providerId) return false;
+        latestSpokenIndex = Math.max(latestSpokenIndex, index);
+        return true;
+      });
+      latestSpokenAttemptId = stretch.attemptIds[latestSpokenIndex];
+      return matchingWords;
     }) : null;
   const epoch = input.readEpoch().catch(() => null);
 
@@ -108,16 +126,10 @@ export function prepareVoiceConversationReplay(input: VoiceReplayCarrier & Reado
     if (page && !memoryOff) void Promise.all([page, admission]).then(([words, recipient]) => {
       const stretch = prior;
       if (memoryOff || !stretch || !recipient || !isSameVoiceReplayRecipient(stretch, recipient) || !scopeIsCurrent()) return;
-      const attemptIds = new Set(stretch.attemptIds);
       const newest = [...words].sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0));
       const turns: VoiceReplayTextTurn[] = [];
       let seedChars = 0;
-      for (const { seq, localId, role, text, meta } of newest) {
-        if ((seq ?? 0) <= stretch.afterSeq) break;
-        const attempt = readCanonicalVoiceTranscriptAttemptKey(localId, role);
-        const origin = readConversationTurnOriginV1FromMessageMeta(meta);
-        if (!attempt || !attemptIds.has(attempt) || origin?.channel !== 'realtime_conversation' || !origin.source
-          || `${origin.source.pluginId}/${origin.source.contributionId}` !== input.providerId) continue;
+      for (const { role, text } of newest) {
         seedChars += text.length;
         if (seedChars > input.maxSeedChars || turns.length >= input.recentMessagesCount) break;
         turns.push({ role, text });
@@ -134,6 +146,16 @@ export function prepareVoiceConversationReplay(input: VoiceReplayCarrier & Reado
     };
   };
 
+  const coversEarlierTurns = (stretch: VoiceReplayStretch | null, attemptId: string): boolean => {
+    if (!stretch || stretch.providerId !== input.providerId) return false;
+    const savedIndex = stretch.attemptIds.indexOf(attemptId);
+    if (savedIndex < 0) return false;
+    // A native handle can span silent calls. Later words need evidence of a
+    // newer handle before native resumption can stand in for transcript replay.
+    return latestSpokenAttemptId === undefined
+      || savedIndex >= stretch.attemptIds.indexOf(latestSpokenAttemptId);
+  };
+
   return {
     prepare,
     rebind(carrier: VoiceReplayCarrier, readEpoch: () => Promise<number | null>) {
@@ -148,10 +170,9 @@ export function prepareVoiceConversationReplay(input: VoiceReplayCarrier & Reado
       if (reconnectMetadata !== undefined) {
         if (explicitlyOff(reconnectMetadata)) return false;
         if (attemptId === input.attemptId) return true;
-        const stretch = readVoiceReplayStretch(reconnectMetadata);
-        if (stretch?.providerId === input.providerId && stretch.attemptIds.includes(attemptId)) return true;
+        if (coversEarlierTurns(readVoiceReplayStretch(reconnectMetadata), attemptId)) return true;
       }
-      return transcriptReadable && prior?.providerId === input.providerId && prior.attemptIds.includes(attemptId);
+      return transcriptReadable && coversEarlierTurns(prior, attemptId);
     },
     recordUnrecognizedRecipient() {
       if (!recorded && prior && scopeIsCurrent()) {

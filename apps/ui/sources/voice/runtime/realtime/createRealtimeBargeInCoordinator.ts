@@ -140,11 +140,11 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
   };
 
   const readPlayedMs = (): number | null => {
-    const cursorAtSpeechOnset = deps.readPlaybackCursorMs?.();
+    const cursor = deps.readPlaybackCursorMs?.();
     return outputStartedAtPlaybackCursorMs !== null
-      && typeof cursorAtSpeechOnset === 'number'
-      && Number.isFinite(cursorAtSpeechOnset)
-      ? Math.max(0, cursorAtSpeechOnset - outputStartedAtPlaybackCursorMs)
+      && typeof cursor === 'number'
+      && Number.isFinite(cursor)
+      ? Math.max(0, cursor - outputStartedAtPlaybackCursorMs)
       : null;
   };
 
@@ -256,6 +256,17 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     }
   };
 
+  const confirmPlayback = (expected: Candidate): void => {
+    clearCandidate('confirmed');
+    if (expected.playedMs !== null) {
+      deps.onConfirmedInterruption?.({
+        controlSessionId: expected.controlSessionId,
+        playedMs: expected.playedMs,
+        assistantEntryId: expected.assistantEntryId,
+      });
+    }
+  };
+
   const confirmCandidate = async (
     expected: Candidate,
     continuation: (() => Promise<void>) | undefined,
@@ -277,14 +288,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       exactInterruptionReported: expected.assistantEntryId !== null,
     };
     confirmedTurn = confirmed;
-    clearCandidate('confirmed');
-    if (expected.playedMs !== null) {
-      deps.onConfirmedInterruption?.({
-        controlSessionId: expected.controlSessionId,
-        playedMs: expected.playedMs,
-        assistantEntryId: expected.assistantEntryId,
-      });
-    }
+    confirmPlayback(expected);
     try {
       if (shouldInterrupt) {
         await (options?.interrupt ?? deps.interrupt)(interruptedPlayback(expected));
@@ -371,6 +375,11 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         void maybeContinueConfirmedTurn(confirmed);
       }
       if (controlSessionId) deps.transitionToConnected(controlSessionId);
+    },
+    async interruptManually(interrupt: PlaybackControlHook = deps.interrupt): Promise<void> {
+      const output = beginCandidate();
+      if (output) confirmPlayback(output);
+      await interrupt(output ? interruptedPlayback(output) : undefined);
     },
     onLocalSpeechStarted(): void {
       if (deps.getInterruptionPolicy() === 'client_two_stage') beginCandidate();

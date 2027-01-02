@@ -812,6 +812,25 @@ describe('OpenAI Realtime protocol adapter', () => {
     }));
   });
 
+  it.each([
+    [{ transcript: '' }, ''],
+    [{}, 'Words from the audio stream'],
+  ] as const)('uses the Hosted transcript final with fields %j', (fields, expected) => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({
+      mode: 'hosted', prepare: async () => ({ kind: 'declined', code: 'unused' }),
+    });
+    adapter.decodeControl({
+      type: 'response.output_audio_transcript.delta', event_id: 'started', item_id: 'assistant',
+      delta: 'Words from the audio stream',
+    });
+    expect(adapter.decodeControl({
+      type: 'response.output_audio_transcript.done', event_id: 'finished', item_id: 'assistant', ...fields,
+    })).toContainEqual(expect.objectContaining({
+      type: 'transcript',
+      event: expect.objectContaining({ type: 'voice.transcript.final', text: expected }),
+    }));
+  });
+
   it('seals the accumulated transcript when a final restates no text of its own', () => {
     const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
 

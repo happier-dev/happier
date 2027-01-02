@@ -60,8 +60,7 @@ type CodexAppServerRealtimeConversation = AgentSessionRealtimeConversation & Rea
 type AttemptPhase =
   | 'negotiating'
   | 'started'
-  | 'active'
-  | 'terminal';
+  | 'active';
 
 type LifecycleSubscription = Readonly<{
   listener(event: AgentSessionRealtimeLifecycleEvent): void;
@@ -282,6 +281,12 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
   let attempt: Attempt | null = null;
   let preparing = false;
 
+  const isTerminal = (target: Attempt): boolean => target.stopRequested || target.terminal !== null;
+
+  const readRetryDiagnostic = () => attempt && isTerminal(attempt)
+    ? diagnostic('codex_realtime_retry_unavailable', 'Codex Realtime Voice cannot retry on this thread until upstream closure.')
+    : null;
+
   const cleanupAttempt = (target: Attempt): void => {
     if (target.timer) {
       clearTimeout(target.timer);
@@ -321,14 +326,20 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       !target.requestedCloseObserved
       || params.getThreadId() !== target.threadId
       || target.terminal?.kind !== 'terminal'
-      || (target.terminal.reason !== 'stopped' && target.startStatus !== 'started')
       || target.stopStatus !== 'succeeded'
     ) {
       return;
     }
-    // Native Stop acknowledges enqueueing. Its successful response and ordered
-    // requested close jointly retire an established attachment, including one
-    // that failed. A negotiation failure still retains ambiguous admission.
+    // The start response and V3 started notification prove admission even
+    // when the attempt failed before an answer could be delivered.
+    const admittedBeforeAnswer = target.phase === 'started' && target.requestAccepted;
+    if (
+      target.terminal.reason !== 'stopped'
+      && target.startStatus !== 'started'
+      && !(target.terminal.reason === 'error' && admittedBeforeAnswer)
+    ) {
+      return;
+    }
     cleanupAttempt(target);
   };
 
@@ -371,8 +382,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
     failureDiagnostic: PluginDiagnosticData,
     options?: Readonly<{ requestUpstreamStop?: boolean }>,
   ): void => {
-    if (target.phase === 'terminal') return;
-    target.phase = 'terminal';
+    if (isTerminal(target)) return;
     if (target.timer) {
       clearTimeout(target.timer);
       target.timer = null;
@@ -391,7 +401,8 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
 
   const maybeSettleStarted = (target: Attempt): void => {
     if (
-      target.phase !== 'started'
+      isTerminal(target)
+      || target.phase !== 'started'
       || !target.requestAccepted
       || target.answerSdp === null
     ) {
@@ -418,7 +429,6 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       'The selected Codex runtime returned an invalid realtime lifecycle notification.',
     );
     if (target.phase === 'active') {
-      target.phase = 'terminal';
       const cleanup = requestStop(target);
       publishTerminal(target, {
         kind: 'terminal',
@@ -438,8 +448,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       'stopped' | 'agent_session_disposed' | 'aborted'
     >,
   ): Promise<PluginDiagnosticData | null> => {
-    if (target.phase !== 'terminal') {
-      target.phase = 'terminal';
+    if (!isTerminal(target)) {
       if (target.timer) {
         clearTimeout(target.timer);
         target.timer = null;
@@ -611,7 +620,10 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
   const inspect = async (
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<AgentSessionRealtimeAvailability> => {
-    return (await resolveAvailability(options)).availability;
+    const { availability } = await resolveAvailability(options);
+    if (availability.status === 'unavailable') return availability;
+    const retryDiagnostic = readRetryDiagnostic();
+    return retryDiagnostic ? { status: 'unavailable', reason: 'session_unavailable', diagnostic: retryDiagnostic } : availability;
   };
 
   const start = async (
@@ -642,15 +654,8 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
     }
     if (preparing) return { status: 'busy' };
     if (attempt) {
-      return attempt.phase === 'terminal'
-        ? {
-          status: 'unavailable',
-          diagnostic: diagnostic(
-            'codex_realtime_retry_unavailable',
-            'Codex Realtime Voice cannot retry on this thread until upstream closure.',
-          ),
-        }
-        : { status: 'busy' };
+      const retryDiagnostic = readRetryDiagnostic();
+      return retryDiagnostic ? { status: 'unavailable', diagnostic: retryDiagnostic } : { status: 'busy' };
     }
 
     preparing = true;
@@ -760,7 +765,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       };
 
       register('thread/realtime/started', (record) => {
-        if (target.phase === 'terminal' || target.phase === 'active') return;
+        if (isTerminal(target) || target.phase === 'active') return;
         if (!isGeneratedRealtimeStartedNotification(record)) {
           failInvalidNotification(target);
           return;
@@ -790,7 +795,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         maybeSettleStarted(target);
       });
       register('thread/realtime/sdp', (record) => {
-        if (target.phase === 'terminal' || target.phase === 'active') return;
+        if (isTerminal(target) || target.phase === 'active') return;
         if (!isGeneratedRealtimeSdpNotification(record)) {
           failInvalidNotification(target);
           return;
@@ -831,7 +836,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         maybeSettleStarted(target);
       });
       register('thread/realtime/error', (record) => {
-        if (target.phase === 'terminal') return;
+        if (isTerminal(target)) return;
         if (!isGeneratedRealtimeErrorNotification(record)) {
           failInvalidNotification(target);
           return;
@@ -845,7 +850,6 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
           return;
         }
         if (target.phase === 'active') {
-          target.phase = 'terminal';
           const cleanup = requestStop(target);
           publishTerminal(target, {
             kind: 'terminal',
@@ -862,7 +866,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         // can release this thread fence only while the facade remains bound to
         // that thread, after its successful response and the ordered same-thread
         // requested close arrive. The JSON-RPC callback queue may deliver either
-        // fact first. Failed negotiations retain their admission fence.
+        // fact first. Negotiations with ambiguous admission stay fenced.
         if (target.stopRequested) {
           if (
             target.stopStatus !== null
@@ -875,14 +879,13 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
           }
           return;
         }
-        if (target.phase === 'terminal') return;
+        if (isTerminal(target)) return;
         if (!isGeneratedRealtimeClosedNotification(record)) {
           failInvalidNotification(target);
           return;
         }
         if (!target.terminal) {
           if (target.phase === 'active') {
-            target.phase = 'terminal';
             const cleanup = requestStop(target);
             publishTerminal(target, {
               kind: 'terminal',
@@ -908,7 +911,6 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
         );
         if (!target.terminal) {
           if (target.phase === 'active') {
-            target.phase = 'terminal';
             publishTerminal(target, {
               kind: 'terminal',
               reason: 'error',
@@ -978,13 +980,18 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
             return;
           }
           target.requestAccepted = true;
+          if (isTerminal(target)) {
+            maybeReleaseOwnedStop(target);
+            return;
+          }
           params.onThreadAccepted?.(target.threadId);
           maybeSettleStarted(target);
         },
         (error: unknown) => {
           const authDiagnostic = authenticationRequiredDiagnostic(error, 'codex.realtime.start');
           if (
-            target.phase === 'negotiating'
+            !isTerminal(target)
+            && target.phase === 'negotiating'
             && isCodexAppServerApplicationRejectionForMethod(
               error,
               'thread/realtime/start',
@@ -1028,7 +1035,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
     inspect,
     start,
     isActive() {
-      return attempt !== null && attempt.phase !== 'terminal';
+      return attempt !== null && !isTerminal(attempt);
     },
     hasRetainedAttemptAuthority() {
       return attempt !== null;

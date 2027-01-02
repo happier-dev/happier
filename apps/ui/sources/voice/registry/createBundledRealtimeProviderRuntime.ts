@@ -2410,9 +2410,11 @@ export function createBundledRealtimeProviderRuntime(
       await runtime?.requestReconnect();
     },
     async interrupt({ replyOnly }) {
-      if (!replyOnly) return stopActiveWork();
-      retireActiveReply(true);
-      await interruptActiveResponse();
+      if (!replyOnly) return bargeInCoordinator!.interruptManually(stopActiveWork);
+      await bargeInCoordinator!.interruptManually(async playback => {
+        retireActiveReply(true);
+        await interruptActiveResponse(playback);
+      });
     },
     async commitInput({ sessionId }) {
       if (isPrivateEntryOpen() || !runtime || runtime.getActiveControlSessionId() !== sessionId) return;
@@ -2424,7 +2426,7 @@ export function createBundledRealtimeProviderRuntime(
       const { mode } = projectAdapterSnapshot(host.machine.getSnapshot());
       // Holding is the person's turn: a reply still being made or spoken gives way to it.
       if (held && (mode === 'speaking' || mode === 'thinking')) {
-        fireAndForget(interruptActiveResponse(), { tag: 'VoiceConversation.heldInterruption' });
+        fireAndForget(bargeInCoordinator!.interruptManually(), { tag: 'VoiceConversation.heldInterruption' });
       }
       return held;
     },
@@ -2433,7 +2435,7 @@ export function createBundledRealtimeProviderRuntime(
       await runtime.cancelHoldToTalk?.();
     },
     async bargeIn() {
-      await stopActiveWork();
+      await bargeInCoordinator!.interruptManually(stopActiveWork);
     },
     setOutputFocusState({ state }) {
       return runtime?.setOutputFocusState?.(state) ?? 'unsupported';

@@ -1728,6 +1728,52 @@ describe('Codex app-server realtime V3 adapter', () => {
     ).toHaveLength(1));
   });
 
+  it.each(['error before SDP', 'explicit Stop'] as const)(
+    'reports readiness and can restart after an acknowledged close for %s', async mode => {
+      const stopResponse = deferred<unknown>();
+      const fixture = createClientFixture({
+        request: async method => {
+          if (method === 'experimentalFeature/list') return featurePage([{ name: 'realtime_conversation', enabled: true }]);
+          if (method === 'thread/realtime/stop') return await stopResponse.promise;
+          return {};
+        },
+      });
+      const conversation = createConversation(fixture);
+      const start = () => conversation.start({ transport: { kind: 'webrtc', offerSdp: 'offer' } });
+      const startRequests = () => fixture.request.mock.calls.filter(([method]) => method === 'thread/realtime/start');
+      const starting = start();
+      await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
+
+      let stopping: Promise<unknown> | undefined;
+      if (mode === 'error before SDP') {
+        fixture.publish('thread/realtime/started', { threadId: 'thread-1', realtimeSessionId: 'realtime-1', version: 'v3' });
+        fixture.publish('thread/realtime/error', { threadId: 'thread-1', message: 'Upstream negotiation failed' });
+        await expect(starting).resolves.toMatchObject({
+          status: 'failed', diagnostic: { code: 'codex_realtime_upstream_error' },
+        });
+      } else {
+        const started = await settleSuccessfulStart(fixture, starting);
+        stopping = started.handle.stop();
+      }
+      await vi.waitFor(() => expect(fixture.request).toHaveBeenCalledWith(
+        'thread/realtime/stop', { threadId: 'thread-1' },
+      ));
+      stopResponse.resolve({});
+      if (stopping) await expect(stopping).resolves.toEqual({ status: 'stopped' });
+      const awaitingClose = { status: 'unavailable', diagnostic: { code: 'codex_realtime_retry_unavailable' } };
+      await expect(start()).resolves.toMatchObject(awaitingClose);
+      await expect.soft(conversation.inspect()).resolves.toMatchObject(awaitingClose);
+      fixture.publish('thread/realtime/closed', { threadId: 'thread-1', reason: 'transport_closed' });
+      await expect(start()).resolves.toMatchObject(awaitingClose);
+
+      fixture.publish('thread/realtime/closed', { threadId: 'thread-1', reason: 'requested' });
+      await expect(conversation.inspect()).resolves.toMatchObject({ status: 'available' });
+      const restarting = start();
+      await vi.waitFor(() => expect(startRequests()).toHaveLength(2));
+      await settleSuccessfulStart(fixture, restarting);
+    },
+  );
+
   it('releases an owned stop when its exact response precedes one queued matching requested close', async () => {
     const stopResponse = deferred<unknown>();
     let startRequests = 0;
