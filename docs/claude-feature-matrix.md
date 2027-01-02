@@ -332,7 +332,7 @@ the session. Claude evaluates native modes, rules, and the Auto classifier befor
 requesting host input. The remote permission handler can reuse an existing session
 grant only when Claude offers a matching reusable rule for the call. A request
 without that offer waits for its own answer. In YOLO (`bypassPermissions`), the
-same handler can apply the Account's [file removal safety check preference](../apps/docs/content/docs/agents/claude.mdx#file-removal-safety-checks-in-yolo) to an individual Bash request. Both runners read Claude's `safetyCheck` origin and the removal-specific reason. The pinned Agent SDK omits the origin from its callback, so its process observer correlates the original control frame with that callback. Requests with unknown provenance or an explicit human-interaction requirement cannot use the automatic choices.
+same handler can apply the Account's [file removal safety check preference](../apps/docs/content/docs/agents/claude.mdx#file-removal-safety-checks-in-yolo) to an individual Bash request. Both runners read Claude's `safetyCheck` origin and the removal-specific reason. The pinned Agent SDK omits the origin from its callback, so its process observer correlates the original control frame with that callback. Requests with unknown provenance or an explicit human-interaction requirement cannot use the automatic choices. A compound command (`subcommandResults`) qualifies when `classifier_approvable` is false. Automatic approval is withheld for those, and when `matched_ask_rule` or `hook_asked` shows that an ask rule or hook also applies; automatic denial still answers.
 
 The local permission bridge uses `utils/buildClaudePermissionHookResponse.ts`.
 Its `PermissionRequest` approvals include `updatedInput` only for changed

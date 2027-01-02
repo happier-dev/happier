@@ -126,6 +126,12 @@ export interface CanUseToolRequest extends ControlRequest {
     suppress_always_allow_rule?: boolean
     decision_reason_type?: string
     decision_reason_hook_event?: string
+    /** False when a safety check that needs manual approval is part of the decision. */
+    classifier_approvable?: boolean
+    /** An ask rule that also matched a request decided by another check. */
+    matched_ask_rule?: unknown
+    /** A PreToolUse hook also asked about a request decided by another check. */
+    hook_asked?: boolean
 }
 
 export interface CanUseToolControlRequest {
