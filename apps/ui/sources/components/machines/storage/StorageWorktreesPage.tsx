@@ -19,10 +19,10 @@ import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useMachineStorageItems, type MachineStorageItemsHookResult } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
-import { useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
+import type { SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { readableSessionDisplayTitle, useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 
@@ -335,16 +335,16 @@ export const WorktreeGroup = React.memo(function WorktreeGroup(
 const workingSessionTitle = (source: SessionDisplayNameSource | null) =>
   source && readSessionOwnTitle(source) ? readableSessionDisplayTitle(source) : null;
 
-/** The Session that holds a worktree in use, by the title this device already has for it. */
+/** The visible Session that holds a worktree in use, when it has a readable title of its own. */
 function useWorkingSessionTitle(reason: StorageItemV1['reason'], serverId: string): string | null {
   const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
-  const addresses = React.useMemo(
-    () => (typeof sessionId === 'string' && sessionId ? [{ sessionId, serverId }] : []),
-    [serverId, sessionId],
-  );
-  const isSessionVisible = useSessionRecordingVisibility(addresses.length > 0);
-  const title = useSessionDisplayNameProjections(addresses, workingSessionTitle)[0];
-  return title && isSessionVisible(addresses[0]!) ? title : null;
+  const isSessionVisible = useSessionRecordingVisibility(Boolean(sessionId));
+  const addresses = React.useMemo(() => {
+    if (typeof sessionId !== 'string' || !sessionId) return [];
+    const address = { sessionId, serverId };
+    return isSessionVisible(address) ? [address] : [];
+  }, [isSessionVisible, serverId, sessionId]);
+  return useSessionDisplayTitles(addresses, workingSessionTitle)[0] ?? null;
 }
 
 function WorktreeRow({ row, serverId, machineName, onCheckNow, ...layout }: Pick<

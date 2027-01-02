@@ -58,8 +58,11 @@ export function readSessionDisplayTitle(address: Readonly<{ sessionId: string; s
  * the content its title is in, so it doesn't stay unnamed until another surface happens to open it. For the Sessions
  * a surface shows; a whole list that is only searched or added up projects `sessionDisplayTitle` instead.
  */
-export function useSessionDisplayTitles(addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId?: string | null }>>): readonly (string | null)[] {
+export function useSessionDisplayTitles(
+    addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId?: string | null }>>,
+    projectTitle: (source: SessionDisplayNameSource | null) => string | null = projectSessionDisplayTitle,
+): readonly (string | null)[] {
     useSessionContentDemand(addresses.flatMap(({ sessionId, serverId }) => sessionId && serverId ? [{ sessionId, serverId }] : []),
         { tag: 'sessions.readTitles', hydrate: 'unsettled', contentDemand: 'list-display' });
-    return useSessionDisplayNameProjections(addresses, projectSessionDisplayTitle);
+    return useSessionDisplayNameProjections(addresses, projectTitle);
 }

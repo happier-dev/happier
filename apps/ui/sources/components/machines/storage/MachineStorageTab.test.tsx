@@ -15,6 +15,7 @@ import type { WorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workf
 import { peekTempData } from '@/utils/sessions/tempDataStore';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
@@ -2186,6 +2187,7 @@ describe('MachineStorageTab', () => {
         expect(row('older-active')).toContain(t('machineStorage.reasons.in_use'));
     });
     it('names the Session at work in a worktree by its title, and its Agent while no title is known', async () => {
+        await loadSyncSingletonForTests();
         const tree = (id: string, sessionId?: string): StorageItemV1 => ({
             ...item(id, id, GB, 'keep', 'in_use'),
             reason: { code: 'in_use', ...(sessionId ? { detail: { sessionId } } : {}), runningAgentIds: ['claude'] },
@@ -2208,6 +2210,31 @@ describe('MachineStorageTab', () => {
         expect(row('titled')).not.toContain('Claude');
         expect(row('titled')).toContain(t('machineStorage.reasons.in_use'));
         for (const id of ['untitled', 'unlisted', 'no-session']) expect(row(id)).toContain(`branch-${id} · Claude is working here`);
+    });
+    it('reads the title for a running worktree Session without opening the Session', async () => {
+        await loadSyncSingletonForTests();
+        const path = '/Users/leeroy/dev/project/.dev/worktree/cold';
+        const session = createSessionFixture({ id: 'sess-cold-worktree', active: true, metadata: {
+            ...createSessionFixture().metadata!,
+            path, machineId: 'machine', summary: { text: 'Refactor the glass pipeline', updatedAt: 1 },
+        } });
+        const worktree: StorageItemV1 = {
+            ...item('cold', 'cold', GB, 'keep', 'in_use'), kind: 'worktree', categoryId: 'worktrees', path,
+            reason: { code: 'in_use', detail: { sessionId: session.id }, runningAgentIds: ['claude'] },
+        };
+        const listing = createDeferred<{ revision: number; items: StorageItemV1[] }>();
+        const { screen, serverId } = await mount({ id: 'storage', page: 'worktrees' }, {}, ({ method }) =>
+            method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST ? listing.promise : undefined);
+        home.answer(serverId, `/v2/sessions/${session.id}?accessProjectionVersion=1`, {
+            body: createPlainSessionByIdResponseFixture(session),
+        });
+        await act(async () => { listing.resolve({ revision: 1, items: [worktree] }); });
+        const row = screen.findByTestId('machine-storage-worktree-cold');
+        expect(row).not.toBeNull();
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.getTextContent(screen.findByTestId('machine-storage-worktree-cold')!)).toContain('Refactor the glass pipeline is working here');
+        });
     });
     it('refreshes mounted worktree evidence search when the language changes', async () => {
         await preloadTranslationsForSettings('fr');
