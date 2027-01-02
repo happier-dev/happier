@@ -18,6 +18,7 @@ import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/home
 import {
   ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
   AccountDirectoryHomePutRequestV1Schema,
+  type AccountDirectoryHomeEntryV1,
   buildAccountDirectoryHomeLoginAssertionHttpPathV1,
   getHomeLoginAdmissionId,
   HomeLoginAssertionV1Schema,
@@ -81,7 +82,7 @@ async function createDirectoryRecipient(recoverySecret: Uint8Array, directorySig
 }
 
 async function withCertificateGateway(
-  options: { recoverySecret?: Uint8Array; keyLoginAvailable?: boolean; preferredMountedHome?: () => string; initiallyActive?: boolean; mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
+  options: { listedHomeLabel?: NonNullable<AccountDirectoryHomeEntryV1['label']>; recoverySecret?: Uint8Array; keyLoginAvailable?: boolean; preferredMountedHome?: () => string; initiallyActive?: boolean; mount?: string; replacementService?: boolean; action?: 'login' | 'provision'; failure?: 'missing' | 'expired' | 'unreadable' | 'untrusted'; removeAfter?: string; resetBootstrap?: boolean; refuse?: (path: string) => { status: number; body?: string } | undefined; admitHomeRequest?: (header: string | string[] | undefined) => boolean },
   run: (input: { origin: string; homeDir: string; otherOrigin: string; replacementOrigin: string; replacementCalls: string[]; otherRequests: boolean[]; homeLinks: unknown[]; calls: { path: string; body: unknown }[]; tlsFailures: () => number }) => Promise<void>,
 ) {
   const directorySigningKey = options.recoverySecret && tweetnacl.sign.keyPair.fromSeed(options.recoverySecret).publicKey;
@@ -292,12 +293,14 @@ async function withCertificateGateway(
         displayName: null, avatar: null, linkedAuthenticationMethods: [] });
       case '/v1/account-directory/homes': {
         const preferred = options.preferredMountedHome?.();
-        const homes = preferred ? [mountedHomeDescriptor(origin, serverIdentityId), mountedHomeDescriptor(otherOrigin, homeServerIdentityId)]
+        const descriptors = preferred ? [mountedHomeDescriptor(origin, serverIdentityId), mountedHomeDescriptor(otherOrigin, homeServerIdentityId)]
+          : options.listedHomeLabel ? [mountedHomeDescriptor(otherOrigin, homeServerIdentityId)] : [];
+        const homes = descriptors
           .map(connectionDescriptor => ({
             v: 1, homeServerIdentityId: connectionDescriptor.homeServerIdentityId,
             canonicalServerUrl: connectionDescriptor.canonicalServerUrl, connectionDescriptor,
-            label: null, preferred: connectionDescriptor.homeServerIdentityId === preferred, createdAtMs: 1, updatedAtMs: 1,
-          })) : [];
+            label: options.listedHomeLabel ?? null, preferred: connectionDescriptor.homeServerIdentityId === preferred, createdAtMs: 1, updatedAtMs: 1,
+          }));
         return json({ v: 1, homes, preferredHomeServerIdentityId: preferred ?? null });
       }
       case ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH:
@@ -1077,6 +1080,52 @@ it.each(['available', 'removed after the Home PUT'] as const)('links a Home with
       expect(calls.map(call => call.path)).not.toContain(ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH);
     }
   });
+}, 60_000);
+
+it.each(['chosen', 'saved', 'missing', 'unreadable'] as const)('links a Home with the %s Directory name', async name => {
+  const recoverySecret = name === 'unreadable' ? new Uint8Array(32).fill(17) : undefined;
+  const listedHomeLabel: AccountDirectoryHomeEntryV1['label'] = name === 'missing' ? null : {
+    content: name === 'unreadable'
+      ? { t: 'encrypted', c: Buffer.alloc(80, 31).toString('base64') }
+      : { t: 'plain', v: 'Saved Home name' },
+    recipientEnvelope: null,
+  };
+  await withCertificateGateway({ recoverySecret, listedHomeLabel: listedHomeLabel ?? undefined },
+    async ({ origin, otherOrigin, homeDir, homeLinks, calls }) => {
+      const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+      const service = await session.selectService({ endpoint: origin, canonicalServerUrl: origin, serverIdentityId, advertisedMethods });
+      if (recoverySecret) {
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        await session.replaceCredential({ service, credential: {
+          token: access,
+          accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(recoverySecret),
+          accountContentRoot: deriveAccountContentRootV2(recoverySecret),
+        } });
+      } else {
+        await session.replaceCredential({ service, credential: { token: access } });
+      }
+      const saved = await addServerProfile({
+        name: name === 'chosen' ? 'Chosen Home name' : new URL(otherOrigin).host, serverUrl: otherOrigin, webappUrl: otherOrigin,
+      });
+      const { profile } = await adoptServerProfileHomeConnectionDescriptor({
+        expectedProfileId: saved.id, observation: 'exact',
+        descriptor: { v: 1, homeServerIdentityId, canonicalServerUrl: otherOrigin, revision: 1,
+          endpoints: [{ kind: 'https', url: otherOrigin }] },
+      });
+      await writeStoredCredentialsForServerId(profile.id, { token: 'fixture-home', encryption: null });
+      await expect(linkCliHomeToAccountService({ homeServerIdentityId, relink: false }))
+        .resolves.toEqual({ kind: 'linked', homeServerIdentityId });
+      expect(homeLinks).toHaveLength(1);
+      const publication = calls.filter(call => call.path === directoryHomePath);
+      if (name === 'unreadable') {
+        expect(publication).toEqual([]);
+      } else {
+        const expected = name === 'chosen' ? 'Chosen Home name' : name === 'saved' ? 'Saved Home name' : otherOrigin;
+        expect(publication).toEqual([expect.objectContaining({
+          body: expect.objectContaining({ label: { content: { t: 'plain', v: expected }, recipients: [] } }),
+        })]);
+      }
+    });
 }, 60_000);
 
 it('uses the named Home without files for link and unlink at the focused Home TLS origin', async () => {

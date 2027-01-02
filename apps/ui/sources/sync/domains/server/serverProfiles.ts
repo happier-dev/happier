@@ -13,6 +13,8 @@ import { homeTransportFields, type HomeCarrier, type HomeTransportFields } from 
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { isStackContext } from './serverContext';
 import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from './url/serverUrlCanonical';
+import { readChosenHomeName, readHomeAddressLabel } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+export { isAddressOnlyName } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { isLoopbackServerUrl } from './url/serverUrlClassification';
 import { createRelayOriginComparableKey } from './relayDrift/relayDriftModel';
 import { readWebServerUrlOverrideFromLocation } from './url/webServerUrlOverride';
@@ -335,54 +337,11 @@ function deriveServerIdFromUrl(serverUrl: string): string {
 }
 
 export function defaultHomeNameForAddress(serverUrl: string): string {
-    const normalized = normalizeUrl(serverUrl);
-    try {
-        const parsed = new URL(normalized);
-        const host = parsed.hostname;
-        if (!host) return normalized;
-        return parsed.port ? `${host}:${parsed.port}` : host;
-    } catch {
-        return normalized;
-    }
+    return readHomeAddressLabel(normalizeUrl(serverUrl));
 }
 
-/**
- * Whether a stored name is only an address (a URL, IP, `host:port`, `localhost`, or a dotted host
- * name) and so not a name at all. Names are defaulted to addresses, and the place may since have
- * moved, so the address need not match its current URL. Single words ("devbox") and phrases stay
- * names. The one rule for every surface that names a Home or a sign-in service.
- */
-export function isAddressOnlyName(nameRaw: string): boolean {
-    const name = nameRaw.trim();
-    if (!name) return false;
-    if (/\s/.test(name)) return false;
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(name)) return true;
-    if (/^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(name)) return true;
-    if (/^[0-9a-f]*:[0-9a-f]*:[0-9a-f:.]*$/i.test(name)) return true;
-    const withoutPort = name.replace(/:\d{1,5}$/, '');
-    const hasPort = withoutPort !== name;
-    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(withoutPort)) return true;
-    if (withoutPort.toLowerCase() === 'localhost') return true;
-    const labels = withoutPort.split('.');
-    if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label))) return false;
-    return hasPort || (labels.length > 1 && /^[a-z]{2,}$/i.test(labels[labels.length - 1]!));
-}
-
-/**
- * The name a person or Home gave this profile, or null when the stored name is only an address
- * (the one it was defaulted from, or any other: see `isAddressOnlyName`).
- */
 export function readServerProfileHomeName(profile: Pick<ServerProfile, 'name' | 'serverUrl' | 'canonicalServerUrl' | 'publicServerUrl'>): string | null {
-    const name = profile.name.trim();
-    if (!name) return null;
-    if (isAddressOnlyName(name)) return null;
-    const comparable = name.toLocaleLowerCase();
-    for (const url of [profile.serverUrl, profile.canonicalServerUrl, profile.publicServerUrl]) {
-        if (!url) continue;
-        if (comparable === defaultHomeNameForAddress(url).toLocaleLowerCase()) return null;
-        if (comparable === normalizeUrl(url).toLocaleLowerCase()) return null;
-    }
-    return name;
+    return readChosenHomeName(profile.name, [profile.serverUrl, profile.canonicalServerUrl, profile.publicServerUrl], normalizeUrl);
 }
 
 function nowMs(): number {

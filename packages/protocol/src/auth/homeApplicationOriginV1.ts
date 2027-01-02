@@ -98,3 +98,54 @@ export const HomeApplicationOriginV1Schema = lazyZodSchema(() => createHomeAppli
 /** For application routes where another party supplies the credential destination. */
 export const HttpsOrLoopbackApplicationOriginV1Schema = lazyZodSchema(() => createHomeApplicationOriginSchema(false));
 export type HomeApplicationOriginV1 = z.infer<typeof HomeApplicationOriginV1Schema>;
+
+export function readHomeAddressLabel(normalized: string): string {
+    try {
+        const parsed = new URL(normalized);
+        const host = parsed.hostname;
+        if (!host) return normalized;
+        return parsed.port ? `${host}:${parsed.port}` : host;
+    } catch {
+        return normalized;
+    }
+}
+
+/**
+ * Whether a stored name is only an address (a URL, IP, `host:port`, `localhost`, or a dotted host
+ * name) and so not a name at all. Names are defaulted to addresses, and the place may since have
+ * moved, so the address need not match its current URL. Single words ("devbox") and phrases stay
+ * names. The one rule for every surface that names a Home or a sign-in service.
+ */
+export function isAddressOnlyName(nameRaw: string): boolean {
+    const name = nameRaw.trim();
+    if (!name) return false;
+    if (/\s/.test(name)) return false;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(name)) return true;
+    if (/^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(name)) return true;
+    if (/^[0-9a-f]*:[0-9a-f]*:[0-9a-f:.]*$/i.test(name)) return true;
+    const withoutPort = name.replace(/:\d{1,5}$/, '');
+    const hasPort = withoutPort !== name;
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(withoutPort)) return true;
+    if (withoutPort.toLowerCase() === 'localhost') return true;
+    const labels = withoutPort.split('.');
+    if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label))) return false;
+    return hasPort || (labels.length > 1 && /^[a-z]{2,}$/i.test(labels[labels.length - 1]!));
+}
+
+/** A stored name can be the default for any of the Home's saved addresses. */
+export function readChosenHomeName(
+    rawName: string,
+    addresses: readonly (string | null | undefined)[],
+    normalizeAddress: (address: string) => string = address => address.trim(),
+): string | null {
+    const name = rawName.trim();
+    if (!name || isAddressOnlyName(name)) return null;
+    const comparable = name.toLocaleLowerCase();
+    for (const address of addresses) {
+        if (!address) continue;
+        const normalized = normalizeAddress(address);
+        if (comparable === readHomeAddressLabel(normalized).toLocaleLowerCase()) return null;
+        if (comparable === normalized.toLocaleLowerCase()) return null;
+    }
+    return name;
+}

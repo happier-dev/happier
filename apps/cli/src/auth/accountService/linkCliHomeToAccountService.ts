@@ -1,13 +1,15 @@
+import tweetnacl from 'tweetnacl';
+import { readChosenHomeName, readHomeAddressLabel } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { publishAccountServiceHomeLink } from '@happier-dev/cli-common/accountService';
 import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryHomeLabelV1Schema, AccountDirectoryHomePutRequestV1Schema, AccountDirectoryHomePutResponseV1Schema, AccountDirectoryLinkDeleteRequestV1Schema, AccountDirectoryLinkDeleteResponseV1Schema, AccountDirectoryLinkPutRequestV1Schema, AccountDirectoryLinkPutResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, buildAccountDirectoryHomeHttpPathV1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryHomeLabelV1Schema, AccountDirectoryHomePutRequestV1Schema, AccountDirectoryHomePutResponseV1Schema, AccountDirectoryLinkDeleteRequestV1Schema, AccountDirectoryLinkDeleteResponseV1Schema, AccountDirectoryLinkPutRequestV1Schema, AccountDirectoryLinkPutResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, buildAccountDirectoryHomeHttpPathV1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { OrganizationPolicyActionError } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { prepareCliPrivateLabel } from '@/api/privateLabels';
+import { openCliPrivateLabelForAccount, prepareCliPrivateLabel } from '@/api/privateLabels';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 
 import { TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
@@ -213,12 +215,18 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
     accountServiceCredential = renewal.credential;
   }
 
+  const chosenName = readChosenHomeName(profile.name, [
+    profile.serverUrl, profile.localServerUrl, profile.keptApplicationUrl, descriptor.canonicalServerUrl,
+  ]);
+  const address = descriptor.canonicalServerUrl;
+  const fallbackLabel = AccountDirectoryHomeLabelV1Schema.safeParse(address).success ? address : readHomeAddressLabel(address);
+  let labelToPublish: string | null = chosenName ?? fallbackLabel;
   let publishedDescriptor = descriptor;
   const result = await publishAccountServiceHomeLink({
     home: {
       homeServerIdentityId: descriptor.homeServerIdentityId,
       canonicalServerUrl: descriptor.canonicalServerUrl,
-      label: profile.name,
+      label: chosenName ?? fallbackLabel,
       connectionDescriptor: descriptor,
     },
     issuerServerIdentityId: selection.serverIdentityId,
@@ -243,7 +251,34 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
           scope: 'account_service',
           encryption: credential.accountContentPrivateKey ?? null,
         });
-        if (isAccountServiceContentKeyMissing(encryptionMode, credential)) {
+        if (!chosenName) {
+          const directory = await parsedRequest({
+            url: endpointUrl(selection.endpoint, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1),
+            token: credential.token,
+            schema: AccountDirectoryHomesResponseV1Schema,
+            fetchImpl: accountServiceFetch,
+            signal: input.signal,
+          });
+          const saved = directory.homes.find(home => home.homeServerIdentityId === descriptor.homeServerIdentityId);
+          if (saved?.label) {
+            const machineKey = credential.accountContentPrivateKey;
+            labelToPublish = await openCliPrivateLabelForAccount({
+              binding: { entity: 'account_directory_home', field: 'label', id: saved.homeServerIdentityId },
+              label: saved.label,
+              readPolicy: { kind: 'account-owned', contentEncryptionMode: encryptionMode },
+              credentials: {
+                token: credential.token,
+                encryption: machineKey ? {
+                  type: 'dataKey',
+                  machineKey,
+                  publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+                  contentRoot: credential.accountContentRoot,
+                } : null,
+              },
+            });
+          }
+        }
+        if (labelToPublish !== null && isAccountServiceContentKeyMissing(encryptionMode, credential)) {
           throw new AccountServiceContentKeyMissingError(
             selection.endpoint,
             readAdvertisedAccountServiceKeyLogin(snapshot.features),
@@ -291,6 +326,7 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
         }
       }),
       publishHomeToAccountService: async ({ home, credential, issuer }) => {
+        if (labelToPublish === null) return;
         const label = await prepareCliPrivateLabel({
           endpoint: selection.endpoint,
           certificateScope: 'accountService',
@@ -310,7 +346,7 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
             field: 'label',
             id: home.homeServerIdentityId,
           },
-          value: AccountDirectoryHomeLabelV1Schema.parse(home.label),
+          value: AccountDirectoryHomeLabelV1Schema.parse(labelToPublish),
         });
         const body = AccountDirectoryHomePutRequestV1Schema.parse({
           v: 1,
