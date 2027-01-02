@@ -37,6 +37,7 @@ export type MachineConnectionActionInputById = {
         rendererId?: string | undefined;
         surfaceEpoch?: number | undefined;
         holdForOutput?: boolean | undefined;
+        workspaceRefId?: string | undefined;
     };
     readonly "machines.terminal.write": {
         terminalId: string;
