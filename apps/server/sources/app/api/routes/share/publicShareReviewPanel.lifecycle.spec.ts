@@ -1855,6 +1855,57 @@ it.each(["pin", "reply", "identical root text"] as const)("preserves the next %s
   }
 });
 
+it.each(["posted", "edited before comments closed", "refused"] as const)(
+  "restores only unsent pinned Design drafts when a pending post is %s", async outcome => {
+    const panel = document.body.appendChild(document.createElement("aside"));
+    const controller = new AbortController();
+    onTestFinished(() => { controller.abort(); panel.remove(); });
+    const post = createDeferred<Response>();
+    const earlier = createDeferred<Response>();
+    const latest = plainComment("latest", "Latest comment", 4);
+    const pin = { frameId: "frame", nodeId: "headline", x: 0.25, y: 0.5 };
+    const disabled = () => Response.json({ error: "public_share_comments_disabled" }, { status: 403 });
+    const stored = [latest];
+    let open = true;
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      if (init?.method === "POST") {
+        if (outcome !== "refused") {
+          const { content } = JSON.parse(String(init.body));
+          stored.push({ ...plainComment("posted", "", 5), content });
+        }
+        return post.promise;
+      }
+      if (new URL(String(url)).searchParams.has("beforeSeq")) return earlier.promise;
+      if (!open) return disabled();
+      return Response.json({ ...openReview, nextBeforeSeq: 4, comments: stored });
+    });
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Latest comment"));
+    layer.pick!(pin, "Headline");
+    typeIn(panel, 'input[autocomplete="name"]', "Guest");
+    typeIn(panel, 'textarea[aria-label="Comment"]', "Move the headline");
+    const field = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    clickButton(panel, "Post");
+    await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+    if (outcome === "edited before comments closed") typeIn(panel, 'textarea[aria-label="Comment"]', "Keep this next note");
+    clickButton(panel, "Load earlier comments");
+    open = false;
+    earlier.resolve(disabled());
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-composer]")).toBeNull());
+    const callsBeforeSettlement = fetch.mock.calls.length;
+    post.resolve(outcome === "refused" ? disabled() : Response.json({ comment: stored[1] }));
+    await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(callsBeforeSettlement));
+
+    open = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-composer]")).not.toBeNull());
+    expect(field.value).toBe(outcome === "posted" ? "" : outcome === "refused" ? "Move the headline" : "Keep this next note");
+    expect(panel.querySelector<HTMLElement>("[data-comments-context]")?.hidden).toBe(outcome === "posted");
+    expect(panel.querySelectorAll('[data-comment-thread="posted"]')).toHaveLength(outcome === "refused" ? 0 : 1);
+  },
+);
+
 it.each(["pending confirmation", "lost response", "different paragraph"] as const)(
   "keeps the identity of the selected quote on %s", async journey => {
     const panel = document.createElement("aside");

@@ -396,13 +396,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!result.ok) { await failWrite(result.failure); return false; }
             showPostedComment(result.value);
             selected = result.value.id;
-            const samePins = picked.length === submittedPins.length && picked.every(({ pin }, index) => {
+            const draftPins = resume?.picked ?? picked;
+            const samePins = draftPins.length === submittedPins.length && draftPins.every(({ pin }, index) => {
                 const submitted = submittedPins[index]!.pin;
                 return pin.frameId === submitted.frameId && pin.nodeId === submitted.nodeId
                     && pin.x === submitted.x && pin.y === submitted.y;
             });
             if (!rootDraftChanged && samePins) {
                 text.value = '';
+                if (resume) resume = { ...resume, text: '', picked: [] };
                 setPicked([]);
             }
             return true;
