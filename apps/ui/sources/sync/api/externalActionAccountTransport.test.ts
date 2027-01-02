@@ -62,7 +62,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readExternalActionReviewDocumentSubjectEnvelopeV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1, projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -2736,8 +2736,10 @@ describe('captured Account Action response decoding', () => {
             expect(envelope.v).toBe(2);
             // The Home refuses this start when the requester's evaluated Before rules are absent.
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
+            const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1({ actionId: root.actionId, envelope });
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
+                ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
                 ...(foreground || ownPoolComputer || brokerRental ? { restrictedTarget: true as const } : {}),
                 ...(teamPick && !reviewer || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
@@ -2783,6 +2785,9 @@ describe('captured Account Action response decoding', () => {
         let rolesInBox: unknown;
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         const project = caller === 'caller with an opened Project' ? await answerOwnProject(machineId, '/tmp', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
+        const projectContext = project ? { projectRef: {
+            serverId: homeId, projectKey: project.rows.workspaceRefs[0]!.projectKey,
+        } } : undefined;
         if (project) project.rows.setups[0]!.value = { executionSettings: await answerProjectServicePlacement(requesterSecret, 'saved') };
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
@@ -2819,6 +2824,7 @@ describe('captured Account Action response decoding', () => {
         let noticeAtGrant: ReturnType<typeof readPresentationNotice> = null;
         let modelDispositions: ReturnType<typeof resolveSessionModelSelectionDisposition>[] = [];
         let recordedGuestAgent: unknown;
+        let recordedProjectContext: unknown;
         let recordedInstallation: unknown;
         // What the started Session's own key opens; the installation's key alone is not enough.
         const sessionCipher = () => {
@@ -2947,6 +2953,7 @@ describe('captured Account Action response decoding', () => {
                     ...(ownAccount ? { connectedServices: { connectedServices: ownCodex.selection } } : {}),
                     // So does each Saved Secret it sends, and the computer it sent them to.
                     ...(moves ? { sentSecrets } : {}) } });
+            recordedProjectContext = owner.ok ? owner.ownerMetadata.work?.sessionStartProjectContextV1 : undefined;
             const openedRequest = openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
             if (foreground) foregroundPayload = { serialized: JSON.stringify(body), setup: opened.startValues?.creationSetup,
@@ -3446,6 +3453,7 @@ describe('captured Account Action response decoding', () => {
                     ...(crewStart ? { admittedSessionRolesV1: crewStart } : {}) } } : {}),
                 input: { ...projectSessionSpawnNewActionAuthoringInputV2({
                     creationKey, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                    ...(projectContext ? { projectContext } : {}),
                     ...(providerPool ? { multiProviderPoolId: providerPool.id }
                         : guestAgent
                             ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: guestAgent.id } }
@@ -3591,6 +3599,7 @@ describe('captured Account Action response decoding', () => {
                 expect(outcome, JSON.stringify({ outcome, requests: homes.requests.map(request => request.path) })).toMatchObject(retiresAccount
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+                if (projectContext) expect(recordedProjectContext).toEqual(projectContext);
             }
             if (guestAgent) {
                 expect(homes.requestsFor(ACP_CATALOG_ROWS_ROUTE_V1)).toHaveLength(1);

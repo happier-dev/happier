@@ -7496,7 +7496,11 @@ describe('multi-Home Session creation composition', () => {
         expect(record.ownerMetadata.v.work?.authoringOriginV1).toBeUndefined();
     });
 
-    it.each([200, 503])('waits for the cold Project list on a restricted first Send (HTTP %s)', async listStatus => {
+    it.each([
+        { birth: 'ordinary', listStatus: 200 },
+        { birth: 'restricted', listStatus: 200 },
+        { birth: 'restricted', listStatus: 503 },
+    ] as const)('waits for the cold Project list on a $birth first Send (HTTP $listStatus)', async ({ birth, listStatus }) => {
         const { buildProjectNewSessionOrigin, buildProjectNewSessionSeed, admitProjectAuthoringOrigin } =
             await import('@/components/projects/detail/projectRouteState');
         const { seedAndOpenNewSession } = await import('@/components/sessions/new/newSessionSeedComposer');
@@ -7508,8 +7512,9 @@ describe('multi-Home Session creation composition', () => {
         const { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } =
             await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
         const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-        const { normalizeSessionCreationOrganizationPlacementV1 } =
+        const { buildSessionCreationCorrespondence, normalizeSessionCreationOrganizationPlacementV1, readSessionCreationCorrespondence } =
             await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../../cli/src/agent/runtime/createSessionMetadata');
         const { buildScopedSessionBirthMetadata } = await import('@happier-dev/agents/session/state/metadataWriters');
         const { resolveBundledAgentIdFromContributionIdentity } = await import('@happier-dev/agents');
         const { PROJECT_SOURCES_READ_BATCH_PATH_V1 } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
@@ -7520,7 +7525,8 @@ describe('multi-Home Session creation composition', () => {
         const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
         const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
-        const sessionId = 'scoped-start-O-cWVrvB91JswJNlgHbGttbj3wgeOSG0VOSyy5Ne0Yo';
+        const sessionId = birth === 'ordinary' ? 'cold-shared-ordinary-session'
+            : 'scoped-start-O-cWVrvB91JswJNlgHbGttbj3wgeOSG0VOSyy5Ne0Yo';
         const pending = createSessionPendingHttpBoundary(sessionId);
         const source = { id: 'shared-cold-project', name: 'Shared Project', revision: 1,
             owner: { kind: 'account', accountId: 'project-owner' }, audience: [], createdByAccountId: 'project-owner' };
@@ -7593,28 +7599,44 @@ describe('multi-Home Session creation composition', () => {
         const draftId = crypto.randomUUID();
         const hook = await renderProductionCreateCaller({
             activeServerId: scope.serverId, targetServerId: scope.serverId, draftId,
-            onAdmittedSpawn: async ({ admittedInput }) => {
+            onAdmittedSpawn: async ({ admittedInput, sessionCreationTag }) => {
                 if (!admittedInput) throw new Error('Expected the receiving start admission');
                 expect(admittedInput.projectContext).toMatchObject({
                     projectRef: { projectKey: checkout().projectKey }, sourceRef: { sourceId: source.id },
                 });
-                const metadata = buildScopedSessionBirthMetadata(admittedInput.executionTarget.machineId, {
-                    ...admittedInput, directory: admittedInput.directory, sessionStartProjectContext: admittedInput.projectContext,
-                });
-                const path = 'path' in metadata ? metadata.path : undefined;
-                if (typeof path !== 'string') throw new Error('Expected the scoped birth path');
                 const agentId = resolveBundledAgentIdFromContributionIdentity(admittedInput.agentTarget.identity);
                 if (!agentId) throw new Error('Expected the bundled Agent from the start');
+                const runtimeDescriptorV1 = { v: 1, agentId, agent: {} } as const;
+                const organization = normalizeSessionCreationOrganizationPlacementV1(admittedInput.organizationPlacement);
+                const metadata = birth === 'ordinary'
+                    ? buildCommittedLaunchMetadata({
+                        directory, options: {
+                            runtimeDescriptorV1,
+                            sessionCreationCorrespondence: buildSessionCreationCorrespondence({
+                                identity: { sessionCreationTag },
+                                recipe: {
+                                    execution: { machineId: admittedInput.executionTarget.machineId, directory: admittedInput.directory },
+                                    organization, agentTarget: admittedInput.agentTarget, projectContext: admittedInput.projectContext,
+                                },
+                            }),
+                        },
+                    })
+                    : buildScopedSessionBirthMetadata(admittedInput.executionTarget.machineId, {
+                        ...admittedInput, directory: admittedInput.directory, sessionStartProjectContext: admittedInput.projectContext,
+                    });
+                const path = 'path' in metadata ? metadata.path : undefined;
+                if (typeof path !== 'string') throw new Error('Expected the birth path');
+                const host = 'host' in metadata && typeof metadata.host === 'string' ? metadata.host : '';
                 const now = Date.now();
                 record = SessionCurrentProjectionRecordV1Schema.parse({
                     ...createPlainSessionCurrentProjectionRecordFixture({
-                        id: sessionId, metadata: { ...metadata, path, host: '', runtimeDescriptorV1: { v: 1, agentId, agent: {} } },
+                        id: sessionId, metadata: { ...metadata, path, host, runtimeDescriptorV1 },
                         active: false, activeAt: now, createdAt: now, updatedAt: now,
                     }),
                     ownerAccountId: scope.accountId, pendingVersion: 0, pendingCount: 0,
                 });
                 return { type: 'success', disposition: 'created', sessionId,
-                    executionTarget: admittedInput.executionTarget, organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(admittedInput.organizationPlacement),
+                    executionTarget: admittedInput.executionTarget, organizationPlacement: organization,
                     initialInput: { status: 'notRequested' } };
             },
             beforeMount: async () => {
@@ -7658,6 +7680,14 @@ describe('multi-Home Session creation composition', () => {
             expect(metadata?.workspaceId).toBeUndefined();
             expect(metadata?.projectId).toBeUndefined();
             expect(metadata).toMatchObject({ machineId, path: directory });
+            const correspondence = readSessionCreationCorrespondence(metadata);
+            if (birth === 'ordinary') {
+                expect(correspondence?.recipe.projectContext).toMatchObject({
+                    projectRef: { projectKey: checkout().projectKey }, sourceRef: { sourceId: source.id },
+                });
+            } else {
+                expect(correspondence).toBeNull();
+            }
             expect(readSessionCheckoutLookup(session, scope, storage.getState())).toBe('reading');
 
             const localId = 'cold-shared-project-send';
