@@ -4001,8 +4001,9 @@ export function createDaemonControlApp({
       || request.body.operation.kind === 'mcp.request_auth.open'
       || request.body.operation.kind === 'session.input.admit'
       || request.body.operation.kind === 'managed_server.supervision.authorize';
-    // A message whose preparation arrives during a replacement waits like its turn. Nothing of it has started.
-    const preparesTurn = !request.body.context.executionRunSnapshotId && isTurnPreparationOperation(request.body.operation);
+    // A message whose preparation, or whose Agent's start, arrives during a replacement waits like its turn. Nothing of it has started.
+    const preparesTurn = !request.body.context.executionRunSnapshotId
+      && (isTurnPreparationOperation(request.body.operation) || request.body.operation.kind === 'plugin_services.prepare_v1');
     if (request.body.operation.kind !== 'native_realtime.input.retire'
       && (releasesNewWork || preparesTurn ? admissionDrain.isFinalShutdown() : admissionDrain.isPublicationQuiescing())) {
       reply.code(503);

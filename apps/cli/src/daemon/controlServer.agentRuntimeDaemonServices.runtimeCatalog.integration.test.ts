@@ -44,7 +44,8 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import { authorizeSessionModelTransitionProviderTargetWithLease } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
-import { openCurrentRunnerTeamCredentialProviderBinding, resolveCurrentAgentRuntimeDaemonTurnContributions } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { encodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { dispatchCurrentRunnerDaemonPluginService, openCurrentRunnerTeamCredentialProviderBinding, resolveCurrentAgentRuntimeDaemonTurnContributions } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.managedActivity';
@@ -889,8 +890,11 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     }
   });
 
-  it.each(['cancelled', 'completed'] as const)('prepares a message once that arrives while the daemon is being replaced (%s)', async outcome => {
-    const sessionId = `session-replacement-${outcome}`;
+  it.each([
+    { asks: 'a message', outcome: 'cancelled' }, { asks: 'a message', outcome: 'completed' },
+    { asks: 'an Agent start', outcome: 'cancelled' }, { asks: 'an Agent start', outcome: 'completed' },
+  ] as const)('prepares $asks once that arrives while the daemon is being replaced ($outcome)', async ({ asks, outcome }) => {
+    const sessionId = `session-replacement-${asks === 'a message' ? 'message' : 'start'}-${outcome}`;
     const root = await mkdtemp(join(tmpdir(), 'happier-replacement-turn-'));
     const retainedAgent = createRetainedAgent();
     const runner = { pid: 2239, processStartTimeMs: 1_717_171_717_500,
@@ -909,8 +913,10 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         stopSession: async () => ({ status: 'not_found' as const }),
         spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
         requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'control-token', admissionDrain,
-        agentRuntimeDaemonServices: { dispatch: async () => {
+        agentRuntimeDaemonServices: { dispatch: async ({ operation }) => {
           prepared.push(name);
+          if (operation.kind === 'plugin_services.prepare_v1') return { ok: true, result: { kind: 'plugin_services.result_v1',
+            requestId: operation.requestId, value: encodeRunnerDaemonPluginServiceWireValueV1({ input: name }) } };
           return { ok: true, result: { kind: 'turn_contributions', status: 'resolved',
             contributions: { kind: 'transformAgentContext', payload: { input: name } } } };
         } } });
@@ -933,9 +939,11 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
     try {
       handoffQuiescing = true;
       incumbent.admissionDrain.notifyPluginHandoffChanged();
-      const preparation = resolveCurrentAgentRuntimeDaemonTurnContributions({
-        authority: { ...place, path: authorityPath, sessionId, runner, retainedAgent },
-        requestId: 'during-replacement', request: { kind: 'transformAgentContext', payload: { input: 'prompt' } }, signal: lifetime.signal });
+      const authority = { ...place, path: authorityPath, sessionId, runner, retainedAgent };
+      const preparation = asks === 'a message' ? resolveCurrentAgentRuntimeDaemonTurnContributions({ authority,
+        requestId: 'during-replacement', request: { kind: 'transformAgentContext', payload: { input: 'prompt' } }, signal: lifetime.signal })
+        : dispatchCurrentRunnerDaemonPluginService({ authority, signal: lifetime.signal,
+          operation: { kind: 'plugin_services.prepare_v1', requestId: 'during-replacement', invocationId: 'invocation-1' } });
       const settled = vi.fn();
       void preparation.then(settled, settled);
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -951,7 +959,8 @@ describe('daemon control server: runner-scoped Agent runtime services', () => {
         successor = await startDaemon('successor', capabilityB);
       }
       const answeredBy = outcome === 'cancelled' ? 'incumbent' : 'successor';
-      await expect(preparation).resolves.toEqual({ kind: 'transformAgentContext', payload: { input: answeredBy } });
+      await expect(preparation).resolves.toEqual(asks === 'a message'
+        ? { kind: 'transformAgentContext', payload: { input: answeredBy } } : { input: answeredBy });
       expect(prepared).toEqual([answeredBy]);
     } finally {
       lifetime.abort();
