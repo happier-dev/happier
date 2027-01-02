@@ -281,7 +281,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   options: { measurePrompt?: boolean; allowReconnect?: boolean; llmFailureStatus?: number; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
-    textTail?: string; textFinishReason?: 'length'; cutoffToolArguments?: string; holdToolSpeech?: boolean;
+    textStart?: string; textTail?: string; speechPcm?: (text: string) => Buffer; textFinishReason?: 'length'; cutoffToolArguments?: string; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
     streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string>;
     sttTranscripts?: readonly string[]; mediaModel?: bridgeModule.Llm; toolAnswer?: 'complete' | 'interrupted' | 'empty' } = {}) {
@@ -308,7 +308,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         return;
       }
       const optionalSpeechPending = options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1;
-      res.write(Buffer.alloc(optionalSpeechPending ? 480 : 4800));
+      res.write(options.speechPcm?.(body.input) ?? Buffer.alloc(optionalSpeechPending ? 480 : 4800));
       if ((mode === 'interrupt' && body.input.startsWith('Second')) ||
           (options.toolAnswer === 'interrupted' && body.input === 'Next sentence.') ||
           optionalSpeechPending) {
@@ -365,7 +365,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       delta({ content: 'First sentence. Second sentence includes ' + 'several words '.repeat(24) + 'and an ending. Unheard tail' });
       res.on('close', () => { closed.llm = true; });
     } else {
-      delta({ content: alternateSpeech ? 'First clause, N' : 'First sentence. N' });
+      delta({ content: options.textStart ?? (alternateSpeech ? 'First clause, N' : 'First sentence. N') });
       releaseText = () => {
         delta({ content: options.textTail ?? 'ext sentence.' });
         if (options.cutoffToolArguments !== undefined) {
@@ -427,7 +427,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
           socket.send(JSON.stringify({ type: 'done', context_id: staleContextId }));
           socket.send(JSON.stringify({ type: 'error', context_id: staleContextId, status_code: 404 }));
         }
-        socket.send(JSON.stringify({ type: 'chunk', context_id, data: Buffer.alloc(4800).toString('base64') }));
+        socket.send(JSON.stringify({ type: 'chunk', context_id, data: (options.speechPcm?.(requestBody.transcript) ?? Buffer.alloc(4800)).toString('base64') }));
         if (options.interruptCartesia && cartesia.contexts.length === 1) return;
         socket.send(JSON.stringify({ type: 'done', context_id }));
         return;
@@ -1189,6 +1189,54 @@ it.each([
     interruptedOutputTokens: maxLlmOutputTokens,
   }));
   expect(f.closedLeases[0]?.providerUsage?.interruptedInputTokens).toBeGreaterThan(0);
+});
+
+it.each([
+  { transport: 'OpenAI fallback', alternateSpeech: false, heard: 2 },
+  { transport: 'OpenAI fallback', alternateSpeech: false, heard: 4 },
+  { transport: 'OpenAI fallback', alternateSpeech: false, heard: 6 },
+  { transport: 'Cartesia', alternateSpeech: true, heard: 2 },
+  { transport: 'Cartesia', alternateSpeech: true, heard: 4 },
+  { transport: 'Cartesia', alternateSpeech: true, heard: 6 },
+])('retains $heard complete heard sentences from a fast reply with $transport', async ({ alternateSpeech, heard }) => {
+  const sentences = [
+    'First sentence.',
+    'Next sentence.', 'Here is another one.', 'This comes next.', 'Can you hear this?', 'Nearly there.', 'All done!',
+  ];
+  const f = await fixture(10_000, alternateSpeech, {}, false, undefined, undefined, false, {
+    textStart: sentences[0] + ' N',
+    speechPcm: text => Buffer.alloc(4800 * Math.max(1, sentences.filter(sentence => text.includes(sentence)).length)),
+    textTail: sentences.slice(1).join(' ').slice(1),
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  const firstAudio = await client.event('response.output_audio.delta');
+  expect(f.synthesis).toEqual(sentences.slice(0, 1));
+  f.release();
+  await client.event('response.done', event => event.response.id === firstAudio.response_id);
+
+  // The provider fixtures send 100 ms of PCM per sentence, even for a request
+  // containing several. Stop inside the next sentence after the heard prefix.
+  client.send({ type: 'response.cancel' });
+  client.send({
+    type: 'conversation.item.truncate', item_id: firstAudio.item_id, content_index: 0, audio_end_ms: heard * 100 + 50,
+  });
+  const transcript = sentences.slice(0, heard).join(' ');
+  expect.soft(await client.event('conversation.item.truncated')).toMatchObject({ transcript });
+  expect.soft(f.synthesis).toEqual(sentences);
+  if (alternateSpeech) {
+    expect(f.cartesia.upgrades).toBe(1);
+    expect.soft(f.cartesia.contexts).toHaveLength(sentences.length);
+  }
+
+  client.send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What did you just say?' }] } });
+  client.send(create);
+  await client.event('response.output_audio.delta', event => event.response_id !== firstAudio.response_id);
+  f.release();
+  await client.event('response.done', event => event.response.id !== firstAudio.response_id);
+  expect(f.requests[1]?.messages).toContainEqual({ role: 'assistant', content: transcript });
 });
 
 it.each([undefined, 'voice_session_cap_reached', 'voice_daily_cap_reached', 'voice_balance_depleted'] as const)(

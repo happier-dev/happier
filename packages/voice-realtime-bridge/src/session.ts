@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, normalizeVoiceSpeechTextChunk, type VoiceSpeechTextState } from '@happier-dev/protocol/voice/speechText';
+import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, normalizeVoiceSpeechTextChunk, segmentSentencesForSynthesis, type VoiceSpeechTextState } from '@happier-dev/protocol/voice/speechText';
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import { VOICE_REALTIME_AWAITING_SESSION_REPLY } from '@happier-dev/protocol/voice/realtime/events';
 import { materializeActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
@@ -482,15 +482,17 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       });
     };
     const queueSpeech = (text: string) => {
-      if (text.length <= synthesisInputLimits.maxInputCharacters) {
-        queue(text);
-        return;
-      }
+      // Give each known sentence its own PCM end so a playback cursor can retain it.
       let end = 0;
-      for (const batch of batchSpeechTextForSynthesis(text, synthesisInputLimits)) {
-        const start = text.indexOf(batch, end);
-        queue(batch, end > 0 && start === end);
-        end = start + batch.length;
+      for (const sentence of segmentSentencesForSynthesis(text)) {
+        const batches = sentence.length <= synthesisInputLimits.maxInputCharacters
+          ? [sentence]
+          : batchSpeechTextForSynthesis(sentence, synthesisInputLimits);
+        for (const batch of batches) {
+          const start = text.indexOf(batch, end);
+          queue(batch, end > 0 && start === end);
+          end = start + batch.length;
+        }
       }
     };
 
