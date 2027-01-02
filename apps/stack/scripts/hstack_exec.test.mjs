@@ -1058,14 +1058,21 @@ test('a named test that needs more memory than a small run gets a large place wi
 });
 
 test('a test file gets a large place once a small run of it was stopped for memory', { skip }, t => {
-  const { run, write, repo } = checkout(t);
+  const { base, run, write, repo } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: ['w', 'v'].map(name => ({ name, ssh: name, places: 1, smallPlaces: 1 })) }));
   write('run-vitest-with-heartbeat.mjs', 'console.log(process.cwd()); process.exit(process.argv.includes("full") ? 137 : 1);');
   const place = (files, ...more) => run('--worker', '--large', '--', 'env', 'HAPPIER_E2E_A=1', 'node', 'run-vitest-with-heartbeat.mjs', ...files, ...more).stdout.match(/runs\/(\w+)-/)?.[1];
   const journey = ['suites/a.slow.e2e.test.ts'], other = ['suites/b.slow.e2e.test.ts'];
   assert.equal(place(journey), 'small');
   assert.equal(place(journey), 'small', 'a red test is no reason');
   assert.equal(place([...journey, ...other]), 'small', 'one after the other');
-  assert.equal(place(journey, 'full'), 'small');
+  // Once: a second time there is no larger place.
+  write('suites/e.slow.e2e.test.ts', '');
+  const full = run('--worker', '--large', '--env=HAPPIER_E2E_A=b c', '--cwd=suites', '--', 'sh', '-c', `[ "$HAPPIER_E2E_A" = "b c" ] && pwd; exit $(pwd | grep -q small && echo 137)`, '../run-vitest-with-heartbeat.mjs', 'e.slow.e2e.test.ts');
+  assert.deepEqual([full.status, full.stdout.match(/runs\/\w+(?=-\d+\/suites\n)/g)], [0, ['runs/small', 'runs/large']], full.stderr);
+  assert.equal(full.stderr.match(/8 GB/g).length, 1, full.stderr);
+  assert.doesNotMatch(full.stderr, /killed|OUT OF MEMORY/);
+  assert.equal(run('--worker', '--', 'node', 'run-vitest-with-heartbeat.mjs', ...journey, 'full').status, 137);
   assert.equal(place(journey), 'large');
   assert.equal(place([...other, ...journey]), 'large');
   const script = file => run('--worker', '--', 'sh', '-c', `pwd; cd suites 2>/dev/null; : vitest run "${file}"`).stdout.match(/runs\/(\w+)-/)?.[1];
@@ -1529,12 +1536,17 @@ test('all runs on a worker share what Vitest translated, and a run has few threa
   assert.equal(run('--worker', '--', 'sh', '-c', 'echo "$VITEST_FS_MODULE_CACHE"').stdout, 'false\n');
 });
 
-test('programs that a run starts from source find on a worker what an earlier run in the same place translated', { skip }, t => {
-  const { run } = checkout(t);
+test('programs that a run starts from source find on a worker what an earlier run translated', { skip }, t => {
+  const { run, write } = checkout(t);
   const command = ['sh', '-c', 'cd "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR" && ls && echo made >module && echo "$PWD $HAPPIER_SOURCE_RUNTIME_ONE_SHOT" && dirname "$HAPPIER_UI_METRO_CACHE_ROOT" && echo "$HAPPIER_UI_PLUGIN_INPUT_CACHE"'];
   const [first, second] = [1, 2].map(() => { const { stdout, stderr } = run('--worker', '--', ...command); assert.ok(stdout, stderr); return stdout; });
   assert.match(first, /^((\S*\/cache)\/large-1)\/sources 1\n\1\n\2\/plugin-ui\n$/);
   assert.equal(second, `module\n${first}`);
+  // With our patch to the loader the folder of the run is not in it, and all places share it.
+  write('patches/tsx@4.patch', 'HAPPIER_TSX_FILE_CACHE_ROOT');
+  const shared = size => run('--worker', '--', 'sh', '-c', `${command[2]} # ${size}`).stdout;
+  assert.match(shared('echo'), /^(\S*\/cache)\/sources 1\n\1\/large-1\n/);
+  assert.match(shared('a.test.mjs'), /^module\n(\S*\/cache)\/sources 1\n\1\/small-1\n/);
 });
 
 test('a worker uses live memory even while another run is starting', { skip, timeout: 60_000 }, async t => {

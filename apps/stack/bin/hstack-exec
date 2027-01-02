@@ -35,7 +35,7 @@ whole_app_types() { # command...
 }
 
 parse() {
-  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' shift_by=0 arch='' docker=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' again='' shift_by=0 arch='' docker=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1; own_root=$root
   while [ $# -gt 0 ]; do
@@ -48,6 +48,8 @@ parse() {
         patches="$patches$one
 " base=${base:-HEAD} ;;
       --large) large=1 ;;
+      # Only from here: this run was stopped at 8 GB in a small place, and when it was asked for.
+      --again=?*) again=${1#--again=} ;;
       --queue-first) shift_by=-3600 ;;
       --queue-first=always) shift_by=-864000 ;;
       --queue-last) shift_by=3600 ;;
@@ -283,6 +285,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
         # Match scripts/landed/check.mjs for the job only. Keep the shell that reports a kill at its original score.
         ( [ "$(< /proc/self/oom_score_adj)" -ge 800 ] || echo 800 > /proc/self/oom_score_adj; exec "$@" ); status=$?
         grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.events" 2>/dev/null || exit "$status"
+        '"${goes_on:+exit 137}"'
         echo "[hstack-exec] OUT OF MEMORY: this run may use '"$limit"' and the system killed a part of it. This is not a test result.'"$more"'" >&2
         exit 137' "hstack-run ${tree-}@${asked-} ${folder-}" "$@"
     stop="systemctl --user stop $unit.scope"
@@ -294,7 +297,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
   after_me end_run "$stop" "$folders" || return 1
   "$@" <&0 9>&- & child=$!
   wait "$child" 2>/dev/null; status=$?
-  [ "$status" != 137 ] || say 'the run was killed; what it printed is not a result'
+  [ "$status" != 137 ] || [ -n "${goes_on-}" ] || say 'the run was killed; what it printed is not a result'
   return "$status"
 }
 
@@ -808,10 +811,13 @@ serve() { # checkout-id folder size places needs command...
     VITEST_FS_MODULE_CACHE_PATH=$base/cache/vitest-$([ ! -d "$installed/nested" ] || echo nested-)$packages
     export VITEST_FS_MODULE_CACHE_PATH; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   else export VITEST_FS_MODULE_CACHE=false; fi
-  # What a Home, a daemon or a Session keeps that a run starts from source names the files by their full path, so each
-  # place has its own: the runs in it have the same folder. On 28 December 2026 two slow tests with one of each took 65 and
-  # 50 seconds with this, and 221 and 180 without. The loader takes the folder only from a one-shot run.
-  export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"; mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
+  # What a Home, a daemon or a Session translates that a run starts from source. All runs share it; until 2 January 2027 each
+  # place had its own, two thirds of the 185 places had next to nothing, and a journey there took 45 seconds longer. Our patch
+  # to tsx leaves the folder of the run out of it; a checkout from before that patch names it, and stays with its place.
+  # The loader takes the folder only from a one-shot run.
+  export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"
+  ! grep -qs HAPPIER_TSX_FILE_CACHE_ROOT "$run"/patches/tsx@* || HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR=$base/cache/sources
+  mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
   # The same for Expo, which translated the whole App anew in each run until 31 December 2026 (apps/ui/metro.config.js).
   export HAPPIER_UI_METRO_CACHE_ROOT="$base/cache/$place/metro" HAPPIER_UI_METRO_CACHE_IDENTITY="$packages"
   # The plugins' pages, by their exact sources: a browser journey compiled all of them anew, in two to five minutes.
@@ -854,7 +860,7 @@ run_there() {
   # All checkouts of one repository share their installations, and the names of the test files that need a large place.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   stopped=$id/direct-tests/stopped-at-8GB known=''
-  size=large brief='' alone=''; [ -z "$base" ] || size=small
+  size=large brief='' alone='' goes_on=''; [ -z "$base" ] || size=small
   # A script around the types of a few files that only sorts their output needs no more than they do: at 19:05 UTC on
   # 1 January 2027 seven of the 65 runs that waited for a large place were such scripts.
   what="$folder $*"; what=${what//node .\/apps/node apps}; rest=${what//node apps\/cli\/scripts\/typesOfFiles.mjs /}
@@ -878,9 +884,18 @@ run_there() {
         large='' within=''; [[ "$*" =~ pnpm\ ([^ ]+\ )*(--dir|-C)[\ =]([^ ]+) ]] && within=${BASH_REMATCH[3]}
         # Their paths from the top of the repository, whatever folder they are named from.
         known=$(grep -oE '[^ ]+\.(test|spec)\.[cmjt]+sx?' <<<"$*" | while IFS= read -r one; do
-          # bash 3.2, which macOS has, can't read a pattern without its opening bracket inside $( ).
-          case "$one" in ("$root"/*) one=${one#"$root"} ;; (*) one=/$folder/$within/$one ;; esac; printf '%s%s\n' "$(realpath -ms "$one")" "$part"
+          # bash 3.2, which macOS has, can't read a pattern without its opening bracket inside $( ), and its realpath no missing file.
+          case "$one" in ("$root"/*) one=${one#"$root"} ;; (*) one=/$folder/$within/$one ;; esac
+          printf '%s%s\n' "$(sed -E -e :a -e 's#/(\./|/)+#/#g' -e 's#/[^/]+/\.\./#/#' -e ta <<<"$one")" "$part"
         done | sort -u); named=$(grep -c . <<<"$known")
+        goes_on=yes
+      # So does a script around one to three slow journeys, unless it does something else that needs the memory: on 2 January
+      # 2027 those held a quarter of the time of all large places, and 28 of 40 stayed below 8 GB.
+      elif [ -n "$brief" ] && [ -z "$docker" ] && ! grep -v '\.slow\.e2e\.' <<<"$files" >/dev/null \
+        && [[ ! "$*" =~ typecheck|typesOfFiles|runTypeScriptCli|ensureWorkspace|run\ build|docker\  ]]; then
+        large='' goes_on=yes
+        [ "$named" -gt 1 ] || known=$(grep -oE 'suites/[A-Za-z0-9_./@-]+\.slow\.e2e\.(test|spec)\.ts' <<<"$*" | head -n 1)
+        known=${known:+/packages/tests/$known$part}
       fi
       # Journeys run one after the other, also inside a script: of 660 runs of a single one on 2 January 2027 nine reached 8 GB.
       marks=$(cd "$stopped" 2>/dev/null && find . -type f)
@@ -897,7 +912,8 @@ run_there() {
     *packages/*typecheck*|*packages/*runTypeScriptCli*|*runTypeScriptCli*\ packages/*|*tsc\ -p\ packages/*) size=small ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
-  [ -z "$large" ] || size=large brief=''
+  [ -z "$large$again" ] || size=large brief='' alone=''
+  [ "$size" = small ] || goes_on=''
   # Playwright starts its browsers with their sandbox, which some computers do not allow. So do the tests of the daemon's own
   # browser and two journeys: on 31 December 2026 one of them was red there after four minutes, each time.
   browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui|browser/sidecar/[A-Za-z]+\.(integration|slow)\.|reviewTryIt|browserAutomationProducer|tokenSuiteRepairSearch ]] || browser=browser
@@ -920,8 +936,8 @@ run_there() {
   # In a sandbox that keeps .git read-only a run would wait for ever: every worker looked full.
   [ -w "$answers" ] || { say "cannot write into $answers, where runs wait for a worker; start this outside the sandbox that forbids it"; exit 73; }
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  tree=$base asked=$(date +%s)
-  functions=$(declare -p test_files elsewhere tree asked; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb needed_disk foreign_versions trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  tree=$base asked=${again:-$(date +%s)}
+  functions=$(declare -p test_files elsewhere tree asked goes_on; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb needed_disk foreign_versions trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   # Those for a worker by name have a line of their own: without one they took every place there the moment it got free, and on
   # 2 January 2027 held 11 of 16 large ones while others waited six hours.
@@ -930,7 +946,7 @@ run_there() {
   # Ten minutes, so that a group which waited as long goes first; and not for the next file of the same patch, so that a batch
   # started file by file gets no better place.
   [ -z "$alone" ] || grep -qsxF "files $tree" "$answers/turn.$size."*/* || shift_by=-600
-  turn=$turn/$(($(date +%s) + shift_by)).$$
+  turn=$turn/$((asked + shift_by)).$$
   exec 7>"$turn"; lock 7
   [ -z "$tree" ] || echo "files $tree" >&7
   exec 5>&-
@@ -958,12 +974,12 @@ run_there() {
     name=$target
     rm -f "$own"/probe.* "$own"/answer.*
     if [ -z "$name" ]; then
-      asked=
+      asking=
       while IFS=$'\t' read -r one host ssh_config places small path auto; do
         [ "$auto" = true ] || continue
-        ask_worker & asked="$asked $!"
+        ask_worker & asking="$asking $!"
       done <"$own/workers"
-      wait $asked
+      wait $asking
       free=$(cd "$own" && grep -Ex '[0-9]+ [0-9]+' probe.* /dev/null | sort $one_thread -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
       # As many free places are left to those who have waited longer.
       ! ahead "$(free_places "$own"/answer.*)" || continue
@@ -996,10 +1012,20 @@ run_there() {
     esac
     [ -z "$target" ] || ! earlier "$name" || { leave_it; continue; }
     connect "$@" && {
-      if [ "$status $size" = '137 small' ] && [ -n "$known" ]; then
+      if [ "$status$goes_on" = 137yes ]; then
         # Which one of several files needed the memory is not known.
-        if [ "$named" -gt 1 ]; then say 'start its files one by one: one that is stopped alone gets a large place from then on'
-        else mkdir -p "$stopped${known%/*}" && touch "$stopped$known" && say 'start it again: from now on it gets a large place'; fi
+        if [ "$named" -eq 1 ] && [ -n "$known" ]; then mkdir -p "$stopped${known%/*}" && touch "$stopped$known"; fi
+        say 'this run reached the 8 GB of a small place, which is no test result; it starts again by itself in a large one'
+        # The same sources, from the same folder, and in the line since it was first asked for.
+        set -- -- "$@"
+        for one in $env_names; do set -- "--env=$one=${!one}" "$@"; done
+        [ "$shift_by" -ge 0 ] || set -- "--queue-first$([ "$shift_by" -gt -864000 ] || echo =always)" "$@"
+        [ "$shift_by" -le 0 ] || set -- --queue-last "$@"
+        [ -z "$arch" ] || set -- "--arch=$([ "$arch" = aarch64 ] && echo arm64 || echo x64)" "$@"
+        [ -z "$docker" ] || set -- --required-tools=docker "$@"
+        [ -z "$tree" ] || set -- "--base=$tree" "$@"
+        [ "$root" = "$own_root" ] || set -- "--repo=$root" "$@"
+        exec "$own_root/apps/stack/bin/hstack-exec" "--again=$asked" "$([ -n "$target" ] && echo "--target=$target" || echo --worker)" "--workers=$config" "$@"
       fi
       return "$status"
     }
