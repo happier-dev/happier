@@ -136,7 +136,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
 
     expect(out).toContain('# Session title');
     expect(out).toContain('first user message');
-    expect(out).toContain('MUST call the change_title tool once');
+    expect(out).toContain('call the change_title tool only if the Session has no title');
     expect(out).not.toContain('task changes significantly');
     expect(out).not.toContain('# Options');
   });

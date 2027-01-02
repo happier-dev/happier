@@ -12786,6 +12786,7 @@ export const zhHans: TranslationStructure = {
         unverifiedAgentAccess: "无法确认此智能体的访问权限",
         beyondAgentMode: '此智能体目前不能执行此操作',
         agentToldWhatInstead: '未发送任何内容。已告知智能体可以改用什么方法。',
+        keptCurrentTitle: '已保留当前标题',
         authorizationRefused: "授权被拒绝",
         machineManageRequired: '此操作需要这台机器的管理权限。',
         fileOutsideSessionFolder: '未保存。代理只能保存此会话文件夹中的文件和网页。请让它把文件放到那里，然后重试。',

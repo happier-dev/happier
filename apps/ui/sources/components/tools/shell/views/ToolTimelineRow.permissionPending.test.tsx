@@ -591,6 +591,49 @@ describe('ToolTimelineRow (permission pending)', () => {
         expect(screen.findByTestId('tool-timeline-row-permission-blocked')?.props.accessibilityLabel).toBe(label);
     });
 
+    it.each(['MCP result', 'permission decision'] as const)('shows that the current title was kept after a %s', async (delivery) => {
+        const { AgentStateSchema } = await import('@happier-dev/session-core/state');
+        const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
+        // Captured from the CLI's actual change_title MCP reply and provider permission handler.
+        const result = {
+            "content": [
+                {
+                    "type": "text",
+                    "text": "{\"errorCode\":\"session_title_updates_disabled\",\"error\":\"session_title_updates_disabled\"}"
+                }
+            ],
+            "isError": true
+        };
+        const completedRequest = {
+            "tool": "mcp__happier__change_title",
+            "kind": "permission",
+            "arguments": {
+                "title": "Agent title"
+            },
+            "createdAt": 1,
+            "completedAt": 2,
+            "status": "denied",
+            "decision": "denied",
+            "reason": "session_title_updates_disabled"
+        };
+        const agentState = AgentStateSchema.parse({ completedRequests: { 'title-refusal': completedRequest } });
+        const denied = reducer(createReducer(), [], agentState, [], { mainHistoryStartLoaded: true })
+            .messages.find(message => message.kind === 'tool-call');
+        if (denied?.kind !== 'tool-call') throw new Error('Expected the stored tool refusal');
+        const tool = delivery === 'permission decision' ? denied.tool : makeToolCall({
+            name: 'mcp__happier__change_title', state: 'error', input: { title: 'Agent title' }, result,
+        });
+        const screen = await renderWithSessionTranscriptSource(
+            <ToolTimelineRow tool={tool} metadata={null} sessionId="s1" messageId="title-refusal"
+                interaction={{ canSendMessages: true, canApprovePermissions: true }} />,
+            createTestSessionTranscriptSource(),
+        );
+        const statusId = delivery === 'permission decision' ? 'tool-timeline-row-permission-blocked' : 'tool-timeline-row-error';
+        expect(screen.findByTestId(statusId)?.props.accessibilityLabel).toBe('toolView.actionOutcome.cause.keptCurrentTitle');
+        const outcome = screen.tree.root.findAll(node => node.props.testID === statusId && typeof node.props.tone === 'string')[0];
+        expect(outcome?.props.tone).toBe('quiet');
+    });
+
     it('renders a visible and accessible denied status in an activity-feed row', async () => {
         const tool: any = {
             id: 'tool-denied',

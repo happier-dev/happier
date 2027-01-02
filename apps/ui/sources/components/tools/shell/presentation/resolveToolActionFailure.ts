@@ -3,6 +3,8 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { isChangeTitleToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
 import type { ActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 
@@ -13,6 +15,9 @@ import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy
 import { describeFileOutsideSessionFolder, describeQuestionAnswerRefusal, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
+import type { ToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
+
+const CURRENT_TITLE_KEPT = 'session_title_updates_disabled';
 
 export type ToolActionOutcome = 'refused' | 'failed';
 
@@ -65,6 +70,7 @@ function resolveCauseSummary(cause: string | null): string | null {
 }
 
 export function toolActionOutcomeLabel(outcome: ToolActionOutcome, code?: string): string {
+    if (code === CURRENT_TITLE_KEPT) return t('toolView.actionOutcome.cause.keptCurrentTitle');
     const decision = code ? formatApprovalDecisionFailureLabel(code) : null;
     if (decision) return decision;
     return outcome === 'refused' ? t('toolView.actionOutcome.refused') : t('toolView.actionOutcome.failed');
@@ -75,14 +81,32 @@ function resolveTypedFailureSummary(code: string | null): string | null {
     return resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, '', { closedCodesOnly: true }) || null;
 }
 
-/**
- * How a first-party Happier Action call that returned a typed failure reads in the transcript:
- * refused (policy, permission or authority said no) or failed (it could not be done), with the
- * cause in words when the typed result names one. Null for every other call.
- */
-export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePresentation | null {
+function presentKeptTitle(code: string | null | undefined): ToolActionFailurePresentation | null {
+    if (code !== CURRENT_TITLE_KEPT) return null;
+    return { outcome: 'refused', code, cause: null, summary: toolActionOutcomeLabel('refused', code), message: null };
+}
+
+/** How a typed Happier refusal or failure reads in the transcript. */
+export function resolveToolActionFailure(
+    tool: ToolCall,
+    indicator: ToolStatusIndicatorKind = 'error',
+): ToolActionFailurePresentation | null {
+    if (indicator === 'permission_blocked') {
+        return tool.permission?.status === 'denied' ? presentKeptTitle(tool.permission.reason) : null;
+    }
+    if (indicator !== 'error') return null;
+
     const failure = readHappierActionToolFailure(tool.name, tool.input, tool.result);
-    if (!failure) return null;
+    if (!failure) {
+        // Transcript normalization also represents the built-in title tool by its bare alias.
+        return isChangeTitleToolNameAlias(tool.name)
+            ? presentKeptTitle(readHappierActionToolFailure(
+                formatMcpToolWireNameV1('happier', 'change_title'), tool.input, tool.result,
+            )?.code)
+            : null;
+    }
+    const keptTitle = presentKeptTitle(failure.code);
+    if (keptTitle) return keptTitle;
     const refused = failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
     const featureSummary = failure.code === 'feature_disabled' && failure.featureId === 'workflows'
         ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;

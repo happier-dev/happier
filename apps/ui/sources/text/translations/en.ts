@@ -14003,6 +14003,7 @@ const enToolView = {
       unverifiedAgentAccess: 'Couldn’t confirm this Agent’s access',
       beyondAgentMode: 'This Agent may not do this right now',
       agentToldWhatInstead: 'Nothing was sent. The agent was told what to do instead.',
+      keptCurrentTitle: 'Kept the current title',
       authorizationRefused: 'Authorization was refused',
       machineManageRequired: 'This Action needs Manage on this Machine.',
       fileOutsideSessionFolder: 'Not saved. The agent can only save files and web pages from this Session’s folder. Ask it to put the file there and try again.',

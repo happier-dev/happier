@@ -903,7 +903,7 @@ describe('resolveEffectiveCodingPromptText', () => {
     });
 
     expect(out).toContain('before you respond to the first user message');
-    expect(out).toContain('MUST call the change_title tool once');
+    expect(out).toContain('call the change_title tool only if the Session has no title');
     expect(out.match(/# Session title/g)).toHaveLength(1);
     expect(out).not.toContain('Prefer "mcp__happier__change_title"');
     expect(out).not.toContain('again if the task changes significantly');

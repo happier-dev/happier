@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { buildHappierSessionTitleGuidanceV1, HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import {
@@ -107,6 +107,32 @@ describe('shouldDenyAgentSessionTitleToolCall', () => {
 
 describe('Session-agent title writes', () => {
   const echoedTitle = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200);
+
+  it.each(['initial', 'ongoing', 'session_agent'] as const)('aligns the %s title prompt with the write guard', (sessionTitleUpdates) => {
+    const settings = { codingPromptBehaviorV1: { sessionTitleUpdates } };
+    const sessionId = 'session-1';
+    const actionCaller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 });
+    const guard = createSessionAgentTitleWriteGuard({
+      actionId: 'session.title.set', fieldId: 'display.title', value: 'New title', sessionId, serverId: null,
+      context: { surface: 'agent', actionCaller },
+    }, () => settings);
+    if (!guard) throw new Error('Expected the Session-agent title guard');
+
+    const sessionMetadata = { name: 'Existing title' };
+    const titledPrompt = buildHappierSessionTitleGuidanceV1({ settings, sessionMetadata });
+    expect(() => guard({})).not.toThrow();
+    const unnamedPrompt = buildHappierSessionTitleGuidanceV1({ settings });
+    if (sessionTitleUpdates === 'initial') {
+      expect(() => guard(sessionMetadata)).toThrow(SessionAgentTitleUpdateDenied);
+      expect(titledPrompt).toBe('');
+      expect(unnamedPrompt).toContain('call the change_title tool only if the Session has no title');
+      expect(unnamedPrompt).not.toContain('always allowed');
+    } else {
+      expect(() => guard(sessionMetadata)).not.toThrow();
+      expect(titledPrompt).toContain('Call the title tool again if the task changes significantly');
+      expect(unnamedPrompt).toContain('call the change_title tool once');
+    }
+  });
 
   it('keeps the birth title rule when the Profile is edited after a Start without overrides', () => {
     const sessionId = 'session-1';

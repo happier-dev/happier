@@ -8,6 +8,7 @@ import { formatToolPermissionDecisionLabel } from '@/components/approvals/approv
 import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { t } from '@/text';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 
 export function resolveToolWriteRefusalMessage(reason: string | null | undefined, compact = false): string | null {
     switch (reason) {
@@ -39,6 +40,8 @@ export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     const decision = formatToolPermissionDecisionLabel(permission);
     if (decision) return decision;
     if (permission?.status !== 'denied') return null;
+    const actionRefusal = resolveToolActionFailure(params.tool, 'permission_blocked');
+    if (actionRefusal?.summary) return actionRefusal.summary;
     const writeRefusalMessage = resolveToolWriteRefusalMessage(permission.reason, params.compact);
     if (writeRefusalMessage) return writeRefusalMessage;
     const canBlameReadOnlyMode = (() => {

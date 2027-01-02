@@ -94,7 +94,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const collapsedDetailLevel = props.keepsDetail && settingsDetailLevel === 'title' ? 'compact' : settingsDetailLevel;
 
     const statusKind = resolveToolStatusIndicatorKind(model.toolForRendering);
-    const actionFailure = statusKind === 'error' ? resolveToolActionFailure(model.toolForRendering) : null;
+    const actionFailure = resolveToolActionFailure(model.toolForRendering, statusKind);
     const isRefusal = actionFailure?.outcome === 'refused'
         || formatToolPermissionDecisionLabel(model.toolForRendering.permission) !== null;
     const headerStatusText = collapsedDetailLevel === 'title' ? null : model.statusText;
@@ -142,7 +142,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
         icon,
         ...resolveToolTimelineHeaderText(model, collapsedDetailLevel, false),
         statusText: headerStatusText,
-        causeText: actionFailure?.summary ?? null,
+        causeText: actionFailure?.summary === terminalStatusSummary ? null : actionFailure?.summary ?? null,
         onPress: props.onPress ?? null,
         canOpen: false,
         onOpen: null,

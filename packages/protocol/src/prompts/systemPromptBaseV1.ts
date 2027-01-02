@@ -16,6 +16,7 @@ import {
   HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
 } from './sessionTitleInstructionsV1.js';
@@ -69,6 +70,8 @@ export interface HappierBaseSystemPromptV1Options extends HappierSessionTitleGui
 
 const HAPPIER_SESSION_COMPACTION_NUDGE_V1 = 'In long sessions, when you finish a large piece of work and are about to move to a different one, call `session_compact`.';
 
+const SESSION_TITLE_TOOL_CONSTRAINTS = 'Never violate the user\'s explicit constraints on tool usage. If the user has constrained tools for this turn (for example, "exactly one tool call" or "do not use any tools"), skip calling the change-title tool.';
+
 /** The title policy shared by the base prompt, dynamic suffix and transport appendix. */
 export function buildHappierSessionTitleGuidanceV1(args: HappierSessionTitleGuidanceV1Options = {}): string {
   const behavior = resolveCodingPromptBehaviorV1(args.settings);
@@ -85,7 +88,7 @@ export function buildHappierSessionTitleGuidanceV1(args: HappierSessionTitleGuid
   const preferred = args.preferredToolName?.trim() || 'mcp__happier__change_title';
   return [
     guidance.replaceAll('mcp__happier__change_title', preferred),
-    'Never violate the user\'s explicit constraints on tool usage. If the user has constrained tools for this turn (for example, "exactly one tool call" or "do not use any tools"), skip calling the change-title tool.',
+    SESSION_TITLE_TOOL_CONSTRAINTS,
   ].join('\n\n');
 }
 
@@ -265,6 +268,8 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1,
+    `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1}\n\n${SESSION_TITLE_TOOL_CONSTRAINTS}`,
     `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1}\n\nCall the title tool again if the task changes significantly.`,
     // Released 0.2 builds indent this last sentence.
     `${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1}\n\n  Call the title tool again if the task changes significantly.`,

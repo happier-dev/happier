@@ -13432,6 +13432,7 @@ localTailscale: {
         unverifiedAgentAccess: "このエージェントのアクセスを確認できませんでした",
         beyondAgentMode: 'このエージェントは今この操作を行えません',
         agentToldWhatInstead: '何も送信されていません。代わりの方法はエージェントに伝えました。',
+        keptCurrentTitle: '現在のタイトルを維持しました',
         authorizationRefused: "認可が拒否されました",
         machineManageRequired: 'このアクションには、このマシンの管理権限が必要です。',
         fileOutsideSessionFolder: '保存されませんでした。エージェントが保存できるのは、このセッションのフォルダー内のファイルとウェブページだけです。ファイルをそこに置くよう頼んで、もう一度お試しください。',

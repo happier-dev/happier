@@ -360,7 +360,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const waitsForMessage = useToolCallWaitsForMessage(toolForRendering);
     const showTaskRunningIndicator = isSubAgentTranscriptTool && !waitsForMessage;
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
-    const actionFailure = statusKind === 'error' ? resolveToolActionFailure(toolForRendering) : null;
+    const actionFailure = resolveToolActionFailure(toolForRendering, statusKind);
     // A refusal is the product working as designed: its mark stays in the quiet ink, never the failure rose.
     const planAnswer = readOfferedPlanAnswer(toolForRendering);
     const isRefusal = actionFailure?.outcome === 'refused' || (planAnswer !== null && statusKind === 'permission_blocked')
@@ -540,7 +540,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         subtitleWraps: asksPermissionHere ? 'whole' : readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,
         // The end of the line says it waits for the person; an away computer is then said beside the title.
         statusText: waitingPointer && machineOfflineWord !== null ? machineOfflineWord : headerStatusText,
-        causeText: actionFailure?.summary ?? null,
+        causeText: actionFailure?.summary === terminalStatusSummary ? null : actionFailure?.summary ?? null,
         onPress: onPress,
         // A call that waits for the person ends in its own words; the card that answers it opens the details.
         canOpen: canOpen && !waitsForPerson,

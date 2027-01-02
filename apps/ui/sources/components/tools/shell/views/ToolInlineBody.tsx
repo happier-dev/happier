@@ -99,11 +99,12 @@ function ToolInlineBodyContent(props: ToolInlineBodyProps) {
         answerSaysHowItEnded: props.answerSaysHowItEnded,
     });
     if (errorDisplay.override) {
+        const actionRefusal = resolveToolActionFailure(tool, 'permission_blocked');
         // When a permission is denied/canceled, the tool body often has no result payload.
         // Render an explicit status so the user understands why the tool did not run.
         return (
             <TextSelectabilityScope selectable>
-                {formatToolPermissionDecisionLabel(tool.permission)
+                {(actionRefusal || formatToolPermissionDecisionLabel(tool.permission))
                     ? <ToolOutcomeStatus testID="tool-permission-decision" label={errorDisplay.override} glyph="minus-circle" tone="quiet" />
                     : <ToolError message={errorDisplay.override} messageId={props.messageId} blockId="tool-error-override" />}
             </TextSelectabilityScope>

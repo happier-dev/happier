@@ -6,6 +6,15 @@ const SESSION_TITLE_INITIAL_QUALIFIER = 'Unless the user supplied an explicit ti
 export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 = trimIdent(`
   ${SESSION_TITLE_HEADING}
 
+  At the start of the Session, before you respond to the first user message, call the change_title tool only if the Session has no title. Choose a short, descriptive title based on the user's message. If the Session already has a title, leave it.
+
+  The tool may be exposed under different names depending on the provider. Prefer "mcp__happier__change_title" when available; otherwise use an equivalent alias (for example: change_title).
+`);
+
+// Ongoing naming and earlier initial-mode transcripts share this wording.
+export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1 = trimIdent(`
+  ${SESSION_TITLE_HEADING}
+
   ${SESSION_TITLE_INITIAL_QUALIFIER} at the start of the session (before you respond to the first user message), you MUST call the change_title tool once to set a short, descriptive session title based on the user's message.
 
   Preserve any explicit title or name supplied by the user instead of replacing it automatically.
@@ -16,7 +25,7 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 = trimIdent(`
 `);
 
 export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1 = trimIdent(`
-  ${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1}
+  ${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1}
 
   Call the title tool again if the task changes significantly, while preserving an explicit title or name supplied by the user.
 `);
@@ -24,7 +33,7 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1 = trimIdent(`
 export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1;
 
 // The moving 0.2 predecessor (f18aba940c) emits this earlier title policy.
-export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1
+export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1
   .replace(`${SESSION_TITLE_INITIAL_QUALIFIER} at`, 'At')
   .replace('\n\nPreserve any explicit title or name supplied by the user instead of replacing it automatically.', '');
 
@@ -55,9 +64,10 @@ function normalizeSessionTitleInstruction(text: string): string {
 
 // Native titles and previews can contain just the beginning of a host-authored title block.
 const SESSION_TITLE_INITIAL_SIGNATURE = normalizeSessionTitleInstruction(`${SESSION_TITLE_HEADING} ${SESSION_TITLE_INITIAL_QUALIFIER}`);
-const SESSION_TITLE_INITIAL_INSTRUCTION = normalizeSessionTitleInstruction(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1);
+const SESSION_TITLE_INITIAL_INSTRUCTION = normalizeSessionTitleInstruction(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1);
 const SESSION_TITLE_INSTRUCTION_PREFIXES_V1 = [
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_LEGACY_INITIAL_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_NAMED_BOT_TITLE_V1,
   HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,

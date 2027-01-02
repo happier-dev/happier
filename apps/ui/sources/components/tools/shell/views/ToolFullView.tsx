@@ -51,6 +51,7 @@ import { resolveInactiveSessionToolCallFailure } from '../permissions/resolveIna
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
 import { resolveToolPermissionTerminalErrorMessage } from '../permissions/resolveToolPermissionTerminalErrorMessage';
 import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { ToolSectionSpacingProvider } from '@/components/tools/shell/presentation/ToolSectionView';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -161,7 +162,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
 
     const permissionTerminalError = permissionTerminalErrorMessage && !keptAnswer.saysHowItEnded ? (
         <TextSelectabilityScope selectable>
-            {formatToolPermissionDecisionLabel(toolForRendering.permission)
+            {(resolveToolActionFailure(toolForRendering, 'permission_blocked') || formatToolPermissionDecisionLabel(toolForRendering.permission))
                 ? <ToolOutcomeStatus testID="tool-details-permission-decision" label={permissionTerminalErrorMessage} glyph="minus-circle" tone="quiet" />
                 : <ToolError message={permissionTerminalErrorMessage} />}
         </TextSelectabilityScope>

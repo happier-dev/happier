@@ -10967,7 +10967,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     toolView: {
-        actionOutcome: { cause: { beyondAgentMode: '此智能體目前不能執行此操作', agentToldWhatInstead: '未傳送任何內容。已告知智能體可以改用什麼方法。', machineManageRequired: '此操作需要這台機器的管理權限。',
+        actionOutcome: { cause: { keptCurrentTitle: '已保留目前的標題', beyondAgentMode: '此智能體目前不能執行此操作', agentToldWhatInstead: '未傳送任何內容。已告知智能體可以改用什麼方法。', machineManageRequired: '此操作需要這台機器的管理權限。',
             fileOutsideSessionFolder: '未儲存。代理只能儲存此工作階段資料夾中的檔案和網頁。請讓它把檔案放到那裡，然後重試。' } },
         open: '開啟詳細資料',
         backgroundCommandRestarted: 'OpenCode 重新啟動時，此指令已結束。',

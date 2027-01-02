@@ -2,7 +2,7 @@ import type { ToolCallMessage } from '@happier-dev/session-core/messages';
 import { isNativeCommandDeclined } from '@happier-dev/session-core/tools';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
-import { formatApprovalDecisionFailureLabel, formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveToolActionFailure, toolActionOutcomeLabel } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { resolveToolWriteRefusalMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
@@ -36,7 +36,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
     let failed = 0;
     let refused = 0;
     const refusalLabels = new Set<string>();
-    let hasDecisionRefusal = false;
+    let hasLabeledRefusal = false;
     let failuresAreActionOutcomes = false;
     let sawPermissionDenied = false;
     let singleWriteRefusalLabel: string | null = null;
@@ -62,25 +62,24 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
         if (kind === 'stopped') sawStopped = true;
         if (isToolCallOnOfflineMachine({ ...params, tool })) sawMachineOffline = true;
         else if (kind === 'running' || kind === 'permission_pending') sawRunning = true;
+        const actionFailure = resolveToolActionFailure(tool, kind);
+        if (actionFailure?.outcome === 'refused') {
+            refused += 1;
+            const label = toolActionOutcomeLabel('refused', actionFailure.code);
+            hasLabeledRefusal ||= label !== toolActionOutcomeLabel('refused');
+            refusalLabels.add(label);
+            return;
+        }
         if (kind === 'error') {
-            // A refused call is the product saying no, not a break: it outranks nothing that failed.
-            const actionFailure = resolveToolActionFailure(tool);
-            if (actionFailure?.outcome === 'refused') {
-                refused += 1;
-                const decisionLabel = formatApprovalDecisionFailureLabel(actionFailure.code);
-                hasDecisionRefusal ||= decisionLabel !== null;
-                refusalLabels.add(decisionLabel ?? toolActionOutcomeLabel('refused'));
-            } else {
-                failed += 1;
-                if (actionFailure) failuresAreActionOutcomes = true;
-            }
+            failed += 1;
+            if (actionFailure) failuresAreActionOutcomes = true;
         }
         if (kind === 'permission_blocked') {
             const decisionLabel = formatToolPermissionDecisionLabel(tool.permission)
                 ?? (isNativeCommandDeclined(tool.result) ? formatApprovalStatusLabel('rejected') : null);
             if (decisionLabel) {
                 refused += 1;
-                hasDecisionRefusal = true;
+                hasLabeledRefusal = true;
                 refusalLabels.add(decisionLabel);
             } else if (tool.permission?.status === 'denied') {
                 sawPermissionDenied = true;
@@ -91,7 +90,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
                 // A declined Action approval has no permission request: the Action was refused by the person.
                 refused += 1;
                 if (declinedApproval) {
-                    hasDecisionRefusal = true;
+                    hasLabeledRefusal = true;
                     refusalLabels.add(formatApprovalStatusLabel(declinedApproval));
                 } else refusalLabels.add(toolActionOutcomeLabel('refused'));
             }
@@ -116,7 +115,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
                             : 'completed';
     return { status, failed, refused, failuresAreActionOutcomes,
         ...(status === 'machine_offline' && params.machinePowerWord ? { machinePowerWord: params.machinePowerWord } : {}),
-        ...(hasDecisionRefusal ? { refusalLabel: [...refusalLabels].join(' · ') } : {}),
+        ...(hasLabeledRefusal ? { refusalLabel: [...refusalLabels].join(' · ') } : {}),
         ...(status === 'permission_denied' && singleWriteRefusalLabel ? { singleWriteRefusalLabel } : {}),
     };
 }
