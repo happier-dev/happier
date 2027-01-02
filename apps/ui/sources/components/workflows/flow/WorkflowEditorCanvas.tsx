@@ -984,7 +984,14 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
     ]);
     return result.ok && props.takesMove?.(result.draft, blockId) !== false ? result.draft : null;
   };
-  const canMove = useEventCallback((blockId: string) => readMoved(blockId) !== null);
+  // Every connection answers this while a step is carried. Only a Run has to see the moved draft for it.
+  const takesBlock = (blockId: string) => {
+    if (props.takesMove !== undefined) return readMoved(blockId) !== null;
+    const currentDraft = draftStore.get();
+    const current = resolveWorkflowCanvasSlot(currentDraft, projection, slot);
+    return current !== null && canMoveWorkflowBlockToSlot(currentDraft, blockId, current);
+  };
+  const canMove = useEventCallback(takesBlock);
   const apply = useEventCallback((blockId: string) => {
     const moved = readMoved(blockId);
     if (moved === null) return false;
@@ -1014,7 +1021,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
   // A place that would leave the step where it is, or inside itself, takes nothing.
   const content =
     carrying !== null ? (
-      readMoved(carrying) === null ? null : (
+      !takesBlock(carrying) ? null : (
         <WorkflowCanvasMoveHere testID={testID} onPress={handlePressMoveHere} />
       )
     ) : !addsHere ? null : (
