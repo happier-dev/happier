@@ -4922,6 +4922,153 @@ async function tasksAppForTests(serverId: string, serverIdentityId: string,
     };
 }
 
+it.each([2, 20])('acquires %i cold Task workers while Discussion Details is open', async count => {
+    const { serverId, serverUrl, scope, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+    const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { readSessionListRowForServerId } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');
+    const { getVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    const { t } = await import('@/text');
+    const discussionId = 'committed-thread';
+    expect((await client.create({ creationLocalId: 'parcel', messageLocalId: 'parcel-root', title: 'Parcel',
+        content: { v: 1, parts: [{ t: 'text', text: 'Where is the parcel?' }] } })).kind).toBe('succeeded');
+    const ids = Array.from({ length: count }, (_, index) => `parcel-worker-${index}`);
+    for (const id of ids) {
+        homes.answer(serverId, `GET /v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(createSessionFixture({
+            id, serverId, metadata: { path: '/repo', host: 'box', machineId: 'machine', summary: { text: id, updatedAt: 1 } },
+        })) });
+    }
+    const task = { ...createTodoItemV1({ id: 'parcel', title: 'Check the parcel', state: 'completed', discussion: { serverId, discussionId } }, 2),
+        notes: '> **Alice**\n> Where is the parcel?',
+        linkedSessions: Object.fromEntries(ids.map(sessionId => [sessionId,
+            { title: '', linkedAt: 2, session: { ...scope, sessionId } }])),
+    };
+    homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: [{
+        taskId: task.id, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
+        version: 1, content: { t: 'plain', v: task },
+    }] }) });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+    function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
+    const screen = await renderScreen(<AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+    } /></AppPaneProvider>);
+    const reads = () => ids.map(id => homes.requests.filter(request =>
+        new URL(request.serverUrl).origin === new URL(serverUrl).origin
+        && request.method === 'GET' && request.path.split('?')[0] === `/v2/sessions/${id}`).length);
+    const retained = () => getVisibleSessionListSurfaces().filter(address => address.serverId === serverId && ids.includes(address.sessionId))
+        .map(address => address.sessionId).sort();
+    const lineId = `session-discussion-made-task-${internalTaskLocalRefV1(task.id).entryId}`;
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId(lineId)).not.toBeNull());
+        await flushHookEffects();
+        expect(screen.getTextContent(screen.findByTestId(lineId)!)).toContain(task.title);
+        expect(screen.getTextContent(screen.findByTestId(lineId)!)).toContain(t('session.collaboration.discussion.work.youMadeFrom', { count: 1 }));
+        expect(screen.findByTestId(`${lineId}-done`)).not.toBeNull();
+        expect.soft(retained()).toEqual([]);
+        expect.soft(reads().reduce((sum, readsForWorker) => sum + readsForWorker, 0)).toBe(0);
+
+        await act(async () => { pane.current!.openRight({ tabId: 'discussionDetails' }); });
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-details-tab')).not.toBeNull());
+        await vi.waitFor(() => expect(reads()).toEqual(ids.map(() => 1)));
+        await vi.waitFor(() => {
+            const rows = storage.getState().sessionListRowsByServerId;
+            expect(ids.every(id => readSessionListRowForServerId(rows, serverId, id))).toBe(true);
+        });
+        expect(retained()).toEqual([...ids].sort());
+
+        await act(async () => { pane.current!.closeRight(); });
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-details-tab')).toBeNull());
+        await flushHookEffects();
+        expect.soft(retained()).toEqual([]);
+        expect(reads()).toEqual(ids.map(() => 1));
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('makes a linked worker’s question available in Inbox with Discussion Details closed', async () => {
+    const { serverId, scope, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { InboxModelBoundary, useInboxModel } = await import('@/hooks/inbox/useInboxModel');
+    const { useInboxQuestions } = await import('@/components/inbox/questions/inboxQuestions');
+    const { SessionQuestionContextV1Schema } = await import('@happier-dev/protocol/sessions/permissions/v1');
+    const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+    const { createPlainSessionByIdResponseFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const discussionId = 'committed-thread';
+    const sessionId = 'parcel-worker';
+    const requestId = 'parcel-question';
+    const questionText = 'Which address should I use?';
+    const now = Date.now();
+    const session = createSessionFixture({ id: sessionId, serverId, active: true, activeAt: now, updatedAt: now,
+        viewer: createSessionViewerFixture({ attention: { needsAttention: true,
+            reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' } }),
+        metadata: { path: '/repo', host: 'box', machineId: 'machine', summary: { text: 'Parcel worker', updatedAt: now } },
+        pendingUserActionRequestCount: 1, pendingRequestObservedAt: now,
+        agentState: { requests: { [requestId]: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: now,
+            arguments: { questions: [{ question: questionText }] },
+            questionV1: SessionQuestionContextV1Schema.parse({ mode: 'wait', lasting: false, type: 'decision' }),
+        } } },
+    });
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+    expect((await client.create({ creationLocalId: 'parcel', messageLocalId: 'parcel-root', title: 'Parcel',
+        content: { v: 1, parts: [{ t: 'text', text: 'Send the parcel.' }] } })).kind).toBe('succeeded');
+    const tasks = ['Check the address', 'Pack the parcel'].map((title, index) => ({
+        ...createTodoItemV1({ id: `parcel-${index}`, title, discussion: { serverId, discussionId } }, index + 2),
+        notes: '> **Alice**\n> Send the parcel.',
+        linkedSessions: { [sessionId]: { title: '', linkedAt: index + 2, session: { ...scope, sessionId } } },
+    }));
+    homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: tasks.map(task => ({
+        taskId: task.id, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
+        version: 1, content: { t: 'plain', v: task },
+    })) }) });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    // The independently visible Session list already has this worker's pending cue.
+    await act(async () => { storage.setState(state => ({
+        sessions: { ...state.sessions, [sessionId]: session },
+        ordinarySessionListMembershipByServerId: { ...state.ordinarySessionListMembershipByServerId, [serverId]: [sessionId] },
+        sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+            [serverId]: { [sessionId]: createSessionListRenderableSessionFixture({ ...session, hasPendingUserActionRequests: true }) } },
+    })); });
+    const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+    function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
+    const inbox = { questions: [] as ReturnType<typeof useInboxQuestions> };
+    function InboxQuestions() {
+        const model = useInboxModel();
+        inbox.questions = useInboxQuestions(model.items, model);
+        return null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+    } /><InboxModelBoundary><InboxQuestions /></InboxModelBoundary></AppPaneProvider>);
+    const detailsQuestionId = `discussion-details-question-${requestId}`;
+    const expectInboxQuestion = () => expect(inbox.questions.map(({ member }) => ({ id: member.request.id, address: member.address })))
+        .toContainEqual({ id: requestId, address: { serverId, sessionId } });
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Check the address'));
+        await vi.waitFor(expectInboxQuestion);
+        expect(screen.findByTestId(detailsQuestionId)).toBeNull();
+
+        await act(async () => { pane.current!.openRight({ tabId: 'discussionDetails' }); });
+        await vi.waitFor(() => expect(screen.findByTestId(detailsQuestionId)).not.toBeNull());
+        expect(screen.getTextContent().split(questionText)).toHaveLength(2);
+        expectInboxQuestion();
+
+        await act(async () => { pane.current!.closeRight(); });
+        await vi.waitFor(() => expect(screen.findByTestId(detailsQuestionId)).toBeNull());
+        expectInboxQuestion();
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('shares Task reads across open and reopened Discussions with Details closed', async () => {
     const { serverId, serverIdentityId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { buildTaskResourceChangeEntityIdV1, TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');

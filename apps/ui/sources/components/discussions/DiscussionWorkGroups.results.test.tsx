@@ -95,7 +95,7 @@ it('draws what came back among the Results, only for somebody who may open it, a
     const messages = [returned('opened', 1, [OPENED]), returned('closed', 2, [CLOSED]), returned('words', 3, [])];
     const opened: string[] = [];
     function Groups() {
-        const work = useDiscussionWork({ discussion: null, accountLifetime, enabled: false });
+        const work = useDiscussionWork({ discussion: null, accountLifetime, enabled: false, detailsPresented: false });
         return <DiscussionWorkGroups serverId={serverId} discussionId="sales" accountLifetime={accountLifetime} open={false} work={work} messages={messages}
             resolveTaskSource={() => null} onOpenTaskSource={() => undefined} onOpenMessage={id => opened.push(id)} />;
     }

@@ -1086,7 +1086,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [discussion, props.scope.serverId, repository]);
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     const work = useDiscussionWork({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
-        enabled: !drafting && props.active && !accessRevoked,
+        enabled: !drafting && props.active && !accessRevoked, detailsPresented: props.detailsPresented,
         demanded: props.runDataDemanded, companionPresented: props.phoneDetailsPresented });
     const { managedRuns, tasks: linkedTasks } = work;
     const previousTaskEntriesRef = React.useRef<readonly TriageEntryRefV1[]>([]);

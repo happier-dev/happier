@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { readDiscussionReturnedEditions, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { joinHappierFacts, resolvePieceGroup, WorkflowWaitSummary } from '@happier-dev/plugin-ui/presentation';
 import { firstMarkdownProse } from '@happier-dev/protocol/messages/markdownPlainText';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -80,15 +79,19 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     const agentIds = useSessionDisplayNameProjections(
         React.useMemo(() => workers.filter(address => address !== null), [workers]), useDiscussionSessionAgentIdProjection());
     const agentOf = (index: number) => workers[index] ? agentIds[workers.slice(0, index).filter(address => address !== null).length] ?? null : null;
-    const claims = React.useMemo(() => work.tasks.flatMap(task => task.state === 'started' && task.claimedSessionId
-        ? [{ id: buildTriageEntryRouteSegmentV1(task.entry), sessionId: task.claimedSessionId }] : []), [work.tasks]);
-    const taskGroups = useClaimedTaskGroups(serverId, claims);
     // Only a Session that waits for the person is opened for its question, once, under the first Task it works on.
     const taskSessions = React.useMemo(() => {
         const seen = new Set<string>();
         return work.tasks.map(task => task.sessions.flatMap(({ address }) => seen.has(address.sessionId) ? [] : (seen.add(address.sessionId), [address])));
     }, [work.tasks]);
-    const asking = useClaimedTaskGroups(serverId, React.useMemo(() => taskSessions.flat().map(({ sessionId }) => ({ id: sessionId, sessionId })), [taskSessions]));
+    const statusSessions = React.useMemo(() => {
+        const ids = new Set(taskSessions.flatMap(sessions => sessions.map(({ sessionId }) => sessionId)));
+        for (const task of work.tasks) {
+            if (task.state === 'started' && task.claimedSessionId) ids.add(task.claimedSessionId);
+        }
+        return Array.from(ids, sessionId => ({ id: sessionId, sessionId }));
+    }, [taskSessions, work.tasks]);
+    const groups = useClaimedTaskGroups(serverId, statusSessions);
     const viewerId = props.accountLifetime.scope.accountId;
     const { managedRuns } = work;
     const reviewableRunIds = React.useMemo(() => new Set(work.workflowRuns.flatMap(run =>
@@ -112,13 +115,14 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         {linked > 0 || work.status === 'unavailable' || methodsFailed || runsFailed ? <ItemGroup titleRole="label" titleStyle={titleStyle} title={t('session.collaboration.discussion.work.linked')}>
             {work.tasks.map((task, index) => {
                 const canOpen = Boolean(props.resolveTaskSource(task.entry)?.href);
-                const group = taskGroups.get(buildTriageEntryRouteSegmentV1(task.entry)) ?? resolvePieceGroup(task);
+                const claimedGroup = task.state === 'started' && task.claimedSessionId ? groups.get(task.claimedSessionId) : undefined;
+                const group = claimedGroup ?? resolvePieceGroup(task);
                 const agentId = agentOf(index);
                 const returned = results.some(result => result.entryId === task.entry.entryId);
                 const personId = agentId ? undefined : task.responsibleAccountId;
                 const leader = agentId ? resolveAgentCatalogTitle(agentId) : personId ? props.resolveAccountLabel?.(personId) : null;
                 const subtitle = returned ? t('session.collaboration.discussion.work.resultThere') : group === null ? undefined : describePieceGroup(group);
-                const questions = taskSessions[index]!.filter(({ sessionId }) => asking.get(sessionId) === 'needs_you');
+                const questions = taskSessions[index]!.filter(({ sessionId }) => groups.get(sessionId) === 'needs_you');
                 return <React.Fragment key={task.entry.entryId}><Item testID={`discussion-details-task-${task.entry.entryId}`} title={task.title} titleLines={2} contentAlign="center"
                     subtitle={subtitle} accessibilityLabel={[task.title, subtitle, leader].filter(Boolean).join(', ')}
                     icon={returned ? <Icon name="check-circle" color={theme.colors.state.success.foreground} /> : mark('check-square')}

@@ -10,6 +10,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
 import { useSessionApprovalArtifactDiscovery } from '@/sync/store/hooks';
@@ -136,15 +137,24 @@ function useKeptTaskReturns(tasks: readonly LinkedTask[], discussionId: string |
 }
 
 /** One mounted reader supplies the thread and its Details. */
-export function useDiscussionWork(input: WorkTarget & Readonly<{ demanded?: boolean; companionPresented?: boolean }>) {
-    const { discussion, accountLifetime, enabled } = input;
+const EMPTY_SESSION_ADDRESSES: readonly SessionAddress[] = [];
+
+export function useDiscussionWork(input: WorkTarget & Readonly<{
+    detailsPresented: boolean;
+    demanded?: boolean;
+    companionPresented?: boolean;
+}>) {
+    const { discussion, accountLifetime, enabled, detailsPresented } = input;
     const linked = useDiscussionLinkedTasks(input);
     const resultKept = useKeptTaskReturns(linked.tasks, discussion?.discussionId ?? null, accountLifetime.scope);
     const managedRuns = useDiscussionManagedWorkflowRuns(input);
     const serverId = accountLifetime.scope.serverId;
-    const sessionIds = React.useMemo(() => [...new Set(linked.tasks.flatMap(task => task.savedJobLeadSessionId === undefined
-        ? task.sessionIds : [...task.sessionIds, task.savedJobLeadSessionId]))], [linked.tasks]);
-    const addresses = React.useMemo(() => sessionIds.map(sessionId => ({ serverId, sessionId })), [serverId, sessionIds]);
+    const addresses = React.useMemo(() => {
+        if (!enabled || !detailsPresented) return EMPTY_SESSION_ADDRESSES;
+        const sessionIds = new Set(linked.tasks.flatMap(task => task.savedJobLeadSessionId === undefined
+            ? task.sessionIds : [...task.sessionIds, task.savedJobLeadSessionId]));
+        return Array.from(sessionIds, sessionId => ({ serverId, sessionId }));
+    }, [detailsPresented, enabled, linked.tasks, serverId]);
     useSessionContentDemand(addresses, { tag: 'discussion.work.sessions', hydrate: 'unsettled', contentDemand: 'list-display' });
     const titles = useSessionDisplayNameProjections(addresses, useDiscussionSessionLabelProjection(true));
     const tasks = React.useMemo(() => {
