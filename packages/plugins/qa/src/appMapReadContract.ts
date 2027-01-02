@@ -9,10 +9,11 @@ export const AppMapReadInputSchema = z.strictObject({
 });
 
 export const AppMapReadResultSchema = z.discriminatedUnion('state', [
-    z.strictObject({
+    // A page of an older version opens the answer of a newer computer: unknown fields are left out.
+    z.object({
         state: z.literal('ready'),
         // Picture batches keep the ready envelope, with an empty catalog.
-        pages: z.array(AppFeaturePageV1Schema),
+        pages: z.array(z.object(AppFeaturePageV1Schema.shape)),
         unreadable: z.number().int().nonnegative(),
         unreadableFiles: z.array(z.string()).optional(),
         pictures: z.array(z.strictObject({ name: z.string(), pngBase64: z.string() })).optional(),
