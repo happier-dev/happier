@@ -16,6 +16,7 @@ describe('native app entry', () => {
         // represent the native modules, the pending device read, and Expo registration.
         const nativeModules: Record<string, unknown> = {
             './sources/boot/installAbortSignalThrowIfAborted': { installAbortSignalThrowIfAborted: noop },
+            './sources/boot/installPluralRules': { installPluralRules: noop },
             './sources/boot/installUtf8TextDecoder': { installUtf8TextDecoder: noop },
             './sources/components/appShell/workspace/workspaceBrowserHistory': { installWorkspaceBrowserHistory: noop },
             './sources/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl': { captureConnectedAccountOAuthCallbackUrl: noop },
