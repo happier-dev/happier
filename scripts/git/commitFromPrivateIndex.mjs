@@ -701,7 +701,7 @@ function tellImportingTests({ root, raw }, names) {
   const found = new Map();
   for (const line of lines) {
     const [file, text = ''] = line.split('\0');
-    if (names.includes(file) || /integration|\.e2e\.|\.browser\./u.test(file)) continue;
+    if (names.includes(file) || /integration|\.(?:e2e|browser|dbcontract)\./u.test(file)) continue;
     for (const [, specifier] of text.matchAll(/['"`]((?:\.\.?|@)\/[^'"`\s]+)['"`]/gu)) {
       const dir = packageOf(file);
       const at = specifier.startsWith('@/') ? `${dir}/${dir === 'apps/cli' ? 'src' : 'sources'}${specifier.slice(1)}` : posix.join(posix.dirname(file), specifier);

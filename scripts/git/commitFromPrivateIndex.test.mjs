@@ -79,7 +79,7 @@ test('a landing names the unedited tests that import what it landed, nearest fir
     'apps/ui/vitest.config.ts': '', 'apps/ui/sources/a/one.ts': 'export const one = 1;\n', 'apps/ui/sources/a/index.ts': 'export const one = 1;\n', 'apps/ui/sources/alone.ts': 'export const one = 1;\n',
     'apps/ui/sources/z/far.test.tsx': importing('@/a/one'), 'apps/ui/sources/a/near.test.ts': importing('./one'),
     'apps/ui/sources/a/edited.test.ts': importing('./one'), 'apps/ui/sources/b/one.test.ts': importing('./one'), 'apps/ui/sources/b/one.ts': 'export const one = 1;\n',
-    'apps/ui/sources/a/one.integration.test.ts': importing('./one'), 'apps/ui/sources/y/folder.spec.ts': importing('../a'),
+    'apps/ui/sources/a/one.integration.test.ts': importing('./one'), 'apps/ui/sources/a/one.dbcontract.spec.ts': importing('./one'), 'apps/ui/sources/y/folder.spec.ts': importing('../a'),
     'packages/kit/src/kit.ts': 'export const one = 1;\n', 'packages/kit/src/kit.test.ts': importing('./kit.js'),
     'scripts/tool.mjs': 'export const one = 1;\n', 'scripts/tool.test.mjs': importing('./tool.mjs', 'node:test'),
   });
