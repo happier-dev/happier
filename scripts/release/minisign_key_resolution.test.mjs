@@ -38,3 +38,12 @@ test('prepareMinisignSecretKeyFile rejects short single-line key values that are
     (error) => error instanceof Error && !error.message.includes(secret),
   );
 });
+
+test('prepareMinisignSecretKeyFile names the variable and never repeats its value', async () => {
+  const keyInOneLine = `RWRTY0Iy${'ab/cd+ef'.repeat(24)}`;
+  await assert.rejects(() => prepareMinisignSecretKeyFile(keyInOneLine), (error) => {
+    assert.match(error.message, /MINISIGN_SECRET_KEY/);
+    assert.ok(!error.message.includes(keyInOneLine.slice(0, 16)));
+    return true;
+  });
+});

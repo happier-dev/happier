@@ -32,7 +32,8 @@ export async function prepareMinisignSecretKeyFile(raw) {
     // If this looks like a path but doesn't exist, fail fast with guidance instead of writing
     // an invalid one-line key file and letting minisign error later.
     if (value.includes('/') || value.includes('\\') || value.endsWith('.key')) {
-      throw new Error(`[release] MINISIGN_SECRET_KEY points to a missing file: ${value}`);
+      // The value may be the key itself with its line breaks lost: never repeat it.
+      throw new Error('[release] MINISIGN_SECRET_KEY is one line and names no existing file. Set it to the path of the secret key file or to the whole key with its line breaks.');
     }
     if (value.length < 128) {
       throw new Error(
