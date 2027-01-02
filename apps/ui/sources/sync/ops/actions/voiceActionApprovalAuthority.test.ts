@@ -41,10 +41,7 @@ describe('VoiceSpokenDecisionLedger', () => {
   it('refuses decision until spoken read-out finishes, then allows on the subsequent person turn', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     ledger.beginPersonTurn();
-    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-      ok: true,
-      result: { artifactId: 'ask-2', request: { status: 'open', summary: 'Start Atlas.' } },
-    });
+    ledger.recordApprovalLookup('approval:ask-2');
 
     const reply = ledger.snapshotPendingReadout();
     ledger.markReadoutBegun(reply);
@@ -159,10 +156,7 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.canAnswerPresentedRequest(ledger.currentPersonTurnSeq())).toBe(false);
 
     for (const [artifactId, other] of [['ask-a', 'ask-b'], ['ask-b', 'ask-a']]) {
-      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-        ok: true,
-        result: { artifactId, request: { status: 'open' } },
-      });
+      ledger.recordApprovalLookup(`approval:${artifactId}`);
       const reply = ledger.snapshotPendingReadout();
       ledger.markReadoutBegun(reply);
       const during = ledger.beginPersonTurn();
@@ -251,28 +245,19 @@ describe('VoiceSpokenDecisionLedger', () => {
   it('does not reset an already-presented request when re-read via list/get and scopes read-out to the reply snapshot', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     ledger.beginPersonTurn();
-    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-      ok: true,
-      result: { artifactId: 'ask-early', request: { status: 'open', summary: 'Start Atlas.' } },
-    });
+    ledger.recordApprovalLookup('approval:ask-early');
 
     // Reply starts: snapshot captures ask-early only.
     const snapshot = ledger.snapshotPendingReadout();
     // Another request arrives mid-reply.
-    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-      ok: true,
-      result: { artifactId: 'ask-late', request: { status: 'open', summary: 'Start Birch.' } },
-    });
+    ledger.recordApprovalLookup('approval:ask-late');
 
     // Reply finishes audio playback: only ask-early is marked read out.
     ledger.markReadoutFinished(snapshot);
 
     // Next person turn re-reads ask-early via list/get before deciding; must NOT reset it.
     const turn2 = ledger.beginPersonTurn();
-    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-      ok: true,
-      result: { artifactId: 'ask-early', request: { status: 'open' } },
-    });
+    ledger.recordApprovalLookup('approval:ask-early');
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.list', {
       ok: true,
       result: { items: [{ artifactId: 'ask-early', status: 'open' }] },

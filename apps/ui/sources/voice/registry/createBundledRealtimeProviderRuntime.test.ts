@@ -2367,7 +2367,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
     // Exact words are spoken by the host; the model answers only when the provider can't.
     sentEvents.length = 0;
     await barrier.continueResponse('response-2', signal, 'person', 1, 'Shall I send it?');
-    expect(playHostText).toHaveBeenCalledWith({ text: 'Shall I send it?', signal });
+    expect(playHostText).toHaveBeenCalledWith(expect.objectContaining({ text: 'Shall I send it?', signal }));
     expect(sentEvents).toEqual(['playback-drained']);
     playHostText.mockResolvedValueOnce({ status: 'unavailable', code: 'host_text_playback_unavailable' });
     await barrier.continueResponse('response-3', signal, 'person', 1, 'Shall I send it?');

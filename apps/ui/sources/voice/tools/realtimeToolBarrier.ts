@@ -55,6 +55,7 @@ type RetainedToolResult = Readonly<{
   redactedFailure?: unknown;
   redactionContext?: unknown;
   fresh?: boolean;
+  onApprovalLookupDelivered?: (result: unknown) => void;
 }>;
 
 type RetainedBarrierResult = Readonly<{
@@ -79,7 +80,8 @@ type RealtimeToolBarrierDeps = Readonly<{
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
   canSubmitImage?: () => boolean;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal,
-    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: (target: SessionAddress) => void, deferredReplyStopSignal?: AbortSignal) => Promise<unknown>;
+    personTurnSeq?: number, attachImage?: AttachImage, stopSignal?: AbortSignal, stopFurtherEffects?: () => void, endInReply?: boolean, onSessionReplyAwaited?: (target: SessionAddress) => void, deferredReplyStopSignal?: AbortSignal,
+    onApprovalLookupDelivery?: (observe: (result: unknown) => void) => void) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -270,7 +272,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       });
     }
     try {
-      return { ...projectSuccess(call, result.output), awaitingApproval: retained.awaitingApproval };
+      return { ...projectSuccess(call, result.output), awaitingApproval: retained.awaitingApproval,
+        onApprovalLookupDelivered: retained.onApprovalLookupDelivered };
     } catch {
       return terminalResult(call, 'error', 'redaction_failed');
     }
@@ -298,6 +301,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         signal,
       );
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
+      for (const { result, onApprovalLookupDelivered } of redactedResults) {
+        if (result.status === 'success') onApprovalLookupDelivered?.(result.output);
+      }
       const speaksOwnAnswer = redactedResults.map(({ result }, index) => result.status === 'success'
         && deps.doesToolSpeakItsOwnAnswer?.(result.output, record.calls[index]!) === true);
       const answered = speaksOwnAnswer.length > 0 && speaksOwnAnswer.every(Boolean);
@@ -360,15 +366,18 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       const executeAndRedact = async (): Promise<RetainedToolResult> => {
         try {
           let allowsEffects = true;
+          let onApprovalLookupDelivered: RetainedToolResult['onApprovalLookupDelivered'];
           const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal,
-            personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; }, endInReply, onSessionReplyAwaited, deferredReplyStopSignal);
+            personTurnSeq, attachImage, stopSignal, () => { allowsEffects = false; }, endInReply, onSessionReplyAwaited,
+            deferredReplyStopSignal, observe => { onApprovalLookupDelivered = observe; });
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
               return redactFailure(admittedCall, 'error', { ...rawResult,
                 errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
             }
-            const result = projectSuccess(admittedCall, rawResult);
+            const projected = projectSuccess(admittedCall, rawResult);
+            const result = onApprovalLookupDelivered ? { ...projected, onApprovalLookupDelivered } : projected;
             const settled = isVoiceActionApprovalPending(rawResult) ? { ...result, awaitingApproval: true as const } : result;
             return allowsEffects ? settled : { ...settled, permitsNextEffect: false };
           } catch {

@@ -1245,6 +1245,8 @@ function deferActionPort<T>(create: () => T): () => T {
   savedSecretRevealAction?: NonNullable<ActionExecutorDeps['savedSecretRevealAction']>;
   /** What the person who answers here read. An answer never approves anything else. */
   shownApprovalRequest?: ShownApprovalRequest;
+  /** Keeps the private body of a Voice approval lookup with its presentation. */
+  onApprovalRequestRead?: (shown: ShownApprovalRequest) => void;
   /** Subordinate target-bound transport for a confirmed workspace conflict Action. */
   workspaceSyncConflictResolve?: NonNullable<ActionExecutorDeps['workspaceSyncConflictResolve']>;
   workflowAction?: NonNullable<ActionExecutorDeps['workflowAction']>;
@@ -7484,7 +7486,11 @@ function deferActionPort<T>(create: () => T): () => T {
       return created;
     },
 
-    approvalsGet: approvalArtifacts.get,
+    approvalsGet: opts?.onApprovalRequestRead ? async args => {
+      const request = await approvalArtifacts.get(args);
+      if (request) opts.onApprovalRequestRead?.({ artifactId: args.artifactId, request });
+      return request;
+    } : approvalArtifacts.get,
 
     approvalsUpdate: updateApprovalArtifact,
 

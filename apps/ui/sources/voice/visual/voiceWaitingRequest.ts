@@ -10,7 +10,7 @@ import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/se
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ShownApprovalRequest } from '@/sync/ops/actions/targetActionApprovalReplay';
-import { isVoiceActionApprovalPending, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { isVoiceActionApprovalPending, type VoiceApprovalAsk, type VoiceApprovalGuidance, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
@@ -250,6 +250,7 @@ export async function settleAskedAction(input: Readonly<{
     /** The Account that asked, or only its Home: the Account signed in there. */
     scope: ServerAccountScope | Readonly<{ serverId: string; accountId?: undefined }>;
     ask: AskVoiceApproval;
+    decisionLedger?: VoiceSpokenDecisionLedger;
     /** The person's answer is in, wherever it was given. What they approved can still run for a while. */
     onAnswered(): void;
     /** How the approved Action ended on the Machine that ran it, before anybody is told. */
@@ -264,7 +265,14 @@ export async function settleAskedAction(input: Readonly<{
     const account = await captureLazyActionAccountContext(input.scope.serverId, undefined, undefined, expected);
     const scope = expected ?? account.accountLifetime.scope;
     try {
-        const signal = input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => ({ full: t('voiceSurface.approvalDetailsOnScreen'), short: null })));
+        const question: SpokenApprovalQuestion | undefined = await readSpokenQuestion?.(outcome.artifactId, account)
+            .catch(() => ({ full: t('voiceSurface.approvalDetailsOnScreen'), short: null }));
+        const signal = input.ask(outcome.artifactId, scope, question);
+        if (question?.request) {
+            input.decisionLedger?.recordRequestObserved(`approval:${outcome.artifactId}`, {
+                shownApprovalRequest: { artifactId: outcome.artifactId, request: question.request },
+            });
+        }
         const settled = await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
             lifetime: account.accountLifetime, signal: signal || undefined,
             async fetchArtifact(id, reading) {

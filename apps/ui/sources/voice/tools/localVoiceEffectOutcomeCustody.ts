@@ -2,6 +2,7 @@ export type LocalVoiceAgentToolResultEntry = Readonly<{
   t: string;
   args: unknown;
   result: unknown;
+  onApprovalLookupDelivered?: (result: unknown) => void;
 }>;
 
 export type RetainedLocalVoiceEffectOutcome = Readonly<{

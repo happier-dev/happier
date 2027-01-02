@@ -60,6 +60,7 @@ export function buildToolResultsFollowUpPrompt(
   afterReadout: boolean | 'uncertain_send' = false,
 ): string {
   const projected = projectVoiceToolResultsForDelivery(toolResults, prefs);
+  projected.forEach(({ result }, index) => toolResults[index]?.onApprovalLookupDelivered?.(result));
   const hasErrors = projected.some(({ result }) => result !== null && typeof result === 'object'
     && !isHeldApprovalToolResult(result)
     && (('ok' in result && result.ok === false) || ('errorCode' in result && typeof result.errorCode === 'string')));

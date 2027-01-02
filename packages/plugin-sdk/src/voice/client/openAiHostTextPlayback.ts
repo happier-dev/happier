@@ -24,6 +24,7 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
     responseId: string | null;
     heardText: string | null;
     hasAudio: boolean;
+    onResponseBound?: (responseId: string) => void;
     onStarted?: () => void;
     draining: boolean;
     playback: VoiceOutputPlayback;
@@ -31,7 +32,7 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
     signal: AbortSignal;
   } | null = null;
   const cancel = () => pending?.finish({ status: 'cancelled' });
-  const play: VoiceHostTextPlayback = async ({ text, signal, onStarted }) => {
+  const play: VoiceHostTextPlayback = async ({ text, signal, onResponseBound, onStarted }) => {
     if (signal.aborted) return { status: 'cancelled' };
     if (pending) return unavailable();
     const playback = input.capture();
@@ -39,7 +40,7 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
     return await new Promise<PlaybackResult>(resolve => {
       const current = { text, itemId: `voice-host-summary-${++utteranceSequence}`,
         responseId: null as string | null, heardText: null as string | null,
-        hasAudio: false, draining: false, signal, playback, onStarted,
+        hasAudio: false, draining: false, signal, playback, onResponseBound, onStarted,
         finish(result: PlaybackResult) {
           if (pending !== current) return;
           pending = null;
@@ -70,6 +71,7 @@ export function createOpenAiHostTextPlayback(input: Readonly<{
       const id = type === 'response.output_item.added' ? event.response_id : record(event.response)?.id;
       if (current.responseId || typeof id !== 'string') { current.finish(unavailable()); return; }
       current.responseId = id;
+      current.onResponseBound?.(id);
       return;
     }
     if (!current.responseId) return;

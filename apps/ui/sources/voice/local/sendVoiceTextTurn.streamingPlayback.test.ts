@@ -1,4 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { t } from '@/text';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createVoiceAgentOutputTurnV1, ingestVoiceAgentOutputEventV1, type VoiceAgentOutputEventV1 } from '@happier-dev/protocol/voice/outputEvents';
 import { createSessionFixture } from '@/dev/testkit';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import { serveAccountHomes, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -777,20 +780,14 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     ['cut off', 'Start the Atlas session.', true],
   ] as const)('uses the completed playback of a lookup question (%s)', async (_name, text, interrupted) => {
     await establishProductionBinding();
-    const { beginLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult } =
+    const { beginLocalVoiceSpokenDecisionLedger } =
       await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
     onTestFinished(dispose);
     const playbackController = makePlaybackController();
     const settings = buildAccountSettings();
     const lookupTurn = ledger.beginPersonTurn();
-    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.list', {
-      ok: true,
-      result: { items: [
-        { artifactId: 'atlas', status: 'open', actionId: 'session.spawn_new', summary: 'Start the Atlas session.' },
-        { artifactId: 'birch', status: 'executed', actionId: 'session.spawn_new', summary: 'Start the Birch session.' },
-      ] },
-    });
+    ledger.recordApprovalLookup('approval:atlas');
     streamDeltas.current = [text];
     const release = speechBoundary.holdNextPlayback('device');
     const reply = sendVoiceTextTurn({
@@ -852,4 +849,58 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     if (heard === 'interrupted') expect(ledger.hasObservedRequest(key)).toBe(true);
   });
 
+  it.each(['accepted', 'outcomeUnknown', 'control', 'replaced'] as const)('only counts a lookup question if its streamed words are played (%s)', async mode => {
+    await establishProductionBinding();
+    const { beginLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
+    onTestFinished(dispose);
+    const key = 'approval:archive';
+    const introduction = 'Let me send that first.';
+    const question = 'The earlier request deletes the archive. Shall I approve it?';
+    const assistantText = `${introduction} ${question}`;
+    const sendTurn: Parameters<typeof sendVoiceTextTurn>[0]['voiceAgentSessions']['sendTurn'] = async (_id, _text, options) => {
+      await options?.onUserTranscriptAccepted?.();
+      ledger.recordApprovalLookup(key);
+      const turnId = 'native-send-turn';
+      let state = createVoiceAgentOutputTurnV1(turnId);
+      const emit = async (event: VoiceAgentOutputEventV1) => {
+        const accepted = ingestVoiceAgentOutputEventV1(state, event);
+        state = accepted.state;
+        await options?.onOutputEvent?.({ event, effects: accepted.effects });
+      };
+
+      await emit({ v: 1, kind: 'speech_segment', turnId, seq: 0, segmentId: 'intro', text: introduction });
+      if (mode === 'accepted' || mode === 'outcomeUnknown') {
+        options?.onNativeActionResult?.(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId: 's1', message: 'Hello' }, {
+          ok: true,
+          result: mode === 'accepted'
+            ? { status: 'accepted', localId: 'l1' }
+            : { status: 'outcomeUnknown', code: 'session_input_pending', localId: 'l1' },
+        });
+      }
+      await emit({ v: 1, kind: 'speech_segment', turnId, seq: 1, segmentId: 'question', text: question });
+      await emit({ v: 1, kind: 'turn_final', turnId, seq: 2, text: assistantText });
+      return { assistantText, actions: [] };
+    };
+    await sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings: buildAccountSettings(),
+      userText: 'What is waiting? And send hello.',
+      playbackController: makePlaybackController(),
+      voiceAgentSessions: { sendTurn },
+      waitForPendingReadout: async () => mode === 'replaced' && readDeviceSpeech().includes(introduction),
+    });
+
+    const heard = readDeviceSpeech().join(' ');
+    expect.soft(heard).toContain(introduction);
+    if (mode === 'control') {
+      expect.soft(heard).toContain(question);
+    } else {
+      expect.soft(heard).not.toContain(question);
+    }
+    if (mode === 'accepted') expect.soft(heard.split(t('voiceSurface.sessionSendQueued', {}))).toHaveLength(2);
+    if (mode === 'outcomeUnknown') expect.soft(heard.split(t('session.askRecord.unsure'))).toHaveLength(2);
+    const yes = ledger.beginPersonTurn();
+    expect(ledger.canDecide(key, 'person', yes)).toBe(mode === 'control');
+  });
 });

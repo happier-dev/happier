@@ -12,6 +12,7 @@ import { projectVoiceRealtimeToolResultOutput, type VoiceRealtimeJsonValue } fro
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import type {
   PluginVoiceAgentSessionRealtimeService,
+  VoiceHostTextPlayback,
   VoiceProviderExecutionAuthority,
   VoiceRealtimeConnection,
 } from '@happier-dev/plugin-sdk/voice/client';
@@ -187,6 +188,9 @@ export function createBundledRealtimeProviderRuntime(
   const toolExposure = config.execution.kind === 'direct_media' ? 'voice_assistant' : 'current_ui_only';
   const usesProviderManagedMic = config.microphoneMode === 'provider_managed';
   let runtime: ReturnType<BundledRealtimeProviderRuntimeHost['createConversationController']> | null = null;
+  const providerPlayHostText = config.playHostText;
+  const playHostText: VoiceHostTextPlayback | undefined = providerPlayHostText
+    && (request => runtime!.playAppText(providerPlayHostText, request));
   type ResourceAttempt = {
     microphoneMode: BundledRealtimeProviderRuntimeConfig['microphoneMode'];
     audioModeLease: Readonly<{ release(): Promise<void> }> | null;
@@ -1612,8 +1616,8 @@ export function createBundledRealtimeProviderRuntime(
       if (event.type === 'provider_error' && (event.code === 'voice_response_incomplete' || event.code === 'rate_limited')) {
         noteOnLiveCall('voice_response_incomplete');
         // The failed reply settles what was owed, so this sentence is never said about itself.
-        if (config.playHostText && runtime!.isAnswerOwed()) {
-          fireAndForget(config.playHostText({ text: t('settingsVoice.local.machineErrors.voice_response_incomplete'), signal }),
+        if (playHostText && runtime!.isAnswerOwed()) {
+          fireAndForget(playHostText({ text: t('settingsVoice.local.machineErrors.voice_response_incomplete'), signal }),
             { tag: 'VoiceConversation.failedReply', logError: false });
         }
       }
@@ -1728,7 +1732,7 @@ export function createBundledRealtimeProviderRuntime(
       }
     },
     createToolBarrier: ({ controlSessionId, decisionLedger }) => host.createToolBarrier({
-      ...(config.playHostText ? { playHostText: config.playHostText } : {}),
+      ...(playHostText ? { playHostText } : {}),
       ...(decisionLedger ? { decisionLedger } : {}),
       controlSessionId,
       // The controller owns teardown as well as the typed setup presentation.
@@ -1769,8 +1773,8 @@ export function createBundledRealtimeProviderRuntime(
         abortIfRequested(signal);
         if (runtime!.isResponseStopped(responseId)) return;
         // A provider that can't speak exact words lets the model put them.
-        if (hostText && config.playHostText) {
-          const { status } = await config.playHostText({ text: hostText, signal });
+        if (hostText && playHostText) {
+          const { status } = await playHostText({ text: hostText, signal });
           if (status !== 'unavailable') {
             if (status === 'completed' && continueAfterReadout && personTurnSeq !== undefined) {
               requestFollowUp({ responseId, turnOrigin, personTurnSeq, toolNames, result, afterReadout: true },
@@ -2352,7 +2356,7 @@ export function createBundledRealtimeProviderRuntime(
           playingHostStatement = true;
           const play = async () => {
             try {
-              const output = await config.playHostText?.({ text, signal: exact.signal });
+              const output = await playHostText?.({ text, signal: exact.signal });
               if (!output || output.status === 'unavailable') {
                 await speakDeviceText(text, undefined, { signal: exact.signal, isCurrent: next.admit });
               }
@@ -2371,12 +2375,12 @@ export function createBundledRealtimeProviderRuntime(
             return { text: `Read this question aloud to the person. ${text}`, continuesPersonTurn };
           }, next.context, () => !exact.signal.aborted && next.admit?.() !== false);
         };
-        if (!config.playHostText) {
+        if (!playHostText) {
           if (!exact.readByModel) continue;
           askModel();
           return;
         }
-        fireAndForget(config.playHostText({ text, signal: exact.signal }).then(({ status }) => {
+        fireAndForget(playHostText({ text, signal: exact.signal }).then(({ status }) => {
           if (status === 'completed') acknowledge();
           else if (status === 'unavailable') askModel();
         }), { tag: 'VoiceConversation.exactAnnouncement' });

@@ -405,12 +405,13 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
         await created.promise;
         artifactId = approvalArtifacts.list()[0]?.id;
         expect(artifactId).toBeDefined();
-        expect(ApprovalRequestSchema.parse(JSON.parse(approvalArtifacts.readPlainBody(artifactId!)!)).status).toBe('open');
+        const request = ApprovalRequestSchema.parse(JSON.parse(approvalArtifacts.readPlainBody(artifactId!)!));
+        expect(request.status).toBe('open');
         // Voice read this request out in an earlier turn; only a later person turn may answer it.
         const { readLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
         const ledger = readLocalVoiceSpokenDecisionLedger(voiceAgentSessions)!;
         ledger.beginPersonTurn();
-        ledger.recordRequestObserved(`approval:${artifactId}`);
+        ledger.recordRequestObserved(`approval:${artifactId}`, { shownApprovalRequest: { artifactId: artifactId!, request } });
         ledger.markReadoutBegun();
       }
       setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,

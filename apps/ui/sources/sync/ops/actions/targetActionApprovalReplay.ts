@@ -38,6 +38,9 @@ export function readAnsweredWork(artifactId: string, read: ShownApprovalRequest[
 const digestAskedWork = (work: AskedWork | null) => computeActionInputApprovalDigestV1(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
     work && { actionId: work.actionId, input: work.input });
 
+export const isSameAskedWork = (before: AskedWork | null, after: AskedWork | null): boolean =>
+    digestAskedWork(before) === digestAskedWork(after);
+
 /**
  * The one carried-Ask input for deciding an Ask on another person's Machine: today's input plus the Ask's own
  * key, or null when there is nothing of this Account's to carry. Own Machines never call it.
@@ -53,7 +56,7 @@ export function carriedAskForeignCustodyInput(account: LazyActionAccountContext,
                 ...(expectedTargetAskDigest ? { expectedTargetAskDigest } : {}) });
             if (!carried) return expectedTargetAskDigest ? { ok: false as const, errorCode: 'present_user_required',
                 error: 'present_user_required', effectAttempted: false as const } : null;
-            if (carried.approvedAction && digestAskedWork(carried.approvedAction) !== digestAskedWork(answered)) {
+            if (carried.approvedAction && !isSameAskedWork(carried.approvedAction, answered)) {
                 return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false as const };
             }
             const { openedAsk, ...approved } = carried;

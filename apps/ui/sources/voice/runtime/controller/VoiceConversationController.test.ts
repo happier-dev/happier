@@ -2975,7 +2975,6 @@ describe('VoiceConversationController', () => {
     let capturedLedger: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger | null = null;
     const {
       recordActiveVoiceSpokenRequestObserved,
-      recordVoiceSpokenDecisionRequestsFromResult,
     } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 
     const controller = createVoiceConversationController({
@@ -3048,10 +3047,7 @@ describe('VoiceConversationController', () => {
     await emitAndFlush({ type: 'input_transcript_finished', itemId: 'during-yes' });
 
     // An approval lookup preserves the presentation and this turn may spend it once.
-    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-      ok: true,
-      result: { artifactId: 'req-mid', request: { status: 'open' } },
-    });
+    ledger.recordApprovalLookup('approval:req-mid');
     expect(ledger.canDecide('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(true);
     expect(ledger.consumeDecision('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(true);
     expect(ledger.canDecide('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(false);
@@ -3071,10 +3067,7 @@ describe('VoiceConversationController', () => {
     expect(await answerAfter('r-cut-off', { interrupted: true })).toBe(false);
     expect(await answerAfter('r-whole', {})).toBe(true);
 
-    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-      ok: true,
-      result: { artifactId: 'listed-atlas', request: { status: 'open', summary: 'Start the Atlas session.' } },
-    });
+    ledger.recordApprovalLookup('approval:listed-atlas');
     await emitAndFlush({ type: 'response_created', responseId: 'r-written' });
     await emitAndFlush({ type: 'transcript', event: {
       v: 1, type: 'voice.transcript.final', epoch: 1, sequence: 1, revision: 1,
@@ -3104,7 +3097,7 @@ describe('VoiceConversationController', () => {
   ])('reads a final question from the mode of the service: $name', async ({ signs, counts, lookup }) => {
     const { createElevenLabsProtocolAdapter } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/protocol');
     const { createElevenLabsEventMapper } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/eventMapper');
-    const { recordActiveVoiceSpokenRequestObserved, recordVoiceSpokenDecisionRequestsFromResult } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { recordActiveVoiceSpokenRequestObserved } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const eventMapper = createElevenLabsEventMapper();
     eventMapper.beginConversation();
     const { createElevenLabsSessionPreparationService } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionPreparation');
@@ -3136,10 +3129,7 @@ describe('VoiceConversationController', () => {
     });
     await controller.start({ controlSessionId: 'mode-only' });
     if (lookup) {
-      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
-        ok: true,
-        result: { artifactId: 'final', request: { status: 'open', summary: 'Start the Atlas session.' } },
-      });
+      ledger.recordApprovalLookup('approval:final');
     } else {
       recordActiveVoiceSpokenRequestObserved('approval:final', { requiresCompletion: true });
     }

@@ -130,54 +130,58 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
     if (!artifact || !parsed) return onScreen;
     const requestOnScreen = { ...onScreen, request: parsed.request };
-    if (parsed.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return requestOnScreen;
-    const request = localizeContributedApproval(parsed.request, account.accountLifetime.scope);
-    // A stored request can hold an Action that no longer exists.
-    const known = ActionIdSchema.safeParse(request.actionId);
-    if (!known.success) return requestOnScreen;
-    const actionId = known.data;
-    const speaker = createSpeaker(account, prefs);
-    const { sharesNames, nameOf, sayable } = speaker;
-    const ownWords = readOwnWords(input);
-    const sayValue = async (value: string, stored: string, source: ApprovalValueSource | undefined) => sayable(source ? await nameOf(source)
-        // The App's own word for a choice, or what Voice asked for. Anything else was read from a computer.
-        : sharesNames || value !== stored || ownWords.has(value.trim().toLowerCase()) ? value : null);
+    try {
+        if (parsed.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return requestOnScreen;
+        const request = localizeContributedApproval(parsed.request, account.accountLifetime.scope);
+        // A stored request can hold an Action that no longer exists.
+        const known = ActionIdSchema.safeParse(request.actionId);
+        if (!known.success) return requestOnScreen;
+        const actionId = known.data;
+        const speaker = createSpeaker(account, prefs);
+        const { sharesNames, nameOf, sayable } = speaker;
+        const ownWords = readOwnWords(input);
+        const sayValue = async (value: string, stored: string, source: ApprovalValueSource | undefined) => sayable(source ? await nameOf(source)
+            // The App's own word for a choice, or what Voice asked for. Anything else was read from a computer.
+            : sharesNames || value !== stored || ownWords.has(value.trim().toLowerCase()) ? value : null);
 
-    const titleInput = readApprovalArtifactTitleInput(artifact, parsed);
-    const carried = readContributedApprovalReview(parsed.request);
-    const storedTitle = carried && (titleInput.storedTitle === carried.title || titleInput.storedTitle === carried.confirmation?.title)
-        ? null : titleInput.storedTitle;
-    const { title, saysWhat, counted } = await readTitle({ speaker, actionId,
-        titleInput: { ...titleInput, preview: request.preview, storedTitle }, summary: request.summary, scmRepository: readScmApprovalRepository(request.preview) ?? undefined, serverId, prefs });
+        const titleInput = readApprovalArtifactTitleInput(artifact, parsed);
+        const carried = readContributedApprovalReview(parsed.request);
+        const storedTitle = carried && (titleInput.storedTitle === carried.title || titleInput.storedTitle === carried.confirmation?.title)
+            ? null : titleInput.storedTitle;
+        const { title, saysWhat, counted } = await readTitle({ speaker, actionId,
+            titleInput: { ...titleInput, preview: request.preview, storedTitle }, summary: request.summary, scmRepository: readScmApprovalRepository(request.preview) ?? undefined, serverId, prefs });
 
-    const facts: string[] = [];
-    const fields = presentRequestFields(resolveApprovalRequestApproveAdmission(request).presentation, request, serverId, account.accountLifetime.scope);
-    const homeAlias = readRequestHomeAlias(request, serverId);
-    for (const field of presentPluginInstallApprovalRows(fields.rows)) {
-        if (field.kind === 'value' && field.technical) continue;
-        const row = toSharedFieldRow(field, serverId, false, actionId, undefined, homeAlias);
-        if (row.kind === 'value') {
-            const value = await sayValue(row.value, field.kind === 'value' ? field.value : '', row.source);
-            if (value !== null && !isValueNamedBySummary(title, value)) facts.push(`${nameApprovalReferenceLabel(row.label, row.source?.reference)}: ${value}`);
-        } else if (row.kind === 'entries') {
-            // The lists of a Git request are its files.
-            if (counted) continue;
-            const said: string[] = [];
-            for (const entry of row.entries) {
-                const value = entry.value === null ? null : await sayValue(entry.value, entry.value, entry.source);
-                if (value !== null) said.push(`${nameApprovalReferenceLabel(entry.label, entry.source?.reference)} ${value}`);
-            }
-            if (said.length) facts.push(`${row.label}: ${said.join(', ')}`);
-        } else if (row.kind === 'answers') {
-            for (const { question, values } of row.answers) {
-                const value = await sayValue(values.join(', '), '', undefined);
-                const asked = sayable(question);
-                if (value !== null) facts.push(asked === null ? value : `${asked}: ${value}`);
-            }
-        } else speaker.withhold();
+        const facts: string[] = [];
+        const fields = presentRequestFields(resolveApprovalRequestApproveAdmission(request).presentation, request, serverId, account.accountLifetime.scope);
+        const homeAlias = readRequestHomeAlias(request, serverId);
+        for (const field of presentPluginInstallApprovalRows(fields.rows)) {
+            if (field.kind === 'value' && field.technical) continue;
+            const row = toSharedFieldRow(field, serverId, false, actionId, undefined, homeAlias);
+            if (row.kind === 'value') {
+                const value = await sayValue(row.value, field.kind === 'value' ? field.value : '', row.source);
+                if (value !== null && !isValueNamedBySummary(title, value)) facts.push(`${nameApprovalReferenceLabel(row.label, row.source?.reference)}: ${value}`);
+            } else if (row.kind === 'entries') {
+                // The lists of a Git request are its files.
+                if (counted) continue;
+                const said: string[] = [];
+                for (const entry of row.entries) {
+                    const value = entry.value === null ? null : await sayValue(entry.value, entry.value, entry.source);
+                    if (value !== null) said.push(`${nameApprovalReferenceLabel(entry.label, entry.source?.reference)} ${value}`);
+                }
+                if (said.length) facts.push(`${row.label}: ${said.join(', ')}`);
+            } else if (row.kind === 'answers') {
+                for (const { question, values } of row.answers) {
+                    const value = await sayValue(values.join(', '), '', undefined);
+                    const asked = sayable(question);
+                    if (value !== null) facts.push(asked === null ? value : `${asked}: ${value}`);
+                }
+            } else speaker.withhold();
+        }
+        return { request: parsed.request, full: inSentences([title, ...facts, ...(speaker.withheld() ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
+            short: saysWhat ? inSentences([title]) : null };
+    } catch {
+        return requestOnScreen;
     }
-    return { request: parsed.request, full: inSentences([title, ...facts, ...(speaker.withheld() ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
-        short: saysWhat ? inSentences([title]) : null };
 }
 
 /** The short question of an open request by its id. Null when it may not be said in full. */

@@ -12,7 +12,6 @@ import {
   isVoiceSpokenDecisionAction,
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
-  mayVoiceApproveBySpokenConsent,
   isVoiceShareUseApprovalId,
   type VoiceApprovalAsk,
   type VoiceApprovalGuidance,
@@ -87,9 +86,6 @@ async function decideMountedReview(input: unknown): Promise<VoiceBrowserActionRe
   if (decision !== 'approve' && decision !== 'reject' && decision !== 'cancel') {
     return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   }
-  if (decision === 'approve' && !mayVoiceApproveBySpokenConsent(selectVoiceCanApproveRequests(getStorage().getState().settings), 'present_user')) {
-    return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
-  }
   const feature = await getRegisteredVoiceVisualFeature();
   if (shareUse) {
     const answer = feature?.available ? await feature.waitingRequests.decideLocal(artifactId, decision) : undefined;
@@ -105,8 +101,9 @@ export function isVoiceApprovalLookup(actionId: ActionId): boolean {
 }
 
 /** A form Voice wants to send waits like any other request, so a read of the open requests finds it too. */
-export async function includeBrowserReview(actionId: ActionId, input: unknown, result: ActionExecuteResult & VoiceApprovalAsk): Promise<ActionExecuteResult & VoiceApprovalAsk> {
-  if (!isVoiceApprovalLookup(actionId)) return result;
+export async function includeBrowserReview(
+  actionId: ActionId, input: unknown, result: ActionExecuteResult & VoiceApprovalAsk,
+): Promise<ActionExecuteResult & VoiceApprovalAsk> {
   const feature = await getRegisteredVoiceVisualFeature();
   const open = feature?.available ? feature.browserWork.readRequest() : null;
   if (!open) return result;
@@ -114,7 +111,8 @@ export async function includeBrowserReview(actionId: ActionId, input: unknown, r
   const asked = readRecord(input);
   if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) {
     const { artifactId, ...read } = request;
-    return asked.artifactId === artifactId ? { ok: true, result: { artifactId, request: read }, voiceApprovalGuidance } : result;
+    if (asked.artifactId !== artifactId) return result;
+    return { ok: true, result: { artifactId, request: read }, voiceApprovalGuidance };
   }
   const listed = result.ok ? readRecord(result.result) : {};
   if (!result.ok || !Array.isArray(listed.items) || (asked.status ?? 'open') !== 'open' || (asked.actionId ?? open.actionId) !== open.actionId
@@ -182,11 +180,16 @@ export async function executeSpokenAction(
   if (isVoiceSpokenDecisionAction(actionId, input) || answeringReadQuestion) {
     const waiting = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' ? await decideWaitingRequest(input) : null;
     if (waiting) return waiting;
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && readRecord(input).decision === 'approve'
+      && !selectVoiceCanApproveRequests(getStorage().getState().settings)) {
+      return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+    }
     const admitted = !!decisionKey && !!decisionTurn?.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq);
     const saidNo = !!decisionKey && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' && isNo(readRecord(input).decision);
     if (!admitted && !saidNo) {
       const mayAsk = decisionKey && decisionTurn && turnOrigin === 'person';
-      const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 ? await askOpenRequestAgain(input) : null;
+      const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && !decisionTurn.ledger.needsFetchedApprovalReadout(decisionKey)
+        ? await askOpenRequestAgain(input) : null;
       if (asked) return asked;
       let nextStep: string | undefined;
       if (mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {

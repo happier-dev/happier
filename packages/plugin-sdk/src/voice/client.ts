@@ -157,6 +157,8 @@ export type VoiceOutputPlayback = Readonly<{
 export type VoiceHostTextPlayback = (input: Readonly<{
     text: string;
     signal: AbortSignal;
+    /** The provider response that carries these exact words, when the provider identifies it. */
+    onResponseBound?: (responseId: string) => void;
     /** The first audible output of this exact utterance, when the provider can identify it. */
     onStarted?: () => void;
 }>) => Promise<

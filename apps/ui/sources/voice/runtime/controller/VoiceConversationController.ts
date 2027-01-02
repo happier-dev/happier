@@ -1,4 +1,5 @@
 import type {
+  VoiceHostTextPlayback,
   VoiceRealtimeCanonicalEvent,
   VoiceRealtimeConnection,
   VoiceOutputFocusApplication,
@@ -32,7 +33,7 @@ import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
-import { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger, type VoiceReadoutSnapshot, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import {
   normalizeVoiceRuntimeFailureCode,
   recordVoiceRuntimeFailure,
@@ -230,6 +231,7 @@ export type VoiceConversationController = Readonly<{
   /** Gives up the reply being made for words the person has since added to. True when the provider still has one to cancel. */
   takeBackOpenReply(): boolean;
   noteSyntheticResponseRequested(attemptId: number): void;
+  playAppText(play: VoiceHostTextPlayback, request: Parameters<VoiceHostTextPlayback>[0]): ReturnType<VoiceHostTextPlayback>;
   getActiveControlSessionId(): string | null;
   /**
    * Nobody is taking a turn: the person isn't talking and no reply is asked for, being made or waiting on a tool.
@@ -347,10 +349,11 @@ type Attempt = {
   silentSince: number | null;
   decisionLedger: VoiceSpokenDecisionLedger;
   unregisterDecisionLedger: () => void;
-  pendingReadoutForReply: ReadonlySet<string> | null;
+  pendingReadoutForReply: VoiceReadoutSnapshot | null;
   replyIdForReadout: string | null;
+  appReadoutResponseId: string | null;
   /** The requests that the reply being heard now reads out. */
-  playingReadout: ReadonlySet<string> | null;
+  playingReadout: VoiceReadoutSnapshot | null;
   /** The person turn in which a reply without a name was cut off: sound left over from it reads nothing out. */
   readoutCutOffAtTurn: number | null;
 };
@@ -382,6 +385,7 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.responseInputs.clear();
   attempt.responseStops.clear();
   attempt.outputResponseId = null;
+  attempt.appReadoutResponseId = null;
   attempt.outputStoppedByPerson = false;
   attempt.replyAwaited = false;
   attempt.untoldResults.clear();
@@ -1117,7 +1121,9 @@ export function createVoiceConversationController(
             }
             if (isStopped(attempt, event.responseId)) continue;
             attempt.responseRequested = !deps.clientRequestsResponses;
-            attempt.pendingReadoutForReply = attempt.decisionLedger.snapshotPendingReadout();
+            attempt.pendingReadoutForReply = event.responseId === attempt.appReadoutResponseId
+              ? attempt.decisionLedger.snapshotAppReadout()
+              : attempt.decisionLedger.snapshotPendingReadout();
             attempt.replyIdForReadout = event.responseId;
             if (!attempt.responseInputs.has(event.responseId)) {
               attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: unattendedTurnOrigin(attempt) });
@@ -1335,6 +1341,7 @@ export function createVoiceConversationController(
       unregisterDecisionLedger: () => {},
       pendingReadoutForReply: null,
       replyIdForReadout: null,
+      appReadoutResponseId: null,
       playingReadout: null,
       readoutCutOffAtTurn: null,
     };
@@ -1669,6 +1676,24 @@ export function createVoiceConversationController(
     return { status: 'sent' };
   };
 
+  const playAppText: VoiceConversationController['playAppText'] = (play, request) => {
+    const attempt = current;
+    const connection = attempt?.connection;
+    return play({
+      ...request,
+      onResponseBound(responseId) {
+        if (attempt && owns(attempt) && attempt.connection === connection) {
+          attempt.appReadoutResponseId = responseId;
+          // Hosted binds the App's output item after response_created, before playback.
+          if (attempt.replyIdForReadout === responseId && attempt.pendingReadoutForReply) {
+            attempt.pendingReadoutForReply = attempt.decisionLedger.snapshotAppReadout(attempt.pendingReadoutForReply);
+          }
+        }
+        request.onResponseBound?.(responseId);
+      },
+    });
+  };
+
   const noteSyntheticResponseRequested = (attemptId: number): void => {
     const attempt = current;
     if (!attempt || attempt.id !== attemptId || !owns(attempt)) return;
@@ -1953,6 +1978,7 @@ export function createVoiceConversationController(
     performTurnControl,
     sendClientControl,
     noteSyntheticResponseRequested,
+    playAppText,
     noteResponseRequested,
     noteResponseAwaited,
     takeBackOpenReply,

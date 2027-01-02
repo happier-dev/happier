@@ -11,7 +11,7 @@ import { apiSocket } from '@/sync/api/session/apiSocket';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { getRegisteredVoiceVisualFeature, readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
-import { createVoiceToolHandlers } from '@/voice/tools/handlers';
+import { createVoiceToolHandlers, type VoiceToolInvocationContext } from '@/voice/tools/handlers';
 import { announceVoiceApprovalTap } from '@/voice/tools/executeSpokenAction';
 import { readLocalVoiceSpokenDecisionLedger, splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { projectVoiceActionExecutionResult } from '@/voice/tools/voiceActionResult';
@@ -72,7 +72,9 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
     };
     try {
       return await withActionAccountRequestSignal(handle, cancellation.signal, async signal => {
+        let onApprovalLookupDelivered: Parameters<NonNullable<VoiceToolInvocationContext['onApprovalLookupDelivery']>>[0] | undefined;
         const execution: unknown = JSON.parse(await tools.action_execute!({ actionId: request.actionId, input: request.input }, {
+          onApprovalLookupDelivery: observe => { onApprovalLookupDelivered = observe; },
           signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId,
           ...(request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? {} : { approvalStaysWithCaller: true }),
         }));
@@ -125,6 +127,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
         const response = UiActionDispatchResultV1Schema.parse({ v: 1, execution: redactVoiceActionExecutionResultForProvider(
           request.actionId, settled === initial ? { ...settled, ...ask } : settled,
           readVoicePrivacySettings(storage.getState().settings)) });
+        if (!signal?.aborted) onApprovalLookupDelivered?.(response.execution);
         if (handle.toolTurnContext?.current === turn) {
           turn?.onNativeActionResult?.(request.actionId, request.input, settled);
         }

@@ -5,7 +5,7 @@ import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settin
 import { VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readSessionReplyTimeoutFailureDetailsV1, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
@@ -70,6 +70,7 @@ import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EX
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, includeBrowserReview, isVoiceApprovalLookup, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
+import type { ShownApprovalRequest } from '@/sync/ops/actions/targetActionApprovalReplay';
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, isVoiceShareUseApprovalId, readLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { placeMemoryHits } from './actionImpl/placeMemoryHits';
@@ -118,6 +119,8 @@ export type VoiceToolInvocationContext = Readonly<{
   stopFurtherEffects?: () => void;
   /** No model tool result carries this decision, so the waiting request reports its settlement. */
   reportApprovalSettlement?: true;
+  /** Registers a host observer for the approval result as disclosed to the model. */
+  onApprovalLookupDelivery?: (observe: (result: unknown) => void) => void;
   endInReply?: boolean;
   onSessionReplyAwaited?: (target: SessionAddress) => void;
   deferredReplyStopSignal?: AbortSignal;
@@ -600,7 +603,8 @@ export function createVoiceToolHandlers(
             const [{ settleAskedAction }, { readSpokenApprovalQuestion }] = await Promise.all([
               import('@/voice/visual/voiceWaitingRequest'), import('@/voice/context/spokenApprovalQuestion')]);
             const { settings } = storage.getState();
-            const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account, ask, onAnswered,
+            const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account,
+              ask, onAnswered, decisionLedger: decisionTurn.ledger,
               ...(selectVoiceCanApproveRequests(settings) ? { readSpokenQuestion: (artifactId, reading) =>
                 readSpokenApprovalQuestion({ artifactId, account: reading, input: operands, prefs: readVoicePrivacySettings(settings) }) } : {}) });
             if (recordingStart && started.ok) feature.followComputerRecording(share, started.result, operands.durationMs);
@@ -808,7 +812,10 @@ export function createVoiceToolHandlers(
     const memoryQuery = actionId === 'memory.search' ? asPlainObject(input?.query) : null;
     const actionRequestId = resolveVoiceActionRequestId(ctx);
     const decidesApproval = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
-    const waitingRequests = actionRequestId && (!ctx?.approvalStaysWithCaller || decidesApproval)
+    const readsApproval = actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1;
+    const lookupLedger = ctx?.onApprovalLookupDelivery && isVoiceApprovalLookup(actionId) ? resolveDecisionLedger() : undefined;
+    const lookupTurn = lookupLedger?.currentPersonTurnSeq();
+    const waitingRequests = readsApproval || (actionRequestId && (!ctx?.approvalStaysWithCaller || decidesApproval))
       ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
     const approvalScope = decidesApproval ? waitingRequests?.read().find(card => card.artifactId === input?.artifactId)?.scope : undefined;
     const explicitOpenHome = actionId === SESSION_OPEN_ACTION_ID_V1
@@ -914,11 +921,19 @@ export function createVoiceToolHandlers(
       : undefined;
     const trackSessionMessageSend: typeof voiceHooks.trackSessionMessageSend = (address, account) =>
       voiceHooks.trackSessionMessageSend(address, account, ctx?.deferredReplyStopSignal);
-    const shownApprovalRequest = decidesApproval ? waitingRequests?.readShownApprovalRequest(input?.artifactId) : undefined;
-    const executeForInvocation = onSessionReplyAwaited || shownApprovalRequest ? createFrontDoorActionExecute(undefined, {
+    const decisionKey = decidesApproval ? resolveVoiceSpokenDecisionRequestKey(actionId, actionInput) : null;
+    const shownApprovalRequest = decisionKey
+      ? resolveDecisionLedger().readShownApprovalRequest(decisionKey) ?? waitingRequests?.readShownApprovalRequest(input?.artifactId)
+      : undefined;
+    let lookedUpApprovalRequest: ShownApprovalRequest | undefined;
+    const onApprovalRequestRead = readsApproval
+      ? (request: ShownApprovalRequest) => { lookedUpApprovalRequest = request; }
+      : undefined;
+    const executeForInvocation = onSessionReplyAwaited || shownApprovalRequest || onApprovalRequestRead ? createFrontDoorActionExecute(undefined, {
       ...actionExecuteOptions,
       ...(onSessionReplyAwaited ? { onSessionReplyAwaited, trackSessionMessageSend } : {}),
       ...(shownApprovalRequest ? { shownApprovalRequest } : {}),
+      ...(onApprovalRequestRead ? { onApprovalRequestRead } : {}),
     }) : invocationExecute;
     const invoke = (sendExecute = executeForInvocation, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
@@ -985,7 +1000,8 @@ export function createVoiceToolHandlers(
               // The approved message's answer comes back here, so its Session isn't reported as finished besides.
               if (sends && input?.reply === 'wait' && actionSessionAddress) onSessionReplyAwaited(actionSessionAddress);
             };
-            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask, onAnswered,
+            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn },
+              ask, onAnswered, decisionLedger: resolveDecisionLedger(),
               onSettled: (settled, account) => {
                 if (!sends || !actionSessionAddress) return settled;
                 // The Machine sent the approved message, so the App notes here which answer is still owed.
@@ -1054,8 +1070,26 @@ export function createVoiceToolHandlers(
       }
     }
     if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !heldItem?.success) res = nameTimedOutRecipient(res);
-    res = await includeBrowserReview(actionId, actionInput, res);
-    if (isVoiceApprovalLookup(actionId)) recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, res);
+    if (isVoiceApprovalLookup(actionId)) {
+      res = await includeBrowserReview(actionId, actionInput, res);
+      if (res.ok && lookupLedger) {
+        const guidance = res.voiceApprovalGuidance;
+        ctx?.onApprovalLookupDelivery?.(delivered => {
+          const output = asPlainObject(delivered);
+          if (output?.ok !== true || lookupLedger.currentPersonTurnSeq() !== lookupTurn) return;
+          const body = asPlainObject(output.result) ?? output;
+          if (readsApproval) {
+            if (guidance !== 'spoken_decision' || asPlainObject(body.request)?.status !== 'open') return;
+            if (isVoiceBrowserReviewId(body.artifactId)) {
+              lookupLedger.recordApprovalLookup(`approval:${body.artifactId}`);
+              return;
+            }
+          }
+          const announced = lookedUpApprovalRequest && waitingRequests?.readShownApprovalRequest(lookedUpApprovalRequest.artifactId);
+          recordVoiceSpokenDecisionRequestsFromResult(lookupLedger, actionId, { ok: true, result: body }, lookedUpApprovalRequest, announced);
+        });
+      }
+    }
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
       const error = classifyVoiceMachineError(Object.assign(new Error(res.errorCode), { code: res.errorCode }));
       if (!ctx?.signal?.aborted) deps.onSetupRequired?.(error);

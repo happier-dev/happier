@@ -2619,12 +2619,12 @@ describe('host text during a call', () => {
                     'request-1', 'permission', 'Bash', { command: 'rm -rf build' });
                 await settled();
                 expect(call.spokenTexts()).toEqual([]);
-                expect([...ledger.snapshotPendingReadout()]).toEqual([]);
+                expect([...ledger.snapshotPendingReadout().keys()]).toEqual([]);
 
                 call.endReply('answer');
                 for (const source of call.speaker.sources) source.onended?.();
                 await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining('request-1')]));
-                expect([...ledger.snapshotPendingReadout()]).toEqual([`permission:${SESSION_ID}:request-1`]);
+                expect([...ledger.snapshotPendingReadout().keys()]).toEqual([`permission:${SESSION_ID}:request-1`]);
             } finally { unregister(); }
         });
     });

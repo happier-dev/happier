@@ -153,6 +153,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     assistantText: string;
     actions: ReadonlyArray<unknown>;
     turnIndex: number;
+    appReadout?: true;
   }>) => void | Promise<void>;
   onToolResults?: (params: Readonly<{
     toolResults: ReadonlyArray<LocalVoiceAgentToolResultEntry>;
@@ -222,14 +223,16 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
 
   const invokeTool = async (handler: VoiceToolHandler, args: unknown, turnOrigin: SpokenActionTurnOrigin, effectId: string | null, endInReply: boolean, onSessionReplyAwaited?: () => void) => {
     let allowsEffects = true;
+    let onApprovalLookupDelivered: LocalVoiceAgentToolResultEntry['onApprovalLookupDelivered'];
     const value = await handler(args, {
       ...(params.signal ? { signal: params.signal } : {}),
       deferredReplyStopSignal,
+      onApprovalLookupDelivery: observe => { onApprovalLookupDelivered = observe; },
       ...(effectId ? { effectId } : {}),
       turnOrigin, personTurnSeq, endInReply, onSessionReplyAwaited, stopFurtherEffects: () => { allowsEffects = false; },
     });
     const result = parseToolResult(value);
-    return { result, permitsNextEffect: allowsEffects && permitsNextEffect(result) };
+    return { result, permitsNextEffect: allowsEffects && permitsNextEffect(result), onApprovalLookupDelivered };
   };
 
   const runRetainedEffect = async (input: Readonly<{
@@ -316,8 +319,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
               return retained;
             }
             try {
-              const { result, permitsNextEffect } = await invokeTool(handler, args, turnOrigin, effectId, endInReply);
-              return { result: { t: toolName, args, result }, permitsNextEffect };
+              const { result, permitsNextEffect, onApprovalLookupDelivered } = await invokeTool(handler, args, turnOrigin, effectId, endInReply);
+              return { result: { t: toolName, args, result, ...(onApprovalLookupDelivered ? { onApprovalLookupDelivered } : {}) }, permitsNextEffect };
             } catch (error) {
               return { result: { t: toolName, args, result: resolveVoiceToolExecutionFailure(error, false) },
                 permitsNextEffect: false };
@@ -416,6 +419,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       totalActions += actions.length;
       const finishTurn = async () => {
         const modelText = String(response.assistantText ?? '').trim();
+        let appReadout = endingReadout !== null || recipientReadout !== null;
         if (recipientReadout !== null) {
           // A recipient refusal delegates one question, not a send or approval report.
           const lastSentence = segmentSentencesForSynthesis(modelText).at(-1) ?? '';
@@ -425,11 +429,12 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         } else if (answerAfterUncertainSend && endingReadout !== null && modelText && actions.length === 0) {
           const separator = /[.!?。！？]$/.test(endingReadout) ? ' ' : '. ';
           endingReadout += separator + modelText;
+          appReadout = false;
         }
         if (!ownerPresentsOutcome || endingReadout !== null) {
           const assistantText = endingReadout ?? modelText;
           assistantTurns.push(assistantText);
-          await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
+          await params.onAssistantTurn?.({ assistantText, actions, turnIndex, ...(appReadout ? { appReadout: true } : {}) });
         }
         return { disposition: 'completed' as const, assistantTurns, toolResultBatches, totalActions };
       };
@@ -486,6 +491,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       answerAfterUncertainSend = endingReadout !== null && recipientReadout === null
         && outcomes.every(({ sendsMessage, readOnly, outcome }) => readOnly || (sendsMessage && typeof outcome === 'string'))
         && outcomes.some(({ result, sendsMessage }) => sendsMessage && isUnconfirmedVoiceSendResult(result));
+      throwIfAborted(params.signal);
       nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs(),
         answerAfterUncertainSend ? 'uncertain_send' : afterReadout);
       if (recipientReadout !== null) {

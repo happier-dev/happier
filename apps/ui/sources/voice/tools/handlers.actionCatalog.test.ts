@@ -1220,7 +1220,11 @@ describe('Voice Action reference catalog', () => {
     const queue = JSON.parse(await handlers.approval_request_list!({ status: 'open' }, { turnOrigin: 'person', personTurnSeq: requestTurn }));
     expect(queue.ok).toBe(true);
     expect(JSON.stringify(queue)).toContain(ask.id);
-    const request = JSON.parse(await handlers.approval_request_get!({ artifactId: ask.id }, { turnOrigin: 'person', personTurnSeq: requestTurn }));
+    let onApprovalLookupDelivered: ((result: unknown) => void) | undefined;
+    const request = JSON.parse(await handlers.approval_request_get!({ artifactId: ask.id }, {
+      turnOrigin: 'person', personTurnSeq: requestTurn,
+      onApprovalLookupDelivery: observe => { onApprovalLookupDelivered = observe; },
+    }));
     const expectedGuidance = decisionPath === 'voice-disabled' ? 'tap_required' : 'spoken_decision';
     const { ok: queueOk, voiceApprovalGuidance: queueGuidance, ...queueBody } = queue;
     const { ok: requestOk, voiceApprovalGuidance: requestGuidance, ...requestBody } = request;
@@ -1237,7 +1241,7 @@ describe('Voice Action reference catalog', () => {
     expect(queueGuidance).toBe(expectedGuidance);
     expect(requestGuidance).toBe(expectedGuidance);
     const results = [{ t: 'approval_request_list', args: { status: 'open' }, result: queue },
-      { t: 'approval_request_get', args: { artifactId: ask.id }, result: request }];
+      { t: 'approval_request_get', args: { artifactId: ask.id }, result: request, onApprovalLookupDelivered }];
     const privacy = { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: true };
     const context = parseVoiceToolResultsFollowUp(buildToolResultsFollowUpPrompt(results, privacy));
     expect(JSON.stringify(context)).toContain(ask.id);
