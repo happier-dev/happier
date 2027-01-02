@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -49,9 +49,16 @@ it('routes real gh and authenticated Git through the explicit native child HTTPS
     expect(status.stdout + status.stderr).toContain('team-setup-fixture');
     // This characterizes GitHub's native helper protocol, not Happier's
     // materializer: the existing launch owner tests cover its process config.
-    await execute('git', ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-      'ls-remote', 'https://github.com/team-setup/fixture.git'], { env });
-    const fingerprint = `sha256:${createHash('sha256').update(`Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`).digest('hex')}`;
+    const credentialConfig = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
+    const credential = spawnSync('git', [...credentialConfig, 'credential', 'fill'], {
+      env, encoding: 'utf8', input: 'protocol=https\nhost=github.com\n\n',
+    });
+    expect(credential.status).toBe(0);
+    const username = /^username=(.+)$/m.exec(credential.stdout)?.[1];
+    if (!username) throw new Error('Native credential helper did not return a username');
+    expect(/^password=(.*)$/m.exec(credential.stdout)?.[1] === token).toBe(true);
+    await execute('git', [...credentialConfig, 'ls-remote', 'https://github.com/team-setup/fixture.git'], { env });
+    const fingerprint = `sha256:${createHash('sha256').update(`Basic ${Buffer.from(`${username}:${token}`).toString('base64')}`).digest('hex')}`;
     expect(github.entries()).toContainEqual(expect.objectContaining({
       path: '/team-setup/fixture.git/info/refs?service=git-upload-pack', authorizationFingerprint: fingerprint,
     }));
