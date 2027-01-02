@@ -500,8 +500,13 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
         }, titleLook?.fontFamily ?? '')).toBe(true);
         if (process.env.HAPPIER_DECK_SCREENSHOTS) console.log('DECK-C-ADAPTER-1440 ' + (await page.screenshot()).toString('base64'));
         await page.setViewportSize({ width: 390, height: 844 });
-        await expect.poll(async () => (await selection())?.rects[0]?.width).toBeLessThan(beforeResize);
-        const resized = await selection();
+        // Selection clipping can see the new viewport before the viewer has fitted the drawn slide.
+        const fitted: { selection: Awaited<ReturnType<typeof selection>> } = { selection: null };
+        await expect.poll(async () => {
+            fitted.selection = await selection();
+            return fitted.selection?.look?.rect?.width;
+        }).toBeLessThan(beforeResize);
+        const resized = fitted.selection;
         expect(resized?.look?.rect).toEqual(resized?.rects[0]);
         expect(resized?.look?.fontSize! / titleLook?.fontSize!).toBeCloseTo(resized?.rects[0]?.width! / beforeResize);
         expect(resized?.look?.padding?.left! / titleLook?.padding?.left!).toBeCloseTo(resized?.rects[0]?.width! / beforeResize);
