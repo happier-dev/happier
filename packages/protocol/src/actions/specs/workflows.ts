@@ -1,3 +1,4 @@
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { workflowChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
@@ -15,11 +16,11 @@ import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, workflowRunSummariesRequireAccountContentV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
-import { WorkflowTriggerUpdateRequestV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
+import { WorkflowTriggerUpdateRequestV1Schema, type WorkflowTriggerWriteResultV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { walkWorkflowBlocks, workflowChildLists, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DANGER_ACTION_IDS, WORKFLOW_READ_ACTION_IDS,
   WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
-  WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
+  WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1,
   WORKFLOW_RUN_SUMMARY_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
@@ -27,7 +28,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '../workflowTriggerActionIds.js';
 
 function readWorkflowStartBlockTechnicalPaths(input: unknown): readonly string[] {
   const definition = readRecord(readRecord(readRecord(input).source).definition);
@@ -292,6 +293,41 @@ function describeTriggerStandingApproval(actionId: WorkflowActionIdV1, request: 
     : phrase(context, "Approving means this trigger deploys to the Environment in this Workflow without asking again, if deploying is the Workflow's only Action.");
 }
 
+export function projectSessionAllowedWorkflowStart(receipt: unknown): 'done' | undefined {
+  return readRecord(receipt).admission === 'created' ? 'done' : undefined;
+}
+
+function projectSavedWorkflowTrigger(receipt: Pick<z.output<typeof WorkflowTriggerWriteResultV1Schema>,
+  'postWriteFailure' | 'brokerPermissionWithdrawal' | 'databaseFindingAlertsInactive'>): 'done' | 'partly' {
+  return receipt.postWriteFailure || receipt.brokerPermissionWithdrawal === 'not_withdrawn' || receipt.databaseFindingAlertsInactive
+    ? 'partly'
+    : 'done';
+}
+
+const workflowSessionAllowedOutcomes: Partial<Record<WorkflowActionIdV1, PreNormalizedActionSpec['sessionAllowedOutcome']>> = {
+  [WORKFLOW_RUN_START_ACTION_ID_V1]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_RUN_START_ACTION_ID_V1], projectSessionAllowedWorkflowStart),
+  'workflow.run.pause': sessionAllowedReceipt(WorkflowActionOutputSchemasV1['workflow.run.pause'], receipt =>
+    receipt.run.state === 'paused' ? 'done' : undefined),
+  [WORKFLOW_RUN_CANCEL_ACTION_ID_V1]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_RUN_CANCEL_ACTION_ID_V1], receipt => {
+      if (receipt.intent !== 'cancelled' || ('run' in receipt && receipt.run.state !== 'cancelled')) return;
+      return 'onStop' in receipt && receipt.onStop && receipt.onStop.status !== 'confirmed' ? 'partly' : 'done';
+    }),
+  [WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1], () => 'done'),
+  'workflow.definition.edit': sessionAllowedReceipt(WorkflowActionOutputSchemasV1['workflow.definition.edit'], () => 'done'),
+  [WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1], receipt => receipt.postWriteFailure ? 'partly' : 'done'),
+  [WORKFLOW_TRIGGER_UPDATE_ACTION_ID]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_UPDATE_ACTION_ID], projectSavedWorkflowTrigger),
+  [WORKFLOW_TRIGGER_REMOVE_ACTION_ID]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_REMOVE_ACTION_ID], (receipt, input) =>
+      'deleted' in receipt || typeof readRecord(input).expectedRevision === 'number'
+        ? projectSavedWorkflowTrigger(receipt)
+        : undefined),
+};
+
 export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORKFLOW_ACTION_IDS_V1.map((actionId): PreNormalizedActionSpec => {
   // Voice reaches the canonical Workflow Action owner and uses the shared Ask policy.
   const voice = true;
@@ -308,7 +344,9 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 || actionId === WORKFLOW_VALIDATE_ACTION_ID_V1;
   const inputHints = { ...getWorkflowInputHints(actionId, WORKFLOW_ACTION_TITLES[actionId]),
     description: workflowPersonDescriptions[actionId] };
+  const sessionAllowedOutcome = workflowSessionAllowedOutcomes[actionId];
   return {
+    ...(sessionAllowedOutcome === undefined ? {} : { sessionAllowedOutcome }),
     returnsContent: actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1 ? 'files' : 'none',
     id: actionId,
     ...(actionId === WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 ? {

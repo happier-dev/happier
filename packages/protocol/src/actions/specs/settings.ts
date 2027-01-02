@@ -1,3 +1,4 @@
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import { isPluginWorkSettingActionAnchorV1, SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
 import { SETTINGS_GET_ACTION_ID_V1, SETTINGS_LIST_ACTION_ID_V1 } from '../settingsDeclarationActionIdsV1.js';
@@ -99,6 +100,10 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
       toolDescription: 'Read a setting by its discovered anchor. Local preferences belong to the answering client.',
     } } } : {}),
     inputSchema: SettingsDeclarationActionInputSchemasV1[id], outputSchema: SettingsDeclarationActionOutputSchemasV1[id],
+    ...(id === 'settings.set' || id === 'settings.reset' ? {
+      sessionAllowedOutcome: sessionAllowedReceipt(SettingsDeclarationActionOutputSchemasV1[id], receipt =>
+        'value' in receipt || 'unset' in receipt ? 'done' : undefined),
+    } : {}),
     approvalPresentation: { summary: (input, context) => describeSettingsDeclarationApprovalSummaryV1(id, input, context?.readSettingDeclaration, context),
       projectInput: (input, context) => projectSettingsDeclarationApprovalInputV1(id, input, context?.readSettingDeclaration, context),
       // The conversion review explains the result; its operands stay in Technical details.

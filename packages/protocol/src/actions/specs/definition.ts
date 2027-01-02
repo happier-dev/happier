@@ -358,7 +358,7 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   /** Explicit domain refusal branches; other negative observations remain successful data. */
   /** Omit for an ordinary effect, use false for ambiguous success, or project the owner's typed outcome. */
   sessionAllowedOutcome: z.optional(z.union([z.literal(false),
-    z.custom<(result: ActionExecuteResult) => SessionAllowedActionEvent['outcome'] | undefined>(value => typeof value === 'function'),
+    z.custom<(result: ActionExecuteResult, admittedInput: unknown) => SessionAllowedActionEvent['outcome'] | undefined>(value => typeof value === 'function'),
   ])),
   outputFailures: z.optional(z.readonly(z.array(z.discriminatedUnion('discriminant', [
     z.strictObject({ discriminant: z.literal('ok'), value: z.literal(false), codeField: z.enum(['code', 'reason', 'errorCode', 'status']) }),

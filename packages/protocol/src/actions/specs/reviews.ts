@@ -21,6 +21,8 @@ import { ReviewEngineProfileSelectionSchema, ReviewEngineScopeSchema } from '../
 import { ReviewWalkthroughInputSchema, ReviewExplainFindingsInputSchema } from '../../reviews/reviewNarration.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
+import { projectSessionAllowedWorkflowStart } from './workflows.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
@@ -160,6 +162,8 @@ function createReviewActionSpecs(): readonly [
     originalExecution: { machineAdmission: 'requester_own_work' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'new-round'], visibility: 'canonical' }] },
     inputSchema: ReviewNewRoundInputV1Schema, outputSchema: ReviewNewRoundResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(ReviewNewRoundResultV1Schema, receipt =>
+      'admission' in receipt ? projectSessionAllowedWorkflowStart(receipt) : undefined),
   } satisfies PreNormalizedActionSpec,
   {
     id: 'reviews.list', executionPlacement: 'account', requiredAuthority: 'account_automation',
@@ -258,6 +262,7 @@ function createReviewActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    sessionAllowedOutcome: sessionAllowedReceipt(StrictJsonValueSchema, receipt => projectSessionAllowedWorkflowStart(readRecord(receipt))),
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     executionChildEffects: [REVIEW_HUMAN_ACTION_IDS_V1.setReviewers],
     executionPlacements: ['session', 'machine'],

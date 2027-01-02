@@ -63,12 +63,14 @@ it.each([true, false])('records an MCP import only outside dry run (dryRun: %s)'
   expect(recorded).toEqual(dryRun ? [] : ['done']);
 });
 
-it('omits a Session Stop that reached the owner but found the Session already stopped', async () => {
+it.each([
+  { receipt: { stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } }, outcomes: [] },
+  { receipt: { stopped: true }, outcomes: ['done'] },
+  { receipt: { stopped: true, holdRecorded: false }, outcomes: ['partly'] },
+])('records Session Stop from the runtime and wake hold receipt ($outcomes)', async ({ receipt, outcomes }) => {
   const actionId = 'session.stop';
   const sessionId = 'session-with-allow';
-  const response = {
-    ok: true, sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' },
-  };
+  const response = { ok: true, sessionId, ...receipt };
   const history: string[] = [];
   const executor = createActionExecutor({
     readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
@@ -86,5 +88,37 @@ it('omits a Session Stop that reached the owner but found the Session already st
     sessionAllowedActionHistory: { sessionId, commit: async (_id, event) => { history.push(event.outcome); } },
   });
   expect(result).toMatchObject({ ok: true, allowedInSession: true, result: response });
-  expect(history).toEqual([]);
+  expect(history).toEqual(outcomes);
+});
+
+it.each([
+  { preserveExisting: false, outcomes: ['done'] },
+  { preserveExisting: true, outcomes: [] },
+])('uses the admitted preserveExisting choice with an artifact link receipt that has no URL', async ({ preserveExisting, outcomes }) => {
+  const actionId = 'artifact.public_link.create';
+  const sessionId = 'session-with-allow';
+  const history: string[] = [];
+  const response = { publicShare: {
+    id: 'artifact', subject: { kind: 'artifact', id: 'artifact' }, audience: 'signed_in' as const, expiresAt: null, maxUses: null, useCount: 0,
+    isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1',
+  } };
+  const executor = createActionExecutor({
+    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { approvalRequiredSurfaces: ['agent'] },
+    } }),
+    readSessionApprovalConsents: async () => ({ sessionId, rows: [
+      { actionId, audience: 'agent', mode: 'allowed' },
+    ] }),
+    artifactAction: async () => response,
+    approvalsCreate: async () => ({ artifactId: 'approval' }),
+  });
+  const result = await executor.execute(actionId, {
+    artifactId: 'artifact', audience: 'signed_in', ...(preserveExisting ? { preserveExisting: true } : {}),
+  }, {
+    surface: 'mcp', serverId: 'home', runtimeAccountId: 'owner', defaultSessionId: sessionId,
+    actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+    sessionAllowedActionHistory: { sessionId, commit: async (_id, event) => { history.push(event.outcome); } },
+  });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, allowedInSession: true, result: response });
+  expect(history).toEqual(outcomes);
 });

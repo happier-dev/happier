@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { z } from '../../zodRuntimePolicy.js';
+import { WorkflowRunSummaryV1Schema } from '../../workflows/workflowProgressV1.js';
+import type { ActionId } from '../actionIds.js';
 import { SCM_COMMIT_CREATE_ACTION_ID_V1 } from '../actionIds.js';
 import { getActionSpec, isActionEffectHookableV1, listActionSpecsForSurface } from '../actionSpecs.js';
 import { projectDefaultSessionAllowedOutcome, projectSessionAllowedOutcome, readSessionAllowedOutcomeDeclaration } from './sessionAllowedOutcome.js';
@@ -350,5 +352,76 @@ describe('the Session Allow outcome vocabulary', () => {
       details: { outcome: { kind: 'outcome_unknown', errorCode: 'COMMAND_FAILED',
         reconciliation: { kind: 'repository_status', cwd: '/repo' } } },
     })).toBe('unknown');
+  });
+});
+
+
+describe('history from settled Action receipts', () => {
+  const operation = { operationId: 'operation' };
+  const observed = { kind: 'observed', serviceId: 'service', generation: 'generation', operation };
+  const run = WorkflowRunSummaryV1Schema.parse({
+    id: 'run', sourceArtifactId: null, ownerAccountId: 'owner', visibleTeamId: null,
+    origin: { kind: 'direct' }, state: 'succeeded', revision: 2, machineId: 'machine',
+    workflowCustodyState: 'settled', originDeliveryAckRevision: null, finishedAt: '2026-01-01T00:00:00.000Z',
+    attentionSeenFailureAt: null, failureUnseen: false, invocationAttentionRequired: false, attentionRequired: false,
+    availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] },
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  });
+  const denied = { ok: false, errorCode: 'permission_denied', error: 'Denied' } as const;
+  const invitation = { id: 'invitation', teamId: 'team', state: 'accepted', role: 'member', historyAccess: 'all_existing',
+    recipientEmailMask: null, expiresAt: 20, createdAt: 10, createdByAccountId: 'owner', acceptedByAccountId: 'member', lastEmailDelivery: null };
+  const set = { automationId: 'automation', revision: 2, enabled: true, health: 'available', triggers: [] };
+  const cases: ReadonlyArray<{
+    action: ActionId;
+    result: unknown;
+    outcome?: 'done' | 'partly' | 'unknown';
+    input?: unknown;
+  }> = [
+    { action: 'deployments.restart', result: { kind: 'accepted', operation } },
+    { action: 'deployments.restart', result: { ...observed, state: 'unhealthy' } },
+    { action: 'deployments.restart', result: { ...observed, state: 'healthy' }, outcome: 'done' },
+    { action: 'machines.services.control', input: { operation: 'stop' }, result: { ...observed, state: 'running' } },
+    { action: 'machines.services.control', input: { operation: 'stop' }, result: { ...observed, state: 'stopped' }, outcome: 'done' },
+    { action: 'workflow.run.start', result: { run, admission: 'existing' } },
+    { action: 'workflow.run.start', result: { run, admission: 'created' }, outcome: 'done' },
+    { action: 'workflow.run.pause', result: { run, intent: 'pause_requested' } },
+    { action: 'workflow.run.pause', result: { run: { ...run, state: 'paused' }, intent: 'pause_requested' }, outcome: 'done' },
+    { action: 'workflow.run.cancel', result: { run, intent: 'cancelled' } },
+    { action: 'workflow.run.cancel', result: { intent: 'cancelled' }, outcome: 'done' },
+    { action: 'workflow.run.cancel', result: { run: { ...run, state: 'cancelled' }, intent: 'cancelled',
+      onStop: { status: 'refused', actionId: 'session.stop', result: denied } }, outcome: 'partly' },
+    { action: 'workflow.definition.delete', result: { deleted: true, definitionId: 'definition', postWriteFailure: denied }, outcome: 'partly' },
+    { action: 'workflow.trigger.update', result: { set, brokerPermissionWithdrawal: 'not_withdrawn' }, outcome: 'partly' },
+    { action: 'workflow.trigger.update', result: { set, databaseFindingAlertsInactive: true }, outcome: 'partly' },
+    { action: 'workflow.trigger.remove', result: { automationId: 'automation', deleted: true }, outcome: 'done' },
+    { action: 'workflow.trigger.remove', result: { set } },
+    { action: 'workflow.trigger.remove', result: { set }, input: { expectedRevision: 1 }, outcome: 'done' },
+    { action: 'tasks.internal.edit', result: { status: 'uncertain', reason: 'reply_lost' }, outcome: 'unknown' },
+    { action: 'tasks.internal.transition', result: { status: 'uncertain', reason: 'reply_lost' }, outcome: 'unknown' },
+    { action: 'review.start', result: { run, admission: 'created' }, outcome: 'done' },
+    { action: 'review.start', result: { run, admission: 'existing' } },
+    { action: 'review.new_round', result: { run, admission: 'created' }, outcome: 'done' },
+    { action: 'session.title.set', result: { ok: true, sessionId: 'session' } },
+    { action: 'session.title.set', result: { ok: true, sessionId: 'session', title: 'Triage' }, outcome: 'done' },
+    { action: 'teams.members.role.set', result: { outcome: 'seat_pending', requestId: 'seat' } },
+    { action: 'teams.members.remove', result: { status: 'unchanged' } },
+    { action: 'teams.members.leave', result: { status: 'removed', membershipId: 'membership' }, outcome: 'done' },
+    { action: 'teams.groups.members.add', result: { status: 'unchanged' } },
+    { action: 'teams.groups.members.remove', result: { status: 'removed' }, outcome: 'done' },
+    { action: 'teams.invitations.create', result: { invitation, joinUrl: null } },
+    { action: 'teams.invitations.reissue', result: { previous: invitation, replacement: invitation, joinUrl: null } },
+    { action: 'teams.invitations.revoke', result: invitation },
+    { action: 'teams.invitations.revoke', result: { ...invitation, state: 'revoked' }, outcome: 'done' },
+  ];
+
+  it.each(cases)('projects $action to $outcome from its owner receipt', ({ action, result, input, outcome }) => {
+    const spec = getActionSpec(action);
+    expect(projectSessionAllowedOutcome(spec, { ok: true, result: spec.outputSchema!.parse(result), allowedInSession: true }, input)).toBe(outcome);
+  });
+
+  it('records an explicitly unknown service effect but omits a pre-dispatch refusal', () => {
+    const spec = getActionSpec('deployments.restart');
+    expect(projectSessionAllowedOutcome(spec, { ok: false, errorCode: 'action_outcome_unknown', error: 'Reply lost' })).toBe('unknown');
+    expect(projectSessionAllowedOutcome(spec, denied)).toBeUndefined();
   });
 });

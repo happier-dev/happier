@@ -1,3 +1,5 @@
+import type { ActionExecuteResult } from '../../executor/types.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
 import { projectSessionAllowedItems, sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
 import { ActionFailureCauseV1Schema } from '../../actionExecutionResult.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
@@ -238,6 +240,20 @@ export const MachineServiceControlResultV1Schema = lazyZodSchema(() => z.discrim
   z.strictObject({ kind: z.literal('outcome_unknown'), operation: z.strictObject({ operationId: id() }) }),
 ]));
 export type MachineServiceControlResultV1 = z.infer<typeof MachineServiceControlResultV1Schema>;
+const projectObservedServiceControl = sessionAllowedReceipt(MachineServiceControlResultV1Schema, (receipt, operation) => {
+  if (receipt.kind === 'outcome_unknown') return 'unknown';
+  if (receipt.kind !== 'observed') return;
+  if (operation === 'stop') return receipt.state === 'stopped' ? 'done' : undefined;
+  if (operation === 'start' || operation === 'restart') {
+    return receipt.state === 'running' || receipt.state === 'healthy' ? 'done' : undefined;
+  }
+});
+
+export function projectSessionAllowedServiceControlOutcome(result: ActionExecuteResult, operation: unknown) {
+  if (!result.ok && result.errorCode === 'action_outcome_unknown') return 'unknown';
+  return projectObservedServiceControl(result, operation);
+}
+
 function createMachineServiceActionSpecs() {
   return [
 {
@@ -286,6 +302,7 @@ function createMachineServiceActionSpecs() {
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
   bindings: { mcpToolName: 'machines_services_control', rpcMethod: RPC_METHODS.MACHINES_SERVICE_CONTROL },
   inputSchema: MachineServiceControlInputV1Schema, outputSchema: MachineServiceControlResultV1Schema,
+  sessionAllowedOutcome: (result, input) => projectSessionAllowedServiceControlOutcome(result, readRecord(input).operation),
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'control'], visibility: 'canonical' }] },
   inputHints: { description: 'Start, stop or restart the selected service.', fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },

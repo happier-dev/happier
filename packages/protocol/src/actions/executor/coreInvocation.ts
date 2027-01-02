@@ -25,6 +25,7 @@ export type SessionAllowedActionEvent = Extract<
 
 export type AdmittedSessionAllowedAction = Readonly<{
   invocationId: string;
+  input: unknown;
   title: string;
   commit: NonNullable<ActionExecutorContext['sessionAllowedActionHistory']>['commit'];
 }>;
@@ -39,7 +40,7 @@ export function admitSessionAllowedActionHistory(
   const history = context?.sessionAllowedActionHistory;
   if (!history || history.sessionId !== context?.sessionApprovalConsents?.sessionId || readRecord(input).dryRun === true) return undefined;
   try {
-    return { invocationId: createId(), title: title(history), commit: history.commit };
+    return { invocationId: createId(), input, title: title(history), commit: history.commit };
   } catch { return undefined; }
 }
 

@@ -1,3 +1,4 @@
+import { projectSessionAllowedServiceControlOutcome } from './machine/services.js';
 import { projectSessionAllowedItems, sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { deploymentVersionActionSpecsV1 } from './deploymentVersions.js';
 import { DeploymentTemplateInstantiateResultV1Schema, readDeploymentTemplateInstantiationPartialV1 } from '../../deployments/deploymentTemplateInstantiationV1.js';
@@ -799,15 +800,16 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     } },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, 'Unlink deployment target', '/v1/deployments/environments/:environmentId/targets/:targetLinkId/unlink', 'Remove the specified target association from the Environment. Deleting provider resources is a separate reviewed operation.'),
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, 'Delete deployment environment', '/v1/deployments/environments/:environmentId/delete', 'Remove the saved Environment record after its dependencies permit deletion. Use teardown when deployed resources also need to be removed.'),
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'Deploy environment', '/v1/deployments/environments/:environmentId/deploy', undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, 'Roll back deployment', '/v1/deployments/environments/:environmentId/rollback', undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'Deploy environment', '/v1/deployments/environments/:environmentId/deploy', undefined), sessionAllowedOutcome: false, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, 'Roll back deployment', '/v1/deployments/environments/:environmentId/rollback', undefined), sessionAllowedOutcome: false, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, 'Set copies of a service', undefined,
     'Save the wanted copies per computer and apply them to the serving Compose release.'),
     titleKey: 'projects.deployments.overviewStatus.copies.actionTitle',
     approvalPolicy: { uiConfirmation: 'policy' },
     approvalPresentation: { technicalInputPaths: ['serverId', 'environmentId', 'expectedRevision'] },
     requesterAccountContentDemandForInput: () => true },
-  deploymentSpec(deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1, 'Restart deployed service', undefined, 'Restart the deployed service through its current runtime target and record the outcome for the Environment.'),
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1, 'Restart deployed service', undefined, 'Restart the deployed service through its current runtime target and record the outcome for the Environment.'),
+    sessionAllowedOutcome: result => projectSessionAllowedServiceControlOutcome(result, 'restart') },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, 'Restore deployment backup', undefined, 'Review or apply restoration of a selected backup snapshot into the specified destination. Review includes destination placement and effects on existing data.'),
     sessionAllowedOutcome: sessionAllowedReceipt(DeploymentActionOutputSchemasV1[deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1], receipt => {
       if (receipt.kind === 'restored') return receipt.verified ? 'done' : 'partly';
@@ -837,7 +839,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_CANCEL_ACTION_ID_V1, 'Cancel deployment', '/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions', 'Ask the owner of the specified in-progress deployment to stop it and retain the cancellation result.'),
     executionPlacement: 'machine', executionPlacements: ['machine', 'account'],
     originalExecution: { daemonIngressSurfaces: ['cli'] }, requesterAccountContentDemandForInput: () => true },
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1, 'Promote deployment', '/v1/deployments/environments/:environmentId/promote', 'Take a successful Preview receipt to the selected destination Environment after reviewing target and binding differences.'), deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1, 'Promote deployment', '/v1/deployments/environments/:environmentId/promote', 'Take a successful Preview receipt to the selected destination Environment after reviewing target and binding differences.'), sessionAllowedOutcome: false, deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1, 'Tear down deployment resources', '/v1/deployments/environments/:environmentId/teardown', undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'),
     deploymentReadScope: createDeploymentReadScopeV1({ childReadOnly: true }), operationReentry: deploymentTeardownOperationReentryV1, requesterAccountContentDemandForInput: (input: unknown) => !('detachKeepRunning' in readRecord(input)) },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, 'Read deployment environment', '/v1/deployments/environments/:environmentId', 'Read one accessible Environment by id, including its current revision and linked targets.', true),

@@ -1,3 +1,4 @@
+import { sessionAllowedReceipt } from '../executor/sessionAllowedOutcome.js';
 import { PUBLIC_SHARE_CREATE_EXPIRY_DESCRIPTION_V1 } from '../../sharing/storedContentPublicShareV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from './definition.js';
@@ -232,6 +233,12 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true,
       voice },
     inputSchema: ArtifactActionInputSchemasV1[id], outputSchema: ArtifactActionOutputSchemasV1[id],
+    ...(id === 'artifact.public_link.create' ? {
+      sessionAllowedOutcome: sessionAllowedReceipt(ArtifactActionOutputSchemasV1[id], (receipt, input) =>
+        readRecord(input).preserveExisting !== true || receipt.url !== undefined ? 'done' : undefined),
+    } : id === 'artifact.public_link.update' || id === 'artifact.public_link.revoke' ? {
+      sessionAllowedOutcome: sessionAllowedReceipt(ArtifactActionOutputSchemasV1[id], () => 'done'),
+    } : {}),
     ...(['artifact.public_link.create', 'artifact.create', 'artifact.update', 'artifact.publish_from_file', 'artifact.get', 'artifact.revisions.restore'].includes(id)
       ? { projectObservationOutput: projectPublicLinkCreationObservation } : {}),
     approvalPresentation: { summary: input => id === 'artifact.list' && readRecord(input).returned !== undefined

@@ -744,7 +744,7 @@ function createSessionInteractionActionSpecs() {
     outputSchema: SessionControlSwitchOutputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.mode.set', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.mode.set', sessionAllowedOutcome: false, executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Set Session mode',
     sideEffectClass: 'write', changesAccount: true,

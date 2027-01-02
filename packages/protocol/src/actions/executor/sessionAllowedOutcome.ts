@@ -162,10 +162,10 @@ export function hasSessionAllowedOutcomeBlocker(
 }
 
 /** The admission already owns the Allow. This projects only the Action's settled effect. */
-export function projectSessionAllowedOutcome(spec: ActionSpec, result: ActionExecuteResult): Outcome | undefined {
+export function projectSessionAllowedOutcome(spec: ActionSpec, result: ActionExecuteResult, admittedInput?: unknown): Outcome | undefined {
   const project = spec.sessionAllowedOutcome;
   if (project === false) return;
-  if (project) return project(result);
+  if (project) return project(result, admittedInput);
   return projectDefaultSessionAllowedOutcome(spec, result);
 }
 
@@ -236,11 +236,11 @@ export function projectSessionAllowedItems<T>(
 
 export function sessionAllowedReceipt<S extends OutputSchema>(
   schema: S,
-  project: (receipt: z.output<S>) => Outcome | undefined,
+  project: (receipt: z.output<S>, admittedInput: unknown) => Outcome | undefined,
 ): NonNullable<Exclude<ActionSpec['sessionAllowedOutcome'], false>> {
-  return result => {
+  return (result, admittedInput) => {
     if (!result.ok || !result.allowedInSession) return;
     const receipt = schema.safeParse(result.result);
-    if (receipt.success) return project(receipt.data);
+    if (receipt.success) return project(receipt.data, admittedInput);
   };
 }

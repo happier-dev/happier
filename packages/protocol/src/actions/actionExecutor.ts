@@ -12295,7 +12295,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const spec = getActionSpec(actionId);
         const acceptedOperation = settled.ok && spec.operation && ActionOperationAcceptedResultSchema.safeParse(settled.result).success;
         try {
-          const outcome = acceptedOperation ? undefined : projectSessionAllowedOutcome(spec, settled);
+          const outcome = acceptedOperation ? undefined : projectSessionAllowedOutcome(spec, settled, sessionAllowedAction.input);
           if (outcome) await publishSettledSessionAllowedAction(sessionAllowedAction, actionId, outcome, settled.ok,
             context?.operationAcceptance);
         } catch { /* History projection cannot replace the Action's result. */ }

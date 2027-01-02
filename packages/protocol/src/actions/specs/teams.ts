@@ -341,6 +341,17 @@ function teamExternalGroupBindingActionRow<
   return homeDomainActionRow(input);
 }
 
+const projectSavedTeam = sessionAllowedReceipt(TeamSummaryV1Schema, () => 'done');
+const projectSavedTeamGroup = sessionAllowedReceipt(TeamGroupV1Schema, () => 'done');
+const projectSavedMembership = sessionAllowedReceipt(TeamMembershipV1Schema, () => 'done');
+const projectSettledMembership = sessionAllowedReceipt(TeamMemberMutationResultV1Schema, receipt =>
+  'outcome' in receipt ? undefined : 'done');
+const projectRemovedMembership = sessionAllowedReceipt(TeamMemberRemoveResultV1Schema, receipt =>
+  receipt.status === 'removed' ? 'done' : undefined);
+function projectTeamInvitationWithLink(receipt: Readonly<{ joinUrl: string | null }>): 'done' | undefined {
+  return receipt.joinUrl !== null ? 'done' : undefined;
+}
+
 const membershipHistoryApprovalPresentation: NonNullable<PreNormalizedActionSpec['approvalPresentation']> = {
   referenceForField: (path, value, input) => {
     const teamId = readRecord(input).teamId;
@@ -1156,7 +1167,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'See a summary of resources shared with the selected Team.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.create', approval: {result: 'required'},
+    id: 'teams.create', sessionAllowedOutcome: false, approval: {result: 'required'},
     approvalPresentation: { referenceForField: homeAccountApprovalReferenceForField('initialOwnerAccountId') },
     mcp: true,
     titleKey: "teams.create.submit",
@@ -1175,7 +1186,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: TEAM_UPDATE_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_UPDATE_ACTION_ID_V1, sessionAllowedOutcome: projectSavedTeam, approval: {result: 'required',flow: 'deferred'},
     mcp: true,
     title: 'Update Team',
     description: 'Change a Team\'s name or description.',
@@ -1300,7 +1311,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: TEAM_POLICY_INPUT_HINTS,
   }),
   homeDomainActionRow({
-    id: 'teams.archive', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.archive', sessionAllowedOutcome: projectSavedTeam, approval: {result: 'required',flow: 'deferred'},
     // A manager restores an archived Team, so it confirms by default without "This can't be undone."
     approvalPolicy: { uiConfirmation: 'policy' },
     mcp: true,
@@ -1317,7 +1328,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: TEAM_ARCHIVE_INPUT_HINTS,
   }),
   homeDomainActionRow({
-    id: 'teams.restore', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.restore', sessionAllowedOutcome: projectSavedTeam, approval: {result: 'required',flow: 'deferred'},
     mcp: true,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Restore Team',
@@ -1373,7 +1384,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('includeOffboardingImpact', 'Include encrypted Team items that removing them would lock', { widget: 'boolean' })] },
   }),
   homeDomainActionRow({
-    id: TEAM_MEMBER_ADD_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_MEMBER_ADD_ACTION_ID_V1, sessionAllowedOutcome: false, approval: {result: 'required',flow: 'deferred'},
     mcp: true,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: TEAM_MEMBER_ADD_TITLE,
@@ -1403,7 +1414,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: 'teams.members.role.set', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.members.role.set', sessionAllowedOutcome: projectSettledMembership, approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Set Team member role',
     approvalPresentation: { summary: (_input, context) =>
@@ -1423,7 +1434,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: 'teams.members.suspend', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.members.suspend', sessionAllowedOutcome: projectSavedMembership, approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Suspend Team member',
     description: 'Suspend one membership, ending its access while preserving the lifetime.',
@@ -1436,7 +1447,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Suspend the member’s Team access while retaining the membership record.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.members.reactivate', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.members.reactivate', sessionAllowedOutcome: projectSettledMembership, approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Reactivate Team member',
     approvalPresentation: { summary: (_input, context) =>
@@ -1455,7 +1466,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: TEAM_MEMBER_REMOVE_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_MEMBER_REMOVE_ACTION_ID_V1, sessionAllowedOutcome: projectRemovedMembership, approval: {result: 'required',flow: 'deferred'},
     irreversible: true,
     title: 'Remove Team member',
     description: 'End one membership lifetime. Repeating the request answers unchanged rather than failing.',
@@ -1468,7 +1479,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'End the selected person’s membership and Team access.', fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.members.leave', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.members.leave', sessionAllowedOutcome: projectRemovedMembership, approval: {result: 'required',flow: 'deferred'},
     irreversible: true,
     titleKey: "teams.leave.action",
     title: 'Leave Team',
@@ -1482,7 +1493,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Leave the Team when your membership allows it.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.members.management.set', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.members.management.set', sessionAllowedOutcome: projectSavedMembership, approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Set Team member management',
     description: 'Convert who owns one membership\'s lifecycle while preserving its lifetime, role, status and horizon.',
@@ -1555,7 +1566,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'See the selected Group’s details.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.groups.create', approval: {result: 'required'},
+    id: 'teams.groups.create', sessionAllowedOutcome: false, approval: {result: 'required'},
     title: 'Create Team Group',
     description: 'Create a Group in a Team. The Account client seals authored labels before the Home mutation.',
     safety: 'safe',
@@ -1578,7 +1589,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Create a Group within a Team and set its display name.', fields: TEAM_GROUP_CREATE_FIELDS },
   }),
   homeDomainActionRow({
-    id: 'teams.groups.update', approval: {result: 'required'},
+    id: 'teams.groups.update', sessionAllowedOutcome: projectSavedTeamGroup, approval: {result: 'required'},
     title: 'Update Team Group',
     description: 'Change a Group\'s name or description using authored text. The captured Account client seals labels before the Home mutation.',
     safety: 'safe',
@@ -1596,7 +1607,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     ] },
   }),
   homeDomainActionRow({
-    id: 'teams.groups.archive', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.groups.archive', sessionAllowedOutcome: projectSavedTeamGroup, approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Archive Team Group',
     description: 'Archive a Group, ending the access its membership conferred.',
@@ -1609,7 +1620,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Archive a Group, ending the access its membership conferred.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.groups.restore', approval: {result: 'required',flow: 'deferred'},
+    id: 'teams.groups.restore', sessionAllowedOutcome: projectSavedTeamGroup, approval: {result: 'required',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Restore Team Group',
     description: 'Restore an archived Group and the access its membership confers.',
@@ -1644,6 +1655,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/members/add',
     inputSchema: TeamGroupMemberAddInputV1Schema,
     outputSchema: TeamGroupMemberMutationResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(TeamGroupMemberMutationResultV1Schema, receipt =>
+      receipt.status === 'added' || receipt.status === 'contribution_added' ? 'done' : undefined),
     inputHints: { description: 'Add a Team member directly to the Group.', fields: [
       TEAM_ID_FIELD,
       GROUP_ID_FIELD,
@@ -1663,6 +1676,10 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/groups/members/remove',
     inputSchema: TeamGroupMemberRemoveInputV1Schema,
     outputSchema: TeamGroupMemberMutationResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(TeamGroupMemberMutationResultV1Schema, receipt => {
+      if (receipt.status === 'removed') return 'done';
+      if (receipt.status === 'contribution_removed') return 'partly';
+    }),
     inputHints: { description: 'Remove the member’s direct Group access. Access through a directory membership can remain.', fields: [TEAM_ID_FIELD, GROUP_ID_FIELD, ACCOUNT_ID_FIELD] },
   }),
   homeDomainActionRow({
@@ -1694,6 +1711,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/invitations/create',
     inputSchema: TeamInvitationCreateInputV1Schema,
     outputSchema: TeamInvitationCreateResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(TeamInvitationCreateResultV1Schema, projectTeamInvitationWithLink),
     inputHints: { fields: [
       TEAM_ID_FIELD,
       approvalField('recipientEmail', 'Recipient email'),
@@ -1717,6 +1735,8 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/invitations/revoke',
     inputSchema: TeamInvitationRevokeInputV1Schema,
     outputSchema: TeamInvitationRevokeResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(TeamInvitationRevokeResultV1Schema, receipt =>
+      receipt.state === 'revoked' ? 'done' : undefined),
     approvalPresentation: invitationApprovalReference,
     inputHints: { description: 'Stop an outstanding invitation from admitting anyone. A repeated revocation reports the current row.', fields: [TEAM_ID_FIELD, INVITATION_ID_FIELD] },
   }),
@@ -1731,6 +1751,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/invitations/reissue',
     inputSchema: TeamInvitationReissueInputV1Schema,
     outputSchema: TeamInvitationReissueResultV1Schema,
+    sessionAllowedOutcome: sessionAllowedReceipt(TeamInvitationReissueResultV1Schema, projectTeamInvitationWithLink),
     approvalPresentation: invitationApprovalReference,
     inputHints: { fields: [
       TEAM_ID_FIELD,

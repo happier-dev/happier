@@ -1,3 +1,4 @@
+import { sessionAllowedReceipt } from './executor/sessionAllowedOutcome.js';
 import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
 export { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
@@ -343,6 +344,11 @@ export type InternalTaskActionOutput = z.infer<typeof internalTaskEditOutputSche
 const shared = { safety: 'safe', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
   originalExecution: { accountRoot: 'allowed' },
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false } } as const;
+function projectInternalTaskMutation(receipt: Readonly<{ status: string }>): 'done' | 'unknown' | undefined {
+  if (receipt.status === 'applied') return 'done';
+  if (receipt.status === 'uncertain') return 'unknown';
+}
+
 function createInternalTaskActionSpecs() {
   return [
   { ...shared, id: 'tasks.internal.labels.setColor', title: 'Set personal task label colour', description: 'Choose a theme colour for this Account’s task label without changing task records.',
@@ -400,6 +406,7 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.edit', title: 'Edit Happier task', description: 'Apply supported fields to the addressed task, preserving concurrent fields and Session links.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskEditInputSchema, outputSchema: internalTaskEditOutputSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(internalTaskEditOutputSchema, projectInternalTaskMutation),
     approvalPolicy: { agentDefaultForInput: input => {
       const fields = readRecord(readRecord(input).fields);
       return fields.hold === null || fields.workSpendingLimit !== undefined;
@@ -414,6 +421,8 @@ function createInternalTaskActionSpecs() {
     bindings: { mcpToolName: 'tasks_internal_edit' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'edit'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.transition', title: 'Change Happier task state', description: 'Apply the task state through its canonical completion and personal ordering owner.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskTransitionInputSchema, outputSchema: InternalTaskTransitionOutputSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(InternalTaskTransitionOutputSchema, (receipt, input) =>
+      readRecord(readRecord(input).claim).kind === 'result' ? undefined : projectInternalTaskMutation(receipt)),
     approvalPolicy: { agentDefaultForInput: input => readRecord(readRecord(input).claim).kind === 'accept' },
     approvalPresentation: { technicalInputPaths: ['scope', 'expectedVersion'] },
     inputHints: { description: 'Change the task’s completion state and update its place in your personal task order.', fields: [

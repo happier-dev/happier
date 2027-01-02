@@ -10,7 +10,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { parseQualifiedPluginActionId } from '../../../plugins/actions/qualifiedActionId.js';
 import { SessionTargetV1Schema, SessionTargetPreviewV1Schema, withSessionTargetFanoutResultV1, type SessionTargetV1 } from '../../sessionTargetV1.js';
 import { SessionCoordinatorEnableInputV1Schema, SessionCoordinatorEnableResultV1Schema } from '../../../sessions/follow/sessionCoordinatorActionsV1.js';
-import { SessionStatusActionResultV1Schema, SessionStatusPendingRequestSelectorV1Schema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, SessionDeleteResultSchema } from '../../../sessions/control/contract.js';
+import { SessionStatusActionResultV1Schema, SessionStatusPendingRequestSelectorV1Schema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, SessionDeleteResultSchema, SessionSetTitleResultSchema } from '../../../sessions/control/contract.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../../connect/connectedAccountPurposeBindings.js';
 import { SessionModelMutationExpectedV1Schema, SessionModelSetResultV1Schema } from '../../../sessions/control/modelTransitionV1.js';
@@ -263,6 +263,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.title.set', approval: {result: 'none'},
+    sessionAllowedOutcome: sessionAllowedReceipt(SessionSetTitleResultSchema, receipt => receipt.ok === false ? undefined : 'done'),
     sideEffectClass: 'write', changesAccount: false,
     title: 'Set Session title',
     description: 'Set the title (summary text) shown for a session.',

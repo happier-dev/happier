@@ -21,6 +21,8 @@ import { SESSION_READ_STATE_HTTP_PATHS_V1 } from '../../../sessions/readState/ap
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../../../inputs/inputTypes.js';
+import { SessionStopResultSchema } from '../../../sessions/control/commandResults.js';
+import { sessionAllowedReceipt } from '../../executor/sessionAllowedOutcome.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 import { CODEX_RESET_LIMIT_OPTION } from '../usageResetReview.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
@@ -176,6 +178,10 @@ function createSessionLifetimeControlActionSpecs() {
     },
     outputSchema: StrictJsonValueSchema,
     inputSchema: SessionStopInputSchema,
+    sessionAllowedOutcome: sessionAllowedReceipt(SessionStopResultSchema, receipt => {
+      if (!receipt.stopped) return;
+      return receipt.holdRecorded === false || receipt.holdFailure ? 'partly' : 'done';
+    }),
     cli: SESSION_STOP_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
