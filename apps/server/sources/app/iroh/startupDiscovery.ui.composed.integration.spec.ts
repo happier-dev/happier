@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import Fastify from 'fastify';
+import { parseEnvText } from '@happier-dev/cli-common/firstPartyRuntime/selfHostServerEnv';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -21,6 +22,7 @@ import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot }
 import { resolveReversePairingHome } from '../../../../ui/sources/auth/pairing/resolveReversePairingHome';
 import { createPersonalHomeBackup } from '../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/backup';
 import { resolvePersonalHomeRuntimeArtifactPaths, resolvePersonalHomeRuntimeLayout } from '../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/layout';
+import { inspectPersonalHomeSanitizedConfigurationStorage, preparePersonalHomeSanitizedConfiguration } from '../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/productionAdapters';
 import { restorePersonalHomeBackup } from '../../../../../packages/cli-common/src/firstPartyRuntime/personalHome/restore';
 import { refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '../../../../ui/sources/sync/api/capabilities/serverFeaturesClient';
 import { adoptHomeProfile, getServerProfileById } from '../../../../ui/sources/sync/domains/server/serverProfiles';
@@ -205,6 +207,7 @@ describe('Home discovery after optional Iroh startup fails', () => {
 });
 
 describe('a Home restored from its own backup on a computer with a new connection key', () => {
+    const releaseRelay = 'https://restore-release-relay.example.test';
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -212,11 +215,12 @@ describe('a Home restored from its own backup on a computer with a new connectio
             env: {
                 HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
                 HAPPIER_IROH_RELAY_POLICY: 'automatic',
-                HAPPIER_IROH_RELAY_URLS: 'https://relay.example.test',
+                HAPPIER_IROH_RELAY_URLS: undefined,
             },
         });
     }, 120_000);
     afterEach(async () => {
+        vi.unstubAllGlobals();
         vi.mocked(loadHomeIrohNativeLifecycle).mockImplementation(() => native);
         resetServerFeaturesClientForTests();
         harness.resetEnv();
@@ -250,6 +254,7 @@ describe('a Home restored from its own backup on a computer with a new connectio
             homeDir: join(harness.baseDir, name), platform: 'linux', mode: 'user',
             env: { HAPPIER_SERVER_LIGHT_DATA_DIR: join(harness.baseDir, name, 'data') },
         });
+        vi.stubGlobal('__HAPPIER_PERSONAL_HOME_RELEASE_RELAY_ORIGIN__', releaseRelay);
         const first = layoutIn('first-computer');
         const second = layoutIn('second-computer');
         await mkdir(first.publicFilesDir, { recursive: true });
@@ -288,18 +293,24 @@ describe('a Home restored from its own backup on a computer with a new connectio
             running = await startHome({ dataDir: second.dataDir, endpointId: keys.second, port, anonymousSignup: '1' });
             await expect(readFile(resolvePersonalHomeRuntimeArtifactPaths(second).irohEndpointDescriptorPath)).rejects.toMatchObject({ code: 'ENOENT' });
             await stop();
+            // The destination has been installed as a Personal Home and has its own server.env.
+            const destinationEnvPath = join(second.configDir, 'server.env');
+            await mkdir(second.configDir, { recursive: true });
+            await writeFile(destinationEnvPath, 'HAPPIER_MANAGED_RELAY_PURPOSE=personal-home\n');
             const restored = await restorePersonalHomeBackup({
                 layout: second, archivePath: backup.path, expectedHomeServerIdentityId: identity, confirmOverwrite: true,
                 isSchemaSupported: async () => true,
                 sqliteMaintenance: async () => ({ checkpoint: async () => ({ busy: 0 }), quickCheck: async () => true, close: async () => undefined }),
                 runMigrations: async () => undefined,
                 verifyStagedIdentity: async () => true,
-                inspectConfigurationStorage: async () => ({ targetPath: join(second.configDir, 'server.env'), incomingBytes: 0, rollbackBytes: 0 }),
-                prepareConfiguration: async () => ({
-                    rollbackArtifact: join(second.configDir, 'server.env.00000000-0000-4000-8000-000000000001.restore-rollback'),
-                    apply: async () => undefined, rollback: async () => undefined,
-                }),
+                inspectConfigurationStorage: configuration => inspectPersonalHomeSanitizedConfigurationStorage(second, configuration),
+                prepareConfiguration: configuration => preparePersonalHomeSanitizedConfiguration(second, configuration),
                 startHome: async () => {
+                    const env = parseEnvText(await readFile(destinationEnvPath, 'utf8'));
+                    expect(env.HAPPIER_MANAGED_RELAY_PURPOSE).toBe('personal-home');
+                    expect(env).not.toHaveProperty('HAPPIER_IROH_RELAY_URLS');
+                    expect(env.HAPPIER_IROH_RELAY_POLICY ?? 'automatic').toBe('automatic');
+                    Object.assign(process.env, env);
                     running = await startHome({ dataDir: second.dataDir, endpointId: keys.second, port, anonymousSignup: '0' });
                 },
             });
@@ -307,6 +318,7 @@ describe('a Home restored from its own backup on a computer with a new connectio
             expect(await openHome()).toMatchObject({ status: 'ready' });
             expect(knownKey()).toEqual([keys.second]);
             const known = getServerProfileById(profile.id);
+            expect(known?.homeConnectionDescriptor?.machineRelayUrls).toEqual([releaseRelay]);
             const answer = await (await fetch(`${origin}/v1/features/authenticated`, { headers: { authorization: `Bearer ${token}` } })).text();
             await stop();
 

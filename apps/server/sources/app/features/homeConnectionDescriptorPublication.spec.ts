@@ -1367,6 +1367,50 @@ describe("home connection descriptor production read path", () => {
         });
     });
 
+    it("advertises the release relay like an operator relay and withdraws it after restarting with Off", async () => {
+        const relay = "https://release-relay.example.test";
+        const baseEnv = {
+            HAPPIER_SERVER_IDENTITY_ID: "srv_home",
+            HAPPIER_CANONICAL_SERVER_URL: "https://home.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://ingress.example.test",
+            HAPPIER_MANAGED_RELAY_PURPOSE: "personal-home",
+        };
+        const continuityStore = createFileHomeConnectionDescriptorContinuityStore(continuityPath());
+        const read = (env: Readonly<Record<string, string | undefined>>) => readHomeConnectionDescriptor({
+            env: { ...env, NODE_ENV: "test" }, continuityStore, visibility: "authenticated", resolveIrohEndpointState: inactiveIroh,
+        });
+        vi.stubGlobal("__HAPPIER_PERSONAL_HOME_RELEASE_RELAY_ORIGIN__", relay);
+        try {
+            const release = await read(baseEnv);
+            expect(release?.machineRelayUrls).toEqual([relay]);
+
+            restart();
+            const operator = await read({ ...baseEnv, HAPPIER_IROH_RELAY_URLS: relay });
+            expect(operator).toEqual(release);
+
+            const saved = validateHomeSettingsWrite(SERVER_CONFIG_REGISTRY, {
+                values: { HAPPIER_IROH_RELAY_POLICY: "disabled" },
+            });
+            if (!saved.ok) throw new Error(`Could not save Off: ${saved.reason}`);
+            const { env: offEnv } = buildStartupHomeEnv({
+                env: baseEnv, stored: { values: saved.values, secrets: {} }, registry: SERVER_CONFIG_REGISTRY, now: new Date(),
+            });
+            restart();
+            const off = await read(offEnv);
+            expect(off?.revision).toBe((release?.revision ?? 0) + 1);
+            expect(off?.endpoints).toEqual(release?.endpoints);
+            expect(off).not.toHaveProperty("machineRelayUrls");
+
+            restart();
+            const committed = await readCommittedHomeConnectionDescriptor({
+                env: { ...offEnv, NODE_ENV: "test" }, continuityStore, resolveIrohEndpointState: inactiveIroh,
+            });
+            expect(committed).toEqual(off);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("fails closed on invalid relay env without breaking ordinary HTTPS Home descriptor publication", async () => {
         const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
         let stored: { revision: number; contentKey: string; irohEndpointId?: string } | null = null;

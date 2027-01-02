@@ -432,6 +432,12 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'stop fail
           ]);
           expect(progress.every(event => Number.isSafeInteger(event.tsMs) && event.tsMs > 0)).toBe(true);
         }
+        if (scenario === 'fresh' || scenario === 'alpha beside stable') {
+          const installed = parseEnvText(await readFile(installedEnvPath, 'utf8'));
+          expect(installed.HAPPIER_MANAGED_RELAY_PURPOSE).toBe('personal-home');
+          expect(installed).not.toHaveProperty('HAPPIER_IROH_RELAY_URLS');
+          expect(installed.HAPPIER_IROH_RELAY_POLICY ?? 'automatic').toBe('automatic');
+        }
         expect(complete).toMatchObject({ homeServerIdentityId: serverIdentityId, accountCreated: alpha || scenario === 'fresh' || scenario === 'interrupted' });
         const { getServerProfile } = await import('@/server/serverProfiles');
         await expect(getServerProfile(complete.profileId)).resolves.toMatchObject({

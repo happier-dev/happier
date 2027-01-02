@@ -483,6 +483,7 @@ test('server artifact packaging consumes the same explicit environment used by i
   const buildEnv = {
     HAPPIER_SERVER_BUN_EXTERNALS: 'redis,custom-runtime',
     HAPPIER_BUILD_DB_PROVIDERS: 'sqlite',
+    __HAPPIER_PERSONAL_HOME_RELEASE_RELAY_ORIGIN__: 'https://release-relay.example.test',
   };
   let observed = null;
   try {
@@ -501,8 +502,8 @@ test('server artifact packaging consumes the same explicit environment used by i
       env: buildEnv,
       supportArtifactFingerprint: 'support-fingerprint',
       resolveServerSupportArtifactFingerprintImpl: async () => 'support-fingerprint',
-      buildServerBinaryArtifactPayloadImpl: async ({ payloadDir, env, externals }) => {
-        observed = { env, externals };
+      buildServerBinaryArtifactPayloadImpl: async ({ payloadDir, env, externals, personalHomeReleaseRelayOrigin }) => {
+        observed = { env, externals, personalHomeReleaseRelayOrigin };
         const entrypoint = 'happier-server-light';
         await mkdir(payloadDir, { recursive: true });
         await writeFile(join(payloadDir, entrypoint), 'server bytes', 'utf8');
@@ -512,6 +513,7 @@ test('server artifact packaging consumes the same explicit environment used by i
 
     assert.equal(observed?.env, buildEnv);
     assert.deepEqual(observed?.externals, ['redis', 'custom-runtime']);
+    assert.equal(observed?.personalHomeReleaseRelayOrigin, undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
