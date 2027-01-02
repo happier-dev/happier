@@ -383,6 +383,87 @@ describe('resolveBootCredentials', () => {
             expect(await resolveBootCredentials('web')).toBeNull();
             expect(getActiveServerSnapshot().serverId).toBe(other.id);
         });
+
+        it('runs the unscoped first-key guard once per implicit boot scan (linear in N at 2 and 20 profiles) while keeping pending-enrolment, explicit-Home, and two-eligible controls', async () => {
+            const preset = getActiveServerSnapshot();
+            const signedIn = await saveHomeCredentials(otherUrl, credentials);
+
+            const countGuards = async () => {
+                const unscopedSpy = vi.spyOn(TokenStorage, 'readPendingExternalAuthState');
+                const scopedSpy = vi.spyOn(TokenStorage, 'readPendingExternalAuthStateForServerUrl');
+                try {
+                    const result = await openNewTab();
+                    return {
+                        result,
+                        unscopedCalls: unscopedSpy.mock.calls.length,
+                        scopedCalls: scopedSpy.mock.calls.length,
+                    };
+                } finally {
+                    unscopedSpy.mockRestore();
+                    scopedSpy.mockRestore();
+                }
+            };
+
+            // N = 2 profiles (preset + 1 signed-in Home): restores the signed-in Home with 1 unscoped + 5 scoped calls
+            // (2 profile scans in unscoped guard + 1 target guard + 2 candidate rejection-classification reads).
+            const at2 = await countGuards();
+            expect(at2.result).toEqual(credentials);
+            expect(getTabActiveServerId()).toBe(signedIn.id);
+            expect({ unscoped: at2.unscopedCalls, scoped: at2.scopedCalls }).toEqual({ unscoped: 1, scoped: 5 });
+
+            // Grow to N = 20 saved profiles (preset + 1 signed-in + 18 signed-out): stays linear (1 unscoped, 41 scoped — not 19 / 401!).
+            for (let i = 0; i < 18; i++) {
+                await upsertServerProfile({ serverUrl: `https://extra-${i}.example.test`, source: 'manual' });
+            }
+            const at20 = await countGuards();
+            expect(at20.result).toEqual(credentials);
+            expect(getTabActiveServerId()).toBe(signedIn.id);
+            expect({ unscoped: at20.unscopedCalls, scoped: at20.scopedCalls }).toEqual({ unscoped: 1, scoped: 41 });
+
+            // Addressed web destination fallback (both destination & foreground signed out, 1 fallback signed in at end of N=20):
+            // also runs the unscoped guard once for the fallback loop (2 total: 1 for destination admission + 1 for fallback scan).
+            const addressedDestination = listServerProfiles().find(p => p.serverUrl === 'https://extra-17.example.test')!;
+            runtime.sessionStorage.clear();
+            resetServerProfilesRuntimeForTests();
+            stubWebRuntime(`https://app.example.test/session/reading-session?serverId=${addressedDestination.id}`);
+            const unscopedAddressedSpy = vi.spyOn(TokenStorage, 'readPendingExternalAuthState');
+            const scopedAddressedSpy = vi.spyOn(TokenStorage, 'readPendingExternalAuthStateForServerUrl');
+            try {
+                const addressedFallback = await resolveBootCredentials('web');
+                expect(addressedFallback).toEqual(credentials);
+                expect(getTabActiveServerId()).toBe(signedIn.id);
+                expect(unscopedAddressedSpy.mock.calls.length).toBe(2);
+                expect(scopedAddressedSpy.mock.calls.length).toBeLessThanOrEqual(60);
+            } finally {
+                unscopedAddressedSpy.mockRestore();
+                scopedAddressedSpy.mockRestore();
+            }
+
+            // Pending first-key enrollment on another profile blocks implicit adoption and stays on preset.
+            const pendingUrl = 'https://extra-5.example.test';
+            const pendingProfile = listServerProfiles().find(p => p.serverUrl === pendingUrl)!;
+            await markFirstKeyCustody({ serverId: pendingProfile.id, serverUrl: pendingUrl });
+            const whilePending = await countGuards();
+            expect(whilePending.result).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+            expect(whilePending.unscopedCalls).toBe(1);
+            expect(await TokenStorage.clearPendingExternalAuth({ serverId: pendingProfile.id, serverUrl: pendingUrl })).toBe(true);
+
+            // Two eligible signed-in Homes: stays on preset without adopting either.
+            await saveHomeCredentials('https://extra-0.example.test', { token: createAccountTokenForTests('second-eligible') });
+            const twoEligible = await countGuards();
+            expect(twoEligible.result).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+            expect(twoEligible.unscopedCalls).toBe(1);
+
+            // Explicit Home A selected: does not run the implicit scan at all.
+            await setActiveServerId(preset.serverId, { scope: 'device' });
+            const explicitA = await countGuards();
+            expect(explicitA.result).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(preset.serverId);
+            expect(explicitA.unscopedCalls).toBe(0);
+            expect(explicitA.scopedCalls).toBe(0);
+        });
     });
 
     it('prefers server-scoped credentials when the web URL selects a saved Home', async () => {

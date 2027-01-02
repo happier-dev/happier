@@ -188,34 +188,45 @@ async function readAddressedWebBootCredentials(
         }
     }
 
-    for (const profile of listServerProfiles()) {
-        if (!isPending()) return null;
-        if (areServerProfileIdentifiersEquivalent(profile.id, target.serverId)
-            || areServerProfileIdentifiersEquivalent(profile.id, active.serverId)) continue;
-        const serverUrl = profile.canonicalServerUrl ?? profile.serverUrl;
-        if (!await canAdoptBootServerCredentials(serverUrl, profile.id)) continue;
-        const credentials = await readBootHomeCredentials({ serverUrl, serverId: profile.id, receivePrepared: target.receivePrepared }, false, {
-            isPending,
-            select: () => setActiveServer({ serverId: profile.id, scope }),
-        });
-        if (credentials) return credentials;
+    const fallbackProfiles = listServerProfiles().filter(profile =>
+        !areServerProfileIdentifiersEquivalent(profile.id, target.serverId)
+        && !areServerProfileIdentifiersEquivalent(profile.id, active.serverId),
+    );
+    if (fallbackProfiles.length > 0 && isPending() && await canAdoptBootCredentialsFromCurrentCustody()) {
+        for (const profile of fallbackProfiles) {
+            if (!isPending()) return null;
+            const serverUrl = profile.canonicalServerUrl ?? profile.serverUrl;
+            if (!await canAdoptBootTargetCredentials(serverUrl, profile.id)) continue;
+            const credentials = await readBootHomeCredentials({ serverUrl, serverId: profile.id, receivePrepared: target.receivePrepared }, false, {
+                isPending,
+                select: () => setActiveServer({ serverId: profile.id, scope }),
+            });
+            if (credentials) return credentials;
+        }
     }
     // Welcome and the protected-route continuation belong to the addressed Home.
     if (isPending()) await setActiveServer({ serverId: target.serverId, scope });
     return null;
 }
 
-async function canAdoptBootServerCredentials(serverUrl: string, serverId?: string): Promise<boolean> {
+async function canAdoptBootCredentialsFromCurrentCustody(): Promise<boolean> {
     const currentGuard =
         await guardAccountEncryptionFirstKeyCredentialMutation();
-    if (currentGuard.kind !== 'allowed') return false;
+    return currentGuard.kind === 'allowed';
+}
 
+async function canAdoptBootTargetCredentials(serverUrl: string, serverId?: string): Promise<boolean> {
     const targetGuard =
         await guardAccountEncryptionFirstKeyCredentialMutation({
             serverUrl,
             ...(serverId ? { serverId } : {}),
         });
     return targetGuard.kind === 'allowed';
+}
+
+async function canAdoptBootServerCredentials(serverUrl: string, serverId?: string): Promise<boolean> {
+    if (!await canAdoptBootCredentialsFromCurrentCustody()) return false;
+    return await canAdoptBootTargetCredentials(serverUrl, serverId);
 }
 
 async function resolveAndPersistStackDesktopBootCredentials(
@@ -376,18 +387,23 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
         && !getOrganizationPolicyFieldLock('home');
     if (!isPending()) return null;
 
+    const candidateProfiles = listServerProfiles().filter(profile =>
+        !areServerProfileIdentifiersEquivalent(profile.id, active.serverId),
+    );
+    if (candidateProfiles.length === 0) return null;
+    if (!await canAdoptBootCredentialsFromCurrentCustody()) return null;
+
     let candidate: (BootHome & { serverId: string }) | undefined;
-    for (const profile of listServerProfiles()) {
+    for (const profile of candidateProfiles) {
         if (!isPending()) return null;
-        if (areServerProfileIdentifiersEquivalent(profile.id, active.serverId)) continue;
         const serverUrl = profile.canonicalServerUrl ?? profile.serverUrl;
-        if (!await canAdoptBootServerCredentials(serverUrl, profile.id)) continue;
+        if (!await canAdoptBootTargetCredentials(serverUrl, profile.id)) continue;
         const home = { serverUrl, serverId: profile.id };
         if (!await readBootHomeCredentials(home, false, { isPending })) continue;
         if (candidate) return null;
         candidate = home;
     }
-    if (!candidate) return null;
+    if (!candidate || !isPending()) return null;
 
     const { serverId } = candidate;
     return await readBootHomeCredentials({ ...candidate, receivePrepared }, false, {
