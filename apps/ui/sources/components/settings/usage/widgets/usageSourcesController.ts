@@ -90,7 +90,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
     const operations = new Map<AbortController, UsageSourcesOperation>();
     let retirement: Readonly<{ dispose(): void }> | undefined;
     let unsubscribeWake: (() => void) | undefined;
-    let refreshRequested = false;
+    let refreshRequested: 'firstConnect' | 'refresh' | undefined;
     let exactErrorSourceId: string | undefined;
     const publish = (next: UsageSourcesSnapshot) => {
         if (shallow(snapshot, next)) return;
@@ -105,7 +105,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
         notify();
     };
     const stopWatching = () => {
-        refreshRequested = false;
+        refreshRequested = undefined;
         unsubscribeWake?.();
         unsubscribeWake = undefined;
     };
@@ -236,7 +236,11 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
                 // A concurrent command can settle while a metadata read is outstanding.
                 const clearExactError = sourceId !== undefined && exactErrorSourceId === sourceId && snapshot.error === started.error;
                 if (clearExactError) exactErrorSourceId = undefined;
-                if (sourceId === undefined && !started.loaded) refreshRequested = false;
+                // First connect only retries a failed initial read. A source change may
+                // already postdate the Machine's in-flight response.
+                if (sourceId === undefined && !started.loaded && refreshRequested === 'firstConnect') {
+                    refreshRequested = undefined;
+                }
                 publish({ ...snapshot, sources: reconcile(sources), loaded: true,
                     dismissedSources: sourceId === undefined
                         ? reconcile(data.dismissedSources ?? [], snapshot.dismissedSources) : snapshot.dismissedSources,
@@ -280,23 +284,23 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
     }
     function drainRefresh() {
         if (!refreshRequested || operations.size > 0 || !current()) return;
-        // Before its first answer a machine is read again only once that read failed: the answer covers any wake during it.
+        // Let explicit discovery establish the initial inventory before a wake can re-read it.
         if (!snapshot.loaded && !snapshot.machineReadError) return;
         const placement = activePlacements.values().next().value;
         if (!placement) return;
-        refreshRequested = false;
+        refreshRequested = undefined;
         void run(placement.invoke, snapshot.loaded ? USAGE_SOURCE_GET_ACTION_ID : USAGE_SOURCE_DISCOVER_ACTION_ID, target);
     }
     // A retained list can be displayed before its mounted Action engine binds.
     // Push reads start with the first explicit demand, never with presentation alone.
     function subscribeWake() {
         if (unsubscribeWake) return;
-        const requestRefresh = () => {
+        const requestRefresh = (reason: 'firstConnect' | 'refresh' = 'refresh') => {
             if (!current()) return;
-            refreshRequested = true;
+            if (refreshRequested !== 'refresh') refreshRequested = reason;
             drainRefresh();
         };
-        const offHome = subscribeHomeAccountChange(requestRefresh,
+        const offHome = subscribeHomeAccountChange(event => requestRefresh(event.firstConnect ? 'firstConnect' : 'refresh'),
             { serverIds: [target.serverId], usageSourcesMachineIds: [target.machineId],
                 // A page's first connect has nothing to catch up on, unless this machine's first read failed before it.
                 reconnect: { readNotCurrent: event => event.firstConnect !== true || !snapshot.loaded } });

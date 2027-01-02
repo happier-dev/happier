@@ -14,7 +14,7 @@ import {
 } from '@happier-dev/protocol/usage/usageSources';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -195,7 +195,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
   let rootWriteFails = false;
   let stopRefusal: ActionExecuteFailure | null = null;
   let deleteRefusedAfterLocalStop = false;
-  let discoveryHeld: Promise<never> | null = null;
+  let discoveryHeld: Promise<void> | null = null;
   const settings = ActionsSettingsV1Schema.parse({
     v: 1,
     approvalWaivedSurfaces: {
@@ -212,7 +212,6 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
       rpc: async (request) => {
         calls.push(request.actionId);
         if (request.actionId === 'usage.sources.discover' && discoveryFails) throw Object.assign(new Error('machine unavailable'), discoveryFailureCode ? { code: discoveryFailureCode } : {});
-        if (request.actionId === 'usage.sources.discover' && discoveryHeld) await discoveryHeld;
         if (request.actionId === 'usage.sources.consent.set') {
           current = {
             ...current,
@@ -240,7 +239,9 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
           current = { ...current, root: { kind: request.input.root === null ? 'default' : 'override', path: request.input.root ?? found.root.path }, consent: 'disabled', status: 'found' };
           return { source: current };
         }
-        return { sources: byMachine?.get(request.input.machineId) ?? discovery ?? [current] };
+        const response = { sources: byMachine?.get(request.input.machineId) ?? discovery ?? [current] };
+        if (request.actionId === 'usage.sources.discover' && discoveryHeld) await discoveryHeld;
+        return response;
       },
     }),
     readActionsSettings: () => settings,
@@ -250,7 +251,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
     setStopRefusal: (refusal: ActionExecuteFailure | null) => { stopRefusal = refusal; },
     refuseDeleteAfterLocalStop: () => { deleteRefusedAfterLocalStop = true; },
     failDiscovery: (fails = true, code?: string) => { discoveryFails = fails; discoveryFailureCode = code; },
-    holdDiscovery: () => { discoveryHeld = new Promise<never>(() => {}); } };
+    holdDiscovery: (until = new Promise<void>(() => {})) => { discoveryHeld = until; } };
 }
 
 async function mount(executor: ReturnType<typeof machineBoundary>['executor'], input = { agents: [] as string[], machines: ['mac'], sources: [] as string[] }, otherMachine = false, scopeLifetime = lifetime) {
@@ -1010,6 +1011,54 @@ describe('Usage Sources body', () => {
     // The status they share is still said once.
     expect(screen.getTextContent().split('usage.board.sources.stopped')).toHaveLength(2);
   });
+
+  it.each(['first connection only', 'completion before first connection', 'completion after first connection'] as const)(
+    'settles a delayed first Sources read with %s', async (order) => {
+      const reading: UsageSourceV1 = {
+        serverId: 'home', machineId: 'mac', sourceId: 'pi-root',
+        agent: { pluginId: 'happier.agent.pi', localId: 'pi' },
+        root: { kind: 'configured', path: '/usage/pi/sessions' },
+        consent: 'enabled', status: 'reading', coverage: 'complete', pendingCount: 0, asOfMs: null,
+        latestImport: { status: 'complete', startedAtMs: 1, sessionCount: 1 },
+      };
+      const ready: UsageSourceV1 = { ...reading, status: 'ready' };
+      const boundary = machineBoundary(reading);
+      const response = createDeferred<void>();
+      boundary.holdDiscovery(response.promise);
+      const scopeLifetime = { ...lifetime };
+      const screen = await mount(boundary.executor, undefined, false, scopeLifetime);
+      await vi.waitFor(() => expect(boundary.calls).toEqual(['usage.sources.discover']));
+
+      const wake = UsageSourcesInvalidationV1Schema.parse({
+        type: 'usage-sources-invalidated', machineId: 'mac', installationId: 'installation',
+      });
+      const complete = () => {
+        boundary.setDiscovery([ready]);
+        applyUsageSocketUpdate(wake, 'home', 'account');
+        applyUsageSocketUpdate(wake, 'home', 'account');
+      };
+      await act(async () => {
+        if (order === 'completion before first connection') complete();
+        publishHomeAccountChange('home', undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
+        if (order === 'completion after first connection') complete();
+        response.resolve();
+      });
+      const readingLabel = t('usage.board.sources.readingStarted');
+      const countedLabel = t('usage.board.sources.counted');
+      const completed = order !== 'first connection only';
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(completed ? countedLabel : readingLabel));
+      if (completed) expect(screen.getTextContent()).not.toContain(readingLabel);
+      expect(screen.getTextContent()).toContain('usage.board.sources.importComplete 1');
+      expect(boundary.calls).toEqual(completed ? ['usage.sources.discover', 'usage.sources.get'] : ['usage.sources.discover']);
+      await screen.unmount();
+
+      boundary.setDiscovery([ready]);
+      const reopened = await mount(boundary.executor, undefined, false, scopeLifetime);
+      await vi.waitFor(() => expect(reopened.getTextContent()).toContain(countedLabel));
+      expect(reopened.getTextContent()).not.toContain(readingLabel);
+      await reopened.unmount();
+    },
+  );
 
   it('updates one mounted import line per Agent from Machine pushes across 23 roots and 520 offline Machines', async () => {
     const roots = Array.from({ length: 23 }, (_, index): UsageSourceV1 => ({
