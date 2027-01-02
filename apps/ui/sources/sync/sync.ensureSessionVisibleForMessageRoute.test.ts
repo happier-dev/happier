@@ -446,11 +446,11 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
     it('FLOWBUDGET reads no unopened bodies, one body on open, and none on return', async () => {
         const sessionId = 'flowbudget-open';
         const row = createPlainSessionWithDisplayRecordFixture({ id: sessionId, seq: 1 });
-        const transport = countTransportRequests(
-            async (input, init) => createEmptyActionAutomationIndexHttpResponse(new URL(String(input)).pathname)
-                ?? await sessionHttpBoundary(input, init),
-            (input, init) => `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`,
-        );
+        const withAutomationIndex: typeof sessionHttpBoundary = async (input, init) =>
+            createEmptyActionAutomationIndexHttpResponse(new URL(String(input)).pathname)
+            ?? await sessionHttpBoundary(input, init);
+        const transport = countTransportRequests(withAutomationIndex, (input, init) =>
+            `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         setRuntimeFetch(transport.request);
         onTestFinished(() => setRuntimeFetch(sessionHttpBoundary));
