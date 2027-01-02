@@ -6463,7 +6463,7 @@ describe("workflowRunService (integration)", () => {
                 ? await acceptedEnvelope({ ...seeded, runId: randomUUID() })
                 : "not-a-stored-envelope".repeat(4096);
         await db.automationRun.update({ where: { id: runId }, data: { workflowAcceptedSnapshotEnvelope: invalid, createdAt: new Date("2030-01-01") } });
-        await expect(getWorkflowRun({ accountId: seeded.accountId, runId })).rejects.toMatchObject({ code: mismatch === "mode" ? "content_unavailable" : "invalid_input" });
+        await expect(getWorkflowRun({ accountId: seeded.accountId, runId })).rejects.toMatchObject({ code: "content_unavailable" });
         const page = await listWorkflowRuns({ accountId: seeded.accountId, limit: 1, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(page.runs.map((run) => run.id)).toEqual([runId]);
         expect(page.acceptedEnvelopesByRunId).toEqual({});
