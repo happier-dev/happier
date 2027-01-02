@@ -1,57 +1,26 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
+import { ensureSessionReplayForkEnabled } from '../../src/testkit/uiE2e/ensureSessionReplayForkEnabled';
 import {
   createSessionFromNewSessionComposer,
   reloadCreatedSessionFromNewSessionComposer,
 } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import {
   fakeClaudeEchoResponseText,
-  fakeClaudeEchoResponseTextFromSha256,
   fakeClaudeFixturePath,
+  waitForFakeClaudeUserText,
 } from '../../src/testkit/fakeClaude';
 import { createAccountAndReachConnectMachineState, gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
-
-function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
-  return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-}
-
-function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-  const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-  try {
-    const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-      encoding: 'utf8',
-    });
-    const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-    const id = parsed?.[0]?.id;
-    if (typeof id === 'string' && id.trim()) return id.trim();
-  } catch {
-    // ignore - pollers can retry
-  }
-  throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-}
-
-async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-  const timeoutMs = params.timeoutMs ?? 60_000;
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-    } catch {
-      await new Promise((r) => setTimeout(r, 250));
-    }
-  }
-  return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-}
 
 function parseSessionIdFromUrl(url: string): string {
   const pathname = new URL(url).pathname;
@@ -157,15 +126,15 @@ test.describe('ui e2e: session fork from message', () => {
         HAPPIER_VARIANT: 'dev',
         HAPPIER_CLAUDE_PATH: fakeClaudePath,
         HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeClaudeLogPath,
+        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'echo-user-text',
         HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${run.runId}`,
         HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `fake-claude-invocation-${run.runId}`,
       },
     });
 
-    const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
+    const machineId = await waitForDaemonMachineId({ cliHomeDir });
     const parentPrompt = `fork-parent-1 ${run.runId}`;
-    const parentResponse = fakeClaudeEchoResponseText(parentPrompt);
     const parentSession = await createSessionFromNewSessionComposer({
       page,
       uiBaseUrl,
@@ -176,40 +145,18 @@ test.describe('ui e2e: session fork from message', () => {
     const parentSessionId = parentSession.sessionId;
 
     await reloadCreatedSessionFromNewSessionComposer({ page, session: parentSession });
+    const parentInput = await waitForFakeClaudeUserText(fakeClaudeLogPath, text => text.endsWith(parentPrompt));
+    const parentResponse = fakeClaudeEchoResponseText(parentInput);
     await expect(page.getByText(parentResponse)).toHaveCount(1, { timeout: 180_000 });
 
     const parentPrompt2 = `fork-parent-2 ${run.runId}`;
-    await page.locator('textarea[data-testid="session-composer-input"]:visible').fill(parentPrompt2);
-    await page.locator('textarea[data-testid="session-composer-input"]:visible').press('Enter');
-    await expect(page.getByText(fakeClaudeEchoResponseText(parentPrompt2))).toHaveCount(1, { timeout: 180_000 });
+    await page.locator('[data-testid="session-composer-input"]:visible').fill(parentPrompt2);
+    await page.locator('[data-testid="session-composer-input"]:visible').press('Enter');
+    const secondParentInput = await waitForFakeClaudeUserText(fakeClaudeLogPath, text => text.endsWith(parentPrompt2));
+    await expect(page.getByText(fakeClaudeEchoResponseText(secondParentInput))).toHaveCount(1, { timeout: 180_000 });
 
-    // Ensure replay-fork is enabled (server sync can overwrite early settings changes).
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const targetWrapper = page.locator('[data-testid^="transcript-message-"]').filter({ hasText: parentResponse }).first();
-      await expect(targetWrapper).toHaveCount(1, { timeout: 60_000 });
-      await targetWrapper.hover();
-      const wrapperTestId = await targetWrapper.getAttribute('data-testid');
-      if (!wrapperTestId) throw new Error('missing wrapper test id');
-      const messageId = wrapperTestId.replace(/^transcript-message-/, '');
-      const forkButton = page.getByTestId(`transcript-message-fork:${messageId}`);
-      if (await forkButton.count()) break;
-
-      await page.goto(`${uiBaseUrl}/settings/session`, { waitUntil: 'domcontentloaded' });
-      await expect(page.getByTestId('settings-session-replay-enabled-item')).toHaveCount(1, { timeout: 60_000 });
-      const replayItem = page.getByTestId('settings-session-replay-enabled-item');
-      const replaySwitch = replayItem.locator('input[type="checkbox"]').first();
-      const hasSwitch = (await replaySwitch.count()) > 0;
-      if (hasSwitch) {
-        const checked = await replaySwitch.isChecked().catch(() => false);
-        if (!checked) {
-          await replayItem.click();
-          await expect(replaySwitch).toBeChecked({ timeout: 60_000 });
-        }
-      } else {
-        await replayItem.click();
-      }
-      await reloadCreatedSessionFromNewSessionComposer({ page, session: parentSession });
-    }
+    await ensureSessionReplayForkEnabled({ page, uiBaseUrl });
+    await reloadCreatedSessionFromNewSessionComposer({ page, session: parentSession });
 
     const targetWrapper = page.locator('[data-testid^="transcript-message-"]').filter({ hasText: parentResponse }).first();
     await expect(targetWrapper).toHaveCount(1, { timeout: 60_000 });
@@ -218,8 +165,9 @@ test.describe('ui e2e: session fork from message', () => {
     if (!wrapperTestId) throw new Error('missing wrapper test id');
     const messageId = wrapperTestId.replace(/^transcript-message-/, '');
 
-    await expect(page.getByTestId(`transcript-message-fork:${messageId}`)).toHaveCount(1, { timeout: 120_000 });
+    await page.getByTestId(`transcript-message-actions:${messageId}`).getByTestId('plugin-message-actions-overflow').click();
     await page.getByTestId(`transcript-message-fork:${messageId}`).click();
+    await page.getByTestId('session-fork-strategy-replay').click();
 
     await page.waitForURL(
       (url) => {
@@ -279,8 +227,8 @@ test.describe('ui e2e: session fork from message', () => {
     expect(visibleTranscriptMessages.some((n) => n.text.includes(parentPrompt2))).toBe(false);
 
     const childPrompt = `fork-child-1 ${run.runId}`;
-    await page.locator('textarea[data-testid="session-composer-input"]:visible').fill(childPrompt);
-    await page.locator('textarea[data-testid="session-composer-input"]:visible').press('Enter');
+    await page.locator('[data-testid="session-composer-input"]:visible').fill(childPrompt);
+    await page.locator('[data-testid="session-composer-input"]:visible').press('Enter');
 
     await page.waitForFunction(
       (prompt) =>
@@ -291,43 +239,15 @@ test.describe('ui e2e: session fork from message', () => {
       { timeout: 60_000 },
     );
 
-    let childPromptEntry: any | null = null;
-    const logDeadlineMs = Date.now() + 30_000;
-    while (Date.now() < logDeadlineMs) {
-      const fakeClaudeRaw = await readFile(fakeClaudeLogPath, 'utf8').catch(() => '');
-      const fakeClaudeLines = fakeClaudeRaw
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => {
-          try {
-            return JSON.parse(line) as any;
-          } catch {
-            return null;
-          }
-        })
-        .filter(Boolean);
-      const userPromptEntries = fakeClaudeLines.filter((entry) => entry?.type === 'sdk_stdin' && entry?.hasUserText === true);
-      childPromptEntry = null;
-      for (let index = userPromptEntries.length - 1; index >= 0; index -= 1) {
-        const entry = userPromptEntries[index];
-        if (typeof entry?.userTextPreview === 'string' && entry.userTextPreview.includes(childPrompt)) {
-          childPromptEntry = entry;
-          break;
-        }
-      }
-      if (childPromptEntry) break;
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    expect(childPromptEntry).toBeTruthy();
-    expect(String(childPromptEntry?.userTextPreview ?? '')).toContain(parentPrompt);
-    expect(String(childPromptEntry?.userTextPreview ?? '')).toContain(parentResponse);
-    expect(String(childPromptEntry?.userTextPreview ?? '')).not.toContain(parentPrompt2);
+    const childInput = await waitForFakeClaudeUserText(fakeClaudeLogPath, text => text.endsWith(childPrompt), {
+      timeoutMs: 30_000,
+    });
+    expect(childInput).toContain(parentPrompt);
+    expect(childInput).toContain(parentResponse);
+    expect(childInput).not.toContain(parentPrompt2);
 
     // The child response is prompt-correlated while the read-only ancestor response remains visible.
-    const childPromptSha256 = String(childPromptEntry?.userTextSha256 ?? '');
-    expect(childPromptSha256).toMatch(/^[a-f0-9]{64}$/);
-    await expect(page.getByText(fakeClaudeEchoResponseTextFromSha256(childPromptSha256)).first()).toBeVisible({ timeout: 180_000 });
+    await expect(page.getByText(fakeClaudeEchoResponseText(childInput)).first()).toBeVisible({ timeout: 180_000 });
     await expect(page.getByText(parentResponse).first()).toBeVisible({ timeout: 180_000 });
 
     await expect(
@@ -344,8 +264,9 @@ test.describe('ui e2e: session fork from message', () => {
     if (!userWrapperTestId) throw new Error('missing user wrapper test id');
     const userMessageId = userWrapperTestId.replace(/^transcript-message-/, '');
 
-    await expect(page.getByTestId(`transcript-message-fork:${userMessageId}`)).toHaveCount(1, { timeout: 120_000 });
+    await page.getByTestId(`transcript-message-actions:${userMessageId}`).getByTestId('plugin-message-actions-overflow').click();
     await page.getByTestId(`transcript-message-fork:${userMessageId}`).click();
+    await page.getByTestId('session-fork-strategy-replay').click();
 
     await page.waitForURL(
       (url) => {
@@ -360,7 +281,7 @@ test.describe('ui e2e: session fork from message', () => {
     );
     const child2SessionId = parseSessionIdFromUrl(page.url());
 
-    await expect(page.locator('textarea[data-testid="session-composer-input"]:visible')).toHaveValue(parentPrompt2, { timeout: 120_000 });
+    await expect(page.locator('[data-testid="session-composer-input"]:visible')).toHaveText(parentPrompt2, { timeout: 120_000 });
     {
       const transcript = page.locator('[data-testid="transcript-chat-list"]:visible').first();
       await expect(transcript.locator(`[data-testid="transcript-fork-divider:${parentSessionId}:${child2SessionId}"]`)).toHaveCount(1, { timeout: 120_000 });
