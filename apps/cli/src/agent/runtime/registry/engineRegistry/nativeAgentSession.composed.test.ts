@@ -16744,7 +16744,8 @@ describe('native Agent session host adapter', () => {
         await expect(runtime.waitForTurnCompletion({ timeoutMs: 10 })).resolves.toBeUndefined();
     });
 
-    it('aborts in-flight daemon admission and never crosses the Provider boundary after cancellation', async () => {
+    it.each(['user', 'hostShutdown', 'sessionDispose', 'runtimeRecovery'] as const)(
+      'aborts daemon admission before Provider dispatch ($0)', async reason => {
         const observedDelivery = vi.fn();
         const send = vi.fn<AgentSessionRuntime['send']>(async () => ({
             status: 'admitted',
@@ -16804,7 +16805,7 @@ describe('native Agent session host adapter', () => {
         );
 
         await vi.waitFor(() => expect(admissionSignal).not.toBeNull());
-        await expect(runtime.cancelTurn()).resolves.toBeUndefined();
+        await expect(runtime.cancelTurn(reason)).resolves.toBeUndefined();
         await expect(sending).rejects.toMatchObject({ name: 'AbortError' });
         expect((admissionSignal as AbortSignal | null)?.aborted)
             .toBe(true);
@@ -16813,11 +16814,19 @@ describe('native Agent session host adapter', () => {
         await expect(runtime.waitForTurnCompletion({ timeoutMs: 10 })).resolves.toBeUndefined();
         await runtime.cancelTurn();
         expect(observedDelivery.mock.calls).toEqual([[{
-            type: 'input-rejected',
             localId: 'queue-local-admission',
             userMessageSeq: 42,
-            diagnostic: { code: 'input_stopped_before_read', severity: 'warning' },
-            retryable: false,
+            ...(reason === 'user' ? {
+                type: 'input-rejected',
+                diagnostic: { code: 'input_stopped_before_read', severity: 'warning' },
+                retryable: false,
+            } : {
+                type: 'input-rejected-before-provider',
+                reason: 'host_retired_before_dispatch',
+                diagnostic: { code: 'host_retired_before_dispatch', severity: 'warning' },
+                retryable: true,
+                retireLocalCustodyAfterDurableBlock: true,
+            }),
         }]]);
 
         await runtime.sendTurnPrompt('next message', { localId: 'queue-next', turnId: 'turn-next' });

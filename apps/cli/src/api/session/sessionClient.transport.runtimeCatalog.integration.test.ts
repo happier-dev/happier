@@ -25,6 +25,10 @@ import type { StoredCredentials } from '@/persistence';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createSessionProviderInputConsumerSessionAdapter, waitForNextPermissionModeMessage } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { fetchSessionSnapshotUpdateFromServer } from './snapshotSync';
@@ -128,7 +132,8 @@ describe('ApiSessionClient injected transport', () => {
         } finally { lifetime.abort(); }
     });
 
-    it.each(['before claim', 'before acknowledgement', 'during input admission'] as const)(
+    it.each(['before claim', 'before acknowledgement', 'during input admission', 'while the Agent is opening',
+        'after open before native dispatch'] as const)(
         'returns only undispatched Pending custody when the runner retires %s', async timing => {
             const sessionId = 'retiring-publisher';
             const localId = 'queued-during-answer';
@@ -178,8 +183,17 @@ describe('ApiSessionClient injected transport', () => {
                 if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: { messages: [] } };
                 return { status: 404, data: {} };
             });
-            vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true,
-                pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 3 } });
+            const replyToRetirement = createDeferred<void>();
+            const retirementStarted = createDeferred<void>();
+            const duringPreparation = timing === 'while the Agent is opening' || timing === 'after open before native dispatch';
+            vi.mocked(axios.post).mockImplementation(async (url, body) => {
+                if (duringPreparation && String(url).endsWith('/block')
+                    && typeof body === 'object' && body !== null && 'reason' in body && body.reason === 'host_retired_before_dispatch') {
+                    retirementStarted.resolve();
+                    await replyToRetirement.promise;
+                }
+                return { status: 200, data: { ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 3 } };
+            });
             const runner = client = new ApiSessionClient('retiring-token', createMockSession({ id: sessionId, encryptionMode: 'plain',
                 metadata, pendingCount: 1, pendingVersion: 1 }), {
                 metadataAuthority: { kind: 'shared_editor' }, localMachineId: machineId,
@@ -190,23 +204,74 @@ describe('ApiSessionClient injected transport', () => {
                     createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
             });
             const deliver = vi.fn(() => true);
-            runner.onUserMessage(deliver);
+            if (!duringPreparation) runner.onUserMessage(deliver);
             await vi.waitFor(() => expect(socket.getHandler('session')).toBeTypeOf('function'));
             await expect(runner.claimCurrentSessionPublisherAuthorityForStartup()).resolves.toEqual({ status: 'claimed' });
             await runner.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain' });
             await runner.activateDurableMutationDelivery();
 
+            const preparationStarted = createDeferred<void>();
+            const releasePreparation = createDeferred<void>();
+            const abort = new AbortController();
+            const sendTurnPrompt = vi.fn(async () => {});
+            const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(JSON.stringify,
+                { batcher: combinePermissionModeQueuedPrompts });
+            const pausePreparation = async () => {
+                preparationStarted.resolve();
+                await releasePreparation.promise;
+                abort.signal.throwIfAborted();
+            };
+            let exiting = false;
+            let loop: Promise<void> | undefined;
+            if (duringPreparation) {
+                registerPermissionModeMessageQueueBinding({ session: runner, queue,
+                    getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+                loop = runPermissionModePromptLoop({
+                    providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined,
+                    session: runner, messageQueue: queue, permissionHandler: { setPermissionMode() {}, reset() {} },
+                    runtime: {
+                        beginTurnLifecycle() {}, sendTurnPrompt, steerInFlightTurn: async () => {}, waitForTurnCompletion: async () => {},
+                        subscribeRuntimeEvents: () => () => {}, respondToPermission: async () => ({ delivered: true as const }), cancelTurn: async () => {},
+                        readSessionIdentity: () => ({ sessionId: 'native-session' }), updateSessionRuntimeConfig: async () => {},
+                        resetOrDisposeRuntime: async () => {},
+                        ...(timing === 'after open before native dispatch' ? { prepareHostContext: async () => {
+                            await pausePreparation();
+                            return null;
+                        } } : {}),
+                    },
+                    ...(timing === 'while the Agent is opening' ? { onAfterStart: pausePreparation } : {}),
+                    createOverrideSynchronizer: () => ({ syncFromMetadata() {}, flushPendingAfterStart: async () => {} }),
+                    messageBuffer: new MessageBuffer(), shouldExit: () => exiting, getAbortSignal: () => abort.signal,
+                    keepAlive() { if (abort.signal.aborted) exiting = true; },
+                    setThinking() {}, sendReady() {}, currentPermissionModeUpdatedAt: 0,
+                    setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
+                    registerProviderAcceptedEffect() {},
+                });
+            }
+
             if (timing === 'before claim') runner.retireUndispatchedProviderInput();
-            const claim = runner.materializeNextPendingMessageSafely();
+            const claim = duringPreparation ? Promise.resolve() : runner.materializeNextPendingMessageSafely();
             try {
                 if (timing === 'before acknowledgement') await claimEntered.promise;
                 if (timing === 'during input admission') await admissionEntered.promise;
+                if (duringPreparation) {
+                    await preparationStarted.promise;
+                    expect(runner.hasPendingProviderInput(localId)).toBe(true);
+                }
                 runner.retireUndispatchedProviderInput();
+                if (duringPreparation) {
+                    await retirementStarted.promise;
+                    abort.abort();
+                    releasePreparation.resolve();
+                    await loop;
+                    replyToRetirement.resolve();
+                }
                 const closed = runner.close();
                 releaseClaim.resolve();
                 releaseAdmission.resolve();
                 await Promise.all([claim, closed]);
                 expect(deliver).not.toHaveBeenCalled();
+                expect(sendTurnPrompt).not.toHaveBeenCalled();
                 const blocks = vi.mocked(axios.post).mock.calls.filter(([url]) => String(url).endsWith('/block'));
                 expect(blocks.map(([url, body]) => [new URL(String(url)).pathname, body])).toEqual(timing === 'before claim' ? [] : [
                     [`/v2/sessions/${sessionId}/pending/${localId}/delivery/block`,
@@ -216,9 +281,14 @@ describe('ApiSessionClient injected transport', () => {
                     expect(socket.emitWithAck.mock.calls.some(([event]) => event === 'pending-materialize-next')).toBe(false);
                 }
             } finally {
+                exiting = true;
+                abort.abort();
+                releasePreparation.resolve();
+                replyToRetirement.resolve();
                 releaseClaim.resolve();
                 releaseAdmission.resolve();
-                await claim;
+                queue.close();
+                await Promise.all([claim, loop]);
             }
         },
     );

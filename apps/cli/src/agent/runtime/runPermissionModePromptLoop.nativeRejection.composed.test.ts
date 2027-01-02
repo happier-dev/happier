@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ForegroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
 import { createScopedConnectedAccountGrantRefusal } from '@/daemon/spawn/readScopedSessionGrants';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -308,7 +309,7 @@ describe('native prompt loop non-admission recovery', () => {
             { text: localId, localId, causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: permissionMode } },
             { permissionMode, causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: permissionMode } });
         if (scenario.stopDuringRestart) stopAndSend = async () => {
-            abort.abort();
+            abort.abort(new ForegroundInputStop(true));
             abort = new AbortController();
             send('replacement', 'read-only');
             await runtime.cancelTurn('user');

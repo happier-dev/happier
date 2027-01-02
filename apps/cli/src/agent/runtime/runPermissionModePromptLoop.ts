@@ -1149,20 +1149,21 @@ export async function runPermissionModePromptLoop(opts: {
     const discardUnavailablePeer = (localId: string): PermissionModeQueuedPrompt | undefined =>
       message.discardCollectedInput?.(prompt => prompt !== message.opener && prompt.localId === localId);
     const inputAbortSignal = message.abortSignal;
+    const wasClaimStopped = (prompt: PermissionModeQueuedPrompt): boolean =>
+      prompt[claimedPendingInputOriginal]?.some(original =>
+        original.localId === prompt.localId && stopsClaimedForegroundInput(original.admissionSignal)) ?? false;
     const settleStoppedInput = async (stopped: QueuedPermissionModeMessage): Promise<void> => {
-      // Session shutdown leaves the input in durable custody for its next start.
-      if (opts.shouldExit()) return;
+      // The retiring Session client returns claims that never reached the Agent.
+      const opener = stopped.opener ?? stopped.message;
+      if (opts.shouldExit() || (!stopsClaimedForegroundInput(stopped.abortSignal) && !wasClaimStopped(opener))) return;
       await observePreTurnFailureSettlement({
         session: opts.session,
-        message: stopped.opener ?? stopped.message,
+        message: opener,
         error: { ...stoppedProviderInputRejection.diagnostic, retryable: stoppedProviderInputRejection.retryable,
           reason: stoppedProviderInputRejection.reason },
       });
     };
-    const opener = message.opener ?? message.message;
-    const stoppedClaim = opener[claimedPendingInputOriginal]?.some(original =>
-      original.localId === opener.localId && stopsClaimedForegroundInput(original.admissionSignal));
-    if (inputAbortSignal.aborted || stoppedClaim) {
+    if (inputAbortSignal.aborted || wasClaimStopped(message.opener ?? message.message)) {
       await settleStoppedInput(message);
       continue;
     }

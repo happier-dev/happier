@@ -2113,9 +2113,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ensureSubscription();
         const withdrawUnreadInput = (input: NativeInputCorrelation) => {
             inputCorrelations.delete(input.inputId);
-            input.admissionAbortController?.abort(
-                new DOMException('Native Agent input stopped before dispatch', 'AbortError'),
-            );
+            const abort = new DOMException('Native Agent input stopped before dispatch', 'AbortError');
+            if (reason !== 'user') {
+                retireUndispatchedInput(input, abort);
+                return;
+            }
+            input.admissionAbortController?.abort(abort);
             emitDeliveryOutcome({
                 type: 'input-rejected',
                 localInputId: input.inputId,

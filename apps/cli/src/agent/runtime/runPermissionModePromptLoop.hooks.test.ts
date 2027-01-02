@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { ForegroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
 import { createServer, type RequestListener } from 'node:http';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -2464,7 +2465,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
         if (preparations > 1) return '';
         const stopped = stop;
         stop = new AbortController();
-        stopped.abort();
+        stopped.abort(new ForegroundInputStop(true));
         throw new DOMException('This operation was aborted', 'AbortError');
       },
       alsoQueued: { text: 'after the stop', localId: 'after-stop' },

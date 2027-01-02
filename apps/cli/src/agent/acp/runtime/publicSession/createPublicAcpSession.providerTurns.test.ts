@@ -68,10 +68,13 @@ it('reopens the exact local Kimi journal reported at native ACP open', async () 
 it.each([
   { nativeCode: 'turn.agent_busy', manualCompaction: true },
   { nativeCode: 'turn.agent_busy', manualCompaction: false },
+  { nativeCode: 'turn.agent_busy', manualCompaction: true, cancelReason: 'user' },
+  { nativeCode: 'turn.agent_busy', manualCompaction: true, cancelReason: 'hostShutdown' },
+  { nativeCode: 'turn.agent_busy', manualCompaction: true, cancelReason: 'sessionDispose' },
   { nativeCode: 'turn.some_other_failure', manualCompaction: true },
-])('settles an unread input from $nativeCode with a manual compaction ($manualCompaction)', async ({
-  nativeCode, manualCompaction,
-}) => {
+] as const)('settles an unread input from $nativeCode with a manual compaction ($manualCompaction, cancel: $cancelReason)', async scenario => {
+  const { nativeCode, manualCompaction } = scenario;
+  const cancelReason = 'cancelReason' in scenario ? scenario.cancelReason : undefined;
   await withTempDir('kimi-compaction-acp-', async directory => {
     const cwd = await realpath(directory);
     const home = join(cwd, 'native-home');
@@ -82,10 +85,25 @@ it.each([
     const script = writeProviderTurnAgent(cwd, { firstPromptError: {
       code: -32600, message: 'another turn is already in progress', data: { code: nativeCode },
     } });
+    let waitingForCompaction = false;
+    const openWireSource = createKimiWireSource();
     const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'public', cwd }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: home } },
       definition: { mcp: { policy: 'pass_through' }, sessionUpdates: { project: () => null, projectTerminalEvidence: projectKimiTerminalEvidence } },
-      providerTurnSource: createKimiWireSource(),
+      providerTurnSource: async host => {
+        const source = await openWireSource(host);
+        return {
+          ...source,
+          capturePromptRefusalRecovery() {
+            const recover = source.capturePromptRefusalRecovery?.();
+            return async signal => {
+              const recovery = await recover?.(signal) ?? null;
+              waitingForCompaction = recovery !== null;
+              return recovery;
+            };
+          },
+        };
+      },
     }, {
       pluginId: 'happier.agent.kimi', agentId: 'kimi', signal: new AbortController().signal, isCurrent: () => true,
       systemTools: { resolve: async () => ({ toolId: 'fixture', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
@@ -101,6 +119,18 @@ it.each([
       await runtime.send({ inputIds: ['original-input'], input: { text: 'Follow up' }, delivery });
       if (nativeCode === 'turn.agent_busy' && manualCompaction) {
         expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 1 });
+        if (cancelReason) {
+          await expect.poll(() => waitingForCompaction).toBe(true);
+          expect(await runtime.cancel?.({ turnId: delivery.turnId, reason: cancelReason })).toMatchObject({ status: 'requested' });
+          await expect.poll(() => events.find(event => event.kind === 'input-rejected')).toMatchObject({
+            inputIds: ['original-input'],
+            diagnostic: { code: cancelReason === 'user' ? 'input_stopped_before_read' : 'host_retired_before_dispatch' },
+            retryable: cancelReason !== 'user',
+          });
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted' }));
+          expect(await runtime.requestExtension('test/status', {})).toMatchObject({ prompts: 1 });
+          return;
+        }
         await appendFile(journal.wirePath, wire({ type: 'full_compaction.complete', agentId: 'main' }));
         await expect.poll(() => events.filter(event => event.kind === 'input-accepted')).toEqual([
           expect.objectContaining({ inputIds: ['original-input'], delivery }),

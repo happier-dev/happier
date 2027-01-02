@@ -3709,10 +3709,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         bufferedMessages?.dispose();
         bufferedMessages = null;
         bufferedMessageFailure = null;
-        const stoppedWhileWaiting = settledResult.interruptedWhileWaiting && turn.cancelCause !== null;
+        const cancellation = settledResult.interruptedWhileWaiting ? turn.cancelCause : null;
+        const stoppedWhileWaiting = cancellation === 'user';
         const terminatedWhileWaiting = settledResult.interruptedWhileWaiting ? pendingTransportTermination : null;
         const projected = isRecord(settledResult.error) ? settledResult.error.diagnostic : undefined;
         const refusal = stoppedWhileWaiting ? diagnostic(INPUT_STOPPED_BEFORE_READ)
+          : cancellation !== null ? diagnostic('host_retired_before_dispatch')
           : terminatedWhileWaiting ? diagnostic(
             terminatedWhileWaiting.kind === 'processExit' ? 'acp_process_exited' : 'acp_connection_lost',
             transportTerminationMessage(terminatedWhileWaiting),
