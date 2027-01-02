@@ -37,14 +37,21 @@ describe('Action completion owner', () => {
     { name: 'duplicate reviewer identity', output: { ...nativeStart, results: [nativeStart.results[0], nativeStart.results[0]] } },
     { name: 'missing selected reviewer', output: { ...nativeStart, results: [nativeStart.results[0]] } },
     { name: 'missing accepted Run identity', output: { ...nativeStart, results: [{ key: 'step-1-reviewer-1', ok: true, result: {} }, nativeStart.results[1]] } },
-    { name: 'unknown refused launch effect', output: { ...nativeStart, results: [nativeStart.results[0], { key: 'step-1-reviewer-2', ok: false, errorCode: 'transport_failed' }] } },
-    { name: 'explicitly uncertain launch effect', output: { ...nativeStart, results: [nativeStart.results[0], { key: 'step-1-reviewer-2', ok: false,
-      details: withExecutionRunStartFailureDetails(undefined, 'outcomeUnknown') }] } },
+    { name: 'unknown refused launch effect without a saved round', output: { ...nativeStart, reviewRound: undefined, results: [nativeStart.results[0], { key: 'step-1-reviewer-2', ok: false, errorCode: 'transport_failed' }] } },
     { name: 'another Action intent', output: { ...nativeStart, intent: 'plan' } },
     { name: 'outer failed acknowledgement', output: { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } },
     { name: 'incomplete Workflow receipt', output: { run: { id: 'workflow' }, admission: 'created' } },
   ])('preserves unknown effects for $name', ({ output }) => {
     expect(readReviewStartActionResultV1(output, selection)).toEqual({ kind: 'outcome_unknown' });
+  });
+  it('retains the saved round when a reviewer Start acknowledgement was lost', () => {
+    const output = { ...nativeStart, results: [nativeStart.results[0], {
+      key: 'step-1-reviewer-2', ok: false, errorCode: 'RPC_OUTCOME_UNKNOWN',
+      details: withExecutionRunStartFailureDetails(undefined, 'outcomeUnknown'),
+    }] };
+    expect(readReviewStartActionResultV1(output, selection)).toEqual({
+      kind: 'outcome_unknown', reviewRound: nativeStart.reviewRound,
+    });
   });
   it('awaits the exact composed Review Workflow receipt and returns its terminal aggregate', async () => {
     const run = { id: 'review-workflow', sourceArtifactId: null, ownerAccountId: 'account', visibleTeamId: null,

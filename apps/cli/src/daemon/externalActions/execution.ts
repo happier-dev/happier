@@ -54,7 +54,7 @@ import type { RuntimeProviderAccountModelProjectionContext } from '@/providers/m
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createProviderErrorV1 as createForegroundProviderError } from "@happier-dev/protocol/providers/errors";
 import { configuration } from "@/configuration";
-import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { isGuestApiTokenActionCustody, projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
@@ -1733,6 +1733,10 @@ resolveServerFeaturesSnapshot?: () =>
           : {}),
         serverId: params.serverId,
         serverApiUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
+        ...(apiMachineForSessions && (!requesterAccountContext
+          || normalizeServerHttpBaseUrl(requesterAccountContext.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(params.serverBaseUrl))
+          ? { reviewSettlementHome: { connection: apiMachineForSessions.homeReadConnection,
+              signal: shutdownCancellationDomains.daemonWorkSignal } } : {}),
         machineId: params.machineId,
         ...(managedPolicyAction
           ? { hostActionApprovalLifetime: managedPolicyAction.hostActionApprovalLifetime,

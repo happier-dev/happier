@@ -53,7 +53,7 @@ import { bindReviewTaskReturnV1, captureReviewComparisonV1, dispatchReviewRoundA
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, hasAnyPendingScmChanges } from '../../../scm/index.js';
-import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
+import type { ReviewRecordPortV1, ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { isEmptyReviewComparisonV1, prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
 import { collectReviewRoundOutcomes, dispatchReviewSettlementAction } from './settlement.js';
@@ -70,6 +70,23 @@ import { deriveWorkflowReplacementId } from '../../../workflows/workflowInvocati
 import { continueAfterSocketRpcCallerAbort } from '../../../rpc/errorIdentity.js';
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
+
+async function settleUnlaunchedReview(
+  deps: ActionExecutorDeps,
+  records: ReviewRecordPortV1,
+  settlement: Parameters<ReviewRecordPortV1['settle']>[0],
+): Promise<void> {
+  const settle = () => records.settle(settlement);
+  try {
+    await (deps.exchangeReviewSettlementAfterHomeReconnect?.(settle) ?? settle());
+  } catch (error) {
+    const phase = 'action.review.settle_unlaunched';
+    try {
+      deps.recordActionOutputDiagnostic?.({ source: phase, phase, issues: [],
+        failureCause: projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: false }) });
+    } catch { /* Diagnostics cannot replace the launch refusal. */ }
+  }
+}
 
 function improveWorkspaceRefusal(
   reason?: 'checkout_has_changes' | 'checkout_not_at_pull_request_head',
@@ -1016,10 +1033,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             const requested = await executeHostChild(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers,
               { ...reviewRound, reviewers: people }, reviewContext);
             if (!requested.ok) {
-              try {
-                await records.settle({ ...reviewRound, outcome: reviewContext.signal?.aborted ? 'cancelled' : 'failed',
-                  finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle });
-              } catch { /* Failure cleanup must preserve the human-request refusal. */ }
+              await settleUnlaunchedReview(deps, records, { ...reviewRound,
+                outcome: reviewContext.signal?.aborted ? 'cancelled' : 'failed',
+                finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle });
               return sealedStart ? { ...requested, details: { ...readRecord(requested.details), reviewRound } } : requested;
             }
           }
@@ -1062,16 +1078,14 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           });
           if (!started.ok) {
             const { ok: _ok, ...reason } = started;
-            try {
-              // Cancelled only when nothing began. A Workflow whose start answer was lost may still replace a failed round.
-              const nothingBegan = !workflowLaunchAttempted || started.effectAttempted === false;
-              const cancelled = reviewContext.signal?.aborted && nothingBegan;
-              await records.settle({ ...reviewRound, outcome: cancelled ? 'cancelled' : 'failed',
-                finishedAt: Date.now(), runs: [],
-                reviewerOutcomes: executableReviewerIds.map(key => ({ key, ...reason,
-                  outcome: cancelled ? 'cancelled' as const : 'launch_failed' as const })),
-                ...(nothingBegan ? { unlaunchedWorkflowRunId: composedRunId } : {}) });
-            } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
+            // Cancelled only when nothing began. A Workflow whose start answer was lost may still replace a failed round.
+            const nothingBegan = !workflowLaunchAttempted || started.effectAttempted === false;
+            const cancelled = reviewContext.signal?.aborted && nothingBegan;
+            await settleUnlaunchedReview(deps, records, { ...reviewRound, outcome: cancelled ? 'cancelled' : 'failed',
+              finishedAt: Date.now(), runs: [],
+              reviewerOutcomes: executableReviewerIds.map(key => ({ key, ...reason,
+                outcome: cancelled ? 'cancelled' as const : 'launch_failed' as const })),
+              ...(nothingBegan ? { unlaunchedWorkflowRunId: composedRunId } : {}) });
             return sealedStart ? { ...started, details: { ...readRecord(started.details), reviewRound } } : started;
           }
           try {
@@ -1347,14 +1361,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // The admitted round outlives its caller: settling or linking it takes no caller signal.
           // Whatever refused the start, nobody else ends this round. A Run that began although its answer was lost brings its own result.
           if (!reviewInput.reviewRound) {
-            try {
-              const cancelled = reviewContext.signal?.aborted && nothingBegan;
-              await reviewRecords!.settle({ ...reviewRound,
-                outcome: cancelled ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
-                reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound, reviewerResults: [
-                  reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound }, []),
-                ] }).map(outcome => cancelled ? { ...outcome, outcome: 'cancelled' as const } : outcome) });
-            } catch { /* Failure cleanup must preserve the per-reviewer typed launch refusals. */ }
+            const cancelled = reviewContext.signal?.aborted && nothingBegan;
+            await settleUnlaunchedReview(deps, reviewRecords!, { ...reviewRound,
+              outcome: cancelled ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
+              reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound, reviewerResults: [
+                reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound }, []),
+              ] }).map(outcome => cancelled ? { ...outcome, outcome: 'cancelled' as const } : outcome) });
           }
         }
         if (!narrationRequested) return { ok: true, result: { ...privateTarget, intent: 'review', sessionId, results, ...(reviewRound ? { reviewRound } : {}),

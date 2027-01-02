@@ -208,12 +208,17 @@ describe('createActionExecutor (review.start)', () => {
     ['native', 'read'], ['workflow', 'read'], ['native', 'refused'], ['native', 'unreachable'],
   ] as const)('names the Team that owns the Project in the encrypted header of a %s Review (Project: %s)', async (mode, outcome) => {
     let header: unknown;
+    let stored: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     const diagnostics: unknown[] = [];
     const executor = createActionExecutor({
       reviewRecords: () => createReviewRecordPortV1({
-        read: async () => null,
+        read: async () => stored,
         // The Artifact store encrypts exactly this header.
-        create: async input => { header = input.header; return { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; },
+        create: async input => {
+          header = input.header;
+          stored = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } };
+          return stored;
+        },
         update: async input => ({ ok: true, revision: input.expectedRevision }),
       }),
       recordActionOutputDiagnostic: diagnostic => diagnostics.push(diagnostic),

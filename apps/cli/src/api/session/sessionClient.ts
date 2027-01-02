@@ -1219,6 +1219,12 @@ export class ApiSessionClient extends EventEmitter {
         subscribe: listener => this.subscribeToSessionConnectionState(() => listener(this.currentConnectionState)),
     };
 
+    /** Admitted Review settlement is tied to this Session process, across turns and reconnects. */
+    readonly reviewSettlementHome = {
+        connection: this.homeReadConnection,
+        signal: this.terminalPendingSettlementOperationAbortController.signal,
+    };
+
     /** A refused sign-in is the last state of this connection, so a later listener hears it too. */
     subscribeToSessionConnectionState(listener: (state: Readonly<{ phase: string }>) => void): () => void {
         this.on(SESSION_CONNECTION_STATE_EVENT, listener);
@@ -2343,6 +2349,7 @@ export class ApiSessionClient extends EventEmitter {
                         credentials: admitted.credentials, serverId: this.serverBinding.serverId,
                         admittedAccountEncryptionMode: admitted.accountEncryptionCurrentness?.mode ?? 'unknown',
                         serverApiUrl: this.serverBinding.serverUrl, serverIdentityId: admitted.authorization.binding.serverIdentityId,
+                        reviewSettlementHome: this.reviewSettlementHome,
                         machineId: options.localMachineId!, externalActionMachineInstallationId: installation.installationId,
                         externalActionMachineRequestPrivateKey: installation.privateKey,
                         readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,

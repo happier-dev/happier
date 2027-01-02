@@ -105,6 +105,7 @@ import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInve
 import { createCliWorkflowRunStorage } from './workflowRunStorage';
 import { createCliWorkflowFamily, type CliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
 import { createCliReviewSessionSetupReader } from './cliActionDeps/reviewSessionSetup';
+import { exchangeAfterHomeReconnect } from '@/api/client/retryHomeOperation';
 import { createAdmittedWorkRequestHeaders, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { createCliAwarenessActionDeps } from './cliActionDeps/awareness';
@@ -389,6 +390,7 @@ const withLazyDeploymentRecipientDelivery: typeof withDeploymentEnvironmentRecip
 export function createCliActionDeps(params: CliActionDepsParams,
   readEffectiveDeps?: () => ActionExecutorDeps,
 ): CliActionDeps {
+  const { reviewSettlementHome } = params;
   const settingsCredentials = params.credentials ?? params.savedSecretOperationContext?.credentials;
   const roleAccountScopeKey = settingsCredentials ? runWithServerHttpBaseUrl(
     params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
@@ -2813,6 +2815,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
     roleActionExecute: rolesDeps.roleActionExecute,
     scmActionExecute: executeSessionBoundScmAction,
     ...executionRunActionDeps,
+    ...(reviewSettlementHome ? {
+      exchangeReviewSettlementAfterHomeReconnect: (settle: () => Promise<unknown>) =>
+        exchangeAfterHomeReconnect(reviewSettlementHome.connection, reviewSettlementHome.signal, settle),
+    } : {}),
     ...(roleArtifactStore ? { reviewRecords: (context: ActionExecutorContext) => {
       const authorization = context.externalActionExecutionAuthorization;
       const binding = authorization?.binding;

@@ -696,6 +696,7 @@ function createHappierMcpToolRuntime(
       ...(client.getSignedSession ? { readSignedSession: () => client.getSignedSession?.() } : {}),
       ...(sessionContentCredentials ? { sessionContentCredentials, resolveExactSessionEncryptionMaterial } : {}),
       sessionId: client.sessionId,
+      reviewSettlementHome: client.reviewSettlementHome,
       ...(client.runtimeActionMachineId ? { runtimeActionMachineId: client.runtimeActionMachineId } : {}),
       ...(client.postAgentDiscussionMessage ? {
         postAgentDiscussionMessage: async (request, options) => {

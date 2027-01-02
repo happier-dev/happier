@@ -77,7 +77,7 @@ export type ReviewStartActionResultV1 =
     startRefusal?: ActionExecuteFailure;
     reviewRound?: ReviewRoundBindingV1; reviewedFingerprint?: string | null }>
   | Readonly<{ kind: 'workflow'; workflow: WorkflowRunActionResultReferenceV1; reviewRound?: ReviewRoundBindingV1 }>
-  | Readonly<{ kind: 'outcome_unknown' }>;
+  | Readonly<{ kind: 'outcome_unknown'; reviewRound?: ReviewRoundBindingV1 }>;
 
 /** Unwrap Review metadata before validating the ordinary Workflow admission receipt. */
 export function readReviewWorkflowStartActionResultV1(value: unknown): Readonly<{
@@ -114,7 +114,10 @@ export function readReviewStartActionResultV1(value: unknown,
     if (remaining.size > 0) return { kind: 'outcome_unknown' };
     const failed: { key: string; errorCode: string; runCreation: 'noRunCreated' }[] = [];
     for (const failure of launches.failed) {
-      if (failure.runCreation !== 'noRunCreated') return { kind: 'outcome_unknown' };
+      if (failure.runCreation !== 'noRunCreated') {
+        // The round was saved before fan-out. Its receipt remains valid when a reviewer never answered.
+        return { kind: 'outcome_unknown', ...(retained.reviewRound ? { reviewRound: retained.reviewRound } : {}) };
+      }
       failed.push({ ...failure, runCreation: failure.runCreation });
     }
     const firstRefusal = launches.runs.length === 0 ? retained.results.find(item => !item.ok) : undefined;

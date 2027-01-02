@@ -4333,6 +4333,25 @@ describe('the registered formal Review transition', () => {
             diagnostics: expect.arrayContaining([{ code: 'provider_unreachable', severity: 'error' }]) });
     });
 
+    it('opens the saved PR Review when the same admitted request returns an uncertain reviewer start', async () => {
+        const reviewers = reviewReviewersForEngineIdsV1(['engine-a']);
+        const review = { reviewId: 'review-admitted', roundOrdinal: 1 };
+        const { collections } = createTestkitCorpusCollections();
+        const results = await fanoutStarts({ keys: reviewReviewerIdsForStartV1({ reviewers }), startOne: async () => ({
+            ok: false, errorCode: 'RPC_OUTCOME_UNKNOWN', error: 'Reviewer start acknowledgement lost',
+            details: withExecutionRunStartFailureDetails(undefined, 'outcomeUnknown'),
+        }) });
+        const receipt = { intent: 'review', sessionId: 'session-a', results, reviewRound: review };
+        const input = formalReviewInput({ reviewers });
+        const events: string[] = [];
+        const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
+        await expect(handler(input, createFormalReviewContext({
+            verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
+            reviewStartResult: receipt, expectedEngineIds: ['engine-a'], events, collections,
+        }))).resolves.toEqual({ v: 1, status: 'accepted', partial: true, reviewResult: receipt, review });
+        expect(await readAdmittedReview({ collections, entryRef: input.review.entryRef })).toEqual(review);
+    });
+
     it('never converts an unreadable fan-out answer into a retryable refusal', async () => {
         const events: string[] = [];
         const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);

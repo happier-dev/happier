@@ -568,7 +568,7 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
         });
         const parsed = readReviewStartActionResultV1(fanout, admission.data);
         let relationFailure: TriageNewSessionFailureV1 | undefined;
-        if (parsed.kind !== 'outcome_unknown' && parsed.reviewRound !== undefined) {
+        if (parsed.reviewRound !== undefined) {
             // The Review is admitted; its relation is recorded from the receipt so no reader has to infer it.
             // A failed relation write stays visible beside that receipt and cannot invite another Review start.
             try {
@@ -602,9 +602,9 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
                 throw await releaseRefusedImproveClaim(claim, input.sessionId, context, refusal);
             }
         }
-        if (parsed.kind !== 'outcome_unknown') {
+        if (parsed.kind !== 'outcome_unknown' || parsed.reviewRound !== undefined) {
             return { v: 1, status: 'accepted', reviewResult: projectNativeJsonValueForTransport(fanout),
-                ...(parsed.kind === 'native' && parsed.failed.length > 0 ? { partial: true } : {}),
+                ...(parsed.kind === 'outcome_unknown' || parsed.kind === 'native' && parsed.failed.length > 0 ? { partial: true } : {}),
                 ...(relationFailure === undefined ? {} : { failure: relationFailure }),
                 ...(parsed.reviewRound === undefined ? {} : { review: parsed.reviewRound }) };
         }

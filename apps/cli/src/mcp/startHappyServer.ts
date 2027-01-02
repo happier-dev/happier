@@ -93,6 +93,7 @@ export type HappyMcpSessionClient = {
     /** The Account this Session belongs to. */
     ownAccountId?: string | null;
     getServerBinding(): SessionClientServerBinding;
+    reviewSettlementHome?: import('@/api/session/sessionClient').ApiSessionClient['reviewSettlementHome'];
     /** False when another person started this Session without a sign-in on this Machine. */
     hasOwnerMetadataAuthority?: import('@/api/session/sessionClient').ApiSessionClient['hasOwnerMetadataAuthority'];
     canWriteOwnerMetadata?: import('@/api/session/sessionClient').ApiSessionClient['canWriteOwnerMetadata'];

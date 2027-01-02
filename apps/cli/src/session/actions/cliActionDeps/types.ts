@@ -492,6 +492,10 @@ export type CliActionDepsParams = Readonly<{
   restoreManagedWorkflowWorkspaceSource?: (input: Omit<Parameters<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>[0], 'openTarget'>) =>
     ReturnType<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>;
   workflowHomeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
+  reviewSettlementHome?: Readonly<{
+    connection: import('@/api/client/retryHomeOperation').HomeReadConnection;
+    signal: AbortSignal;
+  }>;
   /** Who works is read from the caller's admitted context, also when an approval resumes the start. */
   resolveWorkflowRequesterFolder?: (context: ActionExecutorContext,
     ...input: Parameters<import('@/daemon/workflows/resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder>) => Promise<string | undefined>;

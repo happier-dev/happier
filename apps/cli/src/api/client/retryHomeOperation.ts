@@ -2,7 +2,7 @@ import { AxiosHeaders } from 'axios';
 import { DEFAULT_MANAGED_CONNECTION_POLICY, readRetryLaterReason, type ManagedConnectionState } from '@happier-dev/connection-supervisor';
 
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from '@/api/client/classifyServerEndpointError';
@@ -42,12 +42,13 @@ export class SessionStartupHomeReadInterruptedError extends Error {
 
   constructor(cause: unknown) {
     super('Agent startup transport failed', { cause });
+    const { errorClass, errorCode, httpStatus } = projectActionFailureCauseV1(cause, STARTUP_HOME_READ_PHASE);
     this.failureCause = {
       code: 'agent_startup_transport_failed',
       phase: 'client_start',
       failureReason: 'unknown',
       retryable: true,
-      actionCause: projectActionFailureCauseV1(cause, STARTUP_HOME_READ_PHASE),
+      actionCause: { phase: STARTUP_HOME_READ_PHASE, errorClass, errorCode, httpStatus },
     };
   }
 }
@@ -78,6 +79,9 @@ export function exchangeAfterHomeReconnect<T>(home: HomeReadConnection | undefin
   return runAfterHomeReconnect(home, signal, operation, false);
 }
 
+/** Marks a typed failure whose exchange the lost Home cut off. */
+export const HOME_INTERRUPTED_FAILURE_REASON = 'home_interrupted';
+
 /** The only thing a typed failure keeps of a Home read that was cut off: that it was. */
 export type HomeInterruption = Readonly<{ homeInterrupted?: true }>;
 
@@ -91,6 +95,11 @@ function keepsHomeInterruption(failure: unknown): boolean {
 
 export function isHomeReconnectInterruption(error: unknown): boolean {
   if (keepsHomeInterruption(error) || error instanceof Error && keepsHomeInterruption(error.cause)) return true;
+  if (error instanceof Error && 'failureCause' in error) {
+    const cause = readActionFailureCauseV1(error.failureCause);
+    if (!('kind' in cause) && cause.phase === 'artifacts.update'
+      && cause.nativeErrorReason === HOME_INTERRUPTED_FAILURE_REASON) return true;
+  }
   if (error instanceof SavedHttpHomeUnavailableError) {
     const readiness = error.readiness;
     return readiness.status === 'retry_later'

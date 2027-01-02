@@ -1,3 +1,4 @@
+import { HOME_INTERRUPTED_FAILURE_REASON, isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -2313,7 +2314,9 @@ export function createAccountArtifactStore(params: Readonly<{
         const storageError = readArtifactStorageFailureCode('code' in error ? error.code : undefined);
         const failureCause = projectActionFailureCauseV1(error, 'artifacts.update');
         if (storageError) return { ok: false, errorCode: storageError, error: storageError, failureCause } as const;
-        return { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed', failureCause } as const;
+        return { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed',
+          failureCause: isHomeReconnectInterruption(error)
+            ? { ...failureCause, nativeErrorReason: HOME_INTERRUPTED_FAILURE_REASON } : failureCause } as const;
       }
       throw error;
     }

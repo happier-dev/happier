@@ -2545,6 +2545,8 @@ export type ActionExecutorDeps = Readonly<{
     }>,
   ) => Promise<unknown>;
   reviewRecords?: (context: ActionExecutorContext) => ReviewRecordPortV1;
+  /** Repeat the settlement of an already admitted round when its Home was interrupted. */
+  exchangeReviewSettlementAfterHomeReconnect?: (settle: () => Promise<unknown>) => Promise<unknown>;
   readReviewFixSessionWorkspaceWrites?: (target: Readonly<{ sessionId: string; serverId: string | null }>,
     context: ActionExecutorContext) => Promise<ActionExecuteFailure | Readonly<{ ok: true; result: RoleWorkspaceWritesV1 | undefined }>>;
   reviewCommentAction?: ((args: Readonly<{
