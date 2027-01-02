@@ -354,8 +354,15 @@ test('opens the next version while a whole column is selected, and goes to a pla
         const now = () => page.evaluate(() => (window as unknown as Page).now);
         await page.getByTestId('xlsx-column-headers').locator('[data-col="1"]').click();
         await expect.poll(now).toBe('B1:B1048576');
+        const scroll = page.getByTestId('xlsx-scroll');
+        await page.locator('#workbook').evaluate(element => { element.style.height = '190px'; });
+        await scroll.evaluate(element => { element.scrollTop = 60; });
         await page.evaluate(() => (window as unknown as Page).reopen());
         await expect.poll(now).toBeNull();
+        // The next version stands where people were.
+        expect(await scroll.evaluate(element => element.scrollTop)).toBe(60);
+        await page.locator('#workbook').evaluate(element => { element.style.height = '600px'; });
+        await scroll.evaluate(element => { element.scrollTop = 0; });
         await page.evaluate(() => (window as unknown as Page).visit());
         // Column B is marked, not the merged title that its first cell belongs to.
         const column = (await page.getByTestId('xlsx-column-headers').locator('[data-col="1"]').boundingBox())!;
@@ -364,6 +371,67 @@ test('opens the next version while a whole column is selected, and goes to a pla
             return box && [Math.round(box.x - column.x), Math.round(box.width - column.width), box.height > 400];
         };
         await expect.poll(marked).toEqual([0, 0, true]);
+    });
+}, 60_000);
+
+test('shows where a place begins, also under merged cells, and arrow keys go on there', async () => {
+    const files = unzipSync(await readFile(workbook));
+    const sheet = 'xl/worksheets/sheet1.xml';
+    // A title across three rows, and a name beside three.
+    files[sheet] = new TextEncoder().encode(new TextDecoder().decode(files[sheet])
+        .replace(/<mergeCells.*<\/mergeCells>/, '<mergeCells count="2"><mergeCell ref="A1:D3"/><mergeCell ref="A6:A8"/></mergeCells>'));
+    await withWorkbook(zipSync(files), `
+        window.now = null;
+        window.visit = range => office.goTo({ format: 'xlsx', sheet: 'Prices', range });
+        office.onSelect(value => { window.now = value && value.place.range; });`, async page => {
+        type Page = { now: string | null; visit: (range: string) => Promise<void> };
+        const now = () => page.evaluate(() => (window as unknown as Page).now);
+        const scroll = page.getByTestId('xlsx-scroll');
+        const at = () => scroll.evaluate(element => [element.scrollTop, element.scrollLeft]);
+        await page.locator('#workbook').evaluate(element => { element.style.height = '190px'; });
+        const seen: unknown[] = [];
+        for (const range of ['B1:B1048576', 'B1:D1048576', 'A7:XFD7', 'A1:XFD1048576', 'B1:D9']) {
+            await scroll.evaluate(element => { element.scrollTop = 0; element.scrollLeft = 0; });
+            await page.evaluate(range => (window as unknown as Page).visit(range), range);
+            await expect.poll(now).toBeNull();
+            await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+            const [top, left] = await at();
+            await page.keyboard.press('ArrowDown');
+            await expect.poll(now).not.toBeNull();
+            seen.push([range, top < 100, left, /^[A-D]\d(:[A-D]\d)?$/.test((await now())!)]);
+        }
+        expect(seen).toEqual([['B1:B1048576', true, 0, true], ['B1:D1048576', true, 0, true], ['A7:XFD7', true, 0, true],
+            ['A1:XFD1048576', true, 0, true], ['B1:D9', true, 0, true]]);
+
+        // Cells that end close under the title are marked to their end, with the title they run through.
+        await page.locator('#workbook').evaluate(element => { element.style.height = '600px'; });
+        await scroll.evaluate(element => { element.scrollTop = 0; });
+        await page.evaluate(() => (window as unknown as Page).visit('B1:B4'));
+        const last = (await page.getByTestId('xlsx-row-headers').locator('[data-row="3"]').boundingBox())!;
+        await expect.poll(async () => {
+            const box = await page.getByTestId('xlsx-selection').boundingBox();
+            return box && Math.abs(Math.round(box.y + box.height - last.y - last.height));
+        }).toBe(0);
+
+        // A corner pulled up into the title stays under the finger.
+        const middle = async (kind: 'column' | 'row', index: number) => {
+            const box = (await page.getByTestId(`xlsx-${kind}-headers`).locator(`[data-${kind === 'column' ? 'col' : 'row'}="${index}"]`).boundingBox())!;
+            return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        };
+        const { x } = await middle('column', 1);
+        await page.touchscreen.tap(x, (await middle('row', 4)).y);
+        await expect.poll(now).toBe('B5');
+        const corner = (await page.locator('.office-xlsx-corner[data-corner=start]').boundingBox())!;
+        const cdp = await page.context().newCDPSession(page);
+        const from = { x: corner.x + corner.width / 2, y: corner.y + corner.height / 2 }, to = (await middle('row', 0)).y;
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] });
+        for (let step = 1; step <= 8; step += 1) {
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: from.y + (to - from.y) * step / 8 }] });
+            await page.waitForTimeout(20);
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect.poll(now).toBe('B1:B5');
+        expect(await at()).toEqual([0, 0]);
     });
 }, 60_000);
 

@@ -324,7 +324,18 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             let result = cells ? await select(cells)
                 : await fresh.navigation.scrollToCell({ sheetId: sheet.sheetId, row: 0, col: 0 }, options);
             const refused = () => !result.ok && result.failure.code === 'missing-target';
-            // The viewer refuses cells that start inside a merged one, such as a column under a wide title: start at their other end.
+            // The viewer refuses a start inside a merged cell, such as a column under a wide title. The same cells then start
+            // at the nearest one it takes, in growing steps, so that people see where the cells begin and arrow keys go on there.
+            if (cells) {
+                const { anchor, focus: end } = cells;
+                const down = end.row - anchor.row, across = end.col - anchor.col;
+                const tall = Math.abs(down) >= Math.abs(across), length = Math.abs(tall ? down : across);
+                for (let step = 1; refused() && step <= length; step *= 2) {
+                    const start = tall ? { ...anchor, row: anchor.row + Math.sign(down) * step } : { ...anchor, col: anchor.col + Math.sign(across) * step };
+                    result = await select({ anchor: start, focus: start, range: bounds(cells) });
+                }
+            }
+            // A short range can end before a step is taken; its far end stands close by then.
             if (cells && refused()) result = await select({ ...cells, anchor: cells.focus, focus: cells.anchor });
             // Both ends are inside merged cells: the first one stands for them.
             if (cells && refused()) result = await select({ anchor: cells.anchor, focus: cells.anchor });
