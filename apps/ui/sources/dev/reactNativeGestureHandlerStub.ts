@@ -76,7 +76,7 @@ function createGestureChain(): any {
         chain.__config.cancelsTouchesInView = value;
         return chain;
     };
-    for (const handlerName of ['onBegin', 'onStart', 'onUpdate', 'onChange', 'onEnd', 'onFinalize', 'onTouchesDown', 'onTouchesUp', 'onTouchesCancelled'] as const) {
+    for (const handlerName of ['onBegin', 'onStart', 'onUpdate', 'onChange', 'onEnd', 'onFinalize', 'onTouchesDown', 'onTouchesMove', 'onTouchesUp', 'onTouchesCancelled'] as const) {
         chain[handlerName] = (handler: (...args: unknown[]) => void) => {
             chain.__handlers[handlerName] = handler;
             return chain;

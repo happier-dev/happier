@@ -218,6 +218,8 @@ export function useCompanionPointerDragSession<TDragState = never>(input: UseCom
     dragTargetRef: React.RefCallback<unknown>;
     pointerHandlers: Readonly<{ onPointerDown?: (event: unknown) => void }>;
     shouldSuppressPress: () => boolean;
+    /** The press that is down became something else (a hold to talk): it moves nothing any more. The next press drags again. */
+    yieldPress: () => void;
 } {
     const [dragState, setDragState] = React.useState<TDragState | null>(null);
     const activeDragRef = React.useRef<ActiveCompanionPointerDrag | null>(null);
@@ -433,5 +435,6 @@ export function useCompanionPointerDragSession<TDragState = never>(input: UseCom
         dragTargetRef,
         pointerHandlers,
         shouldSuppressPress,
+        yieldPress: cleanupActiveDrag,
     };
 }

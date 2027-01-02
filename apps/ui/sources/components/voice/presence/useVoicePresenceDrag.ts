@@ -50,6 +50,8 @@ export type VoicePresenceDrag = Readonly<{
     pointerHandlers: Readonly<{ onPointerDown?: (event: unknown) => void }>;
     /** A drag past threshold cancels the tap that would otherwise follow it. */
     shouldSuppressPress: () => boolean;
+    /** The press that is down became a hold to talk: the container stays at its place until the next press. */
+    yieldPress: () => void;
     /** Explicit mounted presentation placement uses the same live drag coordinates. */
     moveTo: (point: CompanionPoint) => void;
 }>;
@@ -228,6 +230,7 @@ export function useVoicePresenceDrag(input: Readonly<{
         dragTargetRef: webDrag.dragTargetRef,
         pointerHandlers: webDrag.pointerHandlers,
         shouldSuppressPress,
+        yieldPress: isWeb ? webDrag.yieldPress : pan.yieldPress,
         moveTo,
     };
 }

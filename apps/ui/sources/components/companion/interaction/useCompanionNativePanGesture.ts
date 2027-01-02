@@ -73,6 +73,8 @@ export type UseCompanionNativePanGestureResult<TDragState> = Readonly<{
     dragState: TDragState | null;
     point: CompanionPoint;
     shouldSuppressPress: () => boolean;
+    /** The press that is down became something else (a hold to talk): it moves nothing any more. The next press drags again. */
+    yieldPress: () => void;
 }>;
 
 export type UseCompanionNativePanGestureParams<TDragState> = Readonly<{
@@ -297,6 +299,10 @@ export function useCompanionNativePanGesture<TDragState = never>(
             // recognition itself cancels the nested native control's press.
             if (ignored.value) manager.fail();
         })
+        .onTouchesMove((_event, manager) => {
+            // The press was given away after it began: fail here too, before the pan is recognized.
+            if (ignored.value) manager.fail();
+        })
         .onBegin((event: NativePanEvent) => {
             ignored.value = !enabled || eventStartedInNoDragRegion(event, params.noDragRegions, params.canStartAt);
             moved.value = false;
@@ -403,6 +409,10 @@ export function useCompanionNativePanGesture<TDragState = never>(
         suppressNextPressRef.current = false;
         return true;
     }, []);
+    const yieldPress = React.useCallback(() => {
+        ignored.value = true;
+        animateToPoint({ x: targetX.value, y: targetY.value }, 0, 0);
+    }, [animateToPoint, ignored, targetX, targetY]);
 
     return {
         gesture,
@@ -414,6 +424,7 @@ export function useCompanionNativePanGesture<TDragState = never>(
         dragState,
         point,
         shouldSuppressPress,
+        yieldPress,
     };
 }
 

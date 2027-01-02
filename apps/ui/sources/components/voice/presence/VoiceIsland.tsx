@@ -39,6 +39,8 @@ export const VoiceIsland = React.memo(function VoiceIsland(props: Readonly<{
     sectionOpen: boolean;
     onOpenSection: () => void;
     shouldSuppressPress: () => boolean;
+    /** Called once a press on the mark is a hold to talk, so the float it stands in stays where it is. */
+    onHoldStart?: () => void;
     /** Read-aloud: outside a call the island shows only the reading and its Stop; during one, Stop joins the transport. */
     readAloud?: VoiceReadAloud;
     testID?: string;
@@ -51,7 +53,11 @@ export const VoiceIsland = React.memo(function VoiceIsland(props: Readonly<{
     const testID = props.testID ?? 'voice-island';
     const suppress = props.shouldSuppressPress;
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
-    const beginHoldToTalk = useEventCallback(() => suppress() ? null : voice.beginHoldToTalk());
+    const beginHoldToTalk = useEventCallback(() => {
+        const held = suppress() ? null : voice.beginHoldToTalk();
+        if (held) props.onHoldStart?.();
+        return held;
+    });
     const onMark = React.useCallback(() => {
         if (suppress()) return;
         voice.onPrimaryAction();

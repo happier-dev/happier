@@ -30,6 +30,8 @@ export const VOICE_PRESENCE_NO_DRAG_PROPS = Platform.OS === 'web'
 export type VoicePresenceFloatRender = Readonly<{
     /** A drag past threshold suppresses the tap that would otherwise follow it. */
     shouldSuppressPress: () => boolean;
+    /** A press that became a hold to talk no longer moves the container. */
+    yieldPress: () => void;
     /** The container's live x, for content that faces the window's centre (the orb's caption). */
     translateX: SharedValue<number>;
     hostWidth: number;
@@ -187,7 +189,7 @@ export const VoicePresenceFloat = React.memo(function VoicePresenceFloat(props: 
                         {...(Platform.OS === 'web' ? { dataSet: { voicePresenceHandle: 'true' } } : {})}
                         {...drag.pointerHandlers}
                     >
-                        {props.children({ shouldSuppressPress: drag.shouldSuppressPress, translateX, hostWidth: host.w })}
+                        {props.children({ shouldSuppressPress: drag.shouldSuppressPress, yieldPress: drag.yieldPress, translateX, hostWidth: host.w })}
                     </Animated.View>
                 </GestureDetector>
             ) : null}

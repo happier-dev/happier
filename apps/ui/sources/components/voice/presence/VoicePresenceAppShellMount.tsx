@@ -261,6 +261,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                         sectionOpen={open}
                         onOpenSection={toggleSection}
                         shouldSuppressPress={render.shouldSuppressPress}
+                        onHoldStart={render.yieldPress}
                     />
                     )}
                     </PluginSurfaceFocusEligibilityProvider>

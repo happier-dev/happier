@@ -128,6 +128,47 @@ describe('useVoicePresenceDrag reduced motion', () => {
         }
     });
 
+    it.each(['web', 'ios'] as const)('stays in place once the press became something else on %s, and the next press drags again', async (os) => {
+        platformState.os = os;
+        const onDragRelease = vi.fn();
+        const hook = await renderHook(() => useVoicePresenceDrag({
+            bounds: { minX: 12, maxX: 282, minY: 71, maxY: 394 },
+            initialPoint: { x: 120, y: 200 }, noDragRegions: [], onDragRelease, motionPolicy: 'snap',
+        }));
+        const at = () => [hook.getCurrent().translateX.value, hook.getCurrent().translateY.value];
+        const handle = document.createElement('div');
+        handle.setAttribute('data-voice-orb', 'true');
+        document.body.appendChild(handle);
+        if (os === 'web') hook.getCurrent().dragTargetRef(handle as never);
+        const pan = () => (hook.getCurrent().gesture as unknown as { __handlers: Record<string, (...args: unknown[]) => void> }).__handlers;
+        const fail = vi.fn();
+        const press = {
+            down: () => os === 'web' ? handle.dispatchEvent(pointerEvent('pointerdown', 120, 200, 0)) : pan().onBegin({ absoluteX: 120, absoluteY: 200 }),
+            slide: () => os === 'web' ? window.dispatchEvent(pointerEvent('pointermove', 150, 170, 20))
+                : (pan().onTouchesMove?.({ allTouches: [] }, { fail }), pan().onUpdate({ translationX: 30, translationY: -30 })),
+            up: () => os === 'web' ? window.dispatchEvent(pointerEvent('pointerup', 150, 170, 40))
+                : (pan().onEnd({ translationX: 30, translationY: -30, velocityX: 0, velocityY: 0 }), pan().onFinalize()),
+        };
+        try {
+            await act(async () => { press.down(); hook.getCurrent().yieldPress(); press.slide(); });
+            expect(at()).toEqual([120, 200]);
+            if (os === 'ios') expect(fail).toHaveBeenCalled();
+            await act(async () => { press.up(); });
+            expect(at()).toEqual([120, 200]);
+            expect(onDragRelease).not.toHaveBeenCalled();
+            expect(hook.getCurrent().shouldSuppressPress()).toBe(false);
+
+            await act(async () => { press.down(); press.slide(); });
+            expect(at()).toEqual([150, 170]);
+            await act(async () => { press.up(); });
+            expect(onDragRelease).toHaveBeenCalledOnce();
+        } finally {
+            hook.getCurrent().dragTargetRef(null);
+            handle.remove();
+            await hook.unmount();
+        }
+    });
+
     it('keeps programmatic native placement after a tap', async () => {
         platformState.os = 'ios';
         const hook = await renderHook(() => useVoicePresenceDrag({

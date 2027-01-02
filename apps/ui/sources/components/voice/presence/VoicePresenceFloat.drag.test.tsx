@@ -21,6 +21,9 @@ vi.mock('react-native-reanimated', async () => {
     };
 });
 
+import { getStorage } from '@/sync/domains/state/storage';
+
+import { VoiceIsland } from './VoiceIsland';
 import { VoicePresenceFloat } from './VoicePresenceFloat';
 import { VoiceTransport } from './VoiceTransport';
 import { VoiceOrb } from './VoiceOrb';
@@ -93,6 +96,38 @@ describe('VoicePresenceFloat native drag boundary', () => {
             expect(visualMarkX()).toBe(14);
             expect(frame.width).toBeGreaterThan(VOICE_ORB_BODY_SIZE);
         } finally { await screen.unmount(); }
+    });
+
+    it.each(['an admitted hold', 'a declined hold'] as const)('leaves %s on the Island mark to its owner', async (kind) => {
+        const storage = getStorage();
+        const wasEnabled = storage.getState().localSettings.voiceHoldToTalkEnabled;
+        const setHoldEnabled = (enabled: boolean) => act(async () => storage.setState(state => ({
+            localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: enabled },
+        })));
+        const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+        const voice = { ...attempt(), canHoldToTalk: true, beginHoldToTalk: () => kind === 'an admitted hold' ? held : null };
+        let x = () => 0;
+        await setHoldEnabled(true);
+        const screen = await renderScreen(<VoicePresenceFloat width={330} height={56} restingBottomInset={60} edgeInset={14} minimumTop={60} testID="hold-float">
+            {(render) => {
+                x = () => render.translateX.get();
+                return <VoiceIsland voice={voice} phone width={330} anchorRef={React.createRef()} sectionOpen={false} onOpenSection={() => {}}
+                    shouldSuppressPress={render.shouldSuppressPress} onHoldStart={render.yieldPress} />;
+            }}
+        </VoicePresenceFloat>);
+        try {
+            await act(async () => { screen.findByTestId('hold-float')!.props.onLayout({ nativeEvent: { layout: { width: 900, height: 900 } } }); });
+            const resting = x();
+            const gesture = () => screen.tree.root.findByType('GestureDetector').props.gesture as TestGestureChain;
+            const mark = screen.findAllByTestId('voice-island-mark').find(node => typeof node.props.onLongPress === 'function')!;
+            await act(async () => {
+                gesture().__handlers.onBegin({ absoluteX: 300, absoluteY: 300 });
+                mark.props.onPressIn();
+                mark.props.onLongPress();
+                gesture().__handlers.onUpdate({ translationX: -40, translationY: -20 });
+            });
+            expect(x()).toBe(kind === 'an admitted hold' ? resting : resting - 40);
+        } finally { await screen.unmount(); await setHoldEnabled(wasEnabled); }
     });
 
     it('keeps the float content and transport off React during body motion, and excludes each transport action', async () => {
