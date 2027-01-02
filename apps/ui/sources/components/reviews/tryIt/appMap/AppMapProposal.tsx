@@ -127,7 +127,7 @@ export function AppMapProposal(props: AppMapProposalProps) {
                 </AppMapSection>)}
                 {notReached.length > 0 ? <AppMapSection testID="app-map:not-reached" title={t('appMap.notReached')} tight={phone}>
                     <View style={styles.missed}>{notReached.map(item => <View key={item.page.name} testID={`app-map:tile:${item.page.name}`} style={[styles.miss, phone ? styles.missPhone : null]}>
-                        <View ref={glide.register(item.page.name)} style={{ width: phone ? 128 : 160 }}><AppMapPicture source={item.picture} still={item.still} words={t('appMap.notReached')} size="tile" /></View>
+                        <View ref={glide.register(item.page.name)} style={{ width: phone ? 128 : 160 }}><AppMapPicture source={item.picture} words={t('appMap.notReached')} size="tile" /></View>
                         <View style={styles.missWords}>
                             <AppMapName name={item.page.name} title={item.page.title} editing={editing === item.page.name} actions={actions} />
                             <Text variant="body" style={styles.quiet}>{item.page.notReached}</Text>

@@ -151,7 +151,7 @@ export const AppMapTile = React.memo(function AppMapTile(props: Readonly<{
                     accessibilityLabel={t(offered ? 'appMap.joinWith' : hasPictures ? 'appMap.pictureOf' : 'appMap.renameThis', { title })}
                     style={({ focused, pressed }: HappierPressableStyleState) => [styles.picture, pressed ? styles.pressed : null, offered ? styles.offered : null,
                         props.target ? styles.target : null, dragged ? styles.lifted : null, focusRingStyle({ focused, color: theme.colors.border.focus })]}>
-                    <AppMapPicture source={item.picture} still={item.still} words={item.page.worksWhen} size={props.half ? 'phoneTile' : 'tile'} testID={`app-map:picture:${name}`} />
+                    <AppMapPicture source={item.picture} words={item.page.worksWhen} size={props.half ? 'phoneTile' : 'tile'} testID={`app-map:picture:${name}`} />
                     {props.target ? <View style={styles.join}><Text variant="lead" emphasis="semiBold" style={styles.joinWord}>{t('appMap.join')}</Text></View> : null}
                 </HappierPressable>
             </View>

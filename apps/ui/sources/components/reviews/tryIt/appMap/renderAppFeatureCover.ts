@@ -50,13 +50,6 @@ async function cropAppFeatureFrame(frame: Frame, crop: ImageRectV1) {
     return flattenAnnotatedImage({ ...image, uri: frame.uri }, { v: 1, image, crop: fitted, marks: [] });
 }
 
-/** The part of a live picture the tester points at. The stream may be smaller than the screen the part was measured on. */
-export async function readLiveAppFeaturePicture(frame: Frame, crop: ImageRectV1, measuredOn: Readonly<{ width: number; height: number }>): Promise<Uint8Array | null> {
-    const scale = frame.width / measuredOn.width;
-    const result = await cropAppFeatureFrame(frame, { x: crop.x * scale, y: crop.y * scale, width: crop.width * scale, height: crop.height * scale });
-    return result.ok ? result.png : null;
-}
-
 /** Use a URI held by the authorized Review recording reader. The PNG retains the source crop's pixels. */
 export async function renderAppFeatureCover(
     uri: string,

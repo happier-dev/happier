@@ -2,7 +2,6 @@ import * as React from 'react';
 import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewTryItRecordingV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
-import type { ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { BrowserStreamedTarget } from '@/components/browser/adapters/BrowserStreamedTarget';
@@ -37,7 +36,6 @@ import { useTesterScreen } from './useTesterScreen';
 import type { TilePlaces } from './useTileGlide';
 
 type Round = ReviewArtifactV1['rounds'][number];
-type ReadPart = (sessionId: string, crop: ImageRectV1) => Promise<Uint8Array | null>;
 
 export type AppMapReviewProps = Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
@@ -65,30 +63,25 @@ export type AppMapReviewProps = Readonly<{
  * found, to correct and keep. A round explores once a tester has reported a feature of the app from its Session.
  */
 export function AppMapReview(props: AppMapReviewProps) {
-    const readPart = React.useRef<ReadPart | null>(null);
-    const { found, testers } = useAppMapExploration({ lifetime: props.lifetime, round: props.round, workflowRunId: props.workflowRunId, enabled: props.enabled && props.active, readPart });
+    const { found, testers } = useAppMapExploration({ lifetime: props.lifetime, round: props.round, workflowRunId: props.workflowRunId, enabled: props.enabled && props.active });
     // The one switch between the two pages. A stored fact about the round would take its place here.
     const explores = props.enabled && found.length > 0;
     if (!explores || !props.lifetime || !props.round) return <>{props.children}</>;
-    return <ExploredApp key={`${props.reviewId}:${props.round.ordinal}`} {...props} round={props.round} lifetime={props.lifetime} found={found} testerSessionId={found.at(-1)?.tester.sessionId ?? testers.at(-1)?.sessionId ?? null} readPart={readPart} />;
+    return <ExploredApp key={`${props.reviewId}:${props.round.ordinal}`} {...props} round={props.round} lifetime={props.lifetime} found={found} testerSessionId={found.at(-1)?.tester.sessionId ?? testers.at(-1)?.sessionId ?? null} />;
 }
 
 const dayOf = (ms: number) => { const day = new Date(ms); return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`; };
 const NO_EXISTING: readonly ExistingAppFeaturePage[] = [];
 const SAVED = 'saved';
 
-function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetime: ServerAccountScopeLifetime; found: readonly AppMapFound[]; testerSessionId: string | null; readPart: React.RefObject<ReadPart | null> }>) {
-    const { found, lifetime, readPart, reviewId, round, testerSessionId } = props;
+function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetime: ServerAccountScopeLifetime; found: readonly AppMapFound[]; testerSessionId: string | null }>) {
+    const { found, lifetime, reviewId, round, testerSessionId } = props;
     const { scope } = lifetime;
     const router = useRouter();
     const running = round.state === 'running';
     const [phase, setPhase] = React.useState<Readonly<{ making: boolean; from: TilePlaces | null }>>(() => ({ making: running, from: null }));
 
     const live = useTesterScreen({ sessionId: testerSessionId, serverId: scope.serverId, enabled: props.active && phase.making && running });
-    React.useEffect(() => {
-        readPart.current = (sessionId, crop) => sessionId === testerSessionId ? live.readPart(crop) : Promise.resolve(null);
-        return () => { readPart.current = null; };
-    }, [live.readPart, readPart, testerSessionId]);
 
     // A Review opened from a list finds its tester's Session not loaded yet, and the project's folder is in there.
     useHydrateSession(testerSessionId ?? '', 'AppMapReview.testerSession', { serverId: scope.serverId, hydrateMessages: false });
@@ -143,16 +136,15 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
         return null;
     }, [evidence]);
     const namesOf = (feature: Pick<AppMapFeature, 'page' | 'joined'>) => [feature.page.name, ...(feature.joined ?? [])];
-    const stills = React.useMemo(() => new Map(found.flatMap(({ still, update }): [string, FilePreviewSource][] => still ? [[update.discovery.page.name, { kind: 'bytes', bytes: still, name: 'picture.png' }]] : [])), [found]);
     const pictureOf = React.useCallback((feature: Pick<AppMapFeature, 'page' | 'cover' | 'joined'>): FilePreviewSource | null => {
         const cover = coverOf(namesOf(feature), feature.cover);
         if (cover) return pictures.sourceOf(cover);
         return feature.page.picture && !feature.cover && projectScope ? { kind: 'workspace', scope: projectScope, filePath: `${APP_FEATURE_PAGE_FOLDER}/${feature.page.picture.file}` } : null;
     }, [coverOf, pictures.sourceOf, projectScope]); // eslint-disable-line react-hooks/exhaustive-deps
     const items = React.useMemo((): AppMapItem[] => proposal.features.map(feature => ({ page: feature.page, joined: feature.joined !== undefined,
-        picture: pictureOf(feature), still: stills.get(feature.page.name) ?? null })), [pictureOf, proposal.features, stills]);
-    // While it goes on, only what was found is there: no corrections, and the pictures are the ones just taken.
-    const filling = React.useMemo((): AppMapItem[] => found.map(({ update: { discovery: { page } } }, index) => ({ page: { ...page, order: page.order ?? index + 1 }, joined: false, picture: stills.get(page.name) ?? null })), [found, stills]);
+        picture: pictureOf(feature) })), [pictureOf, proposal.features]);
+    // While it goes on, only what was found is there, in words: the tester has moved on by the time it reports, and the picture of its moment is in the recording.
+    const filling = React.useMemo((): AppMapItem[] => found.map(({ update: { discovery: { page } } }, index) => ({ page: { ...page, order: page.order ?? index + 1 }, joined: false, picture: null })), [found]);
 
     const partOf = React.useCallback((name: string) => {
         const crop = found.find(({ update }) => update.discovery.page.name === name)?.update.discovery.picture?.crop;

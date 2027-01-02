@@ -144,7 +144,7 @@ export function AppMapMaking(props: AppMapMakingProps) {
         return <Animated.View key={name} testID={`app-map:found:${name}`} layout={Platform.OS === 'web' || reducedMotion ? undefined : LinearTransition.duration(GLIDE_MS)}
             entering={reducedMotion ? FadeIn.duration(STILL_FADE_MS) : undefined}>
             <View ref={node => { glide.register(name)(node); if (node) pictures.current.set(name, node); else pictures.current.delete(name); }} style={flying ? styles.away : undefined}>
-                <AppMapPicture source={item.picture} still={item.still} words={item.page.notReached === undefined ? item.page.worksWhen : item.page.notReached} size={phone ? 'phoneMini' : 'mini'} testID={`app-map:picture:${name}`} />
+                <AppMapPicture source={item.picture} words={item.page.notReached === undefined ? item.page.worksWhen : item.page.notReached} size={phone ? 'phoneMini' : 'mini'} testID={`app-map:picture:${name}`} />
             </View>
             <Text variant="meta" style={styles.name}>{called}</Text>
         </Animated.View>;
@@ -182,7 +182,7 @@ export function AppMapMaking(props: AppMapMakingProps) {
                     </View>
                     {map}
                     {lifted && liftedItem ? <AppMapLift key={lifted.name} from={lifted.from} to={lifted.to} onLanded={landed}>
-                        <AppMapPicture source={liftedItem.picture} still={liftedItem.still} words={liftedItem.page.worksWhen} size="mini" />
+                        <AppMapPicture source={liftedItem.picture} words={liftedItem.page.worksWhen} size="mini" />
                     </AppMapLift> : null}
                 </View>
             </PageContentColumn>

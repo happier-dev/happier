@@ -12,8 +12,6 @@ import { APP_FEATURE_COVER_ASPECT_RATIO } from './renderAppFeatureCover';
 export type AppMapItem = Readonly<{
     page: AppFeaturePageV1;
     picture: FilePreviewSource | null;
-    /** Taken while its screen was watched; it stands there until the picture out of the recording is ready. */
-    still?: FilePreviewSource | null;
     joined: boolean;
 }>;
 
@@ -38,16 +36,13 @@ function usePicture(source: FilePreviewSource | null): string | null {
 /** A feature as its real screen, 16:10 at every size. Without a picture it says what one sees when it works. */
 export const AppMapPicture = React.memo(function AppMapPicture(props: Readonly<{
     source: FilePreviewSource | null;
-    still?: FilePreviewSource | null;
     /** What stands there without a picture. */
     words?: string;
     size: keyof typeof RADIUS;
     testID?: string;
 }>) {
-    const { size, source, still, words } = props;
-    const picture = usePicture(source);
-    const before = usePicture(source ? still ?? null : null);
-    const uri = picture ?? before;
+    const { size, source, words } = props;
+    const uri = usePicture(source);
     return <View aria-hidden testID={props.testID} style={[styles.frame, { borderRadius: RADIUS[size] }]}>
         {uri ? <Image source={{ uri }} resizeMode="cover" style={styles.fill} testID={props.testID ? `${props.testID}:image` : undefined} />
             : <View style={styles.words}>
