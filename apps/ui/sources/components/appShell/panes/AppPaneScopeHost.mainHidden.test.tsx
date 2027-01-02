@@ -31,6 +31,7 @@ const { PaneHeader } = await import('./PaneHeader');
 const { createSessionCompanionPanePresentation } = await import('@/components/sessions/companion/presentation/sessionCompanionPanePresentation');
 import { qualifyPaneScopeId } from './paneScopeIdentity';
 import type { PaneMainColumnState } from './mainColumn/usePaneMainColumn';
+import { dispatchEscapeToLayerStack, ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
 function Main({ scopeId = 'app' }: Readonly<{ scopeId?: string }> = {}) {
@@ -211,6 +212,51 @@ describe('AppPaneScopeHost main column', () => {
             expect(mainRegion()['aria-hidden']).toBe(true);
         },
     );
+
+    it('brings the hidden column back with Escape in Editor first, before the page is left, only in the focused tab', async () => {
+        storage.getState().applyLocalSettings({ paneArrangement: 'editor' }, { source: 'ui' });
+        const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+        try {
+            const scopeId = qualifyPaneScopeId('app', 'escape');
+            const leavePage = vi.fn();
+            const LeavePage = () => { useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.focusSessionSurface, onEscape: () => { leavePage(); return true; } }); return null; };
+            const navigation = { push: vi.fn(), back: vi.fn(), replace: vi.fn() };
+            const page = (focused: boolean) => <AppPaneProvider>
+                <LeavePage />
+                <DestinationInstanceContext.Provider value={{
+                    tabId: 'escape', ref: { kind: 'plugins', params: {} }, pathname: '/plugins',
+                    focused, visible: true, isFocused: () => focused, navigation,
+                }}>
+                    <AppPaneScopeHost scopeId={scopeId} arrangement="honour"
+                        mainColumn={{ hideLabel: 'Hide session', showLabel: 'Show session', identity: { name: 'Session' } }}
+                        main={<Main scopeId={scopeId} />} emptyEditorPane={<div />}
+                    />
+                </DestinationInstanceContext.Provider>
+            </AppPaneProvider>;
+            const screen = await renderScreen(page(true));
+            const main = () => screen.root.findByType('MainStateProbe').props;
+            const escape = () => act(async () => { dispatchEscapeToLayerStack({ key: 'Escape' }); });
+            await act(async () => {
+                expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: false })).toEqual({ ok: true });
+            });
+            expect(main().main.hidden).toBe(true);
+            await screen.update(page(false));
+            await escape();
+            expect(main().main.hidden).toBe(true);
+            expect(leavePage).toHaveBeenCalledTimes(1);
+
+            await screen.update(page(true));
+            await escape();
+            await vi.waitFor(() => expect(main().main.hidden).toBe(false));
+            expect(leavePage).toHaveBeenCalledTimes(1);
+
+            await escape();
+            expect(leavePage).toHaveBeenCalledTimes(2);
+            await screen.unmount();
+        } finally { await account.dispose(); }
+    });
 
     it('does not expose hiding for a host without a named main column', async () => {
         const screen = await renderScreen(<Harness detailsOpen unnamed />);

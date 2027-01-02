@@ -6,6 +6,7 @@ import { useMountedScopeActionCommand } from '@/components/approvals/useMountedS
 import { usePresentedDetailNavigationChrome, type DetailNavigationMainColumnControls } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 import { registerShellColumnActionOwner, notifyShellColumnActionOwnersChanged, type ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { RightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
@@ -86,6 +87,18 @@ export function AppPaneScopeControls(props: Readonly<{
     // The destination's focus owns these registrations by subscription: a tab switch does not render the
     // pane scope.
     const focus = useDestinationFocusSignal();
+    // Editor first always has its editor open, so no closing pane brings the hidden column back: Escape does,
+    // after a side pane and before the page is left. A folded column is a drawer, opened from its chip.
+    useEscapeLayer({
+        enabled: canHide && hidden && !folded,
+        priority: ESCAPE_LAYER_PRIORITIES.pane - 1,
+        passive: true,
+        onEscape: () => {
+            if (!focus.get()) return false;
+            requestHidden(false);
+            return true;
+        },
+    });
     React.useEffect(() => followSignal(focus, (focused) => {
         if (focused) notifyShellColumnActionOwnersChanged();
     }), [arrangementAvailable, focus]);
