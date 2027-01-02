@@ -39,6 +39,8 @@ export const APP_RAIL_ITEM_EDGES_PX = Object.freeze({
 export const APP_RAIL_AVATAR_SIZE_PX = 28;
 /** The title strip across the window: back, forward, the column toggle, and macOS's traffic lights. */
 export const APP_SHELL_TITLE_STRIP_HEIGHT_PX = 40;
+/** What stands in the strip's trailing row: when the strip has no more room, its words give way (Voice), never its controls. */
+export const APP_SHELL_TITLE_STRIP_TRAILING_ROW = { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 } as const;
 /** Above the rail's first icon: its slot centres on the shell's one title row, level with every column title. */
 export const APP_RAIL_PADDING_TOP_PX = resolveHappierTitleRowInsetPx(APP_RAIL_ITEM_SLOT_PX);
 /**

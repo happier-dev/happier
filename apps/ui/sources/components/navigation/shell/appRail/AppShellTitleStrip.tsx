@@ -38,7 +38,7 @@ import { useDesktopWindowChromePolicy } from '@/hooks/ui/useDesktopWindowChromeP
 import { DESKTOP_WINDOW_CONTROLS_SLOT_MIN_WIDTH_PX } from '../desktopChrome/desktopChromeMetrics';
 import { usePaneArrangement, usePaneArrangementAvailable } from '@/components/appShell/panes/arrangement/usePaneArrangement';
 import { PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX } from '@/components/appShell/panes/PaneActionRailContext';
-import { VOICE_TOP_BAR_PILL_HEIGHT } from '@/components/voice/presence/voicePresenceAnatomy';
+import { VOICE_TOP_BAR_LEAST_WIDTH, VOICE_TOP_BAR_PILL_HEIGHT } from '@/components/voice/presence/voicePresenceAnatomy';
 import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { WorkspaceTitleBar } from '@/components/appShell/workspace/titleBar/WorkspaceTitleBar';
 import { WORKSPACE_BAR_CONTROL_GAP_PX } from '@/components/appShell/workspace/titleBar/workspaceBarGeometry';
@@ -209,6 +209,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                         catalog={props.workspaceCatalog}
                         clusterEndPx={clusterEndPx}
                         stripHeightPx={APP_SHELL_TITLE_STRIP_HEIGHT_PX}
+                        trailingLeastPx={hasTrailingChrome ? TITLE_STRIP_TRAILING_LEAST_PX : 0}
                     />
                 ) : null}
             </View>
@@ -264,6 +265,10 @@ const TITLE_STRIP_GAP_PX = 4;
  */
 const TITLE_STRIP_END_PADDING_PX = PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX - VOICE_TOP_BAR_PILL_HEIGHT / 2;
 
+/** From the last pane's tabs to the window's end while a call runs without its words: Side Chat, Voice's mark, Mute and End. */
+const TITLE_STRIP_TRAILING_LEAST_PX = WORKSPACE_BAR_CONTROL_GAP_PX + DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX
+    + VOICE_TOP_BAR_LEAST_WIDTH + TITLE_STRIP_END_PADDING_PX;
+
 function logoSlotStyle(leading: keyof typeof APP_SHELL_TITLE_STRIP_LEADING) {
     return {
         // The mark stands on the leading edge; its pressable box reaches half its inset past it.
@@ -310,12 +315,13 @@ const stylesheet = StyleSheet.create(() => ({
     // The first control's glyph stands on the shell grid.
     controlsRail: { marginLeft: controlsMarginLeft('rail') },
     controlsColumn: { marginLeft: controlsMarginLeft('column') },
-    // The leading row and the tabs: the tabs fill it, so they end where the trailing accessories begin.
+    // The leading row and the tabs: the tabs fill it, so they end where the trailing accessories begin. It is as wide as
+    // the leading row or as the room the last pane's tabs keep (`WorkspaceTitleBar`), whichever reaches further.
     main: {
         flexGrow: 1,
         flexShrink: 0,
-        flexDirection: 'row',
-        alignItems: 'center',
+        justifyContent: 'center',
+        alignItems: 'flex-start',
         alignSelf: 'stretch',
         marginRight: WORKSPACE_BAR_CONTROL_GAP_PX - TITLE_STRIP_GAP_PX,
     },

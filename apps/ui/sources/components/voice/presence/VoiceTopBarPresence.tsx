@@ -166,9 +166,11 @@ const VoiceTopBarLabel = React.memo(function VoiceTopBarLabel(props: Readonly<{
             style={({ pressed }) => [styles.label, pressed ? styles.labelPressed : null]}
         >
             <View style={styles.labelRow}>
-                {reading
-                    ? <VoiceReadAloudStatus phase={reading} size="pill" testID={`${props.testID}-read-aloud-status`} />
-                    : <VoiceStatusLine voice={voice} size="pill" />}
+                <View style={styles.status}>
+                    {reading
+                        ? <VoiceReadAloudStatus phase={reading} size="pill" testID={`${props.testID}-read-aloud-status`} />
+                        : <VoiceStatusLine voice={voice} size="pill" />}
+                </View>
                 {/* The admitted target stays named through its clean ended moment; global has none.
                     Its name is bounded so a long Session title never pushes the tab strip aside (lab A). */}
                 {voice.targetSessionAddress ? (
@@ -193,9 +195,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 1,
     },
     labelPressed: { opacity: 0.7 },
-    // Shrinks with the pill so the caption gives way before it can run under the transport.
-    labelRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 1 },
-    target: { maxWidth: VOICE_TOP_BAR_TARGET_MAX_WIDTH, minWidth: 0, flexShrink: 1 },
+    // One line: what no longer fits beside the status wraps out of sight, so the target's name gives way before the status.
+    labelRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, height: PILL_HEIGHT, overflow: 'hidden' },
+    status: { height: PILL_HEIGHT, justifyContent: 'center', minWidth: 0, flexShrink: 1 },
+    target: { height: PILL_HEIGHT, justifyContent: 'center', maxWidth: VOICE_TOP_BAR_TARGET_MAX_WIDTH, minWidth: 0, flexShrink: 1 },
     // The glyph stands in the mark's square, so the word starts where the live pill's label does.
     readAloudMark: { width: PILL_HEIGHT, height: PILL_HEIGHT, alignItems: 'center', justifyContent: 'center' },
 }));

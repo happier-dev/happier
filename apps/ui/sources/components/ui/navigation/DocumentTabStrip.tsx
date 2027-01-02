@@ -219,6 +219,8 @@ const BAR_TAB_NAME_MIN_WIDTH_PX = 40;
 const BAR_TAB_CHROME_PX = B.tabPaddingStartPx + 2 + B.trailingSlotPx + B.tabPaddingEndPx;
 /** The narrowest open tab that shows its glyph beside a readable name; below it the glyph gives its room to the name. */
 export const DOCUMENT_BAR_GLYPH_TAB_MIN_WIDTH_PX = BAR_TAB_CHROME_PX + B.glyphBoxPx + B.tabGapPx + BAR_TAB_NAME_MIN_WIDTH_PX;
+/** The narrowest open tab that still shows a readable name, without its glyph. */
+export const DOCUMENT_BAR_TAB_MIN_WIDTH_PX = BAR_TAB_CHROME_PX + BAR_TAB_NAME_MIN_WIDTH_PX;
 /**
  * The bar close takes back from its own tab only what the 24 px pointer floor needs past the tab's end
  * padding (WCAG 2.5.8): one pixel at these metrics, never the neighbour's side of the strip gap.

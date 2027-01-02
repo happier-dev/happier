@@ -25,6 +25,19 @@ export function resolveWorkspaceBarSegmentFrame(input: Readonly<{
 }
 
 /**
+ * Where the strip's trailing controls may begin at the earliest, so the last pane keeps its open tab and All tabs
+ * whatever those controls say. A pane too narrow for both keeps nothing: the controls stay in the window.
+ */
+export function resolveWorkspaceBarReservedEndPx(input: Readonly<{
+    segment: Readonly<{ left: number; width: number }> | null;
+    rowLeastPx: number;
+    trailingLeastPx: number;
+}>): number {
+    const { segment, rowLeastPx, trailingLeastPx } = input;
+    return segment && segment.width >= rowLeastPx + trailingLeastPx ? segment.left + rowLeastPx : 0;
+}
+
+/**
  * Where the window's title strip is and where each top-row pane sits under it, so the strip can lay
  * each pane's tabs exactly over that pane (workspace lab T/S: "each top-row pane's tabs sit directly
  * above it"). Presentation geometry only: the workspace owner keeps tabs, groups and focus; this holds

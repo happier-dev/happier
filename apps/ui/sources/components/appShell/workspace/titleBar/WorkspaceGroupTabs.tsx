@@ -9,7 +9,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
-import { DocumentTabStrip, DOCUMENT_BAR_GLYPH_TAB_MIN_WIDTH_PX, DOCUMENT_TAB_BAR_METRICS as B, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
+import { DocumentTabStrip, DOCUMENT_BAR_GLYPH_TAB_MIN_WIDTH_PX, DOCUMENT_BAR_TAB_MIN_WIDTH_PX, DOCUMENT_TAB_BAR_METRICS as B, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolvePointerMenuAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
@@ -81,7 +81,7 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
         return tabIds.length === visible.tabIds.length ? visible : { ...visible, tabIds };
     }, [presentation, props.group, workspace.state, isSessionVisible]);
     // The controls after the tabs: + New tab, All tabs and the caller's own.
-    const actionSize = props.placement === 'bar' ? 28 : M.actionSizePx;
+    const actionSize = props.placement === 'bar' ? BAR_ACTION_SIZE_PX : M.actionSizePx;
     const controlCount = props.trailing ? 3 : 2;
     const pinnedCount = group.tabIds.filter(id => id !== group.activeTabId && workspace.state.tabs[id]?.pinned).length;
     const rowWidth = React.useRef(props.initialWidthPx ?? 0);
@@ -438,6 +438,7 @@ export const WorkspaceGroupTabs = React.memo(function WorkspaceGroupTabs(props: 
     );
 });
 
+const BAR_ACTION_SIZE_PX = 28;
 /** The empty spacer between the tabs and the pane's tab actions never gets narrower than this. */
 const SPACER_MIN_PX = 8;
 /** The hairline after the pinned marks, with its margins and gap. */
@@ -448,6 +449,9 @@ const PIN_SEPARATOR_PX = 11;
  */
 const NEW_TAB_EDGES_PX = { leading: (B.stripGapPx * 2 + SPACER_MIN_PX) / 2, trailing: B.stripGapPx / 2 } as const;
 const ALL_TABS_EDGES_PX = { leading: B.stripGapPx / 2, trailing: B.stripGapPx / 2 } as const;
+
+/** The title strip's narrowest row that still serves its pane: the open tab with a readable name and its close, and All tabs. */
+export const WORKSPACE_BAR_ROW_LEAST_WIDTH_PX = DOCUMENT_BAR_TAB_MIN_WIDTH_PX + BAR_ACTION_SIZE_PX + 4 * B.stripGapPx;
 
 /**
  * The row in a pane too narrow for its controls and one whole tab. The open tab comes first: the others leave the strip

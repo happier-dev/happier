@@ -5,6 +5,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 
 export const VOICE_TOP_BAR_PILL_HEIGHT = 28;
+/** A running call's pill whose words have all given way: its mark, the label's paddings, the divider, Mute and End. */
+export const VOICE_TOP_BAR_LEAST_WIDTH = 95;
 /** The live pill's target name stops here and ellipsizes: the pill sits in the title strip beside the tabs. */
 export const VOICE_TOP_BAR_TARGET_MAX_WIDTH = 160;
 /** A failed pill's reason ellipsizes past two target names, for the same tabs; the glance keeps it whole. */

@@ -13,9 +13,9 @@ import { useOptionalWorkspaceNavigation, useWorkspacePresentationVisibility, typ
 import { selectWorkspaceVisibleGroup } from '../workspaceState';
 import { executeWorkspaceUiAction } from '../workspaceActionRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { WorkspaceGroupTabs } from './WorkspaceGroupTabs';
+import { WORKSPACE_BAR_ROW_LEAST_WIDTH_PX, WorkspaceGroupTabs } from './WorkspaceGroupTabs';
 import {
-    resolveWorkspaceTopRowGroupIds, resolveWorkspaceBarSegmentFrame, WORKSPACE_BAR_CONTROL_GAP_PX,
+    resolveWorkspaceBarReservedEndPx, resolveWorkspaceTopRowGroupIds, resolveWorkspaceBarSegmentFrame, WORKSPACE_BAR_CONTROL_GAP_PX,
     useWorkspaceBarFrames, WorkspaceBarGeometryContext, type WorkspaceBarGeometry,
 } from './workspaceBarGeometry';
 
@@ -31,13 +31,16 @@ const LAYER_END_CLIP = Platform.OS === 'web' ? ({ overflowX: 'clip' } as unknown
  * marks each divider. The strip ends with one split button for the focused pane.
  *
  * It fills its parent, which starts with the strip and ends where the trailing controls begin. The last segment is laid
- * out against that end, so it gives way in the same frame in which those controls grow.
+ * out against that end, so it gives way in the same frame in which those controls grow. It gives way down to its open tab
+ * and All tabs: that much room the bar holds open in the strip's own row, and there the controls' words give way instead.
  */
 export function WorkspaceTitleBar(props: Readonly<{
     catalog: readonly CompactAppDestination[];
     /** Where the strip's own controls end, in the strip's coordinates. */
     clusterEndPx: number;
     stripHeightPx: number;
+    /** The least the strip's trailing controls need, to the window's end. */
+    trailingLeastPx?: number;
 }>) {
     const workspace = useOptionalWorkspaceNavigation();
     const geometry = React.useContext(WorkspaceBarGeometryContext);
@@ -52,6 +55,7 @@ function WorkspaceTitleBarSegments(props: Readonly<{
     catalog: readonly CompactAppDestination[];
     clusterEndPx: number;
     stripHeightPx: number;
+    trailingLeastPx?: number;
 }>) {
     const styles = stylesheet;
     const { workspace } = props;
@@ -69,19 +73,27 @@ function WorkspaceTitleBarSegments(props: Readonly<{
     }, []);
     const topRow = resolveWorkspaceTopRowGroupIds(workspace.state);
     const top = (props.stripHeightPx - B.tabHeightPx) / 2;
-    const segments = topRow.flatMap((groupId, index) => {
-        const group = workspace.state.groups[groupId];
-        const frame = frames.get(groupId);
-        if (!group || !frame) return [];
-        const segment = resolveWorkspaceBarSegmentFrame({
+    const segmentAt = (index: number, end?: number) => {
+        const frame = frames.get(topRow[index]!);
+        return !frame ? null : resolveWorkspaceBarSegmentFrame({
             frame, originX,
             leadingEndPx: index === 0 ? props.clusterEndPx + WORKSPACE_BAR_CONTROL_GAP_PX : 0,
-            endPx,
+            endPx: end,
         });
-        if (!segment) return [];
+    };
+    const reservedEndPx = resolveWorkspaceBarReservedEndPx({
+        segment: segmentAt(topRow.length - 1),
+        rowLeastPx: WORKSPACE_BAR_ROW_LEAST_WIDTH_PX + SEGMENT_END_PADDING_PX,
+        trailingLeastPx: props.trailingLeastPx ?? 0,
+    });
+    const segments = topRow.flatMap((groupId, index) => {
+        const group = workspace.state.groups[groupId];
+        const segment = segmentAt(index, endPx);
+        if (!group || !segment) return [];
         return [{ group, ...segment, last: index === topRow.length - 1 }];
     });
-    return (
+    return (<>
+        <View pointerEvents="none" style={{ width: reservedEndPx }} />
         <View ref={layerRef} onLayout={onLayerLayout} pointerEvents="box-none" style={[styles.layer, LAYER_END_CLIP]} testID="workspace-title-bar">
             {segments.map((segment, index) => (
                 <React.Fragment key={segment.group.id}>
@@ -106,7 +118,7 @@ function WorkspaceTitleBarSegments(props: Readonly<{
                 </React.Fragment>
             ))}
         </View>
-    );
+    </>);
 }
 
 /** Split right for the focused pane, admitted by its measured width like every other split. */

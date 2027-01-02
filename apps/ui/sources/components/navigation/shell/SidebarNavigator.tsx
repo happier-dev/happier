@@ -18,7 +18,7 @@ import { AppShellColumn } from './appRail/AppShellColumn';
 import { AppShellTitleStrip } from './appRail/AppShellTitleStrip';
 import { AppShellTitleMoreSlot } from './appShellTail';
 import { AppShellPeekCovered, AppShellPeekLayer, AppShellPeekProvider } from './appRail/AppShellPeek';
-import { APP_RAIL_WIDTH_PX } from './appRail/appRailMetrics';
+import { APP_RAIL_WIDTH_PX, APP_SHELL_TITLE_STRIP_TRAILING_ROW } from './appRail/appRailMetrics';
 import {
     builtinAppShellColumn,
     resolveAppRailEntryColumn,
@@ -109,9 +109,8 @@ if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
     DEMO_TITLE_STRIP_TRAILING = <DemoChromeButton placement="titleStrip" />;
 }
 
-const TITLE_STRIP_TRAILING_ROW = { flexDirection: 'row', alignItems: 'center' } as const;
 // The Side Chat launcher stands in the strip's own row, immediately before Voice.
-const TITLE_STRIP_TRAILING = <View style={TITLE_STRIP_TRAILING_ROW}><AppShellTitleMoreSlot /><SideChatTitleStripLauncherSlot />{VOICE_TOP_BAR_TRAILING}{DEMO_TITLE_STRIP_TRAILING}</View>;
+const TITLE_STRIP_TRAILING = <View style={APP_SHELL_TITLE_STRIP_TRAILING_ROW}><AppShellTitleMoreSlot /><SideChatTitleStripLauncherSlot />{VOICE_TOP_BAR_TRAILING}{DEMO_TITLE_STRIP_TRAILING}</View>;
 
 /** Sessions is the column people return to most: once shown it stays mounted, hidden while another destination is open. */
 const SESSIONS_COLUMN: AppShellColumnModel = { kind: 'builtin', id: 'sessions' };
