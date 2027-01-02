@@ -190,14 +190,15 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
-        await vi.waitFor(async () => {
-            await markEnrolledMachinesReady();
-            const run = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
-                include: { assignments: true } });
-            expect(run.managedCreationId).toBeTruthy();
-            expect(run.assignments).toHaveLength(1);
-            expect(await db.machine.count()).toBe(1);
-        });
+        await worker.settled();
+        expect(requests).toHaveLength(1);
+        expect(await markEnrolledMachinesReady()).toBe(1);
+        await worker.settled();
+        const run = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
+            include: { assignments: true } });
+        expect(run.managedCreationId).toBeTruthy();
+        expect(run.assignments).toHaveLength(1);
+        expect(await db.machine.count()).toBe(1);
         worker.wake();
         worker.wake();
         await worker.settled();
