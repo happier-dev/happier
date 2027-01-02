@@ -9,7 +9,6 @@ import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSes
 import { registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import type { VoiceAdapterController } from '@/voice/session/types';
 import { useVoiceSurfaceConversationState, useVoiceSurfaceLatestTranscriptText } from './useVoiceSurfaceConversationState';
-import { readVoiceSetupTryTurn } from '@/voice/settings/setup/voiceSetupFacts';
 import { beginCanonicalVoiceTranscriptAttempt, deriveCanonicalVoiceTranscriptEntryId,
     projectCanonicalVoiceTranscriptEvent, releaseCanonicalVoiceTranscriptConversation } from '@/voice/transcript/voiceConversationTranscript';
 import { observeStorageSubscriptionDeliveries } from '@/dev/testkit/performance/storageSubscriptionCensus';
@@ -75,7 +74,7 @@ describe('useVoiceSurfaceConversationState transcript gating (L10.T4)', () => {
         );
     });
 
-    it('projects only the compact text while retaining the unbounded setup turn', async () => {
+    it('projects only the compact text while keeping every row of the conversation', async () => {
         let textReads = 0;
         const entries = Array.from({ length: 500 }, (_, index): UserTextMessage | AgentTextMessage => ({
             kind: index === 0 ? 'user-text' : 'agent-text', id: `cost-${index}`, localId: null,
@@ -99,9 +98,9 @@ describe('useVoiceSurfaceConversationState transcript gating (L10.T4)', () => {
         const detail = await renderHook(() => useVoiceSurfaceConversationState(params));
         expect(detail.getCurrent().visibleTranscriptEntries).toHaveLength(50);
         expect(textReads).toBe(1000);
-        expect(detail.getCurrent().transcriptEntries).toHaveLength(500);
-        expect(readVoiceSetupTryTurn({ messages: [], pending: [], since: null,
-            transcriptEntries: detail.getCurrent().transcriptEntries })).toEqual({ said: 'First spoken input', reply: 'Reply 499' });
+        const kept = detail.getCurrent().transcriptEntries;
+        expect(kept).toHaveLength(500);
+        expect([kept[0]?.text, kept.at(-1)?.text]).toEqual(['First spoken input', 'Reply 499']);
     });
 
     it('does not project transcript entries when the activity feed is disabled', async () => {

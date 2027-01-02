@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -10,6 +10,7 @@ import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBind
 import { selectVoiceTranscriptEntriesForConversationSession } from '@/voice/transcript/voiceTranscriptSelectors';
 import {
     readCanonicalVoiceTranscriptSnapshot,
+    readLocalVoiceCapturePartial,
     subscribeCanonicalVoiceTranscript,
 } from '@/voice/transcript/voiceConversationTranscript';
 import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
@@ -39,7 +40,9 @@ type VoiceSurfaceConversationParams = Readonly<{
     unboundTranscriptSessionId?: string | null;
 }>;
 
-function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationParams) {
+export function useVoiceSurfaceConversationBinding(
+    params: Pick<VoiceSurfaceConversationParams, 'providerId' | 'voiceSettings' | 'activeControlSessionId' | 'surfaceSessionId'>,
+) {
     const surfaceCapabilities = resolveVoiceAdapterSurfaceCapabilities(
         params.providerId,
         params.voiceSettings,
@@ -61,9 +64,9 @@ function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationPara
     );
     // The binding owner ingests Session changes and publishes binding changes.
     const resolvedBindingCache = React.useRef<
-        { bindings: unknown; candidates: readonly string[]; providerId: string; value: string | null } | null
+        { bindings: unknown; candidates: readonly string[]; providerId: string; value: SessionAddress | null } | null
     >(null);
-    const readOpenConversationSessionId = React.useCallback((): string | null => {
+    const readOpenConversationAddress = React.useCallback((): SessionAddress | null => {
         const bindings = voiceSessionBindingStore.getState();
         const cached = resolvedBindingCache.current;
         if (cached && cached.bindings === bindings
@@ -71,7 +74,7 @@ function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationPara
             return cached.value;
         }
 
-        let value: string | null = null;
+        let value: SessionAddress | null = null;
         for (const sessionId of controlSessionCandidates) {
             const binding =
                 resolveVoiceBindingBySessionId({
@@ -80,7 +83,8 @@ function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationPara
                 })
                 ?? resolveVoiceBindingBySessionId({ sessionId });
             if (binding) {
-                value = binding.conversationSessionId;
+                const address = binding.conversationSessionAddress;
+                value = cached?.value && areSessionAddressesEqual(cached.value, address) ? cached.value : address;
                 break;
             }
         }
@@ -91,16 +95,20 @@ function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationPara
         controlSessionCandidates,
         params.providerId,
     ]);
-    const openConversationSessionId = React.useSyncExternalStore(
+    const openConversationAddress = React.useSyncExternalStore(
         voiceSessionBindingStore.subscribe,
-        readOpenConversationSessionId,
-        readOpenConversationSessionId,
+        readOpenConversationAddress,
+        readOpenConversationAddress,
     );
     const fallbackOpenConversationControlSessionId = React.useMemo(
         () => controlSessionCandidates[0] ?? null,
         [controlSessionCandidates],
     );
-    return { openConversationSessionId, fallbackOpenConversationControlSessionId };
+    return {
+        openConversationAddress,
+        openConversationSessionId: openConversationAddress?.sessionId ?? null,
+        fallbackOpenConversationControlSessionId,
+    };
 }
 
 /** Demanded by the compact line only; unchanged text is a stable external-store snapshot. */
@@ -144,6 +152,31 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
+export function useVoiceSurfaceCanonicalTranscript(sessionId: string | null): readonly CanonicalVoiceTranscriptItem[] {
+    const subscribeCanonical = React.useCallback(
+        (listener: () => void) => sessionId
+            ? subscribeCanonicalVoiceTranscript(sessionId, listener)
+            : () => {},
+        [sessionId],
+    );
+    const readCanonical = React.useCallback(
+        () => sessionId
+            ? readCanonicalVoiceTranscriptSnapshot(sessionId)
+            : EMPTY_CANONICAL_ENTRIES,
+        [sessionId],
+    );
+    return React.useSyncExternalStore(subscribeCanonical, readCanonical, readCanonical);
+}
+
+/** Local capture can still hold its first partial at the control until the next partial reaches the carrier. */
+export function useVoiceSurfaceLocalCapturePartial(sessionId: string | null): CanonicalVoiceTranscriptItem | null {
+    const subscribe = React.useCallback((listener: () => void) =>
+        sessionId ? subscribeCanonicalVoiceTranscript(sessionId, listener) : () => {}, [sessionId]);
+    const read = React.useCallback(() =>
+        sessionId ? readLocalVoiceCapturePartial(sessionId) : null, [sessionId]);
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
 export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversationParams) {
     const { openConversationSessionId, fallbackOpenConversationControlSessionId } = useVoiceSurfaceConversationBinding(params);
     const transcriptEnabled = params.transcriptEnabled;
@@ -176,19 +209,7 @@ export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversatio
             storedSessionId,
         );
     }, [storedSessionId, conversationMessagesSlice, language]);
-    const subscribeCanonical = React.useCallback(
-        (listener: () => void) => transcriptEnabled && canonicalSessionId
-            ? subscribeCanonicalVoiceTranscript(canonicalSessionId, listener)
-            : () => {},
-        [canonicalSessionId, transcriptEnabled],
-    );
-    const readCanonical = React.useCallback(
-        () => transcriptEnabled && canonicalSessionId
-            ? readCanonicalVoiceTranscriptSnapshot(canonicalSessionId)
-            : EMPTY_CANONICAL_ENTRIES,
-        [canonicalSessionId, transcriptEnabled],
-    );
-    const canonicalEntries = React.useSyncExternalStore(subscribeCanonical, readCanonical, readCanonical);
+    const canonicalEntries = useVoiceSurfaceCanonicalTranscript(transcriptEnabled ? canonicalSessionId : null);
     const mergedTranscriptEntries: readonly VoiceSurfaceTranscriptEntry[] = React.useMemo(
         () => transcriptEnabled
             ? mergeVoiceSurfaceTranscriptEntries(transcriptEntries, canonicalEntries)

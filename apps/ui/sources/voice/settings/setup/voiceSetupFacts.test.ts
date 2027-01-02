@@ -4,6 +4,7 @@ import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { deriveVoiceSetupFacts, readVoiceSetupTryTurn } from './voiceSetupFacts';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 
+import { createCanonicalVoiceTranscriptProjector, deriveCanonicalVoiceTranscriptEntryId } from '@/voice/transcript/canonicalProjector';
 import { selectVoiceTranscriptEntriesForConversationSession } from '@/voice/transcript/voiceTranscriptSelectors';
 import { buildVoiceTranscriptNoteMeta } from '@/voice/transcript/voiceTranscriptNoteMeta';
 
@@ -96,33 +97,56 @@ describe('Voice setup facts', () => {
 describe('Voice setup try turn', () => {
     // The input owner's recorded shape for a direct-Session spoken turn (live QA 2026-11-23, Account F).
     const spokenMeta = { happierProvenanceV1: { v: 1, kind: 'voice' } };
-    const typedMeta = { sentFrom: 'web' };
+    const typedMeta = { sentFrom: 'web' } as const;
 
     it('shows only the reply in Try while keeping continuation notes in the transcript', () => {
         const thought: Message = { ...reply, id: 'thought', createdAt: 15, text: 'Thinking', isThinking: true };
         const note: Message = { ...reply, id: 'note', createdAt: 30, text: 'Continued here', meta: buildVoiceTranscriptNoteMeta() };
         const project = (messages: Message[]) => selectVoiceTranscriptEntriesForConversationSession(
             { sessionMessages: { conversation: { messages } } }, 'conversation');
-        const read = (messages: Message[], projected: boolean) => readVoiceSetupTryTurn({
-            messages: projected ? [] : messages, pending: [], since: 0,
-            transcriptEntries: projected ? project(messages) : [],
-        });
+        const read = (messages: Message[]) => readVoiceSetupTryTurn({ messages, pending: [], since: 0 });
         expect(project([user, thought, reply, note]).map(({ kind }) => kind)).toEqual(['user', 'assistant', 'note']);
-        for (const projected of [false, true]) {
-            expect(read([user, thought], projected)).toEqual({ said: user.text, reply: null });
-            expect(read([user, thought, reply, note], projected)).toEqual({ said: user.text, reply: reply.text });
-        }
+        expect(read([user, thought])).toEqual({ said: user.text, reply: null });
+        expect(read([user, thought, reply, note])).toEqual({ said: user.text, reply: reply.text });
+    });
+
+    it('does not reclassify a typed transcript echo as speech or treat a note as its reply', () => {
+        const typed = { ...user, id: 'typed', createdAt: 100, meta: typedMeta } satisfies Message;
+        const answer = { ...reply, createdAt: 110, meta: undefined } satisfies Message;
+        const note = { ...reply, id: 'note', createdAt: 120, meta: buildVoiceTranscriptNoteMeta() } satisfies Message;
+        const read = (messages: Message[]) => readVoiceSetupTryTurn({ messages, pending: [], since: 50 });
+        const messages = [typed, answer, note];
+        const transcript = selectVoiceTranscriptEntriesForConversationSession(
+            { sessionMessages: { conversation: { messages } } }, 'conversation');
+        expect(transcript.map(entry => entry.kind)).toEqual(['user', 'assistant', 'note']);
+        expect(read(messages)).toEqual({ said: null, reply: null });
+        expect(read([{ ...user, createdAt: 100 }, note])).toEqual({ said: user.text, reply: null });
+        expect(read([{ ...user, createdAt: 100 }, answer, note])).toEqual({ said: user.text, reply: answer.text });
     });
 
     it('orders live and written turns together so a new queued utterance clears the previous live reply', () => {
-        const transcriptEntries = [
-            { kind: 'user', text: 'First question', createdAt: 100 },
-            { kind: 'assistant', text: 'First answer', createdAt: 110 },
-        ];
-        expect(readVoiceSetupTryTurn({ messages: [], pending: [], since: 50, transcriptEntries }))
-            .toEqual({ said: 'First question', reply: 'First answer' });
-        const pending = [{ text: 'Next question', createdAt: 120, rawRecord: { meta: spokenMeta } }];
-        expect(readVoiceSetupTryTurn({ messages: [], pending, since: 50, transcriptEntries }))
+        let now = 100;
+        const projector = createCanonicalVoiceTranscriptProjector({ nowMs: () => now });
+        const event = { v: 1, epoch: 1, revision: 1, provenance: 'live', type: 'voice.transcript.final' };
+        expect(projector.project({ ...event, eventId: 'question', itemId: 'question', sequence: 1,
+            role: 'user', text: 'First question' }).status).toBe('applied');
+        now = 120;
+        expect(projector.project({ ...event, eventId: 'answer', itemId: 'answer', sequence: 2,
+            role: 'assistant', text: 'First answer' }).status).toBe('applied');
+        now = 140;
+        expect(projector.project({ ...event, type: 'voice.transcript.corrected', eventId: 'correction',
+            itemId: 'question', sequence: 3, revision: 2, role: 'user', text: 'First question, corrected' }).status).toBe('applied');
+        const canonical = projector.snapshot();
+        const read = (pending: { text: string; createdAt: number; rawRecord: unknown }[]) =>
+            readVoiceSetupTryTurn({ messages: [], pending, since: 50, canonical });
+        expect(canonical.map(entry => entry.createdAt)).toEqual([100, 120]);
+        expect(read([])).toEqual({ said: 'First question, corrected', reply: 'First answer' });
+        const stored = { ...user, createdAt: 130, localId: deriveCanonicalVoiceTranscriptEntryId(canonical[0]!) };
+        expect(readVoiceSetupTryTurn({ messages: [stored], pending: [], since: 50, canonical }))
+            .toEqual({ said: 'First question, corrected', reply: 'First answer' });
+        expect(read([{ text: 'Typed question', createdAt: 110, rawRecord: { meta: typedMeta } }]))
+            .toEqual({ said: 'First question, corrected', reply: null });
+        expect(read([{ text: 'Next question', createdAt: 150, rawRecord: { meta: spokenMeta } }]))
             .toEqual({ said: 'Next question', reply: null });
     });
 

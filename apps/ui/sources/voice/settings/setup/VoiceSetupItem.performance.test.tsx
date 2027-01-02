@@ -350,6 +350,112 @@ describe('Home Voice setup demand', () => {
         expect(hook.getCurrent()).toBe(true);
     });
 
+    it('keeps a loaded two-row exchange in call A after an empty call B ends', async () => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: true } }));
+        onTestFinished(account.dispose);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { useFinishedVoiceCall } = await import('./useFinishedVoiceCall');
+        const { hasRetainedVoiceInputAndReply } = await import('./voiceSetupFacts');
+        const { setVoiceSessionSnapshot, getVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+        const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { act } = await import('react-test-renderer');
+        onTestFinished(resetVoiceSessionStoreForTests);
+        const { serverId } = account.scope;
+        const metadata = { path: '/', host: 'h', ...buildVoiceTranscriptHistorySessionMetadata() };
+        const keep = (id: string, messages: Message[]) => {
+            const session = createSessionFixture({ id, serverId, active: false, seq: messages.length, metadata });
+            storage.setState(state => ({
+                sessions: { ...state.sessions, [id]: session },
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                    [serverId]: { ...state.sessionListRowsByServerId[serverId], [id]: buildSessionListRenderableFromSession(session) } },
+                sessionMessages: { ...state.sessionMessages, [id]: createSessionMessagesFixture({
+                    isLoaded: true, messageIdsOldestFirst: messages.map(message => message.id),
+                    messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                }) },
+            }));
+        };
+        const hook = await renderHook(({ enabled }) => useFinishedVoiceCall(enabled), {
+            initialProps: { enabled: false },
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>,
+        });
+        onTestFinished(hook.unmount);
+        const idle = getVoiceSessionSnapshot();
+        const meta = { happier: { kind: 'conversation_turn.v1', payload: { v: 1 },
+            conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } } } as const;
+        const spoken: Message = { kind: 'user-text', id: 'question', localId: 'voice-realtime:a:user:question',
+            seq: 1, createdAt: 1, text: 'Question', meta };
+        const answer: Message = { kind: 'agent-text', id: 'answer', localId: 'voice-realtime:a:assistant:answer',
+            seq: 2, createdAt: 2, text: 'Answer', meta };
+        expect(hasRetainedVoiceInputAndReply([spoken, answer])).toBe(true);
+        await act(async () => {
+            setVoiceSessionSnapshot({ ...idle, status: 'connected' });
+            keep('call-a', [spoken, answer]);
+            keep('call-b', []);
+        });
+        await hook.rerender({ enabled: true });
+        expect(hook.getCurrent()).toBe(false);
+        await act(async () => setVoiceSessionSnapshot({ ...idle, status: 'disconnected' }));
+        expect(hook.getCurrent()).toBe(true);
+    });
+
+    it.each([2, 20, 200])('stops at the newest proven call after End (%i rows per call)', async (rowsPerCall) => {
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: true } }));
+        onTestFinished(account.dispose);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { useFinishedVoiceCall } = await import('./useFinishedVoiceCall');
+        const { setVoiceSessionSnapshot, getVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+        const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { act } = await import('react-test-renderer');
+        onTestFinished(resetVoiceSessionStoreForTests);
+        const { serverId } = account.scope;
+        const reads = Array<number>(20).fill(0);
+        const meta = { happier: { kind: 'conversation_turn.v1', payload: { v: 1 },
+            conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } } } as const;
+        const calls = reads.map((_, index) => createSessionFixture({ id: `call-${index}`, serverId, active: false, seq: 3, createdAt: index + 1,
+            metadata: { path: '/', host: 'h', ...buildVoiceTranscriptHistorySessionMetadata() } }));
+        const words = (index: number, answered: boolean) => {
+            const messages: Message[] = Array.from({ length: rowsPerCall }, (_, row) => ({
+                kind: row === 0 && answered ? 'user-text' : 'agent-text', id: `row-${row}`, localId: null,
+                get seq() { reads[index] += 1; return row + 1; },
+                createdAt: row + 1, text: row === 0 ? 'Question' : 'Answer', meta,
+            }));
+            return createSessionMessagesFixture({
+                isLoaded: true, messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+            });
+        };
+        const idle = getVoiceSessionSnapshot();
+        await act(async () => {
+            setVoiceSessionSnapshot({ ...idle, status: 'connected' });
+            storage.setState(state => ({
+                sessions: { ...state.sessions, ...Object.fromEntries(calls.map(call => [call.id, call])) },
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: {
+                    ...state.sessionListRowsByServerId[serverId],
+                    ...Object.fromEntries(calls.map(call => [call.id, buildSessionListRenderableFromSession(call)])),
+                } },
+                sessionMessages: Object.fromEntries(calls.map((call, index) => [call.id, words(index, index === 19)])),
+            }));
+        });
+        const hook = await renderHook(() => useFinishedVoiceCall(true), {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>,
+        });
+        onTestFinished(hook.unmount);
+        expect(hook.getCurrent()).toBe(false);
+        await act(async () => setVoiceSessionSnapshot({ ...idle, status: 'disconnected' }));
+        expect(hook.getCurrent()).toBe(true);
+        const loadWords = (index: number, answered: boolean) => storage.setState(state => ({
+            sessionMessages: { ...state.sessionMessages, [calls[index].id]: words(index, answered) },
+        }));
+        reads.fill(0);
+        await act(async () => loadWords(0, false));
+        expect(hook.getCurrent()).toBe(true);
+        expect(reads.reduce((total, count) => total + count, 0)).toBe(rowsPerCall);
+        await act(async () => loadWords(19, false));
+        expect(hook.getCurrent()).toBe(false);
+    });
+
     it('keeps setup available when the dismissal Artifact cannot be read', async () => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });

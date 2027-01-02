@@ -35,6 +35,8 @@ import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHub
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import type { CanonicalVoiceTranscriptAttempt } from '@/voice/transcript/canonicalProjector';
 
 // The exercised SDK is the web transport; jsdom alone does not select the
@@ -101,8 +103,13 @@ it.each([
     { source: 'durable', endBeforeReply: true, restartBeforeInput: false },
     { source: 'durable', endBeforeReply: false, restartBeforeInput: false, replyBeforeInput: true },
     { source: 'canonical', endBeforeReply: true, restartBeforeInput: true },
-] as const)('publishes one observed $source completion to real setup and composer consumers (reply after End: $endBeforeReply, second Try: $restartBeforeInput, reply persisted first: $replyBeforeInput)', async (scenario) => {
+    { source: 'readout', endBeforeReply: false, restartBeforeInput: false, readout: 'hosted' },
+    { source: 'readout', endBeforeReply: false, restartBeforeInput: false, readout: 'hidden-local' },
+    { source: 'readout', endBeforeReply: false, restartBeforeInput: false, readout: 'open-local' },
+    { source: 'readout', endBeforeReply: false, restartBeforeInput: false, readout: 'other-home' },
+] as const)('shows the $source result in Setup ($readout, reply after End: $endBeforeReply, second Try: $restartBeforeInput, reply persisted first: $replyBeforeInput)', async (scenario) => {
     const { source, endBeforeReply, restartBeforeInput } = scenario;
+    const readout = 'readout' in scenario ? scenario.readout : null;
     const liveTry = source === 'canonical' && !endBeforeReply;
     const replyBeforeInput = 'replyBeforeInput' in scenario && scenario.replyBeforeInput;
     const initial = storage.getState();
@@ -195,7 +202,8 @@ it.each([
     const restoreRuntimeFetch = pushRuntimeFetchOverlay(next => async (input, init) =>
         await answerElevenLabsProviderApi(input, init) ?? await next(input, init));
     const scope = { serverId: connection.home.id, accountId: 'completion-account' };
-    const conversation = { serverId: connection.home.id, sessionId: 'conversation' };
+    const conversation = { serverId: readout === 'other-home' ? 'retained-home' : scope.serverId, sessionId: 'conversation' };
+    const conversationScope = { ...scope, serverId: conversation.serverId };
     const binding = { adapterId: 'local_conversation', controlSessionId: 'control', conversationSessionId: conversation.sessionId,
         conversationSessionAddress: conversation, transcriptMode: 'synthetic' as const, lifetime: 'runtime_attempt' as const,
         targetSessionAddress: null, updatedAt: 1 };
@@ -215,7 +223,8 @@ it.each([
     function Scene() {
         const control = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
         const setup = useVoiceSetupBlock({ layout: 'wide', inPlace: true,
-            attemptTarget: { kind: 'session', sessionAddress: conversation } });
+            attemptTarget: readout === 'hosted' ? VOICE_ATTEMPT_IDLE_TARGET_GLOBAL
+                : { kind: 'session', sessionAddress: conversation } });
         const panel = setup?.renderPanel?.({ close() {} });
         return <>
             {source === 'durable' ? <VoiceSessionRuntime /> : <VoiceSetupFirstSuccessRuntime />}
@@ -231,19 +240,99 @@ it.each([
     const carrierDelivery = observeStorageSubscriptionDeliveries((paths, origin) =>
         origin.includes('/voice/session/VoiceSessionRuntime.tsx') && paths.some(path => path[1] === 'sessions'));
     try {
-        const session = createSessionFixture({ id: 'conversation', serverId: scope.serverId, seq: 10 });
+        const session = createSessionFixture({ id: 'conversation', serverId: conversation.serverId, seq: 10 });
         if (!session.metadata) throw new Error('Conversation Session metadata missing');
         storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope,
             sessions: { conversation: { ...session, metadata: writeVoiceConversationScopeMetadata(
                 { ...session.metadata, ...buildVoiceTranscriptHistorySessionMetadata() }, { kind: 'voice_home' }) } } });
         publish([]);
-        if (source === 'canonical') canonicalAttempt = beginCanonicalVoiceTranscriptAttempt({ conversationSessionId: conversation.sessionId });
+        if (source !== 'durable') canonicalAttempt = beginCanonicalVoiceTranscriptAttempt({ conversationSessionId: conversation.sessionId });
         else {
             await sync.refreshAccountSettingsFromServer(1, scope);
             await sync.refreshMachines();
         }
+        if (readout === 'hosted') {
+            storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+                voice: acceptHostedVoiceProcessing(voiceSettingsParse({ providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID })),
+            }, storage.getState().settings));
+        }
         setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
         screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}><Scene /></InjectedAuthProvider>);
+        if (readout && canonicalAttempt) {
+            const mounted = screen;
+            const attempt = canonicalAttempt;
+            const hosted = readout === 'hosted';
+            const openLocal = readout === 'open-local';
+            const otherHome = readout === 'other-home';
+            const adapterId = hosted ? HAPPIER_HOSTED_VOICE_PROVIDER_ID : binding.adapterId;
+            const controlSessionId = hosted ? VOICE_AGENT_GLOBAL_SESSION_ID
+                : openLocal ? conversation.sessionId : binding.controlSessionId;
+            const bound = { ...binding, adapterId, controlSessionId };
+            const connected = { adapterId, sessionId: controlSessionId, status: 'connected', mode: 'listening', canStop: true } as const;
+            const context = { accountScope: conversationScope, conversationScope: { kind: 'voice_home' } as const };
+            const assertHeard = (text: string) => {
+                expect(mounted.findByTestId('voice-setup.try.heard')?.props.children).toBe(text);
+            };
+            const project = (sequence: number, role: 'user' | 'assistant', text: string,
+                type: 'voice.transcript.updated' | 'voice.transcript.final' | 'voice.transcript.corrected' = 'voice.transcript.updated') => {
+                expect(projectCanonicalVoiceTranscriptEvent({
+                    conversationSessionId: conversation.sessionId,
+                    event: { v: 1, type, epoch: attempt.epoch, sequence,
+                        revision: sequence, eventId: `readout-${sequence}`, itemId: role,
+                        role, text, provenance: 'live' },
+                })?.status).toBe('applied');
+            };
+
+            await act(async () => {
+                if (hosted || otherHome) voiceSessionBindingStore.getState().bind(bound);
+                setVoiceSessionSnapshot(connected, otherHome ? bound : null, context);
+            });
+            expect(mounted.findByTestId('voice-setup.try')).not.toBeNull();
+            expect(mounted.findAllByTestId('voice-setup.try.heard')).toHaveLength(0);
+            await act(async () => {
+                if (hosted) project(1, 'user', 'What');
+                else projectLocalVoiceCapturePartial(otherHome ? conversation.sessionId : controlSessionId,
+                    otherHome ? 'Words from the active Home' : 'What');
+            });
+            if (otherHome) {
+                expect(mounted.findAllByTestId('voice-setup.try.heard')).toHaveLength(0);
+                const now = Date.now();
+                await act(async () => publish(messages.map((row, index) => ({
+                    ...row, createdAt: now + index, text: index === 0 ? 'What are' : 'Reply from the retained Home',
+                }))));
+                assertHeard('What are');
+                expect(mounted.getTextContent()).toContain('Reply from the retained Home');
+                return;
+            }
+
+            assertHeard('What');
+            expect(mounted.findByTestId('voice-setup.try.reply')).toBeNull();
+            if (!hosted && !openLocal) {
+                await act(async () => {
+                    voiceSessionBindingStore.getState().bind(bound);
+                    setVoiceSessionSnapshot(connected, bound, context);
+                });
+                assertHeard('What');
+            }
+            await act(async () => {
+                if (hosted) project(2, 'user', 'What are');
+                else projectLocalVoiceCapturePartial(conversation.sessionId, 'What are');
+            });
+            assertHeard('What are');
+            await act(async () => {
+                if (!hosted) clearLocalVoiceCapturePartial();
+                project(3, 'user', 'What are', 'voice.transcript.final');
+                project(4, 'assistant', 'A reply to the spoken phrase');
+            });
+            assertHeard('What are');
+            expect(mounted.findByTestId('voice-setup.try.reply')).not.toBeNull();
+            expect(mounted.getTextContent()).toContain('A reply to the spoken phrase');
+            await act(async () => project(5, 'user', 'What are my', 'voice.transcript.corrected'));
+            assertHeard('What are my');
+            expect(mounted.findByTestId('voice-setup.try.reply')).not.toBeNull();
+            expect(mounted.getTextContent()).toContain('A reply to the spoken phrase');
+            return;
+        }
         let starting: Promise<void> | undefined;
         if (source === 'durable') await act(async () => { starting = voiceSessionManager.toggle(conversation); });
         await act(async () => {
@@ -276,11 +365,20 @@ it.each([
                 }) }) } })]);
         }
         if (liveTry) {
+            const typed: Message = {
+                kind: 'user-text', id: 'typed-echo', localId: null, seq: 11,
+                createdAt: Date.now(), text: 'Typed question', meta: { sentFrom: 'web' },
+            };
+            await act(async () => publish([typed]));
+            expect(screen.findByTestId('voice-setup.try.heard')).toBeNull();
+            expect(screen.findByType(VoiceSetupPanel).props.model.facts.firstTurnComplete).toBe(false);
+            await act(async () => publish([]));
             expect(tryCommits).toBeGreaterThan(0);
             tryCommits = 0;
             act(() => projectLocalVoiceCapturePartial(conversation.sessionId, 'Hello Happier'));
             try {
                 expect(tryCommits).toBe(1);
+                expect(screen.findByTestId('voice-setup.try.heard')).not.toBeNull();
                 const meter = voiceRuntimeLevelStore.open({ channel: 'input', sourceId: 'setup-try-count' });
                 try {
                     act(() => meter.write(0.25));
@@ -416,6 +514,7 @@ it.each([
         if (canonicalAttempt) await releaseCanonicalVoiceTranscriptConversation({
             conversationSessionId: conversation.sessionId, attemptIdentity: canonicalAttempt.attemptIdentity,
         });
+        if (readout) clearLocalVoiceCapturePartial();
         voiceSessionBindingStore.getState().unbind(conversation.sessionId);
         voiceSessionBindingStore.getState().unbind('next-conversation');
         carrierDelivery.restore();

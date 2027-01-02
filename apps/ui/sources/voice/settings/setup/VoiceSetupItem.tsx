@@ -17,17 +17,22 @@ import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 import { VoiceQuotaActions } from '@/components/voice/presence/VoiceQuotaActions';
 import { VoiceTransport } from '@/components/voice/presence/VoiceTransport';
 import { registerVoiceSetupPresentation } from '@/components/voice/presence/voiceCompanionSectionReveal';
-import { useVoiceSurfaceConversationState } from '@/components/voice/surface/useVoiceSurfaceConversationState';
+import {
+    useVoiceSurfaceCanonicalTranscript,
+    useVoiceSurfaceConversationBinding,
+    useVoiceSurfaceLocalCapturePartial,
+} from '@/components/voice/surface/useVoiceSurfaceConversationState';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useHomeHubArtifactLayout } from '@/components/hub/layout/useHomeHubArtifactLayout';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import { useSessionPendingMessages } from '@/sync/store/hooks';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
-import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t, usePreferredLanguage } from '@/text';
 import {
@@ -46,10 +51,11 @@ import { resolveVoiceSettingsRecoveryTarget } from '@/voice/settings/voiceSettin
 import { recoverVoiceSettingsReadiness } from '@/voice/settings/voiceSettingsRecovery';
 import { useVoiceProviderDeclarationDemand } from '@/voice/registry/useVoiceProviderDeclarationDemand';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
+import { getVoiceSessionActiveAccountScope } from '@/voice/session/voiceSessionStore';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
-import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 
 import { useFinishedVoiceCall } from './useFinishedVoiceCall';
 import { useVoiceSetupConversationMessages, useVoiceSetupDismissed, useVoiceSetupItem, VOICE_SETUP_STEP_ID } from './useVoiceSetupItem';
@@ -354,8 +360,7 @@ function nextLabel(next: VoiceSetupFacts['steps'][number]['id'] | null): string 
 /**
  * The first try, live (lab T1/SC): the suggested phrase lit by what the recognizer really heard, the
  * microphone line with the call's status and transport (End stays one press away), and the reply.
- * Heard words and the reply come from the conversation's own transcript owner, the same projection
- * the Voice section reads; nothing here recognizes or stores speech.
+ * Heard words and the reply come from the conversation's own transcript and Pending input; nothing here recognizes or stores speech.
  */
 const VoiceSetupTryReadout = React.memo(function VoiceSetupTryReadout(props: Readonly<{ voice: VoiceAttemptControlProjection }>) {
     const voiceSettings = useSetting('voice');
@@ -363,27 +368,39 @@ const VoiceSetupTryReadout = React.memo(function VoiceSetupTryReadout(props: Rea
     const snapshot = useVoiceSessionSnapshot();
     useVoiceProviderRegistryRevision(voiceProviderRegistry);
     const providerId = resolveVoicePresentedProviderId(snapshot, canonicalVoice, voiceProviderRegistry) ?? 'off';
-    // The try is the person's own first conversation, shown in place: it reads the transcript while
-    // it runs whether or not the separate activity feed is on.
-    const { transcriptEntries } = useVoiceSurfaceConversationState({
+    const controlSessionId = props.voice.sessionId;
+    const { openConversationAddress } = useVoiceSurfaceConversationBinding({
         providerId,
-        activeControlSessionId: props.voice.sessionId,
+        activeControlSessionId: controlSessionId,
         surfaceSessionId: null,
-        transcriptEnabled: props.voice.live,
         voiceSettings,
-        unboundTranscriptSessionId: props.voice.targetSessionAddress?.sessionId,
     });
-    // Streaming input arrives through the transcript owner. Pending and stored
-    // Session rows carry the spoken input and answer after capture settles.
-    const conversation = props.voice.conversationSessionAddress ?? props.voice.targetSessionAddress ?? null;
+    const conversation = props.voice.conversationSessionAddress
+        ?? (props.voice.live ? openConversationAddress : null)
+        ?? props.voice.targetSessionAddress ?? null;
     const { messages } = useVoiceSetupConversationMessages(conversation);
-    const { messages: pending } = useSessionPendingMessages(conversation?.sessionId ?? '');
+    const scope = useActiveServerAccountScope();
+    const attemptScope = getVoiceSessionActiveAccountScope();
+    // Stored rows prove their own Home. Live transcript and Pending use bare Session IDs.
+    const conversationInHome = conversation && conversation.serverId === scope?.serverId ? conversation : null;
+    const canReadLive = props.voice.live && (attemptScope
+        ? areServerAccountScopesEqual(attemptScope, scope) && (!conversation || conversationInHome !== null)
+        : conversationInHome !== null);
+    const liveSessionId = canReadLive ? conversation?.sessionId ?? controlSessionId : null;
+    const canonical = useVoiceSurfaceCanonicalTranscript(liveSessionId);
+    const controlPartial = useVoiceSurfaceLocalCapturePartial(
+        canReadLive && controlSessionId !== liveSessionId ? controlSessionId : null,
+    );
+    const { messages: pending } = useSessionPendingMessages(conversationInHome?.sessionId ?? '', undefined, scope);
     const turn = React.useMemo(() => {
-        const current = readVoiceSetupTryTurn({ messages, pending, transcriptEntries, since: props.voice.elapsedStartedAt });
+        const current = readVoiceSetupTryTurn({
+            messages, pending, canonical: controlPartial ? [...canonical, controlPartial] : canonical,
+            since: props.voice.elapsedStartedAt,
+        });
         const reply = current.reply;
         // The reply is a glimpse: the chat beside it renders the full Markdown.
         return { said: current.said, reply: reply ? stripMarkdown(reply) : null };
-    }, [messages, pending, props.voice.elapsedStartedAt, transcriptEntries]);
+    }, [messages, pending, props.voice.elapsedStartedAt, canonical, controlPartial]);
     const phrase = t('voiceMoments.setupTryPhrase');
     const heard = React.useMemo(() => resolveVoiceSetupHeardPhrase(phrase, turn.said), [phrase, turn.said]);
     return (

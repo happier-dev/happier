@@ -4,7 +4,8 @@ import { readVoiceAgentTurnPayloadFromMeta } from '@happier-dev/protocol/message
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import type { MicrophonePermissionState } from '@/utils/platform/microphonePermissions';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
-import { readCanonicalVoiceTranscriptAttemptKey } from '@/voice/transcript/canonicalProjector';
+import { deriveCanonicalVoiceTranscriptEntryId, readCanonicalVoiceTranscriptAttemptKey, type CanonicalVoiceTranscriptItem } from '@/voice/transcript/canonicalProjector';
+import { resolveVoiceTranscriptEntryId } from '@/voice/transcript/voiceTranscriptEntryIdentity';
 import { hasVoiceTranscriptNoteMeta } from '@/voice/transcript/voiceTranscriptNoteMeta';
 
 export type VoiceSetupInput = Readonly<{
@@ -63,25 +64,31 @@ export function readVoiceSetupTryTurn(input: Readonly<{
     messages: readonly Message[];
     pending: readonly Readonly<{ text: string; createdAt: number; rawRecord?: unknown }>[];
     since: number | null;
-    transcriptEntries?: readonly Readonly<{ kind: string; text: string; createdAt: number }>[];
+    canonical?: readonly CanonicalVoiceTranscriptItem[];
 }>): Readonly<{ said: string | null; reply: string | null }> {
     type Row = Readonly<{ at: number } & (
         { kind: 'spoken' | 'reply'; text: string } | { kind: 'typed' }
     )>;
     const rows: Row[] = [];
-    for (const entry of input.transcriptEntries ?? []) {
-        if (!entry.text.trim()) continue;
-        if (entry.kind === 'user') rows.push({ at: entry.createdAt, kind: 'spoken', text: entry.text });
-        else if (entry.kind === 'assistant') rows.push({ at: entry.createdAt, kind: 'reply', text: entry.text });
+    const liveById = new Map<string, CanonicalVoiceTranscriptItem>();
+    for (const item of input.canonical ?? []) {
+        if (item.provenance === 'live' && item.text.trim()) liveById.set(deriveCanonicalVoiceTranscriptEntryId(item), item);
     }
     for (const message of input.messages) {
+        const id = liveById.size ? resolveVoiceTranscriptEntryId(message) : null;
+        const live = id ? liveById.get(id) : undefined;
+        if (live && id) liveById.delete(id);
+        const at = live?.createdAt ?? message.createdAt;
         if (message.kind === 'user-text' && message.text.trim()) {
             rows.push(isSpokenInput(message.meta)
-                ? { at: message.createdAt, kind: 'spoken', text: message.text }
+                ? { at, kind: 'spoken', text: live?.text ?? message.text }
                 : { at: message.createdAt, kind: 'typed' });
         } else if (message.kind === 'agent-text' && !message.isThinking && message.text.trim() && !hasVoiceTranscriptNoteMeta(message.meta)) {
-            rows.push({ at: message.createdAt, kind: 'reply', text: message.text });
+            rows.push({ at, kind: 'reply', text: live?.text ?? message.text });
         }
+    }
+    for (const item of liveById.values()) {
+        rows.push({ at: item.createdAt, kind: item.role === 'user' ? 'spoken' : 'reply', text: item.text });
     }
     for (const queued of input.pending) {
         const meta = queued.rawRecord && typeof queued.rawRecord === 'object' ? (queued.rawRecord as { meta?: unknown }).meta : undefined;

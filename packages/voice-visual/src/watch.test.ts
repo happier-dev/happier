@@ -273,6 +273,17 @@ it('projects the chosen fractional area before rounding a decoded frame to pixel
     expect(states()).toEqual([{ kind: 'region', status: 'watching' }, { kind: 'region', status: 'changed' }]);
 });
 
+it('does not watch the pixel before an exactly rescaled left edge', () => {
+    const { deliver, states } = watchMarkedArea([
+        { id: 'box', kind: 'rectangle', color: 'red', size: 'm', rect: { x: 800, y: 0, width: 16, height: 2 } },
+    ], 1280, 2);
+    deliver(computerFrame(1512, 2));
+    deliver(computerFrame(1512, 2, 944));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }]);
+    deliver(computerFrame(1512, 2, 944, 945));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }, { kind: 'region', status: 'changed' }]);
+});
+
 it('releases a whole-picture watch when its shape changes with the same byte count', () => {
     const share = new AbortController();
     const binding = { signal: share.signal, marks: createVoicePictureMarks(share.signal) } as unknown as VoiceVisualComputerBinding;

@@ -690,6 +690,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         const existing = canonicalProjectors.get(conversationSessionId);
         if (existing) return existing;
         const created = createCanonicalVoiceTranscriptProjector({
+            nowMs,
             persistFinal: (item) => {
                 projectTextMessage({
                     conversationSessionId,
@@ -894,11 +895,14 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             localCapture = { sessionId, item: {
                 epoch: 0, attemptIdentity: 'local-capture', itemId: 'input', role: 'user',
                 text, final: false, corrected: false, revision: 1,
+                createdAt: localCapture?.sessionId === sessionId ? localCapture.item.createdAt : nowMs(),
                 firstSequence: 0, lastSequence: 0, provenance: 'live', announce: 'none',
             } };
             if (previousSessionId && previousSessionId !== sessionId) publishCanonicalSnapshot(previousSessionId);
             publishCanonicalSnapshot(sessionId);
         },
+        readLocalCapturePartial: (sessionId: string): CanonicalVoiceTranscriptItem | null =>
+            localCapture?.sessionId === sessionId ? localCapture.item : null,
         clearLocalCapturePartial: (): void => {
             const previousSessionId = localCapture?.sessionId;
             if (!previousSessionId) return;

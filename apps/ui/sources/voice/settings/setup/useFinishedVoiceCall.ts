@@ -31,16 +31,21 @@ export function useFinishedVoiceCall(enabled: boolean): boolean {
     const homeKeys = React.useMemo(() => serverId ? resolveSessionListHomeSubscriptionKeys(serverId) : [], [serverId]);
     const rowsScope = React.useMemo(() => ({ sessionListRowsByServerId: homeKeys }), [homeKeys]);
     const hiddenIds = useStorage(React.useCallback(state => serverId ? Object.values(readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId) ?? {})
-        .flatMap(row => row.metadata?.hiddenSystemSession === true && (row.seq ?? 0) >= ROWS_OF_A_CALL_THAT_ANSWERED ? [row.id] : []) : [], [serverId]), rowsScope, shallow);
+        .filter(row => row.metadata?.hiddenSystemSession === true)
+        .sort((left, right) => right.createdAt - left.createdAt)
+        .map(row => row.id) : [], [serverId]), rowsScope, shallow);
     const keptScope = React.useMemo(() => ({
         sessionListRowsByServerId: homeKeys, sessions: hiddenIds, sessionMessages: hiddenIds,
     }), [hiddenIds, homeKeys]);
     const kept = useStorage(React.useCallback(state => hiddenIds.some(sessionId => {
         const address = { serverId, sessionId };
-        if (!isVoiceConversationHistorySessionMetadata(readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)?.metadata)
+        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+        if (!isVoiceConversationHistorySessionMetadata(row?.metadata)
             && !isVoiceConversationHistorySessionMetadata(readVoiceSessionOwnerMetadataFromState(state, address))) return false;
         const transcript = readStoredSessionTranscriptForAddress(state, address);
-        return !transcript?.isLoaded || hasRetainedVoiceInputAndReply(readStoredSessionMessagesFromStateLike(transcript));
+        return transcript?.isLoaded
+            ? hasRetainedVoiceInputAndReply(readStoredSessionMessagesFromStateLike(transcript))
+            : (row?.seq ?? 0) >= ROWS_OF_A_CALL_THAT_ANSWERED;
     }), [hiddenIds, serverId]), keptScope);
     return noCall && kept;
 }

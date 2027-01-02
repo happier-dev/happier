@@ -578,6 +578,12 @@ export function getVoiceSessionPresentedAttemptId(): string | null {
   return presentedAttemptId;
 }
 
+/** Account admitted for the active attempt, including before a conversation carrier is published. */
+export function getVoiceSessionActiveAccountScope(): ServerAccountScope | null {
+  return activeAttemptId && !activeAttemptLifetime?.signal.aborted
+    ? activeAttemptConversationContext?.accountScope ?? null : null;
+}
+
 export function getVoiceSessionPresentedBinding(): VoiceSessionBinding | null {
   return activeAttemptBinding;
 }

@@ -186,6 +186,10 @@ export function projectLocalVoiceCapturePartial(sessionId: string, text: string)
     projector.setLocalCapturePartial(sessionId, text);
 }
 
+export function readLocalVoiceCapturePartial(sessionId: string): CanonicalVoiceTranscriptItem | null {
+    return projector.readLocalCapturePartial(sessionId);
+}
+
 export function clearLocalVoiceCapturePartial(): void {
     projector.clearLocalCapturePartial();
 }

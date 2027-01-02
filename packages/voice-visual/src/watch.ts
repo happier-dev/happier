@@ -35,12 +35,10 @@ function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Bound
 function frameRegion(frame: FrameSize, held: HeldRegion | null): Region {
     if (!held) return { x: 0, y: 0, width: frame.width, height: frame.height };
     const { image, region } = held;
-    const scaleX = frame.width / image.width;
-    const scaleY = frame.height / image.height;
-    const x0 = Math.max(0, Math.floor(region.left * scaleX));
-    const y0 = Math.max(0, Math.floor(region.top * scaleY));
-    const right = region.right * scaleX;
-    const bottom = region.bottom * scaleY;
+    const x0 = Math.max(0, Math.floor(region.left * frame.width / image.width));
+    const y0 = Math.max(0, Math.floor(region.top * frame.height / image.height));
+    const right = region.right * frame.width / image.width;
+    const bottom = region.bottom * frame.height / image.height;
     const x1 = Math.min(frame.width, region.includesRight ? Math.floor(right) + 1 : Math.ceil(right));
     const y1 = Math.min(frame.height, region.includesBottom ? Math.floor(bottom) + 1 : Math.ceil(bottom));
     return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };

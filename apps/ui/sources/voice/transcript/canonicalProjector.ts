@@ -14,6 +14,7 @@ export type CanonicalVoiceTranscriptItem = Readonly<{
   final: boolean;
   corrected: boolean;
   revision: number;
+  createdAt: number;
   firstSequence: number;
   lastSequence: number;
   provenance: 'live' | 'replay';
@@ -100,6 +101,7 @@ export function readCanonicalVoiceTranscriptAttemptKey(id: unknown, role: 'user'
 }
 
 type CanonicalVoiceTranscriptProjectorDeps = Readonly<{
+  nowMs?: () => number;
   maxDiagnostics?: number;
   persistFinal?: (item: CanonicalVoiceTranscriptItem) => void;
   onProjection?: (item: CanonicalVoiceTranscriptItem) => void;
@@ -124,6 +126,7 @@ function eventFingerprint(event: VoiceTranscriptCanonicalEventV1): string {
 }
 
 export function createCanonicalVoiceTranscriptProjector(deps: CanonicalVoiceTranscriptProjectorDeps = {}) {
+  const nowMs = deps.nowMs ?? Date.now;
   const maxDiagnostics = clampPositiveInteger(deps.maxDiagnostics, 64);
   const items = new Map<string, CanonicalVoiceTranscriptItem>();
   const seenEventIds = new Map<string, string>();
@@ -345,6 +348,7 @@ export function createCanonicalVoiceTranscriptProjector(deps: CanonicalVoiceTran
       final: event.type === 'voice.transcript.final' || isCorrection,
       corrected: isCorrection,
       revision: event.revision,
+      createdAt: previous?.createdAt ?? finalized?.createdAt ?? nowMs(),
       firstSequence: previous?.firstSequence ?? finalized?.firstSequence ?? event.sequence,
       lastSequence: event.sequence,
       provenance: event.provenance,
@@ -455,6 +459,7 @@ export function createCanonicalVoiceTranscriptProjector(deps: CanonicalVoiceTran
       final: true,
       corrected: isCorrection,
       revision: event.revision,
+      createdAt: previousAuthority?.createdAt ?? finalized?.createdAt ?? nowMs(),
       firstSequence: previousAuthority?.firstSequence ?? finalized?.firstSequence ?? event.sequence,
       lastSequence: event.sequence,
       provenance: event.provenance,
