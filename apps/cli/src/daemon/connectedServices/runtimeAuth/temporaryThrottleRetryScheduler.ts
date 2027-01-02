@@ -271,6 +271,17 @@ export type RunQuotaWake = Readonly<{
   isCurrent(): boolean;
 }>;
 
+type GroupedRunQuotaWait = ConnectedServiceTemporaryThrottleRetryIntent & {
+  scope: Extract<ConnectedServiceRecoveryScope, { kind: 'run' }>;
+  groupId: string;
+  profileId: string;
+};
+
+function isGroupedRunQuotaWait(intent: ConnectedServiceTemporaryThrottleRetryIntent | null): intent is GroupedRunQuotaWait {
+  return intent?.status === 'waiting' && intent.scope?.kind === 'run'
+    && intent.continuation?.recoveryKind === 'usage_limit' && Boolean(intent.groupId && intent.profileId);
+}
+
 type RunRecoveryWaiter = Readonly<{
   quotaWake?: RunQuotaWake;
   signal: AbortSignal;
@@ -513,6 +524,8 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
           ? this.#scheduler.resolveNextRetryAtMs(previous.attemptCount)
           : null;
         if (next.continuation?.recoveryKind !== 'capacity') {
+          // A refusal on the replacement gets its own wait even for the same interrupted input.
+          if (isGroupedRunQuotaWait(next) && !sameAccount) return next;
           if (previous && retryBackoffAtMs !== null) {
             return { ...next, attemptCount: previous.attemptCount,
               nextRetryAtMs: retryBackoffAtMs };
@@ -586,16 +599,40 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     store: ProviderAccountUsageStore;
     serviceId?: ConnectedAccountServiceKey;
     groupId?: string;
+    attached?: Readonly<{
+      readGroup: RunQuotaWake['readGroup'];
+      ownsRun(runId: string): Promise<boolean>;
+    }>;
   }>): Promise<void> {
     const groups = new Map<string, Promise<QualifiedConnectedAccountGroupV4 | null>>();
+    const matchesPool = (intent: ConnectedServiceTemporaryThrottleRetryIntent | null): intent is GroupedRunQuotaWait =>
+      isGroupedRunQuotaWait(intent) && (!input.serviceId || input.serviceId === intent.serviceId)
+        && (!input.groupId || input.groupId === intent.groupId);
     const waiters = [...this.#runWaiters].filter(([, waiter]) => waiter.quotaWake?.store === input.store && !waiter.signal.aborted);
-    const read = this.#scheduler.readSnapshot(waiters.map(([sessionId]) => sessionId), { schedule: false });
-    await Promise.all(waiters.flatMap(([sessionId, waiter]) => {
-      const intent = read(sessionId);
-      if (!intent?.groupId || (input.serviceId && input.serviceId !== intent.serviceId)
-        || (input.groupId && input.groupId !== intent.groupId)) return [];
-      return [this.#wakeRunAfterPoolReplacement(sessionId, waiter, intent, groups)];
-    }));
+    const attached = input.attached;
+    const unhostedKeys = attached ? this.#scheduler.knownKeysMatching((intent, key) =>
+      matchesPool(intent) && !this.#runWaiters.has(key)) : [];
+    const read = this.#scheduler.readSnapshot([...waiters.map(([sessionId]) => sessionId), ...unhostedKeys], { schedule: false });
+    await Promise.all([
+      ...waiters.flatMap(([sessionId, waiter]) => {
+        const intent = read(sessionId);
+        return matchesPool(intent) ? [this.#wakeRunAfterPoolReplacement(sessionId, waiter, intent, groups)] : [];
+      }),
+      ...unhostedKeys.map(async sessionId => {
+        const intent = read(sessionId);
+        if (!attached || !matchesPool(intent) || !await attached.ownsRun(intent.scope.runId)
+          || !await this.#hasPoolReplacement(intent, attached.readGroup, groups)) return;
+        const waiter = this.#runWaiters.get(sessionId);
+        if (waiter) {
+          if (waiter.quotaWake?.store === input.store) await this.#wakeRunAfterPoolReplacement(sessionId, waiter, intent, groups);
+          return;
+        }
+        // Reopen the parent through the existing durable wake. The Session restores the refused input.
+        await this.#scheduler.wake({
+          sessionId, reason: 'pool_replacement', expectedCurrent: current => this.#isSamePoolWait(current, intent),
+        });
+      }),
+    ]);
   }
 
   async #wakeRunAfterPoolReplacement(
@@ -605,28 +642,41 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     groups = new Map<string, Promise<QualifiedConnectedAccountGroupV4 | null>>(),
   ): Promise<void> {
     const context = waiter.quotaWake;
-    const { followPoolAfterGeneration, serviceId, groupId, profileId } = intent;
     const isCurrent = () => this.#runWaiters.get(sessionId) === waiter && !waiter.signal.aborted && context?.isCurrent();
-    if (!context || !isCurrent() || intent.status !== 'waiting' || followPoolAfterGeneration === undefined || !groupId) return;
+    if (!context || !isCurrent() || !isGroupedRunQuotaWait(intent)
+      || !await this.#hasPoolReplacement(intent, context.readGroup, groups)) return;
+    // Release the retained input through the same durable outcome as a timed wait.
+    await this.#scheduler.transact({ sessionId, transaction: current => {
+      if (!isCurrent() || !this.#isSamePoolWait(current, intent)) return { intent: current, result: undefined };
+      return { intent: { ...current, status: 'awaiting_outcome', nextRetryAtMs: null }, result: undefined };
+    } });
+  }
+
+  #isSamePoolWait(
+    current: ConnectedServiceTemporaryThrottleRetryIntent | null,
+    observed: ConnectedServiceTemporaryThrottleRetryIntent,
+  ): current is ConnectedServiceTemporaryThrottleRetryIntent {
+    return isGroupedRunQuotaWait(current) && current.issueFingerprint === observed.issueFingerprint
+      && current.armedAtMs === observed.armedAtMs && current.followPoolAfterGeneration === observed.followPoolAfterGeneration
+      && current.serviceId === observed.serviceId && current.groupId === observed.groupId && current.profileId === observed.profileId;
+  }
+
+  async #hasPoolReplacement(
+    intent: GroupedRunQuotaWait,
+    readGroup: RunQuotaWake['readGroup'],
+    groups: Map<string, Promise<QualifiedConnectedAccountGroupV4 | null>>,
+  ): Promise<boolean> {
+    const { followPoolAfterGeneration, serviceId, groupId, profileId } = intent;
     const poolKey = `${serviceId}\0${groupId}`;
-    const read = groups.get(poolKey) ?? context.readGroup({ serviceId, groupId });
+    const read = groups.get(poolKey) ?? readGroup({ serviceId, groupId });
     groups.set(poolKey, read);
     const group = await read;
-    if (!group || group.generation <= followPoolAfterGeneration) return;
+    if (!group || (followPoolAfterGeneration !== undefined && group.generation <= followPoolAfterGeneration)) return false;
     const activeShared = group.activeTeamCredentialMemberKey ? readActiveSharedPoolMemberV4(group) : undefined;
     const activeProfileId = activeShared
       ? projectQualifiedConnectedAccountGroupSelectorMembersV4(group.members).find(({ member }) => member === activeShared)?.profileId
       : group.activeConnectedAccountId;
-    if (!activeProfileId || activeProfileId === profileId) return;
-    // The committed account already exists. Release the retained input through the same durable outcome as a timed wait.
-    await this.#scheduler.transact({ sessionId, transaction: current => {
-      if (!isCurrent() || current?.status !== 'waiting' || current.issueFingerprint !== intent.issueFingerprint
-        || current.armedAtMs !== intent.armedAtMs || current.followPoolAfterGeneration !== followPoolAfterGeneration
-        || current.serviceId !== serviceId || current.groupId !== groupId || current.profileId !== profileId) {
-        return { intent: current, result: undefined };
-      }
-      return { intent: { ...current, status: 'awaiting_outcome', nextRetryAtMs: null }, result: undefined };
-    } });
+    return Boolean(activeProfileId && activeProfileId !== profileId);
   }
 
   async finishRun(runId: string, options?: Readonly<{ preserveWaiting?: boolean }>): Promise<void> {
@@ -709,7 +759,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         else if (armed?.followPoolAfterGeneration !== undefined && enabled.status === 'awaiting_outcome') settle({ status: 'resumed' });
       }
       if (signal.aborted) cancel();
-      else if (armed?.followPoolAfterGeneration !== undefined) {
+      else if (armed) {
         // Catch a commit that preceded the durable park or arrived while the daemon was down.
         void this.#wakeRunAfterPoolReplacement(sessionId, waiter, armed).catch(() =>
           logger.warn('[DAEMON RUN] Could not check the current pool for a waiting Run'));

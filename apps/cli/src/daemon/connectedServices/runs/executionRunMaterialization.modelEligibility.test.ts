@@ -26,6 +26,7 @@ import {
 } from 'vitest';
 import {
   accountSettingsParse,
+  createActionExecutor,
   buildConnectedServiceCredentialRecord,
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountGroupV4Schema,
@@ -133,6 +134,9 @@ import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessi
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema } from '../runtimeAuthRefreshAuthorization';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createDaemonControlApp } from '@/daemon/controlServer';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { createCliConnectedServiceAction } from '@/session/actions/connectedServiceActionDeps';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import {
   checkExecutionRunConnectedServicesGenerationCurrent,
   requestExecutionRunConnectedServicesMaterialization,
@@ -384,6 +388,19 @@ async function createScenario() {
   nativeHome.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, async () =>
     ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', rows: [], coverage: 'complete' }),
   );
+
+  nativeHome.post('/v4/connect/qualified/group/active-account', async (request, reply) => {
+    const mutation = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(request.body);
+    if (!('connectedAccountId' in mutation) || mutation.expectedIncarnation !== currentGroup.incarnation
+      || mutation.expectedGeneration !== currentGroup.generation) return reply.code(409).send();
+    currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
+      ...currentGroup,
+      activeConnectedAccountId: mutation.connectedAccountId,
+      generation: currentGroup.generation + 1,
+      state: { ...currentGroup.state, lastSwitchReason: 'manual' },
+    });
+    return { group: currentGroup };
+  });
   await nativeHome.ready();
   const restoreNativeHome = installAxiosFastifyAdapter({ app: nativeHome, origin: nativeHomeOrigin });
   const prepareAgentNativeLaunch: HostAgentNativeLaunchPreparation = async (signal, cwd, environment) => {
@@ -833,7 +850,14 @@ async function createScenario() {
           customResumePrompt: recoveryCustomResumePrompt,
           recoveryKind: input.classification.kind,
         },
+        quotaWake: {
+          store: accountUsageStore,
+          readGroup: async ({ groupId }) => groupId === currentGroup.ref.groupId ? currentGroup : null,
+          isCurrent: input.isCurrent,
+        },
         switchCoordinator: {
+          observeCurrentGenerationForRecovery: (observation) =>
+            coordinator.observeCurrentGenerationForRecovery({ ...observation, serviceId: service }),
           switchAfterClassifiedFailure: async (failure) => {
             const result = await coordinator.switchAfterClassifiedFailure({
               ...failure,
@@ -933,12 +957,13 @@ async function createScenario() {
         materializationKey: runKey,
       }),
     createAdoptedRootCleanup: () => null,
-    captureRunnerIdentity: ({ runId: requestedRunId }) =>
+    captureRunnerIdentity: async ({ runId: requestedRunId }) =>
       requestedRunId
         ? {
             identity: runnerIdentity,
             parentSessionId: runnerParentSessionId,
             requesterAccountId: requesterAttribution.accountId,
+            usageLimitRecoveryPreference: (await readRetainedExecutionRunRecord(requestedRunId))?.state.launch?.usageLimitRecoveryPreference,
             isCurrent: () => runnerCurrent,
           }
         : null,
@@ -1190,6 +1215,20 @@ async function createScenario() {
       });
     },
     group: () => currentGroup,
+    async switchPoolManually(connectedAccountId: string) {
+      const connectedServiceAction = createCliConnectedServiceAction({
+        credentials, serverId: requesterAttribution.serverId, serverHttpBaseUrl: nativeHomeOrigin,
+        resolveHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }),
+        callMachineAction: async () => { throw new Error('Pool mutations use Home'); },
+      });
+      const action = createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction });
+      const { ref: group, incarnation: expectedIncarnation, generation: expectedGeneration } = currentGroup;
+      expect(await action.execute('connectedServices.pools.switchNow', {
+        group, connectedAccountId, expectedIncarnation, expectedGeneration,
+      }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } })).toMatchObject({ ok: true });
+      // Deliver the Home invalidation through the same scheduler entry point as the daemon projection.
+      await recoveryScheduler.wakeMatchingPoolRecoveries({ store: accountUsageStore, serviceId, groupId: group.groupId });
+    },
     revokeRunner: () => {
       runnerCurrent = false;
     },
@@ -1587,8 +1626,10 @@ describe('composed finite Run model recovery', () => {
   async function startDetachedCodex(
     owner: ExecutionRunHostBridge,
     runClass: 'bounded' | 'long_lived' = 'long_lived',
+    accountSettings?: Awaited<ReturnType<typeof createScenario>>['accountSettings'],
   ) {
     return await owner.start({
+      accountSettings,
       requesterWorkAttributionV1: requesterAttribution,
       sessionId: null,
       intent: 'agent',
@@ -1909,6 +1950,35 @@ describe('composed finite Run model recovery', () => {
     }, (materializationIndex) => {
       if (materializationIndex === 0) scenario.advanceGroupGeneration('second');
       if (materializationIndex === 1 && movesAgain) scenario.advanceGroupGeneration('third');
+    });
+  });
+
+  it('wakes a detached Codex Run on saved Wait when the person switches its pool', async () => {
+    await withCodexRunOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {
+      const settings = accountSettingsParse({ ...scenario.accountSettings, usageLimitRecoveryPreference: 'wait' });
+      const { runId } = await startDetachedCodex(owner, 'long_lived', settings);
+      await waitForHelperInput(owner, runId, firstInput);
+      await recordInitialRollout();
+
+      const parked = scenario.nextRecoveryArmed();
+      processes[0].exhaustAccount();
+      await Promise.race([parked, owner.waitForTerminal(runId).then(() => {
+        throw new Error(`Codex stopped instead of waiting: ${JSON.stringify(owner.get(runId)?.error)}`);
+      })]);
+      const key = connectedServiceRecoveryScopeKey({ kind: 'run', runId });
+      expect(scenario.recoveryScheduler.read(key)).toMatchObject({ status: 'waiting', profileId: 'first' });
+      expect(scenario.commits).toEqual([]);
+      expect(processes).toHaveLength(1);
+
+      await scenario.switchPoolManually('second');
+      await vi.waitFor(() => {
+        expect(processes[1]?.rpcRequests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+      });
+      expect(processes[1].rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+        .toMatchObject({ chatgptAccountId: 'test-account-second' });
+      expect(processes[0].rpcRequests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+      expect(scenario.commits).toEqual([]);
+      processes[1].answer('recovered on the account chosen by the person');
     });
   });
 

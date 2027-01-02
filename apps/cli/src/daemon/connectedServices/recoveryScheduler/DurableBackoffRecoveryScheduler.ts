@@ -293,6 +293,14 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     return this.#observeRead(sessionId, stored, options);
   }
 
+  knownKeysMatching(matches: (intent: TIntent, key: string) => boolean): string[] {
+    const keys: string[] = [];
+    for (const [key, intent] of this.#intentsBySessionId) {
+      if (matches(intent, key)) keys.push(key);
+    }
+    return keys;
+  }
+
   readSnapshot(
     sessionIds: readonly string[],
     options: Readonly<{ schedule?: boolean }> = {},

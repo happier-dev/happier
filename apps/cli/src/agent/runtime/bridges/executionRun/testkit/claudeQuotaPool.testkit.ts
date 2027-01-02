@@ -30,6 +30,7 @@ import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { mintSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { resolveQualifiedConnectedAccountServiceForIngressServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 import { writeDaemonState } from '@/persistence';
 import type { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 
@@ -162,8 +163,15 @@ function createClaudeModelPool(directory: string, delayedQuota?: DelayedBackupQu
             })),
         }),
     };
+    const readGroup = async (input: Readonly<{ serviceId: string; groupId: string }>) => {
+        const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(input.serviceId);
+        return service && input.serviceId === pool.serviceId && input.groupId === pool.groupId
+            ? await qualifiedConnectedAccountApi.readGroup({ service, groupId }) : null;
+    };
     return { readSelection, commits, nowMs, switchCoordinator, temporaryThrottleScheduler, accountEnvironment, storedRepeats,
-        qualifiedConnectedAccountApi, accountUsageStore,
+        qualifiedConnectedAccountApi, accountUsageStore, readGroup,
+        quotaWake: (isCurrent: () => boolean) => ({ store: accountUsageStore, readGroup, isCurrent }),
+        applyHomeSelection: (profileId: string) => savePool({ ...pool, activeProfileId: profileId, generation: pool.generation + 1 }),
         observeQuotaForAdmission: (atMs: number) => readVendorQuota(pool.members.map(member => member.profileId), atMs),
     };
 }
@@ -335,9 +343,10 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
             readIsolation: () => undefined, resolveBaseDir: async (_sessionId, runId) => join(input.directory, 'homes', runId) }),
         classifyRuntimeFailure: classifyConnectedServiceRuntimeFailureForTarget,
         recoverRuntimeFailure: async ({ runId, requesterSessionBootstrap, interruptedOriginId, ...failure }) => {
-            const { switchCoordinator, temporaryThrottleScheduler, nowMs } = readPool(requesterSessionBootstrap);
+            const { switchCoordinator, temporaryThrottleScheduler, nowMs, quotaWake } = readPool(requesterSessionBootstrap);
             return await recoverConnectedServiceRuntimeFailure({ ...failure, scope: { kind: 'run', runId },
                 switchCoordinator, temporaryThrottleScheduler, nowMs,
+                ...(failure.selection?.kind === 'group' ? { quotaWake: quotaWake(failure.isCurrent) } : {}),
                 continuation: { interruptedOriginId, resumePromptMode: input.resumePromptMode ?? 'standard', customResumePrompt: null,
                     recoveryKind: failure.classification.kind } });
         },
@@ -373,7 +382,10 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         },
         restoreConnectedServiceWaitForAttachedRun: createAttachedRunWaitRestorer({
             captureRunnerIdentity,
-            wait: (runId, signal) => readPool(undefined).temporaryThrottleScheduler.restoreRunWait({ runId, signal }),
+            wait: (runId, signal) => {
+                const pool = readPool(undefined);
+                return pool.temporaryThrottleScheduler.restoreRunWait({ runId, signal, quotaWake: pool.quotaWake(() => !signal.aborted) });
+            },
             cancel: runId => readPool(undefined).temporaryThrottleScheduler.finishRun(runId),
         }),
         completeConnectedServiceRuntimeTurnForExecutionRun: bridge.completeRuntimeTurn,
@@ -407,12 +419,23 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         publishSessionProcess,
         scheduleAttachedRunWaits: (runIds: ReadonlySet<string>) => readPool(undefined).temporaryThrottleScheduler.scheduleAttachedRunWaits(runIds),
         restoreRetainedRunWaits: async (host: ExecutionRunHostBridge, isPidAlive: (pid: number) => boolean) => {
-            const scheduler = readPool(undefined).temporaryThrottleScheduler;
+            const pool = readPool(undefined);
+            const scheduler = pool.temporaryThrottleScheduler;
             await host.restoreRetainedRunWaits({
                 signal: daemonLifetime.signal,
-                wait: (record, signal) => scheduler.restoreRunWait({ runId: record.state.runId, signal }),
+                wait: (record, signal) => scheduler.restoreRunWait({
+                    runId: record.state.runId, signal, retainedDetachedInput: true, quotaWake: pool.quotaWake(() => !signal.aborted),
+                }),
                 cancel: runId => scheduler.finishRun(runId),
             }, isPidAlive);
+        },
+        switchHomePool: async (accountId: string, ownsAttachedRun?: (runId: string) => Promise<boolean>) => {
+            const pool = pools.get(accountId)!;
+            const moved = pool.applyHomeSelection(backup);
+            await pool.temporaryThrottleScheduler.wakeMatchingPoolRecoveries({
+                store: pool.accountUsageStore, serviceId: moved.serviceId, groupId: moved.groupId,
+                ...(ownsAttachedRun ? { attached: { readGroup: pool.readGroup, ownsRun: ownsAttachedRun } } : {}),
+            });
         },
         wakeRunWait: (runId: string) => readPool(undefined).temporaryThrottleScheduler.wake({
             sessionId: connectedServiceRecoveryScopeKey({ kind: 'run', runId }), reason: 'timer',

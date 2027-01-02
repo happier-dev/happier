@@ -119,6 +119,59 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
     }
   });
 
+  it('releases all timed Run waits for the committed pool and respects Stop and pool scope', async () => {
+    const { store } = createMemoryStore();
+    const accountStore = createProviderAccountUsageStore();
+    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+      nowMs: () => 1_000, store, resume: async () => ({ status: 'continued' }),
+    });
+    const serviceId = 'happier.agent.claude/anthropic';
+    let activeConnectedAccountId = 'original';
+    const quotaWake = {
+      store: accountStore, isCurrent: () => true,
+      readGroup: async () => ({ generation: 2, activeConnectedAccountId }) as QualifiedConnectedAccountGroupV4,
+    };
+    const park = async (runId: string, groupId: string, profileId = 'original') => {
+      const waiting = Promise.withResolvers<SessionUsageLimitRecoveryV1>();
+      const completed = scheduler.waitForRecovery({ scope: { kind: 'run', runId }, serviceId, groupId, profileId,
+        issueFingerprint: 'weekly-quota', resetAtMs: 61_000, quotaWake,
+        continuation: { interruptedOriginId: 'refused-input', resumePromptMode: 'standard', customResumePrompt: null,
+          recoveryKind: 'usage_limit' },
+      }, new AbortController().signal, waiting.resolve);
+      await waiting.promise;
+      return { completed };
+    };
+    const notice = () => scheduler.wakeMatchingPoolRecoveries({ store: accountStore, serviceId, groupId: 'pool' });
+    try {
+      const first = await park('first', 'pool');
+      const second = await park('second', 'pool');
+      const stopped = await park('stopped', 'pool');
+      await park('different', 'other-pool');
+      await scheduler.finishRun('stopped');
+      await expect(stopped.completed).resolves.toEqual({ status: 'cancelled' });
+      await notice();
+      expect(scheduler.read('run:first')).toMatchObject({ status: 'waiting', nextRetryAtMs: 61_000 });
+
+      activeConnectedAccountId = 'replacement';
+      await Promise.all([notice(), notice()]);
+      expect(scheduler.read('run:first')?.status).toBe('awaiting_outcome');
+      expect(scheduler.read('run:second')?.status).toBe('awaiting_outcome');
+      await expect(first.completed).resolves.toEqual({ status: 'resumed' });
+      await expect(second.completed).resolves.toEqual({ status: 'resumed' });
+      expect(scheduler.read('run:different')?.status).toBe('waiting');
+      expect(scheduler.read('run:stopped')).toBeNull();
+
+      // The provider refused this same input on the replacement too.
+      const refusedAgain = await park('first', 'pool', 'replacement');
+      await notice();
+      expect(scheduler.read('run:first')).toMatchObject({
+        status: 'waiting', profileId: 'replacement', nextRetryAtMs: 61_000,
+      });
+      await scheduler.finishRun('first');
+      await expect(refusedAgain.completed).resolves.toEqual({ status: 'cancelled' });
+    } finally { scheduler.dispose(); }
+  });
+
   it('does not publish a recovery change when Stop cancels an absent durable intent', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'throttle-stop-'));
     const changes: unknown[] = [];

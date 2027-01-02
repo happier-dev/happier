@@ -27,7 +27,7 @@ import { createDaemonLocalSessionControl, observeExactStopExit } from '../sessio
 import type { DaemonStartupControl } from '../controlServer';
 import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
-import { isProtectedSessionContributorRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
+import { isInstalledAccountExecutionRun, isProtectedSessionContributorRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isInvalidExecutionRunRpcParams } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
@@ -2470,7 +2470,24 @@ export async function startDaemonSessionControlRuntime(
     groupId?: string;
   }>) => {
     if (isRuntimePublicationQuiescing()) return;
-    void temporaryThrottleScheduler.wakeMatchingPoolRecoveries(input).catch(error =>
+    const installedAccountId = params.externalActionAccountId;
+    void temporaryThrottleScheduler.wakeMatchingPoolRecoveries({
+      ...input,
+      ...(input.store === providerAccountUsageStore && installedAccountId ? {
+        attached: {
+          readGroup: group => readQualifiedConnectedServiceAuthGroup({ ...group, signal: shutdownCancellationDomains.daemonWorkSignal }),
+          ownsRun: async runId => {
+            const record = await readRetainedExecutionRunRecord(runId);
+            if (!record?.state.sessionId || record.state.status !== 'running' || !record.state.interruptedInput) return false;
+            const requester = record.requesterWorkAttributionV1;
+            return (!requester || requester.serverId === params.serverId && requester.machineId === params.machineId)
+              && isInstalledAccountExecutionRun({
+                run: { ...record.state, requesterWorkAttributionV1: requester }, installedAccountId,
+              });
+          },
+        },
+      } : {}),
+    }).catch(error =>
       logger.warn('[DAEMON RUN] Usage-limit check after a pool switch failed', serializeAxiosErrorForLog(error)));
   };
   const providerAccountUsagePersistence =
@@ -21173,7 +21190,9 @@ export async function startDaemonSessionControlRuntime(
     restoreDetachedRunWaits: machine => {
       if (isRuntimePublicationQuiescing()) return;
       void readAttachedRunWaitIds().then(runIds => {
-        if (!isRuntimePublicationQuiescing()) temporaryThrottleScheduler.scheduleAttachedRunWaits(runIds);
+        if (isRuntimePublicationQuiescing()) return;
+        temporaryThrottleScheduler.scheduleAttachedRunWaits(runIds);
+        wakeRunUsageLimitWaitsAfterPoolChange({ store: providerAccountUsageStore });
       }).catch(() => logger.warn('[DAEMON RUN] Failed to schedule attached execution run waits'));
       void machine.restoreRetainedRunWaits({
         signal: shutdownCancellationDomains.daemonWorkSignal,

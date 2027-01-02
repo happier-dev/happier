@@ -386,7 +386,8 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
         const started = await host!.start({
           sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
           modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only',
-          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', connectedServices: claudeSingleAccountBindings,
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          connectedServices: daemonPublication?.singleAccount ? claudeSingleAccountBindings : claudeModelPoolBindings,
           workflowRunId, localInputId, admittedAccountId: OWNER,
         }, { parentUsageLimitRecoveryPreference: admittedPreference });
         return ExecutionRunStartResponseSchema.parse(started).runId;
@@ -977,17 +978,24 @@ it('keeps the Bot choice in a separate Run after the Bot setting changes', () =>
   }));
 }, 60_000);
 
-it('restores a detached pool Run with a login that became available', () => {
+it.each(['reset', 'move while running', 'move after restart'] as const)('continues a detached Claude pool Run after %s', event => {
   let nowMs = Date.now();
   let backupAvailableAtMs = Infinity;
   return withClaudeEngine(engine => withComputer(engine, async computer => {
     const runId = await startRun(computer.as(OWNER), engine, claudeModelPoolBindings);
     await prompted(computer.as(OWNER), engine, runId, 1);
     const { reset } = await waitForSingleAccountReset(engine, runId);
-    const lostHost = await computer.restartAfterHostLoss();
+    const lostHost = event === 'move while running' ? null : await computer.restartAfterHostLoss();
     try {
-      backupAvailableAtMs = nowMs = reset;
-      await computer.daemon.wakeRunWait(runId);
+      if (event === 'reset') {
+        backupAvailableAtMs = nowMs = reset;
+        await computer.daemon.wakeRunWait(runId);
+      } else {
+        expect(nowMs).toBeLessThan(reset);
+        expect(computer.daemon.readChanges(OWNER)).toEqual([]);
+        backupAvailableAtMs = nowMs;
+        await computer.daemon.switchHomePool(OWNER);
+      }
       await prompted(computer.as(OWNER), engine, runId, 2);
       await engine.vendor.say('The available login answered');
       await engine.vendor.finishTurn();
@@ -1099,6 +1107,43 @@ it.each(['long_lived', 'bounded'] as const)('wakes a closed Session to continue 
   }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, { singleAccount: true, durableWaitClock: () => Date.now() + clockOffsetMs }));
 }, 60_000);
 
+it('reopens a closed Session when Home moves the pool of its retained attached Run', () => {
+  let backupAvailableAtMs = Infinity;
+  return withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived', RUNNER_SESSION, 'streaming');
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.say('The build passed');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run.inputTurns?.last?.state).toBe('completed'));
+    computer.queueRunMessage(runId, 'refused-input', 'Now run the tests');
+    await prompted(ask, engine, runId, 2);
+    const { reset } = await waitForSingleAccountReset(engine, runId);
+    const next = 'Summarize the result';
+    await computer.restartComputer(() => computer.queueRunMessage(runId, 'next-input', next));
+    expect(engine.vendor.prompts).toHaveLength(2);
+    expect(Date.now()).toBeLessThan(reset);
+    backupAvailableAtMs = Date.now();
+    await computer.daemon.switchHomePool(OWNER, async candidate => (await readAttachedRunWaitIds()).has(candidate));
+    await prompted(ask, engine, runId, 3);
+    expect(basename(computer.logins.at(-1) ?? '')).toBe('backup');
+    expect(engine.vendor.prompts.at(-1)?.resumed).toBe(engine.vendor.prompts[0]?.conversation);
+    expect(engine.vendor.prompts.some(prompt => prompt.text.includes(next))).toBe(false);
+    await engine.vendor.say('The reopened Session used the new login');
+    await engine.vendor.finishTurn();
+    await prompted(ask, engine, runId, 4);
+    expect(engine.vendor.prompts.at(-1)?.text).toContain(next);
+    expect(basename(computer.logins.at(-1) ?? '')).toBe('backup');
+    await engine.vendor.say('The build and tests passed');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => expect(turnResult((await readRun(ask, runId)).run))
+      .toEqual({ kind: 'text', value: 'The build and tests passed' }), { timeout: 5_000 });
+    expect(engine.vendor.prompts).toHaveLength(4);
+    expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
+  }, undefined, RUNNER_SESSION, false, undefined, 'plain',
+    { backupAvailableAtMs: () => backupAvailableAtMs }, { durableWaitClock: Date.now }));
+}, 60_000);
+
 it('stops a waiting attached Run when a Stop is delivered after the computer returns', () => {
   let clockOffsetMs = 0;
   return withClaudeEngine(engine => withComputer(engine, async computer => {
@@ -1154,8 +1199,10 @@ it.each([
   { scenario: 'Cancel', source: 'workflow' },
   { scenario: 'deadline', source: 'step' },
   { scenario: 'answer', source: 'team' },
+  { scenario: 'pool move', source: 'workflow' },
 ] as const)('settles a Workflow input after limit wait restart and $scenario ($source)', ({ scenario, source }) => {
   let nowMs = Date.now();
+  let backupAvailableAtMs = Infinity;
   return withClaudeEngine(engine => withComputer(engine, async computer => {
     const workflowRunId = 'repair-workflow';
     const localInputId = 'repair-step-input';
@@ -1203,7 +1250,7 @@ it.each([
       workflowRunId, terminalParent: false, cancellationRequested: scenario === 'Cancel',
       ...(scenario === 'deadline' ? { observationDeadline: { kind: 'at', expiresAt: new Date(nowMs).toISOString() } } : {}),
     });
-    if (scenario !== 'answer') {
+    if (scenario === 'Cancel' || scenario === 'deadline') {
       expect(observation).toMatchObject(scenario === 'Cancel'
         ? { kind: 'cancelled' } : { kind: 'failed', code: 'workflow_step_timeout' });
       nowMs = reset;
@@ -1215,14 +1262,24 @@ it.each([
     expect(observation).toMatchObject({ kind: 'unresolved', waitForCompletion: expect.any(Function) });
     if (observation.kind !== 'unresolved' || !observation.waitForCompletion) throw new Error('The step lost its waiting input');
     const completion = observation.waitForCompletion();
-    nowMs = reset;
-    await computer.daemon.wakeRunWait(runId);
+    if (scenario === 'pool move') {
+      expect(nowMs).toBeLessThan(reset);
+      expect(computer.daemon.readChanges(OWNER)).toEqual([]);
+      backupAvailableAtMs = nowMs;
+      await computer.daemon.switchHomePool(OWNER);
+    } else {
+      nowMs = reset;
+      await computer.daemon.wakeRunWait(runId);
+    }
     await prompted(ask, engine, runId, 2);
     await engine.vendor.say('The original step was answered');
     await engine.vendor.finishTurn();
     await expect(completion).resolves.toMatchObject({ kind: 'completed', result: 'The original step was answered' });
     expect(engine.vendor.prompts).toHaveLength(2);
-  }, undefined, null, false, undefined, 'plain', undefined, { singleAccount: true, durableWaitClock: () => nowMs }));
+    if (scenario === 'pool move') expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'backup']);
+  }, undefined, null, false, undefined, 'plain',
+    scenario === 'pool move' ? { backupAvailableAtMs: () => backupAvailableAtMs } : undefined,
+    { singleAccount: scenario !== 'pool move', durableWaitClock: () => nowMs }));
 }, 60_000);
 
 it('ends a detached Run that was working when its host restarted', () =>
