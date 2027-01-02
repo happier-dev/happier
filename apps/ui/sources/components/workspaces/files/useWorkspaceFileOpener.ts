@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { z } from 'zod/mini';
 import type { WorkspaceFileOpenInput, WorkspaceFileTarget, WorkspaceFindSeedSchema } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { executeWorkspaceUiAction, openWorkspaceHrefOrElse, resolveWorkspaceUiActionOutcome } from '@/components/appShell/workspace/workspaceActionRuntime';
+import { executeWorkspaceUiAction, openWorkspaceHrefOrElse, presentWorkspaceDestinationUnavailable, resolveWorkspaceUiActionOutcome } from '@/components/appShell/workspace/workspaceActionRuntime';
 import { useWorkspaceFileNavigationCapabilities } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import type { Href } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
@@ -57,7 +57,7 @@ export function useRepositoryTreeWorkingTreeNavigation(target: WorkspaceFileTarg
  * Every file entry point enters the same Action policy and mounted navigation owner, except a Details page's
  * open of a file of its own Session, which the pane's Details admission places like the page's other links.
  */
-export function useWorkspaceFileOpener() {
+export function useWorkspaceFileOpener({ notifyIfUnavailable = false }: Readonly<{ notifyIfUnavailable?: boolean }> = {}) {
     const { canOpen, phone } = useWorkspaceFileNavigationCapabilities();
     const router = useDestinationRouter();
     const focusReturnOwner = useOptionalPaneFocusReturnOwner();
@@ -107,7 +107,11 @@ export function useWorkspaceFileOpener() {
                 return true;
             }
         }
-        if (!canOpen) return false;
+        if (!canOpen) {
+            if (!notifyIfUnavailable) return false;
+            await presentWorkspaceDestinationUnavailable(path);
+            return null;
+        }
         // Global Go to file has no destination instance. Capture its exact retained Session
         // before opening the compact File route; the Session consumes this origin on Back.
         const compactSourceScope = phone && !instanceKey && typeof document !== 'undefined' && target.kind === 'session'
@@ -156,7 +160,7 @@ export function useWorkspaceFileOpener() {
         // The Action owner has already explained Off. Settling quietly keeps
         // Search from covering that typed refusal with a second generic error.
         return !result.ok && isActionTurnedOffErrorCode(result.errorCode) ? null : resolveWorkspaceUiActionOutcome(result);
-    }, [canOpen, focusReturnOwner, getPaneReadState, instanceKey, openApproval, openInDetails, paneDispatch, paneRegion, phone]);
+    }, [canOpen, focusReturnOwner, getPaneReadState, instanceKey, notifyIfUnavailable, openApproval, openInDetails, paneDispatch, paneRegion, phone]);
     const openCaptured = React.useCallback(async (target: CapturedWorkspaceFileTarget): Promise<boolean | null> => {
         if (!canOpen) return false;
         const result = await executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: {

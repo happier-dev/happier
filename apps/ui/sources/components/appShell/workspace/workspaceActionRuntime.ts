@@ -50,11 +50,16 @@ export function resolveWorkspaceUiActionOutcome(result: Readonly<{ ok: true } | 
         ? null : false;
 }
 
+function workspaceDestinationUnavailableMessage(subject?: string): string {
+    return subject ? t('pluginSurfaces.state.namedUnavailable', { name: subject }) : t('common.unavailable');
+}
+
+export async function presentWorkspaceDestinationUnavailable(subject?: string): Promise<void> {
+    await Modal.alertAsync(t('common.error'), workspaceDestinationUnavailableMessage(subject));
+}
+
 /** Human menus and shortcuts enter Action policy before reaching the admitted mounted transport. */
 export async function executeWorkspaceUiAction(request: Readonly<{ actionId: WorkspaceActionId | 'session.open' | 'desktop.windows.open'; input: unknown; signal?: AbortSignal }>, openApproval: (href: Href) => void, failureSubject?: string, sourceLifetime?: ActiveServerAccountScopeLifetime): Promise<ActionExecuteResult> {
-    const unavailableMessage = () => failureSubject
-        ? t('pluginSurfaces.state.namedUnavailable', { name: failureSubject })
-        : t('common.unavailable');
     const lifetime = sourceLifetime ?? captureActiveServerAccountScopeCurrentness();
     if (sourceLifetime && !sourceLifetime.isCurrent()) {
         return { ok: false, errorCode: 'action_cancelled', error: 'action_cancelled' };
@@ -71,7 +76,7 @@ export async function executeWorkspaceUiAction(request: Readonly<{ actionId: Wor
                         const name = resolveHomeSentenceLabel(getServerProfileById(sessionHome), sessionHome);
                         await Modal.alertAsync(t('server.homes.signInAgainTitle', { name }), t('server.homes.signInAgainDescription'));
                     } else {
-                        await Modal.alertAsync(t('common.error'), t('common.unavailable'));
+                        await presentWorkspaceDestinationUnavailable();
                     }
                 }
                 const errorCode = target.kind === 'signed_out' ? 'not_authenticated' : 'workspace_destination_unavailable';
@@ -90,14 +95,14 @@ export async function executeWorkspaceUiAction(request: Readonly<{ actionId: Wor
             if (pending.success && scope && lifetime.isCurrent()) openApproval(buildApprovalHref(pending.data.artifactId, scope.serverId));
         } else if (lifetime.isCurrent() && resolveWorkspaceUiActionOutcome(result) === false) {
             if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) {
-                const fallback = unavailableMessage();
+                const fallback = workspaceDestinationUnavailableMessage(failureSubject);
                 await Modal.alertAsync(t('common.error'), resolveActionExecutionFailureMessage(result, fallback) ?? fallback);
             }
         }
         return result;
     } catch (error) {
         if (lifetime.isCurrent()) await Modal.alertAsync(t('common.error'),
-            resolveActionExecutionErrorMessage(error, unavailableMessage()));
+            resolveActionExecutionErrorMessage(error, workspaceDestinationUnavailableMessage(failureSubject)));
         return { ok: false as const, errorCode: 'workspace_action_failed', error: 'workspace_action_failed' };
     }
 }

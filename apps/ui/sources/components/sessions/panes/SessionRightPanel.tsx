@@ -482,7 +482,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
     const openSurface = navigationBinding.openSurface;
     const pluginBinding = React.useMemo<BoundPluginSurfaceBinding>(() => ({ openSurface }), [openSurface]);
 
-    const { open: openWorkspaceFile } = useWorkspaceFileOpener();
+    const { open: openWorkspaceFile } = useWorkspaceFileOpener({ notifyIfUnavailable: true });
     const openFileInDetails = React.useCallback((path: string) => {
         if (!sessionAddress) return;
         void openWorkspaceFile({ kind: 'session', ...sessionAddress, path });

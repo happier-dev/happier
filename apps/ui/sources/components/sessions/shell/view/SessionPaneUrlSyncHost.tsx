@@ -41,8 +41,8 @@ export const SessionPaneUrlSyncHost = React.memo(function SessionPaneUrlSyncHost
         enabled: paneEffectsEnabled
             && (hosted ? props.surfaceVisible : props.paneUrlSyncRouteActive)
             && props.multiPaneEnabled
-            && Platform.OS === 'web',
-        browserMirrorsEnabled: paneEffectsEnabled && !hosted,
+            && (Platform.OS === 'web' || (hosted && props.deviceType === 'tablet')),
+        browserMirrorsEnabled: paneEffectsEnabled && !hosted && Platform.OS === 'web',
         routeParamWriteEnabled: !cockpitNavigation,
         routeParamSyncEnabled: paneEffectsEnabled && (hosted || props.paneUrlSyncRouteActive),
         defaultRightTabId: shouldOpenDefaultRightPane ? 'files' : undefined,
