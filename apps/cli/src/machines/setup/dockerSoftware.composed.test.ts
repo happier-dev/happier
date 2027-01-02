@@ -29,6 +29,12 @@ import { readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGrou
 import { readNativeComposeEngine } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { prepareDedicatedDaemonBootstrap, MachineEffectInternalRequestSchema } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 
+const runUnprivilegedNative = vi.hoisted(() => vi.fn<typeof import('@happier-dev/cli-common/machineSetup').runMachineSetupNativeCommand>());
+vi.mock('@happier-dev/cli-common/machineSetup', async importOriginal => ({
+  ...await importOriginal<typeof import('@happier-dev/cli-common/machineSetup')>(),
+  runMachineSetupNativeCommand: runUnprivilegedNative,
+}));
+
 const dockerFiles = vi.hoisted(() => ({ directory: '', download: vi.fn() }));
 vi.mock('@happier-dev/cli-common/agents', async importOriginal => ({
   ...await importOriginal<typeof import('@happier-dev/cli-common/agents')>(),
@@ -346,6 +352,7 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
   { configured: true, installed: false, refreshFails: false, engine: 'stopped' }] as const)(
   'Apply keeps the receipt running through the user-manager restart (%j)', async ({ configured, installed, refreshFails, engine }) => {
   const f = await fixture('ubuntu', engine, refreshFails);
+  runUnprivilegedNative.mockImplementation(command => f.run(command));
   const uid = vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(0);
   const archive = engine === 'absent' && process.platform === 'linux' && process.arch === 'x64';
   const archiveVersion = '2089.2.0';
@@ -469,6 +476,7 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
       name: 'docker', members: ['happier'], review: { description: { fallback: expect.stringMatching(/root.equivalent.*administrator/i) } } });
     expect(f.effects.filter(args => args[0] === 'restart')).toEqual([['restart', '--', 'user@1000.service']]);
   } finally {
+    runUnprivilegedNative.mockReset();
     uid.mockRestore();
     if (archive) { vi.unstubAllEnvs(); vi.unstubAllGlobals(); dockerFiles.download.mockReset(); }
     await f.runtime.dispose();
