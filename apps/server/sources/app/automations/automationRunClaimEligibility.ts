@@ -39,8 +39,11 @@ export function runAssignmentClaimWhere(machineId: string): Prisma.AutomationRun
 const machineClaimStates = ['claimed', 'running'] as const;
 const pendingPauseState = 'pause_requested';
 
+export const automationRunLeasedClaimStates = [...machineClaimStates, pendingPauseState] as const;
+export const automationRunClaimCandidateStates = ['queued', ...automationRunLeasedClaimStates] as const;
+
 export function automationRunClaimCandidateStateWhere(): Pick<Prisma.AutomationRunWhereInput, 'state'> {
-    return { state: { in: ['queued', ...machineClaimStates, pendingPauseState] } };
+    return { state: { in: [...automationRunClaimCandidateStates] } };
 }
 
 export function occupiesAutomationRuleSlot(state: string, custody: string | null): boolean {
@@ -69,6 +72,16 @@ export function leasedAutomationRunClaimStateWhere(): Prisma.AutomationRunWhereI
             { state: pendingPauseState, workflowCustodyState: 'pending' },
         ],
     };
+}
+
+/** SQL form of the leased-state predicate, with AutomationRun aliased as r. */
+export function leasedAutomationRunClaimStateSql(): Prisma.Sql {
+    const id = workflowRunSqlIdentifier;
+    return prismaRuntime.sql`(
+        r.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', machineClaimStates)})
+        OR (r.${id('state')} = ${workflowRunSqlEnumValue('AutomationRunState', pendingPauseState)}
+            AND r.${id('workflowCustodyState')} = ${workflowRunSqlEnumValue('WorkflowRunCustodyState', 'pending')})
+    )`;
 }
 
 export function leasedAutomationRunClaimWhere(machineId: string): Prisma.AutomationRunWhereInput {
@@ -275,10 +288,7 @@ export function buildAutomationRunClaimEligibilitySqlPredicate(
     predicates.push(prismaRuntime.sql`(
         (${prismaRuntime.join(queuedConditions, ' AND ')})
         OR (
-            (
-                r.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', machineClaimStates)})
-                OR (r.${id('state')} = ${workflowRunSqlEnumValue('AutomationRunState', pendingPauseState)} AND r.${id('workflowCustodyState')} = ${workflowRunSqlEnumValue('WorkflowRunCustodyState', 'pending')})
-            )
+            ${leasedAutomationRunClaimStateSql()}
             AND ${leaseCondition}
         )
     )`);

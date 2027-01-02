@@ -10,6 +10,7 @@ import { AutomationKeptStartStoredClaimV1Schema, type AutomationKeptStartStoredC
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { workflowRunHeldByMachineWhere } from './workflowRunHeldByMachine';
 import type { Tx } from '@/storage/inTx';
+import { prismaRuntime } from '@/storage/prisma';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
@@ -79,8 +80,19 @@ export function readFrozenKeptWorkflowRunAssignment(raw: unknown, identity: Pres
     return parsed.success ? parsed.data : null;
 }
 
+const pressedGrant = { path: ['binding', 'restrictedWorkflowStart'], value: true } as const;
+const keptGrant = { path: ['keptStart', 'v'], value: 1 } as const;
+
 export function keptWorkflowRunAssignmentWhere() {
-    return { restrictedRunGrant: jsonPathEquals(['keptStart', 'v'], 1) } satisfies Prisma.AutomationRunAssignmentWhereInput;
+    return { restrictedRunGrant: jsonPathEquals(keptGrant.path, keptGrant.value) } satisfies Prisma.AutomationRunAssignmentWhereInput;
+}
+
+/** SQLite compares the JSON value, keeping boolean true distinct from the number 1. */
+export function sqlitePressedWorkflowRunAssignmentPredicate(column: Prisma.Sql, keptOnly: boolean): Prisma.Sql {
+    const matches = (grant: typeof pressedGrant | typeof keptGrant) =>
+        prismaRuntime.sql`${column} -> ${'$' + grant.path.map(segment => `.${JSON.stringify(segment)}`).join('')} = ${JSON.stringify(grant.value)}`;
+    const kept = matches(keptGrant);
+    return keptOnly ? kept : prismaRuntime.sql`(${matches(pressedGrant)} OR ${kept})`;
 }
 
 /** The existing assignment is the custody record for this accepted Run. */
@@ -89,7 +101,7 @@ export function pressedWorkflowRunAssignmentWhere(placement: Readonly<{ machineI
         machineId: placement.machineId,
         admittedMachineInstallationId: placement.installationId,
         ...(keptOnly ? keptWorkflowRunAssignmentWhere() : { OR: [
-            { restrictedRunGrant: jsonPathEquals(['binding', 'restrictedWorkflowStart'], true) },
+            { restrictedRunGrant: jsonPathEquals(pressedGrant.path, pressedGrant.value) },
             keptWorkflowRunAssignmentWhere(),
         ] }),
     } satisfies Prisma.AutomationRunAssignmentWhereInput;
@@ -100,7 +112,7 @@ export async function discardSettledWorkflowRunStartMaterialInTx(tx: Tx, runIds:
     for (const ids of portableQueryChunks({ values: runIds, bindingsPerValue: 1, fixedBindings: 4 })) {
         const assignments = await tx.automationRunAssignment.findMany({
             where: { runId: { in: [...ids] }, OR: [
-                { restrictedRunGrant: jsonPathEquals(['binding', 'restrictedWorkflowStart'], true) },
+                { restrictedRunGrant: jsonPathEquals(pressedGrant.path, pressedGrant.value) },
                 keptWorkflowRunAssignmentWhere(),
             ] },
             select: { runId: true, machineId: true, restrictedRunGrant: true },

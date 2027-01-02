@@ -103,7 +103,7 @@ import { publishManagedRunWakeInTx, publishManagedContextWakeInTx } from '@/app/
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { automationRunCustodyTerminalWhere, readAutomationLiveCauseRunIdsTx } from "@/app/automations/automationCrudService";
-import { AUTOMATION_RUN_RELEASED_STATES, AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/app/automations/automationTypes";
+import { AUTOMATION_RUN_NON_TERMINAL_STATES, AUTOMATION_RUN_RELEASED_STATES, AUTOMATION_RUN_TERMINAL_STATES, isReleasedAutomationRunState } from "@/app/automations/automationTypes";
 import { readAutomationRunsWithoutMachineInTx } from "@/app/automations/automationRunMachineLoss";
 import { setRunWaitForPresetComputerInTx } from "@/app/automations/automationRunClaimEligibility";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
@@ -2412,21 +2412,35 @@ export async function listMachineControlWorkflowRuns(params: PageOptions & Reado
     return inReadSnapshot(async tx => {
         if (!await isMachineOwnedByAccountInTx(tx, { actorAccountId: accountId, machineId })) return empty;
         const limit = Math.min(params.limit ?? WORKFLOW_PAGE_DATABASE_BATCH_ROWS, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
-        // Start from the Machine's own assignments: asked from the Run side, the database reads every Run.
-        const rows = (await tx.automationRunAssignment.findMany({
-            where: { machineId, run: {
-                ...workflowRunPlacedWhere(machineId),
-                accountId: { not: accountId },
-                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-                ...(afterDate && afterId ? { AND: [{ OR: [
-                    { createdAt: { lt: new Date(afterDate) } },
-                    { createdAt: new Date(afterDate), id: { lt: afterId } },
-                ] }] } : {}),
-            } },
-            select: { run: { select: { id: true, accountId: true, createdAt: true, state: true } } },
-            orderBy: [{ run: { createdAt: "desc" } }, { run: { id: "desc" } }],
-            take: limit + 1,
-        })).map(({ run }) => run);
+        const select = { id: true, accountId: true, createdAt: true, state: true } as const;
+        const sql = prismaRuntime.sql;
+        // Test the exact placement before opening a candidate's later Run fields.
+        const rows = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+            ? await tx.$queryRaw<Array<Prisma.AutomationRunGetPayload<{ select: typeof select }>>>(sql`
+                SELECT r.id, r.accountId, r.createdAt, r.state
+                FROM AutomationRun candidate INDEXED BY AutomationRun_state_dueAt_idx
+                CROSS JOIN AutomationRunAssignment a ON a.runId = candidate.id AND a.machineId = ${machineId}
+                CROSS JOIN AutomationRun r ON r.rowid = candidate.rowid
+                WHERE candidate.state IN (${prismaRuntime.join(AUTOMATION_RUN_NON_TERMINAL_STATES)})
+                    AND r.accountId <> ${accountId} AND (r.originKind = 'direct' OR r.claimedByMachineId = ${machineId})
+                    ${afterDate && afterId ? sql`AND (r.createdAt < ${new Date(afterDate)}
+                        OR (r.createdAt = ${new Date(afterDate)} AND r.id < ${afterId}))` : prismaRuntime.empty}
+                ORDER BY r.createdAt DESC, r.id DESC
+                LIMIT ${limit + 1}`)
+            : (await tx.automationRunAssignment.findMany({
+                where: { machineId, run: {
+                    ...workflowRunPlacedWhere(machineId),
+                    accountId: { not: accountId },
+                    state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                    ...(afterDate && afterId ? { AND: [{ OR: [
+                        { createdAt: { lt: new Date(afterDate) } },
+                        { createdAt: new Date(afterDate), id: { lt: afterId } },
+                    ] }] } : {}),
+                } },
+                select: { run: { select } },
+                orderBy: [{ run: { createdAt: "desc" } }, { run: { id: "desc" } }],
+                take: limit + 1,
+            })).map(({ run }) => run);
         const cursorFor = (row: typeof rows[number]) =>
             encodeKeysetCursorV1({ queryKey, parts: [row.createdAt.toISOString(), row.id] });
         const project = (row: typeof rows[number]) =>
@@ -6015,23 +6029,22 @@ const workflowRunCancellationTransaction = {
 
 /** A disconnected Machine has nobody who could do a stopped Run's authored cleanup, or end it on a computer a Preset made. */
 export async function settleStoppedWorkflowRunsOnMachineOffline(machineId: string, presence?: MachineDaemonPresenceSource): Promise<void> {
-    // Start from the computer's assignments: asked from the Run side, the database reads every Run.
-    const query = {
-        where: {
-            machineId,
-            run: {
-                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-                OR: [{ workflowHasCleanup: true }, { managedCreationId: { not: null } }],
-                workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
-            },
-        },
-        select: { run: { select: { id: true, accountId: true, revision: true } } },
-    } satisfies Prisma.AutomationRunAssignmentFindManyArgs;
-    // SQLite loads the Run separately, so both reads share one view.
+    const select = { id: true, accountId: true, revision: true } as const;
+    const runWhere = {
+        OR: [{ workflowHasCleanup: true }, { managedCreationId: { not: null } }],
+        workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
+    } satisfies Prisma.AutomationRunWhereInput;
     const assigned = getDbProviderFromEnv(process.env, "postgres") === "sqlite"
-        ? await inReadSnapshot(tx => tx.automationRunAssignment.findMany(query))
-        : await db.automationRunAssignment.findMany({ ...query, relationLoadStrategy: "join" });
-    for (const { run } of assigned) {
+        ? await db.automationRun.findMany({
+            where: { ...runWhere, state: { in: [...AUTOMATION_RUN_NON_TERMINAL_STATES] }, assignments: { some: { machineId } } },
+            select,
+        })
+        : (await db.automationRunAssignment.findMany({
+            where: { machineId, run: { ...runWhere, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } } },
+            select: { run: { select } },
+            relationLoadStrategy: "join",
+        })).map(({ run }) => run);
+    for (const run of assigned) {
         try {
             const lifecyclePoolSelections = presence
                 ? await prepareWorkflowRunLifecyclePoolSelections({ runId: run.id, ...presence }) : undefined;

@@ -14,7 +14,7 @@ import {
     workflowRunLifecycleSourceSelect,
 } from "@/app/workflows/workflowRunAccess";
 import { readWorkflowRunInvocationAttentionInTx, workflowRunFailureUnseen } from "@/app/workflows/workflowRunAttention";
-import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
+import { AUTOMATION_RUN_NON_TERMINAL_STATES, AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
 import { admitAutomationRunsTx } from "./automationRunAdmissionService";
@@ -471,10 +471,15 @@ export async function prepareWorkflowRunLifecyclePoolSelections({ runId, ...pres
 export async function prepareMachineRunsEndPoolSelections({ machineId, ...presence }: Readonly<{
     machineId: string;
 }> & MachineDaemonPresenceSource): Promise<WorkflowLifecyclePoolSelections> {
-    const runs = await db.automationRunAssignment.findMany({ where: { machineId,
-        run: { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } } }, select: { runId: true } });
+    const runIds = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+        ? (await db.automationRun.findMany({
+            where: { state: { in: [...AUTOMATION_RUN_NON_TERMINAL_STATES] }, assignments: { some: { machineId } } },
+            select: { id: true },
+        })).map(({ id }) => id)
+        : (await db.automationRunAssignment.findMany({ where: { machineId,
+            run: { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } } }, select: { runId: true } })).map(({ runId }) => runId);
     const merged = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
-    for (const { runId } of runs) {
+    for (const runId of runIds) {
         for (const [accountId, selections] of await prepareWorkflowRunLifecyclePoolSelections({ runId, ...presence })) {
             merged.set(accountId, new Map([...merged.get(accountId) ?? [], ...selections]));
         }

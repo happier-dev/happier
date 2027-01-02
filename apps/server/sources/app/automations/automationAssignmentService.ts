@@ -3,7 +3,7 @@ import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { beforeAccountChangePublication, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { db } from "@/storage/db";
-import { prismaRuntime } from "@/storage/prisma";
+import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import type { Prisma } from "@prisma/client";
 import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 
@@ -21,6 +21,7 @@ import { AUTOMATION_ASSIGNMENT_REQUIRED } from '@happier-dev/protocol/workflows/
 import { admitAutomationDeploymentAssignmentsInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import {
+    automationRunClaimCandidateStates,
     buildAutomationRunClaimEligibilitySqlPredicate,
     readAutomationRunClaimEligibilityInTx,
 } from './automationRunClaimEligibility';
@@ -415,6 +416,7 @@ export async function listDaemonAssignments(params: {
     scope?: 'session_scoped' | 'workflow' | 'execution';
     includeAssignmentResidency?: boolean;
 }) {
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
     const claimEligibility = await readAutomationRunClaimEligibilityInTx(db, params);
     const baseEligibleRunWhere: Prisma.AutomationRunWhereInput = {
         ...claimEligibility.where,
@@ -551,11 +553,16 @@ export async function listDaemonAssignments(params: {
                             PARTITION BY r.${id('automationId')}
                             ORDER BY a.${id('priority')} DESC, r.${id('updatedAt')} DESC, a.${id('runId')} ASC
                         ) AS ${id('rn')}
-                    FROM ${id('AutomationRunAssignment')} a
-                    JOIN ${id('AutomationRun')} r ON r.${id('id')} = a.${id('runId')}
+                    ${sqlite ? prismaRuntime.sql`
+                        FROM AutomationRun candidate INDEXED BY AutomationRun_accountId_state_dueAt_idx
+                        CROSS JOIN AutomationRunAssignment a ON a.runId = candidate.id
+                        CROSS JOIN AutomationRun r ON r.rowid = candidate.rowid`
+                        : prismaRuntime.sql`FROM ${id('AutomationRunAssignment')} a
+                        JOIN ${id('AutomationRun')} r ON r.${id('id')} = a.${id('runId')}`}
                     WHERE a.${id('machineId')} = ${params.machineId}
                         AND r.${id('originKind')} = 'automation'
                         AND r.${id('causeKind')} IS NOT NULL
+                        ${sqlite ? prismaRuntime.sql`AND candidate.accountId = ${params.accountId} AND candidate.state IN (${prismaRuntime.join(automationRunClaimCandidateStates)})` : prismaRuntime.empty}
                         AND r.${id('automationId')} IN (${prismaRuntime.join([...ids])})
                         AND ${eligibilitySql}
                 )

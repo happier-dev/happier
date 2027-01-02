@@ -9,7 +9,7 @@ import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
+import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { db } from "@/storage/db";
 import type { AutomationV3RunMoveRequest, AutomationV3WorkerAssignmentsResponse, AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
@@ -49,6 +49,9 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import {
     automationRunClaimCandidateStateWhere,
+    automationRunClaimCandidateStates,
+    automationRunLeasedClaimStates,
+    leasedAutomationRunClaimStateSql,
     buildAutomationRuleOccupancyWhere,
     buildAutomationRunClaimEligibilityBaseWhere,
     leasedAutomationRunClaimStateWhere,
@@ -101,7 +104,7 @@ import {
 } from "@/app/workers/workerLeaseContract";
 
 import { freezeKeptWorkflowRunAssignment, isPressedWorkflowRunAssignment, keptWorkflowRunAssignmentWhere,
-    pressedWorkflowRunAssignmentWhere, readFrozenKeptWorkflowRunAssignment, readKeptWorkflowRunAssignment,
+    pressedWorkflowRunAssignmentWhere, readFrozenKeptWorkflowRunAssignment, readKeptWorkflowRunAssignment, sqlitePressedWorkflowRunAssignmentPredicate,
     readPressedWorkflowClaimDelivery, type PressedWorkflowSignInsRefusal } from '@/app/workflows/pressedWorkflowRunAdmission';
 import { freezeAutomationKeptStartInTx, openAutomationKeptStartClaim, projectAutomationKeptStartForClaimantInTx } from './automationKeptStart';
 
@@ -509,38 +512,66 @@ export async function listDirectRunClaimDeadlines(params: Readonly<{
         workflowCustodyState: 'pending',
         OR: [{ state: 'queued' }, leasedState],
     } satisfies Prisma.AutomationRunWhereInput;
-    const query = {
-        where: {
-            machineId: params.machineId,
-            OR: [
-                { run: {
-                    originKind: 'direct',
-                    accountId: params.accountId,
-                    workflowCustodyState: { not: null },
-                    leaseExpiresAt: { not: null },
-                    ...leasedState,
-                } },
-                ...(placement ? [
-                    {
-                        ...pressedWorkflowRunAssignmentWhere(placement),
-                        run: { ...pendingRun, originKind: 'direct', accountId: { not: params.accountId } },
-                    },
-                    {
-                        ...pressedWorkflowRunAssignmentWhere(placement, true),
-                        run: { ...pendingRun, originKind: 'automation' },
-                    },
-                ] : []),
-            ],
-        },
-        select: { run: { select: { id: true, dueAt: true, leaseExpiresAt: true } } },
-        orderBy: { runId: 'asc' },
-    } satisfies Prisma.AutomationRunAssignmentFindManyArgs;
-    // SQLite loads the related Run separately. Keep its deadline in the same
-    // read view as the assignment and eligibility check.
+    const ownRun = {
+        originKind: 'direct',
+        accountId: params.accountId,
+        workflowCustodyState: { not: null },
+        leaseExpiresAt: { not: null },
+        ...leasedState,
+    } satisfies Prisma.AutomationRunWhereInput;
+    const foreignRun = { ...pendingRun, originKind: 'direct', accountId: { not: params.accountId } } as const;
+    const automationRun = { ...pendingRun, originKind: 'automation' } as const;
+    const pressedAssignment = placement && pressedWorkflowRunAssignmentWhere(placement);
+    const keptAssignment = placement && pressedWorkflowRunAssignmentWhere(placement, true);
+    const select = { id: true, dueAt: true, leaseExpiresAt: true } as const;
     const rows = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
-        ? await inReadSnapshot(tx => tx.automationRunAssignment.findMany(query))
-        : await db.automationRunAssignment.findMany({ ...query, relationLoadStrategy: 'join' });
-    return rows.map(({ run }) => ({
+        ? await inReadSnapshot(async tx => {
+            const sql = prismaRuntime.sql;
+            // SQLite opens later Run fields only after finding the Machine's exact assignment.
+            const own = await tx.$queryRaw<Array<{ id: string; dueAt: Date; leaseExpiresAt: Date | null }>>(sql`
+                SELECT r.id, r.dueAt, r.leaseExpiresAt
+                FROM AutomationRun candidate INDEXED BY AutomationRun_accountId_state_dueAt_idx
+                CROSS JOIN AutomationRunAssignment a ON a.runId = candidate.id AND a.machineId = ${params.machineId}
+                CROSS JOIN AutomationRun r ON r.rowid = candidate.rowid
+                WHERE candidate.accountId = ${params.accountId}
+                    AND candidate.state IN (${prismaRuntime.join(automationRunLeasedClaimStates)})
+                    AND r.originKind = 'direct' AND r.workflowCustodyState IS NOT NULL AND r.leaseExpiresAt IS NOT NULL
+                    AND ${leasedAutomationRunClaimStateSql()}`);
+            if (placement) {
+                for (const originKind of ['direct', 'automation'] as const) {
+                    const keptOnly = originKind === 'automation';
+                    const rows = await tx.$queryRaw<typeof own>(sql`
+                        SELECT r.id, r.dueAt, r.leaseExpiresAt
+                        FROM AutomationRun candidate INDEXED BY AutomationRun_state_dueAt_idx
+                        CROSS JOIN AutomationRunAssignment a ON a.runId = candidate.id AND a.machineId = ${params.machineId}
+                        CROSS JOIN AutomationRun r ON r.rowid = candidate.rowid
+                        WHERE candidate.state IN (${prismaRuntime.join(automationRunClaimCandidateStates)})
+                            AND r.originKind = ${originKind} AND r.workflowCustodyState = 'pending'
+                            ${keptOnly ? prismaRuntime.empty : sql`AND r.accountId <> ${params.accountId}`}
+                            AND a.admittedMachineInstallationId = ${placement.installationId}
+                            AND ${sqlitePressedWorkflowRunAssignmentPredicate(sql`a.restrictedRunGrant`, keptOnly)}`);
+                    for (const row of rows) own.push(row);
+                }
+            }
+            // The arms are disjoint by origin and Account. Match SQLite's binary Run ID order.
+            return own.sort((left, right) => Buffer.compare(Buffer.from(left.id), Buffer.from(right.id)));
+        })
+        : (await db.automationRunAssignment.findMany({
+            where: {
+                machineId: params.machineId,
+                OR: [
+                    { run: ownRun },
+                    ...(pressedAssignment && keptAssignment ? [
+                        { ...pressedAssignment, run: foreignRun },
+                        { ...keptAssignment, run: automationRun },
+                    ] : []),
+                ],
+            },
+            select: { run: { select } },
+            orderBy: { runId: 'asc' },
+            relationLoadStrategy: 'join',
+        })).map(({ run }) => run);
+    return rows.map(run => ({
         runId: run.id,
         // Claim eligibility follows workerLeaseContract: dueAt <= now and leaseExpiresAt <= now.
         nextClaimAt: Math.max(run.dueAt.getTime(), run.leaseExpiresAt?.getTime() ?? 0),
