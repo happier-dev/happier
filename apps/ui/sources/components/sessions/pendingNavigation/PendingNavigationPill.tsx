@@ -7,6 +7,7 @@ import { useDetailsTabHeaderActionsCompact } from '@/components/appShell/panes/d
 import { InboxSummaryBoundary, useSharedInboxSummary, useInboxSessionNeedsYou } from '@/hooks/inbox/useInboxSummary';
 import { InboxModelBoundary, useInboxModel } from '@/hooks/inbox/useInboxModel';
 import { selectInboxItemsForView } from '@/components/inbox/inboxItems';
+import { useActionOperationTitle } from '@/components/inbox/actionOperations/useActionOperationTitle';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { hasRequestBesidesSessionAnswers, invokeNextPendingRequest, useOffscreenWaitingPlan, usePendingNavigationLanding, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
 import { SessionNavigationPill } from '@/components/navigation/SessionNavigationPill';
@@ -46,6 +47,7 @@ export type NextTarget = Readonly<{ title: string; reason: string | null; addres
  * Next (⌘⇧J) in its three places (Find lab `fnext`):
  * - `header`: "● 2 need you ⌘⇧J", an amber pill in the session header, while other Inbox work waits;
  * - `phone`: the amber count capsule in the session nav;
+ *   while the Inbox is read for the first time both say that something waits, without a number that would keep growing;
  * - `composer`: after you answer or Settle, the Next capsule rises above the composer, naming where Next goes.
  */
 export const PendingNavigationPill = React.memo(function PendingNavigationPill(props: PendingNavigationPillProps) {
@@ -104,7 +106,7 @@ function PendingNavigationPillContent(props: PendingNavigationPillProps) {
         );
     }
     if (!showsPill) return null;
-    return <PendingAttentionPill count={count} phone={props.presentation === 'phone'} compact={compactHeader}
+    return <PendingAttentionPill count={summary.needsYouLoading ? null : count} phone={props.presentation === 'phone'} compact={compactHeader}
         shortcut={shortcut} onPress={onPress} />;
 }
 
@@ -125,26 +127,29 @@ function PendingNavigationComposerOffer(props: Readonly<{
 function PendingNavigationComposerTarget({ address, publish }: Readonly<{ address: SessionAddress; publish: (target: NextTarget | null) => void }>) {
     const model = useInboxModel();
     const onScreenApprovals = useOpenApprovalArtifactsForSession(address);
+    const operationTitle = useActionOperationTitle(model.actionOperationEntries[0]?.operation.snapshot);
     const target = React.useMemo((): NextTarget | null => {
         const items = selectInboxItemsForView(model.items, 'needs_you', address,
             new Set(onScreenApprovals.map(entry => entry.artifact.id)));
         const count = items.length + model.actionOperationEntries.length;
         if (count === 0) return null;
         const first = items[0];
-        if (!first || count > 1) return { title: t('pendingNavigation.nextWithCount', { count }), reason: null };
+        // While a source is first read the number only grows, so the offer names where Next goes instead.
+        if (!model.needsYouLoading && (!first || count > 1)) return { title: t('pendingNavigation.nextWithCount', { count }), reason: null };
+        if (!first) return operationTitle ? { title: operationTitle, reason: null } : null;
         return { title: first.title, reason: first.focus.kind === 'session'
             ? first.type === 'approval' ? t('pendingNavigation.waitsForPermission')
                 : first.type === 'decision' ? t('pendingNavigation.waitsForInput') : null : null,
             ...(first.focus.kind === 'session' ? { address: { serverId: first.focus.serverId, sessionId: first.focus.id } } : {}) };
-    }, [model.items, model.actionOperationEntries, address.serverId, address.sessionId, onScreenApprovals]);
+    }, [model.items, model.actionOperationEntries, model.needsYouLoading, operationTitle, address.serverId, address.sessionId, onScreenApprovals]);
     React.useEffect(() => { publish(target); }, [publish, target]);
     return null;
 }
 
 const PHONE_CAPSULE_HIT_REACH = { left: 0, right: 0 } as const;
 
-/** "● 2 need you ⌘⇧J" in the header; "● 2" in the phone session nav. */
-export function PendingAttentionPill(props: Readonly<{ count: number; phone: boolean; compact?: boolean; shortcut: string | undefined; onPress: () => unknown }>) {
+/** "● 2 need you ⌘⇧J" in the header; "● 2" in the phone session nav. Without a count yet: "● Next ⌘⇧J" and "●". */
+export function PendingAttentionPill(props: Readonly<{ count: number | null; phone: boolean; compact?: boolean; shortcut: string | undefined; onPress: () => unknown }>) {
     const { theme } = useUnistyles();
     const { count, phone } = props;
     // Compact (a tight header) draws the phone capsule's count, keeping the header's identity and full label for assistive tech.
@@ -152,12 +157,14 @@ export function PendingAttentionPill(props: Readonly<{ count: number; phone: boo
     const shortcut = countOnly ? undefined : props.shortcut;
     const ink = theme.colors.state.attention.foreground;
     const testID = `pending-navigation-${phone ? 'phone' : 'header'}`;
-    const label = t('pendingNavigation.nextWithCount', { count });
+    const next = t('pendingNavigation.next');
+    const label = count === null ? next : t('pendingNavigation.nextWithCount', { count });
+    const text = countOnly ? count === null ? null : String(count) : label;
     return (
         <HappierPressable
             testID={testID}
             accessibilityRole="button"
-            accessibilityLabel={`${t('pendingNavigation.next')}: ${label}`}
+            accessibilityLabel={count === null ? next : `${next}: ${label}`}
             onPress={props.onPress}
             // The phone capsule sits flush between two session nav tabs: its hit area grows up and down, never into them.
             {...(phone ? { hitReach: PHONE_CAPSULE_HIT_REACH } : {})}
@@ -168,9 +175,9 @@ export function PendingAttentionPill(props: Readonly<{ count: number; phone: boo
             ]}
         >
             <StatusDot color={ink} size={countOnly ? 6 : 7} />
-            <Text testID={`${testID}-count`} style={[styles.attentionLabel, { color: theme.colors.state.attention.textForeground }]} numberOfLines={1}>
-                {countOnly ? String(count) : label}
-            </Text>
+            {text === null ? null : <Text testID={`${testID}-count`} style={[styles.attentionLabel, { color: theme.colors.state.attention.textForeground }]} numberOfLines={1}>
+                {text}
+            </Text>}
             {!countOnly && shortcut ? (
                 <View style={styles.keys}>
                     {splitKeybindingLabel(shortcut).map((key, index) => (
@@ -299,7 +306,8 @@ const styles = StyleSheet.create((theme) => ({
         paddingRight: theme.space.s10,
     },
     attentionWithKeys: { paddingRight: theme.space.s6 },
-    attentionPhone: { height: 26, borderRadius: 13, gap: theme.space.s4, paddingLeft: theme.space.s8, paddingRight: theme.space.s8 },
+    // As wide as with one digit, so the number that follows the lone dot moves nothing.
+    attentionPhone: { minWidth: 34, justifyContent: 'center', height: 26, borderRadius: 13, gap: theme.space.s4, paddingLeft: theme.space.s8, paddingRight: theme.space.s8 },
     attentionLabel: { ...Typography.variant('meta'), ...Typography.default('semiBold'), ...Typography.tabular() },
     keys: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 },
     // Composer: the Next capsule (Find lab `.fd-next`, phone `.fd-pnext`).

@@ -14,13 +14,14 @@ import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
 import { useInboxFriendRequestsVisible } from './useInboxFriendRequests';
 import { useInboxSessionSource } from './useInboxSessionSource';
-import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount, useInboxRunsWithOwnNotice, useInboxWorkflowRunsWithNotice } from './useInboxExecutionRunSource';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount, useInboxExecutionRunsLoading, useInboxRunsWithOwnNotice, useInboxWorkflowRunsWithNotice } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand, useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 
 import { useAutomationAttentionSource, useWorkflowAttentionSource, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { useInboxMachineReachability } from './useInboxMachineReachability';
-import { useInboxMachineSignInItems } from './useInboxMachineSignInItems';
+import { useInboxFirstRead } from './useInboxFirstRead';
+import { useInboxMachineSignInRead } from './useInboxMachineSignInItems';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -35,6 +36,8 @@ export type InboxSummary = Readonly<{
     count: number | null;
     /** The "Needs you" share of `count` (`countInboxNeedsYou`): what the rail counts in amber. */
     needsYouCount: number | null;
+    /** Set while a source of `needsYouCount` is read for the first time: that something waits is known, how much is not. */
+    needsYouLoading?: true;
     hasContent: boolean | null;
 }>;
 
@@ -74,7 +77,7 @@ export function useInboxSummary(): InboxSummary {
     const lifetime = useActiveServerAccountScopeLifetime();
     const machineDeletionEntries = useManagedMachineDeletionAttention(serverId);
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
-    const machineSignInItems = useInboxMachineSignInItems(usable ? lifetime : null);
+    const { items: machineSignInItems, phase: machineSignInPhase } = useInboxMachineSignInRead(usable ? lifetime : null);
     const openApprovalCount = useInboxArtifactOpenCount();
     const artifactNeedsYouCount = useInboxArtifactNeedsYouCount();
     const friendRequestsVisible = useInboxFriendRequestsVisible();
@@ -84,6 +87,7 @@ export function useInboxSummary(): InboxSummary {
     const workflowAttention = useWorkflowAttentionBeyondSteps(activity.stepRuns);
     const executionRuns = useInboxExecutionRunCount();
     const executionRunNeedsYouCount = useInboxExecutionRunNeedsYouCount();
+    const executionRunsLoading = useInboxExecutionRunsLoading();
     const automationAttention = useAutomationAttentionSource();
     const workflowRunsWithNotice = useInboxWorkflowRunsWithNotice();
     const stepResultsToldByRuns = React.useMemo(() => activity.stepRuns?.filter(step =>
@@ -119,13 +123,20 @@ export function useInboxSummary(): InboxSummary {
         machineDeletionEntries, machineSignInItems, friendRequests: NO_ROWS, sharedCauses: accountCauses.rows,
     });
 
-    const sessionsAnswered = !sessionSource.loading && !sessionSource.retry;
-    const hasArtifactAnswer = artifactSource.phase === 'current' || artifactSource.hasOtherHomeApprovals === true;
+    const needsYouLoading = useInboxFirstRead(sessionSource.loading || artifactSource.phase === 'loading' || executionRunsLoading
+        || machineSignInPhase === 'reading'
+        || [workflowAttention, automationAttention].some(attention => attention.available && attention.phase === 'loading')
+        || (discussionAttention.attention?.status === 'loading' && discussionAttention.attention.nextCursor === null));
+    // What is counted stands also when a source failed or holds more; only an Inbox read in full says that nothing waits.
+    const answered = !sessionSource.loading && !sessionSource.retry
+        && artifactSource.phase === 'current';
+    const hasArtifactAnswer = !needsYouLoading || artifactSource.phase !== 'loading' || artifactSource.hasOtherHomeApprovals === true;
     return React.useMemo(() => hasArtifactAnswer ? {
-        count: count > 0 || sessionsAnswered ? count : null,
-        needsYouCount: needsYouCount > 0 || sessionsAnswered ? needsYouCount : null,
-        hasContent: count > 0 || (sessionsAnswered ? false : null),
-    } : UNKNOWN_SUMMARY, [count, needsYouCount, hasArtifactAnswer, sessionsAnswered]);
+        count: count > 0 || answered ? count : null,
+        needsYouCount: needsYouCount > 0 || answered ? needsYouCount : null,
+        ...(needsYouLoading ? { needsYouLoading } : {}),
+        hasContent: count > 0 || (answered ? false : null),
+    } : UNKNOWN_SUMMARY, [count, needsYouCount, needsYouLoading, hasArtifactAnswer, answered]);
 }
 
 const InboxSummaryContext = React.createContext<StoreApi<InboxSummary> | null>(null);

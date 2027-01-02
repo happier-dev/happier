@@ -67,6 +67,7 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 
 
 
+import { useInboxFirstRead } from './useInboxFirstRead';
 import { useInboxFriendRequests } from './useInboxFriendRequests';
 import { useManagedComputerNoticeNames } from './useManagedComputerNoticeNames';
 import { InboxWorkProjectionBoundary, useInboxWorkProjection } from './useInboxWorkProjection';
@@ -164,6 +165,8 @@ export type InboxModel = Readonly<{
     markAllReadUnavailableReason: string | null;
     markAllPending: boolean;
     isLoading: boolean;
+    /** A source of what needs the person is read for the first time: the items are known, their number is not. */
+    needsYouLoading?: boolean;
     /** Every mounted Inbox source has completed its current read successfully. */
     isComplete: boolean;
     hasPrimaryAttention: boolean;
@@ -505,9 +508,8 @@ function useCreateInboxModel(
         () => new Map(markAllReadTargets.map((target) => [target.key, target] as const)),
         [markAllReadTargets],
     );
-    const isLoading = (
-        (friends.visible && !friendsLoaded)
-        || artifactSource.phase === 'loading'
+    const attentionLoading = (
+        artifactSource.phase === 'loading'
         || signInsLoading
         || signInOccurrences.phase === 'reading'
         || (discussionAttention.loading && !discussionAttention.hasMore)
@@ -519,6 +521,8 @@ function useCreateInboxModel(
         || pluginSessionInbox.loading
         || projection.taskReturnsLoading
     );
+    const needsYouLoading = useInboxFirstRead(attentionLoading);
+    const isLoading = attentionLoading || (friends.visible && !friendsLoaded);
     const hasPrimaryAttention = openApprovals.length > 0
         || sharedCauses.length > 0
         || items.length > 0
@@ -717,6 +721,7 @@ function useCreateInboxModel(
         markAllReadUnavailableReason,
         markAllPending,
         isLoading,
+        needsYouLoading,
         hasPrimaryAttention,
         isComplete,
         hasContent: hasPrimaryAttention,
@@ -756,6 +761,7 @@ function useCreateInboxModel(
         liveItemsIncomplete,
         retryTaskReturns,
         isLoading,
+        needsYouLoading,
         markAllPending,
         markRead,
         readUnavailableReasonBySessionAddress,

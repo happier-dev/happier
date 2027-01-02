@@ -52,6 +52,7 @@ const EMPTY_SOURCE: Source = Object.freeze({ entries: EMPTY_ENTRIES, workflowFol
 const SourceContext = React.createContext<(Source & Readonly<{ acquireDetails: () => () => void }>) | null>(null);
 const CountContext = React.createContext(0);
 const NeedsYouCountContext = React.createContext(0);
+const LoadingContext = React.createContext(false);
 const RunsWithOwnNoticeContext = React.createContext(NO_RUNS_WITH_OWN_NOTICE);
 const NO_LISTED_RUNS: InboxListedRuns = Object.freeze({ serverId: null, runIds: Object.freeze([]) });
 const WorkflowRunsWithNoticeContext = React.createContext(NO_LISTED_RUNS);
@@ -353,13 +354,13 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         const [serverId, ...runIds] = workflowRunsWithNotice.split('\n');
         return serverId && runIds.length ? { serverId, runIds } : NO_LISTED_RUNS;
     }, [workflowRunsWithNotice]);
-    return <CountContext.Provider value={source.count}><NeedsYouCountContext.Provider value={source.needsYouCount}>
+    return <CountContext.Provider value={source.count}><NeedsYouCountContext.Provider value={source.needsYouCount}><LoadingContext.Provider value={source.loading}>
         <RunsWithOwnNoticeContext.Provider value={runsWithOwnNotice}>
             <WorkflowRunsWithNoticeContext.Provider value={listedWorkflowRuns}>
                 <SourceContext.Provider value={value}>{props.children}</SourceContext.Provider>
             </WorkflowRunsWithNoticeContext.Provider>
         </RunsWithOwnNoticeContext.Provider>
-    </NeedsYouCountContext.Provider></CountContext.Provider>;
+    </LoadingContext.Provider></NeedsYouCountContext.Provider></CountContext.Provider>;
 }
 
 export function InboxExecutionRunSourceBoundary(props: Readonly<{ children: React.ReactNode }>) {
@@ -377,3 +378,4 @@ export function useInboxRunsWithOwnNotice(): RunsWithOwnNotice { return React.us
 /** The Workflow Runs listed for a delivered one-time notice, outside the attention window. */
 export function useInboxWorkflowRunsWithNotice(): InboxListedRuns { return React.useContext(WorkflowRunsWithNoticeContext); }
 export function useInboxExecutionRunNeedsYouCount(): number { return React.useContext(NeedsYouCountContext); }
+export function useInboxExecutionRunsLoading(): boolean { return React.useContext(LoadingContext); }

@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTes
 import 'fake-indexeddb/auto';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { ResolveSessionAccessPrincipalsRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { ExecutionRunPublicStateSchema, ExecutionRunListResponseSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -4890,6 +4890,157 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (scenario.reason === 'offline') await act(async () => storage.setState({ socketStatus }));
             await act(async () => { await cleanupSecondary?.(); });
         }
+    });
+
+    describe('Next while the Inbox is still being read', () => {
+        const places = ['header', 'phone', 'composer'] as const;
+
+        async function renderNext(answeredHere: Readonly<{ serverId: string; sessionId: string }>) {
+            const { PendingNavigationPill } = await import('@/components/sessions/pendingNavigation/PendingNavigationPill');
+            const { clearPendingNavigationState, markSessionPendingAnswer, registerPendingNavigationRuntime } = await import('@/activity/source/pendingNavigationRuntime');
+            const opened = vi.fn(async () => ({ status: 'opened' as const }));
+            const unregister = registerPendingNavigationRuntime(opened);
+            onTestFinished(() => { unregister(); clearPendingNavigationState(); });
+            const screen = await renderScreen(<ActivityPersonalSessionMembershipProvider enabled><InboxSummaryProvider>
+                {places.map(presentation => <PendingNavigationPill key={presentation} address={answeredHere} presentation={presentation} />)}
+            </InboxSummaryProvider></ActivityPersonalSessionMembershipProvider>);
+            await act(async () => markSessionPendingAnswer(answeredHere, 'question'));
+            return { screen, opened, says: () => places.map(place =>
+                screen.findByTestId(`pending-navigation-${place}`)?.props.accessibilityLabel ?? null) };
+        }
+
+        function waitingSessions(count: number) {
+            const serverId = appliedSnapshot().serverId;
+            return Array.from({ length: count }, (_, index) => createSessionFixture({ id: `waits-${index}`, serverId, ownerAccountId: 'account-a',
+                encryptionMode: 'plain', active: true, activeAt: 1, createdAt: 1, updatedAt: 1, pendingUserActionRequestCount: 1, pendingRequestObservedAt: index + 1,
+                metadata: { path: '/work', host: 'box', name: index === 0 ? 'First in line' : `Waiting ${index}` },
+                viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                    attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' } }),
+                agentState: { requests: { [`question-${index}`]: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: index + 1 } } } }));
+        }
+
+        const arrive = (rows: ReturnType<typeof waitingSessions>) => act(async () => {
+            const serverId = appliedSnapshot().serverId;
+            storage.setState({ isDataReady: true, sessions: Object.fromEntries(rows.map(row => [row.id, row])),
+                ordinarySessionListMembershipByServerId: { [serverId]: rows.map(row => row.id) },
+                sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, buildSessionListRenderableFromSession(row)])) } });
+        });
+
+        function answerSessions(options: Readonly<{ attentionHasNext?: boolean; before?: () => Promise<void> }> = {}) {
+            tryWriteServerEnabledBitInPlace(inboxHomeFeatures, 'sessions.filteredListing', true);
+            primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: inboxHomeFeatures } });
+            const attentionHasNext = options.attentionHasNext === true;
+            readPersonalSessions = async () => {
+                await options.before?.();
+                return Response.json({ sessions: waitingSessions(5).map(row => createCompactSessionListRowFixture({
+                    ...createPlainSessionByIdResponseFixture(row).session, ownerAccountId: row.ownerAccountId, viewer: row.viewer,
+                    pendingPermissionRequestCount: 0, pendingUserActionRequestCount: row.pendingUserActionRequestCount, pendingRequestObservedAt: row.pendingRequestObservedAt })),
+                    hasNext: false, nextCursor: null, attentionHasNext, attentionNextCursor: attentionHasNext ? 'older-unread' : null });
+            };
+        }
+        /** A notice whose text the Home sends separately: showing the Inbox reads it. */
+        function noticeWithoutText() {
+            seedAdmittedArtifactRows([{ ...createUsageNoticeArtifactFixture(), body: undefined }], storage);
+        }
+        const answeredHere = () => ({ serverId: appliedSnapshot().serverId, sessionId: 'answered-here' });
+        const numbered = Array(3).fill('Next: 5 need you');
+
+        it.each(['Sessions', 'Workflow Runs'] as const)('names where it goes, and how many wait only once the %s are read', async source => {
+            const held = createDeferred<void>();
+            const started = createDeferred<void>();
+            const hold = async () => { started.resolve(); await held.promise; };
+            answerSessions({ before: source === 'Sessions' ? hold : undefined });
+            listRuns.mockImplementation(async () => {
+                if (source === 'Workflow Runs') await hold();
+                return page([]);
+            });
+            try {
+                const { screen, says, opened } = await renderNext(answeredHere());
+                await started.promise;
+                for (const count of [1, 2, 5]) {
+                    await arrive(waitingSessions(count));
+                    await vi.waitFor(() => expect(says()).toEqual(['Next', 'Next', 'Next: First in line']));
+                }
+                // No place waits for the list: each already goes on.
+                for (const place of ['header', 'phone'] as const) await screen.pressByTestIdAsync(`pending-navigation-${place}`);
+                expect(opened.mock.calls).toEqual([[{ excluding: answeredHere() }], [{ excluding: answeredHere() }]]);
+
+                await act(async () => held.resolve());
+                await vi.waitFor(() => expect(says()).toEqual(numbered));
+                await screen.pressByTestIdAsync('pending-navigation-composer');
+                expect(opened).toHaveBeenCalledTimes(3);
+            } finally {
+                held.resolve();
+            }
+        });
+
+        it.each([
+            'the Home holds more unread Sessions', 'the Home holds more Workflow Runs',
+            'the Workflow Runs cannot be read', 'the text of a notice cannot be read',
+        ] as const)('says how many wait as far as known when %s', async never => {
+            const refused = createDeferred<void>();
+            const noticeRefused = never === 'the text of a notice cannot be read';
+            answerSessions({ attentionHasNext: never === 'the Home holds more unread Sessions',
+                before: async () => { if (noticeRefused) await refused.promise; } });
+            listRuns.mockImplementation(async () => {
+                if (never === 'the Workflow Runs cannot be read') throw new Error('The Home refuses this read');
+                return { ...page([]), nextCursor: never === 'the Home holds more Workflow Runs' ? 'more-runs' : undefined };
+            });
+            const { says } = await renderNext(answeredHere());
+            if (noticeRefused) {
+                artifactReadBoundary.request.mockImplementation(async () => {
+                    refused.resolve();
+                    return Response.json({ error: 'content_unavailable' }, { status: 403 });
+                });
+                await act(async () => { await flushHookEffects(); });
+                await act(async () => noticeWithoutText());
+                await refused.promise;
+            }
+            await vi.waitFor(() => expect(says()).toEqual(numbered));
+            await act(async () => { await flushHookEffects(); });
+            expect(says()).toEqual(numbered);
+        });
+
+        it.each(['a new notice\'s text', 'Workflow Runs that failed before'] as const)('keeps the number while the Inbox reads %s', async later => {
+            answerSessions();
+            if (later === 'Workflow Runs that failed before') listRuns.mockRejectedValue(new Error('The Home is busy'));
+            else listRuns.mockResolvedValue(page([]));
+            const { says } = await renderNext(answeredHere());
+            await vi.waitFor(() => expect(says()).toEqual(numbered));
+
+            const held = createDeferred<void>();
+            const started = createDeferred<void>();
+            try {
+                artifactReadBoundary.request.mockImplementation(async () => { started.resolve(); await held.promise; return null; });
+                listRuns.mockImplementation(async () => { started.resolve(); await held.promise; return page([]); });
+                await act(async () => {
+                    if (later === 'Workflow Runs that failed before') publishHomeAccountChange(appliedSnapshot().serverId);
+                    else noticeWithoutText();
+                });
+                await started.promise;
+                await act(async () => { await flushHookEffects(); });
+                expect(says()).toEqual(numbered);
+                await act(async () => held.resolve());
+                await act(async () => { await flushHookEffects(); });
+                expect(says()).toEqual(numbered);
+            } finally {
+                held.resolve();
+            }
+        });
+
+        it('names a failed Action while nothing else is known to wait', async () => {
+            const serverId = appliedSnapshot().serverId;
+            listRuns.mockReturnValue(new Promise(() => {}));
+            onTestFinished(() => actionOperationStore.reset());
+            actionOperationStore.mergeSnapshots({ serverId, snapshots: [{
+                version: 1, operationId: 'failed-step', revision: 2, actionId: 'machines.reboot', state: 'failed',
+                scope: { accountId: 'account-a', machineId: 'box' }, title: 'Reboot', createdAt: 1, settledAt: Date.now(), cancellation: 'unsupported',
+            }] });
+            const { says } = await renderNext({ serverId, sessionId: 'answered-here' });
+            const [, , composer] = says();
+            expect(composer).toMatch(/^Next: .*[Rr](eboot|estart)/);
+            expect(composer).not.toMatch(/\d/);
+        });
     });
 
     it.each(['accepted', 'refused', 'superseded'] as const)('marks a Workflow failure via Mark all when %s', async outcome => {
