@@ -552,6 +552,30 @@ Agent's own model source answers. On `session send` a connection is only ever ap
 with the model selection it sources, so the flag always needs `--model`: an exact `<id>` needs a
 concrete model id, and `native` accepts a concrete id or `--model default`.
 
+To choose a shared Team model you can use in the App, pass its exact selection
+to the Action. Include the Team, resource revision, delivery mode, Agent target
+key, and model ID from that selection. Use `next_prompt` to apply the choice on
+the next message.
+
+```bash
+happier actions invoke session.model.set --input-json '{
+  "sessionId": "<session-id>",
+  "modelSelection": {
+    "source": "team_resource",
+    "teamId": "<team-id>",
+    "resourceId": "<resource-id>",
+    "expectedResourceRevision": 3,
+    "deliveryMode": "direct",
+    "agentTargetKey": "agent:happier.agent.codex/codex",
+    "modelId": "<model-id>"
+  },
+  "applyTiming": "next_prompt"
+}' --json
+```
+
+You can also use `happier session set-model <session-id>` and pass the
+`modelSelection` and `applyTiming` properties via `--input-json`.
+
 ### Reply modes (0.3 development)
 
 In **unreleased 0.3 development source**, choose reply behavior on the same send
@@ -812,6 +836,12 @@ second hand-written run parser. An ID, unambiguous prefix, or tag is resolved to
 one exact Session before execution. Ambiguous and missing selectors retain their
 typed JSON error and candidate details rather than falling back to another
 Session or Home.
+
+For an attached Run, `--machine-id <id>` confirms the Session's computer when
+you can see it. A known mismatch returns `target_not_local` before the Session
+wakes or a Run starts. If your Session share hides the computer, the Run follows
+your existing Session access. For a detached Run, `--machine-id` selects the
+computer that runs it.
 
 Every `--intent` the `execution.run.start` Action accepts can be started this way.
 In 0.3 development builds, use `presetId` in the canonical input to start from a

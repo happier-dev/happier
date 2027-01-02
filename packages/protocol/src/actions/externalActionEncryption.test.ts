@@ -81,6 +81,17 @@ describe('whole external Action encryption', () => {
     expect(() => sealExternalActionRequestV2({ ...options, binding, input, writePolicy: predecessorPolicy,
       reservedDiscussionParticipantLaunch: sidecar })).toThrow();
   });
+  it('carries the exact direct Team model for session.model.set admission', () => {
+    const options = { binding: { ...binding, actionId: 'session.model.set' }, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const selection = { resourceId: 'team-provider', teamId: 'team-1', expectedResourceRevision: 3,
+      deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model-1' };
+    const input = { sessionId: 'session-1', modelSelection: { source: 'team_resource', ...selection }, applyTiming: 'next_prompt' };
+    const envelope = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+    expect(envelope.sessionDirectTeamModel).toEqual({ kind: 'team_credential_provider_model', ...selection });
+    expect(openExternalActionRequestV2({ ...options, envelope })).toEqual({ input });
+  });
+
   it('authenticates the public Save Build destination against the sealed input', () => {
     const { credentialId: _credentialId, ...root } = binding;
     const options = { binding: { ...root, actionId: 'action.invoke', authentication: { kind: 'account', tokenEpoch: 1 } } as const,

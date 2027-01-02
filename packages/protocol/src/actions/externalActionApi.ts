@@ -22,6 +22,8 @@ import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sour
 import { AdmittedSessionBrowserPolicyV1Schema } from '../sessions/access/sessionBrowserAccessV1.js';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/providerModelSelectionV1.js';
+import { TeamResourceSessionModelRefV2Schema } from '../providers/selection/schemas.js';
+import { projectSessionModelRefToExecutionModelSelection } from '../providers/selection/v2.js';
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { TeamCredentialConnectedServiceDirectMaterialUseV1Schema } from '../teams/credentials/directMaterialUseV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
@@ -1386,7 +1388,13 @@ export function projectExternalActionTeamQuotaEnvelopeResourceIdV1(input: Readon
 
 export function projectExternalActionSessionDirectTeamModelV1(actionId: string, input: unknown) {
   if (actionId !== SESSION_MODEL_SET_ACTION_ID_V1 || input === null || typeof input !== 'object') return undefined;
-  const selection = TeamCredentialProviderModelSelectionV1Schema.safeParse(Reflect.get(input, 'teamCredentialModel'));
+  const legacySelection = Reflect.get(input, 'teamCredentialModel');
+  const modelSelection = Reflect.get(input, 'modelSelection');
+  if (legacySelection !== undefined && modelSelection !== undefined) return undefined;
+  const teamRef = TeamResourceSessionModelRefV2Schema.safeParse(modelSelection);
+  const selection = TeamCredentialProviderModelSelectionV1Schema.safeParse(teamRef.success
+    ? projectSessionModelRefToExecutionModelSelection(teamRef.data).teamCredentialModel
+    : legacySelection);
   return selection.success && selection.data.deliveryMode === 'direct' ? selection.data : undefined;
 }
 

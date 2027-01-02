@@ -129,7 +129,7 @@ import { DeploymentTemplateInstantiationReviewV1Schema, areDeploymentTemplateRev
 import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPullRequestActionIds.js';
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
-import { SHARED_SESSION_TARGET_REASON_V1, resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
+import { SHARED_SESSION_TARGET_REASON_V1, resolveSessionControlTarget, resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
 import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult, buildApprovalSessionResultMessage, type ApprovalSessionResultRequest, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
@@ -5424,6 +5424,27 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       for (const named of readActionNamedMachinesV1(readNonEmptyString(asked?.actionId) ?? actionId, asked ? asked.actionArgs : admittedInput, ctx)) {
         const reach = await admitActionAgentMachineReachV1(deps, ctx, named);
         if (!reach.ok) return reach;
+      }
+    }
+    if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !existingAdmission
+      && ctx.surface === 'cli' && ctx.executionRunTargetMachineId) {
+      const sessionId = resolveExecutionRunScope(admittedInput, ctx);
+      if (sessionId) {
+        const target = await resolveSessionControlTarget(deps, ctx, sessionId);
+        if (!target.ok) {
+          if (readRecord(target.details).reason !== SHARED_SESSION_TARGET_REASON_V1) {
+            return classifyExecutionRunStartPreDispatchFailure(actionId, target);
+          }
+          // Shared Session access can allow a Run without revealing the computer.
+          ctx = { ...ctx, executionRunTargetMachineId: undefined };
+        } else {
+          if (target.machineId !== ctx.executionRunTargetMachineId) {
+            return classifyExecutionRunStartPreDispatchFailure(actionId, {
+              ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase: 'target_session_locality' },
+            });
+          }
+          ctx = { ...ctx, expectedSessionMachineId: target.machineId };
+        }
       }
     }
     if (personCrewRun && !ctx.startedCrewRunRow) {

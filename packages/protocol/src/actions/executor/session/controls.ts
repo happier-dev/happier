@@ -15,6 +15,7 @@ import { resolveSessionAttentionStandingRequest } from '../../../sessions/organi
 import { readSessionOrganizationBatchResponseV1 } from '../../../sessions/organization/batch.js';
 import { SetSessionAttentionStandingResponseSchema } from '../../../sessions/organization/standings.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
+import { projectSessionModelRefToExecutionModelSelection } from '../../../providers/selection/v2.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { normalizeResolvedOptions } from '../../../inputs/inputOptions.js';
@@ -249,7 +250,11 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
           if (!deps.sessionModelSet) {
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.model.set' };
           }
-          const { modelSelection, connectedAccountBinding, teamCredentialModel } = input;
+          const { connectedAccountBinding } = input;
+          const modelSelection = input.modelSelection?.source === 'connected_account' ? input.modelSelection : undefined;
+          const teamCredentialModel = input.modelSelection?.source === 'team_resource'
+            ? projectSessionModelRefToExecutionModelSelection(input.modelSelection).teamCredentialModel
+            : input.teamCredentialModel;
           const modelId = readNonBlankOpaqueIdentifier(input.modelId);
           if (!modelSelection && !teamCredentialModel && !modelId) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };

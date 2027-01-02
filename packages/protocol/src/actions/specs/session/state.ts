@@ -27,7 +27,7 @@ import { ActionIdSchema } from '../../actionIds.js';
 import { APPROVAL_INVOLVEMENT_SETTING_ID } from '../../approvalProfileIdV1.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../../providers/ids.js';
-import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/selection/v2.js';
+import { ConnectedAccountSessionModelRefV2Schema, TeamResourceSessionModelRefV2Schema } from '../../../providers/selection/schemas.js';
 import { PERMISSION_INTENT_LIMITS_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
 import { SESSION_PERMISSION_INTENT_INPUTS, SessionPermissionModeInputSchema } from '../../../sessions/metadata/sessionPermissionModes.js';
 import { SessionTasksSetInputV1Schema, SessionWorkStateStatusV1Schema, type SessionWorkStateStatusV1 } from '../../../sessions/work/state/sessionWorkStateV1.js';
@@ -78,7 +78,10 @@ const SessionModelSetActionInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: SessionTargetV1Schema,
   modelId: z.optional(NonBlankOpaqueIdentifierSchema),
   providerConnectionId: z.optional(z.nullable(ProviderConnectionIdSchema)),
-  modelSelection: z.optional(ConnectedAccountSessionModelRefV2Schema),
+  modelSelection: z.optional(z.discriminatedUnion('source', [
+    ConnectedAccountSessionModelRefV2Schema,
+    TeamResourceSessionModelRefV2Schema,
+  ])),
   connectedAccountBinding: z.optional(QualifiedConnectedAccountPurposeBindingV1Schema),
   teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
   teamVisibilityGrantConsent: z.optional(z.strictObject({ teamId: z.string().check(z.minLength(1)) })),
@@ -100,13 +103,15 @@ const SessionModelSetActionInputSchema = lazyZodSchema(() => z.looseObject({
   if (value.providerConnectionId != null && value.modelId !== undefined && !ProviderModelIdSchema.safeParse(value.modelId).success) {
     context.addIssue({ code: 'custom', path: ['modelId'], message: 'Invalid Provider model id' });
   }
-  if (value.connectedAccountBinding && !value.modelSelection) {
+  if (value.connectedAccountBinding && value.modelSelection?.source !== 'connected_account') {
     context.addIssue({ code: "custom", path: ['connectedAccountBinding'], message: 'An exact binding requires a Connected Account model' });
   }
   if (value.modelSelection && (value.captureBefore || value.expected)) {
     context.addIssue({ code: 'custom', path: ['modelSelection'], message: 'Conditional mutations require a flat model selection' });
   }
-  if (value.teamVisibilityGrantConsent && value.teamVisibilityGrantConsent.teamId !== value.teamCredentialModel?.teamId) {
+  const teamId = value.teamCredentialModel?.teamId
+    ?? (value.modelSelection?.source === 'team_resource' ? value.modelSelection.teamId : undefined);
+  if (value.teamVisibilityGrantConsent && value.teamVisibilityGrantConsent.teamId !== teamId) {
     context.addIssue({ code: "custom", path: ['teamVisibilityGrantConsent'], message: 'Consent must match the selected Team' });
   }
 })));
@@ -454,7 +459,7 @@ function createSessionStateActionSpecs() {
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     sideEffectClass: 'write', changesAccount: (input: unknown) => readRecord(input).teamVisibilityGrantConsent !== undefined,
     title: 'Set Session model',
-    description: 'Set the model override for the specified session.',
+    description: 'Set the model override for the specified Session. Use modelSelection for an exact Connected Account or Team resource model.',
     safety: 'safe',
     placements: [],
     bindings: { mcpToolName: 'session_model_set' },

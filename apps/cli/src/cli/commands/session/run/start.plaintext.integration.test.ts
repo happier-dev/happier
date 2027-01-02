@@ -35,6 +35,17 @@ describe('happier session run start (plaintext integration)', () => {
       params: expect.objectContaining({ intent }) }]);
   });
 
+  it('starts on the live shared Session when an editor names its computer', async () => {
+    recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
+      recipientAccess: 'edit',
+      answer: () => ({ runId: 'run_shared', callId: 'call_shared', sidechainId: 'call_shared' }) });
+    const parsed = await recipientHome.run([...agentRun, '--machine-id', SESSION_MACHINE_ID]);
+
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, data: { runId: 'run_shared' } });
+    expect(recipientHome.calls).toEqual([{ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+      params: expect.objectContaining({ intent: 'agent' }) }]);
+  });
+
   it('refuses another model before asking a computer to start a shared Session Run', async () => {
     recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: true,
       recipientAccess: 'edit', metadata, answer: () => undefined });
@@ -89,6 +100,33 @@ describe('happier session run start (plaintext integration)', () => {
       stderr.mockRestore();
       process.exitCode = previousExitCode;
     }
+  });
+
+  it.each([
+    { input: {} },
+    { input: { waitForCompletion: true } },
+  ])('refuses another computer before waking the Session or starting the Run ($input)', async ({ input }) => {
+    recipientHome = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', active: false,
+      machineOwner: 'account-integration-2', wakeFromPending: 'starts',
+      answer: () => ({ runId: 'run_woken', callId: 'call_woken', sidechainId: 'call_woken' }) });
+    const parsed = await recipientHome.run([
+      ...agentRun, '--machine-id', 'another-computer', '--input-json', JSON.stringify(input),
+    ]);
+
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: false, error: {
+      code: 'target_not_local',
+      message: 'This Run has to start on the computer of its Session. Start it from the Session in Happier.',
+    } });
+    expect(recipientHome.pendingRequests).toEqual([]);
+    expect(recipientHome.calls).toEqual([]);
+    expect(recipientHome.actionRequests).toEqual([]);
+  });
+
+  it('starts on the Session computer when explicitly selected', async () => {
+    const parsed = await home.run([...agentRun, '--machine-id', SESSION_MACHINE_ID]);
+
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, data: { runId: 'run_1' } });
+    expect(home.calls.map(({ method }) => method)).toContain(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`);
   });
 
   it('passes a different model through to the Session when its owner starts the Run', async () => {
