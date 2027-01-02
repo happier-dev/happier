@@ -10,6 +10,10 @@ import {
     sealEncryptedDataKeyEnvelopeV1,
 } from "@happier-dev/protocol";
 import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import {
+    ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema,
+} from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -96,7 +100,10 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         });
     }
 
-    async function seedArtifactWriter(mode: 'plain' | 'e2ee') {
+    async function seedArtifactWriter(
+        mode: 'plain' | 'e2ee',
+        purpose: Parameters<typeof sealAccountRecipientDataKey>[0]['purpose'] = 'artifact',
+    ) {
         if (mode === 'plain') {
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             return { id: account.id, tokenEpoch: account.tokenEpoch, createContent: async () => ({
@@ -112,7 +119,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             return { id: owner.accountId, tokenEpoch: owner.tokenEpoch, createContent: async () => {
                 const dataKey = tweetnacl.randomBytes(32);
                 const wrapped = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
-                    purpose: 'artifact', dataKey, randomBytes: tweetnacl.randomBytes });
+                    purpose, dataKey, randomBytes: tweetnacl.randomBytes });
                 return {
                     envelope: { dataEncryptionKey: wrapped.encryptedDataKey,
                         expectedOwnerContentPublicKeyFingerprint: recipient.bindingFingerprint },
@@ -529,6 +536,52 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             owner.currentRecipient.secretKey.fill(0);
             owner.rotatedRoot.fill(0);
         }
+    });
+
+    it.each(['http', 'socket'] as const)('announces the same kind that a read returns for a new encrypted Inbox notice created over %s', async transport => {
+        const account = await seedArtifactWriter('e2ee', 'account-notice');
+        const id = randomUUID();
+        const content = AccountNoticeArtifactBodyV1Schema.parse({
+            v: 1, type: 'update', resolved: false, body: 'A new result is ready',
+            source: { kind: 'host', topic: 'notify_me', actionRequestId: id },
+        });
+        const header = AccountNoticeArtifactHeaderV1Schema.parse({
+            ...content, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, title: 'Result ready', status: 'open',
+        });
+        const { envelope, encode } = await account.createContent();
+        const payload = {
+            id, kind: deriveArtifactStoredKindV1(header), header: await encode(header),
+            body: await encode({ body: JSON.stringify(content) }), ...envelope,
+        };
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id, ...currentStoredContentHeaders };
+            if (transport === 'http') {
+                const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload });
+                expect(created.statusCode).toBe(200);
+                expect(created.json()).toMatchObject({ id, created: true });
+            } else {
+                const socket = createFakeSocket({ data: { userId: account.id, authTokenKind: 'account',
+                    authAuthority: 'present_user', tokenEpoch: account.tokenEpoch } });
+                artifactUpdateHandler(account.id, socket as unknown as Parameters<typeof artifactUpdateHandler>[1]);
+                const ack = vi.fn();
+                await getSocketHandler(socket, 'artifact-create')(payload, ack);
+                expect(ack).toHaveBeenCalledWith(expect.objectContaining({ result: 'success', created: true }));
+            }
+
+            const events = emitUpdate.mock.calls
+                .filter(([event]) => event.payload.body.t === 'new-artifact' && event.payload.body.artifactId === id);
+            expect(events).toHaveLength(1);
+            const announcement = events[0]![0];
+            expect(announcement).toMatchObject({ userId: account.id, recipientFilter: { type: 'user-scoped-only' } });
+
+            const read = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers,
+                payload: { artifactIds: [id] } });
+            expect(read.statusCode).toBe(200);
+            const row = ArtifactReadBatchResponseV1Schema.parse(read.json()).items[0];
+            if (!row?.ok) throw new Error('Expected to read the new notice');
+            expect(row.artifact.kindHint).toBe(ACCOUNT_NOTICE_ARTIFACT_KIND_V1);
+            expect(UpdateContainerSchema.parse(announcement.payload).body).toHaveProperty('kindHint', row.artifact.kindHint);
+        });
     });
 
     // Q1 theme delivery: inactive clients receive the existing bodyless change,

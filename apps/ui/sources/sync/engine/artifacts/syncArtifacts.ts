@@ -2740,9 +2740,10 @@ export async function updateArtifactWithHeaderViaApi(params: ArtifactVersionLoca
     updateArtifact(updatedArtifact, response);
 }
 
-export async function decryptSocketNewArtifactUpdate(params: {
+type NewArtifactSocketUpdate = {
     artifactId: string;
     dataEncryptionKey: string;
+    kindHint?: string | null;
     provenance?: string | null;
     provenanceDataEncryptionKey?: string | null;
     header: string;
@@ -2754,7 +2755,9 @@ export async function decryptSocketNewArtifactUpdate(params: {
     updatedAt: number;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
-}): Promise<DecryptedArtifact | null> {
+};
+
+export async function decryptSocketNewArtifactUpdate(params: NewArtifactSocketUpdate): Promise<DecryptedArtifact | null> {
     const {
         artifactId,
         dataEncryptionKey,
@@ -2769,33 +2772,11 @@ export async function decryptSocketNewArtifactUpdate(params: {
         artifactDataKeys,
     } = params;
 
-    if (isPlainArtifactDataKeyMarker(dataEncryptionKey)) {
-        try {
-            return normalizePlainArtifactRow({
-                ...params, id: artifactId, body: bodyVersion === undefined ? undefined : body ?? undefined,
-            });
-        } catch {
-            return createLockedArtifactView({
-                artifact: {
-                    id: artifactId,
-                    dataEncryptionKey,
-                    header,
-                    headerVersion,
-                    body: body ?? undefined,
-                    bodyVersion,
-                    seq,
-                    createdAt,
-                    updatedAt,
-                },
-                reason: 'invalid_stored_content',
-                storageMode: 'plain',
-            });
-        }
-    }
-
+    const kindMetadata = Object.hasOwn(params, 'kindHint') ? { kindHint: params.kindHint } : {};
     const artifact: ArtifactContentProjection = {
         id: artifactId,
         dataEncryptionKey,
+        ...kindMetadata,
         header,
         headerVersion,
         body: body ?? undefined,
@@ -2804,6 +2785,22 @@ export async function decryptSocketNewArtifactUpdate(params: {
         createdAt,
         updatedAt,
     };
+    if (isPlainArtifactDataKeyMarker(dataEncryptionKey)) {
+        try {
+            return {
+                ...normalizePlainArtifactRow({
+                    ...artifact,
+                    body: bodyVersion === undefined ? undefined : artifact.body,
+                    provenance: params.provenance,
+                    provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
+                }),
+                ...kindMetadata,
+            };
+        } catch {
+            return createLockedArtifactView({ artifact, reason: 'invalid_stored_content', storageMode: 'plain' });
+        }
+    }
+
     if (!encryption) {
         return createLockedArtifactView({
             artifact,
@@ -2813,7 +2810,7 @@ export async function decryptSocketNewArtifactUpdate(params: {
 
     // A failed worker dispatch is repaired by the socket handler's normal
     // artifact invalidation, rather than becoming a permanent locked fact.
-    const decryptedKey = await resolveArtifactDataKey({ artifact: { id: artifactId, dataEncryptionKey }, encryption, artifactDataKeys });
+    const decryptedKey = await resolveArtifactDataKey({ artifact, encryption, artifactDataKeys });
     const provenanceArtifact = { id: artifactId, bodyVersion, provenance: params.provenance,
         provenanceDataEncryptionKey: params.provenanceDataEncryptionKey };
     const resolvedProvenanceDataKey = decryptedKey
@@ -2858,6 +2855,7 @@ export async function decryptSocketNewArtifactUpdate(params: {
 
         return {
             id: artifactId,
+            ...kindMetadata,
             header: decryptedHeader,
             title: decryptedHeader.title || null,
             rawHeader,
@@ -3009,55 +3007,15 @@ export async function applySocketArtifactUpdate(params: {
     return updatedArtifact;
 }
 
-export async function handleNewArtifactSocketUpdate(params: {
-    artifactId: string;
-    dataEncryptionKey: string;
-    provenance?: string | null;
-    provenanceDataEncryptionKey?: string | null;
-    header: string;
-    headerVersion: number;
-    body?: string | null;
-    bodyVersion?: number;
-    seq: number;
-    createdAt: number;
-    updatedAt: number;
-    encryption: Encryption | null;
-    artifactDataKeys: ArtifactDataKeyCache;
+export async function handleNewArtifactSocketUpdate(params: NewArtifactSocketUpdate & {
     addArtifact: (artifact: DecryptedArtifact) => void;
     invalidateArtifactsSync: (artifactIds: readonly string[]) => void;
     log: { log: (message: string) => void };
 }): Promise<void> {
-    const {
-        artifactId,
-        dataEncryptionKey,
-        header,
-        headerVersion,
-        body,
-        bodyVersion,
-        seq,
-        createdAt,
-        updatedAt,
-        encryption,
-        artifactDataKeys,
-        addArtifact,
-        log,
-    } = params;
+    const { artifactId, addArtifact, log } = params;
 
     try {
-        const decrypted = await decryptSocketNewArtifactUpdate({
-            provenance: params.provenance, provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
-            artifactId,
-            dataEncryptionKey,
-            header,
-            headerVersion,
-            body,
-            bodyVersion,
-            seq,
-            createdAt,
-            updatedAt,
-            encryption,
-            artifactDataKeys,
-        });
+        const decrypted = await decryptSocketNewArtifactUpdate(params);
         if (!decrypted) {
             return;
         }

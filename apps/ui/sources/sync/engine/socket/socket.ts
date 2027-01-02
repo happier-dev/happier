@@ -2470,6 +2470,7 @@ export async function handleUpdateContainer(params: {
             provenanceDataEncryptionKey: artifactUpdate.provenanceDataEncryptionKey,
             artifactId,
             dataEncryptionKey: artifactUpdate.dataEncryptionKey,
+            ...(Object.hasOwn(artifactUpdate, 'kindHint') ? { kindHint: artifactUpdate.kindHint } : {}),
             header: artifactUpdate.header,
             headerVersion: artifactUpdate.headerVersion,
             body: artifactUpdate.body,

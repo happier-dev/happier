@@ -9620,6 +9620,12 @@ page's summary across continuations.
 
 ## Artifact query hints (0.3 development)
 
+A `new-artifact` announcement can carry the same `kindHint` as the matching
+Artifact read. An absent field means the row has no classification. A `null`
+hint means the row was classified without a kind. Earlier readers can ignore the
+field, and the App accepts announcements without it. The field only guides key
+opening. The opened header supplies the Artifact kind.
+
 The unreleased Artifact list supports `includeAcceptedVersions=true`. The Home
 returns `acceptedVersions` only for authenticated readers who requested it and
 can open the Artifact. An empty array says that no version is accepted. An

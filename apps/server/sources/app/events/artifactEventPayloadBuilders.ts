@@ -7,6 +7,7 @@ export type ArtifactPrivateEventMetadata = Readonly<{
 
 export function buildNewArtifactUpdate(artifact: {
     id: string;
+    kindHint?: string | null;
     seq: number;
     header: Uint8Array;
     headerVersion: number;
@@ -24,6 +25,7 @@ export function buildNewArtifactUpdate(artifact: {
         body: {
             t: 'new-artifact',
             artifactId: artifact.id,
+            ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }),
             seq: artifact.seq,
             header: Buffer.from(artifact.header).toString('base64'),
             headerVersion: artifact.headerVersion,

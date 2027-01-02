@@ -284,6 +284,7 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.looseObject({
     t: z.literal('new-artifact'),
     artifactId: z.string(),
+    kindHint: z.optional(z.nullable(z.string())),
     seq: z.number().check(z.int(), z.minimum(0)),
     header: Base64Schema,
     headerVersion: z.number().check(z.int()),
