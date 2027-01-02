@@ -63,7 +63,7 @@ it('reopens the first saved Document Review round after deleting the Document so
         const { artifactId, revision } = await onHome(() => store.create({ header, body: editionBody, source }));
         const subject = { kind: 'document', artifactId, bodyVersion: revision.bodyVersion };
 
-        const address = await account.withPersonActionClient(async execute => {
+        const { address, nextRound, currentEdition } = await account.withPersonActionClient(async execute => {
             const started = await execute('review.start', {
                 target: { kind: 'detached' }, cwd: workspaceDir, reviewers, scope: 'document', subject,
                 instructions: 'Review the clarity of the release notes.',
@@ -81,16 +81,18 @@ it('reopens the first saved Document Review round after deleting the Document so
             const updated = await execute('artifact.update', { artifactId, header, expectedRevision: revision,
                 body: JSON.stringify({ v: 1, markdown: 'Edition two says the switch is automatic.', createdAtMs: 1, updatedAtMs: 2 }) });
             if (!updated.ok) throw new Error(`Document update refused: ${updated.errorCode}`);
+            const { revision: currentRevision } = ArtifactActionOutputSchemasV1['artifact.update'].parse(updated.result);
+            const currentEdition = { kind: 'document', artifactId, bodyVersion: currentRevision.bodyVersion };
             const next = await execute('review.new_round', {
-                runId, target: { kind: 'detached' }, continuedReviewId: review.reviewRound.reviewId,
+                runId, target: { kind: 'detached' }, continuedReviewId: review.reviewRound.reviewId, subject: currentEdition,
             }, target);
-            if (!next.ok) throw new Error(`Document New round refused: ${next.errorCode}`);
+            if (!next.ok) throw new Error(`Document New round refused before source deletion: ${next.errorCode}`);
             const nextRound = ReviewNativeNewRoundResultV1Schema.parse(next.result);
             expect(nextRound.reviewRound).toEqual({ reviewId: review.reviewRound.reviewId, roundOrdinal: 2 });
             expect(await execute('execution.run.wait', {
                 runId: nextRound.runId, condition: 'terminal', timeoutSeconds: 30,
             }, target)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
-            return review.reviewRound;
+            return { address: review.reviewRound, nextRound, currentEdition };
         });
 
         const readRetainedRound = () => account.withPersonActionClient(async execute => {
@@ -124,6 +126,18 @@ it('reopens the first saved Document Review round after deleting the Document so
             ok: false, errorCode: 'session_not_found',
         });
         expect(await readRetainedRound()).toEqual(beforeDeletion);
+
+        await account.withPersonActionClient(async execute => {
+            const continued = await execute('review.new_round', {
+                runId: nextRound.runId, target: { kind: 'detached' }, continuedReviewId: address.reviewId, subject: currentEdition,
+            }, target);
+            if (!continued.ok) throw new Error(`Document New round refused after source deletion: ${continued.errorCode}`);
+            const third = ReviewNativeNewRoundResultV1Schema.parse(continued.result);
+            expect(third.reviewRound).toEqual({ reviewId: address.reviewId, roundOrdinal: 3 });
+            expect(await execute('execution.run.wait', {
+                runId: third.runId, condition: 'terminal', timeoutSeconds: 30,
+            }, target)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+        });
     } finally {
         await home.stop();
     }
