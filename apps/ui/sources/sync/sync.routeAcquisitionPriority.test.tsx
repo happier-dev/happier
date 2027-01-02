@@ -19,14 +19,17 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 
-const route = vi.hoisted(() => ({ serverId: '' }));
+const route = vi.hoisted(() => ({ pathname: '/session/opened', serverId: '' }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: () => '/session/opened', params: () => ({ id: 'opened', serverId: route.serverId }) }).module;
+    return createExpoRouterMock({
+        pathname: () => route.pathname,
+        params: () => (route.pathname.startsWith('/session/') ? { id: 'opened', serverId: route.serverId } : {}),
+    }).module;
 });
 
 // Transform the app graph during collection, with the canonical transport
@@ -37,7 +40,11 @@ await loadSyncSingletonForTests();
 await preloadNetwork.dispose();
 
 describe('Workspace foreground Session acquisition', () => {
-    beforeEach(() => vi.resetModules());
+    beforeEach(() => {
+        route.pathname = '/session/opened';
+        route.serverId = '';
+        vi.resetModules();
+    });
     it.each(['plain', 'e2ee', 'http-failure'] as const)('prioritizes the routed Session before Account inventory and resumes background work (%s)', async mode => {
         let phase = 'network-boundary';
         onTestFinished(() => console.info(`route-acquisition ${mode} phase=${phase}`));
@@ -320,4 +327,69 @@ describe('Workspace foreground Session acquisition', () => {
             vi.unstubAllGlobals();
         }
     }, 120_000);
+
+    it('holds awaitBootstrapForegroundAcquisition until initial Settings settle when no Session route is anchored', async () => {
+        route.pathname = '/artifacts/review-1';
+        const browser = await installBrowserRuntimeForTests({ url: 'https://route-priority-non-session.example.test/artifacts/review-1' });
+        onTestFinished(() => browser.restore());
+        const network = await installSessionOpsNetworkBoundary();
+        const home = await network.addHome('https://route-priority-non-session.example.test', 'route-priority-non-session');
+        route.serverId = home.id;
+        browser.reconfigureUrl(`${home.serverUrl}/artifacts/review-1`);
+        const settingsStarted = createDeferred<void>();
+        const settingsGate = createDeferred<void>();
+        const { profileDefaults } = await import('./domains/profiles/profile');
+        network.setHttpResponder(async (input) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/account/settings') {
+                settingsStarted.resolve();
+                await settingsGate.promise;
+                return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            }
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: home.accountId });
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+            if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
+            if (path === '/v1/machines' || path === '/v1/artifacts') return Response.json([]);
+            if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+            if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
+            if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
+            if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [] });
+            if (path === '/v3/automations/runs/workflow-storage') return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+            if (path === '/v1/kv') return Response.json({ items: [] });
+            if (path === '/v1/feed') return Response.json({ items: [], hasMore: false });
+            return null;
+        });
+        await loadSyncSingletonForTests();
+        const { upsertAndActivateServer } = await import('./domains/server/serverRuntime');
+        const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('./runtime/orchestration/connectionManager');
+        const { storage } = await import('./domains/state/storage');
+        const { sync, syncSwitchServer } = await import('./sync');
+        await syncSwitchServer(null);
+        try {
+            await act(async () => {
+                await upsertAndActivateServer({ serverUrl: home.serverUrl });
+                await restoreConnectionToActiveServer({ token: home.token });
+            });
+            await settingsStarted.promise;
+            let foregroundSettled = false;
+            const foreground = sync.awaitBootstrapForegroundAcquisition().then((current) => {
+                foregroundSettled = true;
+                return current;
+            });
+            await new Promise(resolve => setTimeout(resolve, 40));
+            expect(foregroundSettled).toBe(false);
+            settingsGate.resolve();
+            await expect(foreground).resolves.toBe(true);
+            expect(storage.getState().accountSettingsSyncStatus.lastSyncedAt).not.toBeNull();
+        } finally {
+            settingsGate.resolve();
+            await disconnectActiveServerConnection();
+            await network.dispose();
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+        }
+    }, 60_000);
 });

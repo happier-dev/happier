@@ -11040,14 +11040,23 @@ class Sync {
           const routeReady = initialBaseReady.then(async () => {
               if (!isCurrent()) return;
               const route = getRouteAnchorSessionAddress();
-              if (!route) return;
+              if (!route) {
+                  await awaitRouteSettings();
+                  return;
+              }
               // The route's own read: its destination joins this one and its first page.
-              await this.ensureSessionVisibleForMessageRoute(route.sessionId, {
-                  serverId: route.serverId,
-                  includeTurnsProjection: true,
-                  awaitBeforeApply: awaitRouteSettings,
-                  scopeCurrentness: isCurrent,
-              });
+              try {
+                  await this.ensureSessionVisibleForMessageRoute(route.sessionId, {
+                      serverId: route.serverId,
+                      includeTurnsProjection: true,
+                      awaitBeforeApply: awaitRouteSettings,
+                      scopeCurrentness: isCurrent,
+                  });
+              } finally {
+                  // Never release foreground acquisition before initial Settings settle, even
+                  // when the routed Session read returns early or fails before the barrier.
+                  await awaitRouteSettings();
+              }
           }, () => undefined).catch((error) => {
               // Foreground failure uses the existing error/retry projection;
               // it must not retire unrelated inventory or recovery queues.
