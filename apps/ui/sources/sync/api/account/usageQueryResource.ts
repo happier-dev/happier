@@ -1,7 +1,9 @@
+import { Platform } from 'react-native';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { createServerAccountReadContext } from './serverAccountReadContext';
 export { resolveServerAccountReadContext as resolveUiUsageQueryAccountContext } from './serverAccountReadContext';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
-import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1, USAGE_WORK_REST_MULTIPLIER } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { hasUsageSharedQuotaSessionScope, withoutUsageCoach } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
 import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage/usageLeaderProjection';
@@ -3217,7 +3219,11 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         onRetentionChanged: syncRetainedHomeObserver });
     const listeners = new Map<(event: ResourceSubscriptionEvent, change?: UsageQueryInvalidation, quotaRecordIds?: readonly string[], changedKeys?: readonly string[]) => void, Readonly<{
         reference: Parameters<PluginUiResourceStore['getEntry']>[0];
+        takeInitialCaller(): typeof acquisitionCaller;
         takeReadDemand(): UsageQueryReadDemand;
+        finishRead(restUntil: number): void;
+        releaseLiveRead(now: number): void;
+        needsReconnect(change: HomeAccountChangeEvent): boolean;
         isAllowanceReadPending(): boolean;
         requestAllowanceRead(failedOnly: boolean): void;
         readsAllowance: boolean;
@@ -3655,14 +3661,16 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         projectSessionSelection: sessionInputs.projectSelection,
         store: withExplicitAllowanceRefresh(createPluginUiResourceStore({ accountLifetime: lifetime, client: {
             resourceKey,
-            // This local watch registers before its first selector read. A concurrent eager read would issue the same RPC twice.
+            // These local watches register before acquisition. Let watch admission
+            // start the baseline once, including when a write changes its inputs.
             skipInitialReadOnLiveWatch: reference => typeof reference !== 'string' && 'hostRead' in reference
-                && reference.hostRead === 'connectedServices.pools.selection.get',
+                && (reference.hostRead === 'connectedServices.pools.selection.get' || reference.hostRead === USAGE_QUERY_ACTION_ID_V1),
             contentIdentity: content => decodedValues.get(content)?.value ?? connectedServiceValues.get(content)?.value,
             async readResource(reference, options) {
-                const caller = acquisitionCaller;
+                const explicitCaller = acquisitionCaller;
                 acquisitionCaller = undefined;
-                const readContext: typeof sharedContext & Pick<UsageQueryAccountContext, 'callerContext'> = caller?.context ? { ...sharedContext, callerContext: caller.context } : sharedContext;
+                const contextFor = (caller: typeof acquisitionCaller): typeof sharedContext & Pick<UsageQueryAccountContext, 'callerContext'> =>
+                    caller?.context ? { ...sharedContext, callerContext: caller.context } : sharedContext;
                 if (typeof reference === 'string' || !('hostRead' in reference)) {
                     throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
                 }
@@ -3677,7 +3685,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 if (reference.hostRead === 'connectedServices.pools.selection.get') {
                     const input = ConnectedServicePoolSelectionGetRequestV1Schema.parse(reference.input);
                     const result = await withUiConnectedServiceReader({
-                        ...readContext, callerContext: readContext.callerContext ?? { surface: 'ui' },
+                        ...contextFor(explicitCaller), callerContext: explicitCaller?.context ?? { surface: 'ui' },
                     }, options?.signal, (_readQuota, readSelection) => readSelection(input));
                     requireCurrent(sharedContext, options?.signal);
                     return createConnectedServiceResourceContent({ kind: 'selection', value: result },
@@ -3686,6 +3694,11 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 if (reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
                 const entry = owner.store.getEntry(reference);
                 const entryKey = resourceKey(reference);
+                const watches = [...listeners.values()].filter(watched => resourceKey(watched.reference) === entryKey);
+                const initialCaller = watches[0]?.takeInitialCaller();
+                const caller = explicitCaller ?? initialCaller;
+                const readContext = contextFor(caller);
+                const readStartedAt = performance.now();
                 let saveFinishedFacts: (() => Promise<void>) | undefined;
                 let terminal: UsageEntryAccountingOutcome | undefined;
                 let resolveRead!: (outcome: UsageEntryAccountingOutcome) => void;
@@ -3723,8 +3736,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 };
                 const acquire = async () => {
                 const queries = normalizeUsageQueryBatchInput(reference.input).queries;
-                const readDemand = [...listeners.values()].filter(watched => resourceKey(watched.reference) === resourceKey(reference))
-                    .map(watched => watched.takeReadDemand());
+                const readDemand = watches.map(watched => watched.takeReadDemand());
                 let withdrawn: Map<string, Readonly<{ errorCode: UsageAccountingSliceRefusal['code']; identity?: object; direct: boolean }>> | undefined;
                 const withdraw = (matches: WithdrawUsageQuery, errorCode: UsageAccountingSliceRefusal['code'], refusedQueryKey: string) => {
                     for (const query of queries) if (matches(query)) {
@@ -4306,7 +4318,16 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         throw error;
                     } finally {
                         options?.signal?.removeEventListener('abort', cancel);
-                        if (entryReads.get(entryKey) === entryRead) entryReads.delete(entryKey);
+                        if (entryReads.get(entryKey) === entryRead) {
+                            entryReads.delete(entryKey);
+                            if (!options?.signal?.aborted) {
+                                const endedAt = performance.now();
+                                const restUntil = endedAt + USAGE_WORK_REST_MULTIPLIER * (endedAt - readStartedAt);
+                                for (const watched of listeners.values()) {
+                                    if (resourceKey(watched.reference) === entryKey) watched.finishRead(restUntil);
+                                }
+                            }
+                        }
                     }
                 }
                 return await entryRead.completion;
@@ -4340,7 +4361,51 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 let woken = false;
                 let retryFailuresOnly = false;
                 let reuseWorkOnWake: boolean | undefined;
-                let accountingWakeScheduled = false;
+                const entryKey = resourceKey(reference);
+                // Cold admission now starts after watch setup leaves the caller's
+                // stack. Its first read still belongs to that subscribing caller.
+                let initialCaller = reference.hostRead === USAGE_QUERY_ACTION_ID_V1 && acquisitionCaller?.context
+                    && !entryReads.has(entryKey) && owner.store.getEntry(reference).getSnapshot().value === undefined
+                    ? acquisitionCaller : undefined;
+                // iOS also lends this mounted watch to the visible Home Screen widget.
+                const liveReadsVisible = () => Platform.OS === 'ios' || isRuntimeActive();
+                let liveWake = false;
+                let liveReadAfter = 0;
+                let liveTimer: ReturnType<typeof setTimeout> | undefined;
+                const cancelLiveTimer = () => {
+                    if (liveTimer !== undefined) clearTimeout(liveTimer);
+                    liveTimer = undefined;
+                };
+                const releaseLiveRead = (now: number) => {
+                    if (!liveWake || now < liveReadAfter || !liveReadsVisible()) return;
+                    const reading = entryReads.get(entryKey);
+                    if (reading && !reading.signal?.aborted) return;
+                    liveWake = false;
+                    cancelLiveTimer();
+                    listener({ kind: 'invalidated' });
+                };
+                const scheduleLiveRead = () => {
+                    if (!liveWake || liveTimer !== undefined || !liveReadsVisible()) return;
+                    const reading = entryReads.get(entryKey);
+                    if (reading && !reading.signal?.aborted) return;
+                    // Defer even when the rest is over so a synchronous burst is
+                    // admitted together, after any just-completed read publishes.
+                    liveTimer = setTimeout(() => {
+                        liveTimer = undefined;
+                        if (!liveWake || !listeners.has(observe) || !liveReadsVisible()) return;
+                        const now = performance.now();
+                        // Start watches whose individual rests have ended together
+                        // so the existing accounting transport can batch them.
+                        for (const watched of listeners.values()) watched.releaseLiveRead(now);
+                        scheduleLiveRead();
+                    }, Math.max(0, Math.ceil(liveReadAfter - performance.now())));
+                };
+                const needsReconnect = (change: HomeAccountChangeEvent) =>
+                    (liveWake && change.firstConnect !== true) || readNeedsRecovery(reference, change);
+                const onRuntimeActiveChange = () => {
+                    if (!liveReadsVisible()) cancelLiveTimer();
+                    else scheduleLiveRead();
+                };
                 // Disclosure withdrawals also cover socket churn. The canonical
                 // finite currentness owner distinguishes those from mode changes.
                 let accountModeCurrentness = captureAccountEncryptionCurrentness(lifetime.scope.serverId);
@@ -4356,7 +4421,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     const accountModeChanged = takeAccountModeChange();
                     if (accountModeChanged) replaceAccountInputs();
                     if (!accountModeChanged && typeof change === 'object' && change.source === 'connected'
-                        && change.changesCatchUp === true && !readNeedsRecovery(reference, change)) return;
+                        && change.changesCatchUp === true && !needsReconnect(change)) return;
                     if (!accountModeChanged && typeof change === 'object' && isUsagePresentationHomeAccountChange(change)) return;
                     if (!accountModeChanged && change === 'session-evidence' && !privateEvidence) return;
                     if (!accountModeChanged && change === 'project-members'
@@ -4399,16 +4464,19 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     const accountingWake = typeof change === 'object'
                         && change.source !== 'connected' && change.source !== 'snapshot'
                         && (change.usageAccountingChange !== undefined
-                            || change.feedPageConsumed === true && change.usageAccountingAffects === true)
+                            || change.usageAccountingAffects === true && (change.feedPageConsumed === true
+                                || change.entityIds?.length
+                                    && change.entityIds.every(id => id === USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1)))
                         && !allowanceChanged;
                     // Refresh, authority changes and transport recovery still
                     // start a new read even with the same selectors.
                     reuseWorkOnWake = reuseWorkOnWake !== false && !accountModeChanged && change !== undefined
                         && (typeof change !== 'object' || (change.source !== 'connected' && change.source !== 'snapshot'));
-                    // Accounting pushes and consumed pages change freshness, not the admitted
-                    // read's lifetime. Let that read settle as stale instead of
-                    // feeding an endless chain of queued replacement reads.
-                    if (!accountModeChanged && accountingWake && activeReadDemand) return;
+                    if (!accountModeChanged && accountingWake) {
+                        liveWake = true;
+                        scheduleLiveRead();
+                        return;
+                    }
                     // Projection changes retain the admitted source facts for presentation.
                     // Current reads consume their own Resource admission.
                     const content = projectionOnly === true && event.kind === 'invalidated'
@@ -4419,22 +4487,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         ? { kind: 'invalidated' as const, supersede: true as const }
                         : content && event.kind === 'invalidated'
                             ? { kind: 'invalidated' as const, contentIdentity: decodedValues.get(content)?.value } : event;
-                    if (!accountModeChanged && accountingWake) {
-                        // Committed facts in one synchronous burst invalidate now,
-                        // then admit their one replacement together. Starting a read
-                        // inside the first push queues a redundant pre-dispatch read.
-                        if (!accountingWakeScheduled) {
-                            accountingWakeScheduled = true;
-                            queueMicrotask(() => {
-                                if (!accountingWakeScheduled || !listeners.has(observe)) return;
-                                accountingWakeScheduled = false;
-                                listener(notification);
-                            });
-                        }
-                    } else {
-                        accountingWakeScheduled = false;
-                        listener(notification);
-                    }
+                    listener(notification);
                 };
                 listeners.set(observe, {
                     reference,
@@ -4449,7 +4502,20 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     isAllowanceReadPending() {
                         return allowanceReadDemand === true || activeReadDemand?.isAllowancePending() === true;
                     },
+                    needsReconnect,
+                    releaseLiveRead,
+                    finishRead(restUntil) {
+                        liveReadAfter = restUntil;
+                        scheduleLiveRead();
+                    },
+                    takeInitialCaller() {
+                        const caller = initialCaller;
+                        initialCaller = undefined;
+                        return caller;
+                    },
                     takeReadDemand() {
+                        liveWake = false;
+                        cancelLiveTimer();
                         // A queued replacement can start after a mode withdrawal
                         // even when no later Home wake has reached this observer.
                         const authorityChanged = takeAccountModeChange();
@@ -4508,8 +4574,12 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 }
                 // The in-flight baseline already owns the watch's initial
                 // answer. Only a new watch without that read can need acquisition.
-                woken ||= !entryReads.has(resourceKey(reference)) && admission?.reusable !== true;
+                woken ||= !entryReads.has(entryKey) && admission?.reusable !== true;
+                const detachRuntime = queries.some(query => query.includeAccounting) && Platform.OS !== 'ios'
+                    ? subscribeToRuntimeActiveChange(onRuntimeActiveChange) : undefined;
                 const dispose = () => {
+                    cancelLiveTimer();
+                    detachRuntime?.();
                     activeReadDemand = undefined;
                     allowanceReadDemand = undefined;
                     accountModeCurrentness.dispose();
@@ -4686,7 +4756,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         // Its subscriber still needs the Home wake when access is granted.
         if (listeners.size > 0 || slicesByQuery.size > 0 || sessionInputs.hasRetainedInputs()) {
             unwatchRetainedHome ??= subscribeHomeAccountChange(onRetainedHomeChange, {
-                reconnect: { readNotCurrent: change => [...listeners.values()].some(({ reference }) => readNeedsRecovery(reference, change)) },
+                reconnect: { readNotCurrent: change => [...listeners.values()].some(watched => watched.needsReconnect(change)) },
             });
         } else {
             unwatchRetainedHome?.();

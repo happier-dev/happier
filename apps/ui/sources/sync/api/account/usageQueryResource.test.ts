@@ -2599,17 +2599,17 @@ describe('usage query captured Resource adapter', () => {
       }
       expect.soft(reads() - baseline, '300 idle seconds and source-status pushes change no accounting fact').toBe(0);
       expect(sourceWakes, 'The source inventory still receives its own status changes').toBe(30);
+      vi.useRealTimers();
       applyUsageSocketUpdate({ type: 'usage', id: null, key: 'native', tokens: { total: 1 }, cost: { total: 0 },
         timestamp: 500, accountingChange: { sessionId: null } }, captured.accountLifetime.scope.serverId,
         captured.accountLifetime.scope.accountId);
-      await vi.advanceTimersByTimeAsync(0);
-      await flushHookEffects({ cycles: 20 });
-      expect(reads() - baseline, 'A real accounting push must still reach the visible entry').toBe(1);
+      await expect.poll(reads, { timeout: 5000 }).toBe(baseline + 1);
     } finally { vi.useRealTimers(); releaseSources(); release(); }
   });
 
   it('retains accounting bytes across 47 proven Session status wakes while closed private evidence refreshes', async () => {
     let revision = 1;
+    const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0);
     const captured = await context(request => {
       if (request.method === 'PUT' && /^\/v2\/sessions\/[^/]+\/system-records$/.test(request.path)) return successfulUsageFactWrite(request.body);
       if (request.path === '/v2/usage/query') return Response.json({ ...value, totals: { ...value.totals, eventCount: revision } });
@@ -2697,11 +2697,13 @@ describe('usage query captured Resource adapter', () => {
       expect.soft(home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch').length - beforeAccounting).toBe(0);
       publishHomeAccountChange(captured.accountLifetime.scope.serverId, [], { changeKinds: ['account'],
         usageQueryAffects: true, usageAccountingChange: { sessionId: null } });
+      await expect.poll(() => home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch').length,
+        { timeout: 5000 }).toBe(beforeAccounting + 1);
       await settle();
       expect.soft(home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch').length - beforeAccounting,
         'One real accounting change produces one shared batch').toBe(1);
       expect(decodeUsageQueryResource(accounting.getSnapshot().value!).results[0]?.accounting?.totals.eventCount).toBe(3);
-    } finally { releaseAccounting(); releaseEvidence(); }
+    } finally { releaseAccounting(); releaseEvidence(); elapsed.mockRestore(); }
   });
 
   it('retains accounting through captured mixed catalog, policy, allowance and Deployment pages, and reads real or unknown changes', async () => {
@@ -2790,12 +2792,14 @@ describe('usage query captured Resource adapter', () => {
       revision = 2;
       publishHomeAccountChange(captured.accountLifetime.scope.serverId, [], { changeKinds: ['account'], usageQueryAffects: true,
         usageAccountingChange: { sessionId: null } });
+      await expect.poll(reads, { timeout: 5000 }).toBe(before + 1);
       await settle();
       expect.soft(reads() - before).toBe(1);
       expect.soft(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount).toBe(2);
       revision = 3;
       publishPage([{ kind: 'account', entityId: 'unknown-account-fixture', cursor: 7, changedAt: 1 }, machine,
         { ...buildDeploymentAccountChangeV1({ environmentId: 'usage-environment', revision: 8 }), cursor: 8, changedAt: 1 }]);
+      await expect.poll(reads, { timeout: 5000 }).toBe(before + 2);
       await settle();
       expect.soft(reads() - before, 'An unknown Account row remains conservative even on a mixed page').toBe(2);
       expect(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount).toBe(3);
@@ -2855,6 +2859,7 @@ describe('usage query captured Resource adapter', () => {
       publishHomeAccountChange(captured.accountLifetime.scope.serverId, [], {
         changeKinds: ['account'], usageQueryAffects: true, usageAccountingChange: { sessionId: null },
       });
+      await expect.poll(reads, { timeout: 5000 }).toBe(beforeAccountingChange + 1);
       await settle();
       expect.soft(reads() - beforeAccountingChange, 'The accounting producer still replaces its admitted answer once').toBe(1);
       expect(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount).toBe(2);
@@ -3468,9 +3473,176 @@ describe('usage query captured Resource adapter', () => {
     expect(returned.results[0]?.accounting).not.toHaveProperty('contributions');
   });
 
-  it('admits one accounting reply burst per mounted view and never repeats its current input over sixty idle seconds', async () => {
+  it('rests after a six-second read and shows the last of ten minutes of live writes', async () => {
+    let revision = 0;
+    let reads = 0;
+    const captured = await context(async request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      reads++;
+      const observed = revision;
+      await new Promise(resolve => setTimeout(resolve, 6000));
+      return Response.json({ ...value, totals: { ...value.totals, eventCount: observed } });
+    });
+    const query = normalizeUsageQuery({ period: { relative: '7days' },
+      includeComparison: false, includeQuota: false, includeQuotaHistory: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const release = entry.subscribe(() => {}, true);
+    try {
+      for (let i = 1; i <= 120; i++) {
+        await vi.advanceTimersByTimeAsync(5000);
+        revision = i;
+        publishHomeAccountChange(captured.accountLifetime.scope.serverId, ['usage-accounting'], {
+          changeKinds: ['account'], feedPageConsumed: true, usageQueryAffects: true, usageAccountingAffects: true,
+        });
+      }
+      expect.soft(reads, 'Reads started during the ten-minute write window, including the mount').toBeLessThanOrEqual(10);
+      await vi.advanceTimersByTimeAsync(72_000);
+      const content = entry.getSnapshot().value!;
+      expect(decodeUsageQueryResource(content).results[0]?.accounting?.totals.eventCount).toBe(120);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([100, 400])('rests a fast Session read for ten times its %i ms duration and shows a lone in-flight write', async duration => {
+    let count = 1;
+    const started: number[] = [];
+    const captured = await context(async request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      started.push(performance.now());
+      const observed = count;
+      await new Promise(resolve => setTimeout(resolve, duration));
+      return Response.json({ ...value, totals: { ...value.totals, eventCount: observed } });
+    });
+    const query = normalizeUsageQuery({ period: { relative: '7days' }, session: 'fast-session',
+      includeComparison: false, includeQuota: false, includeQuotaHistory: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const { applyUsageSocketUpdate } = await import('@/sync/engine/socket/usageUpdates');
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await vi.advanceTimersByTimeAsync(duration / 2);
+      expect(started).toHaveLength(1);
+      count = 2;
+      applyUsageSocketUpdate({ type: 'usage', id: 'fast-session', key: 'unscoped-fact', tokens: { total: 1 },
+        cost: { total: 0 }, timestamp: Date.now() }, captured.accountLifetime.scope.serverId, captured.accountLifetime.scope.accountId);
+      await vi.advanceTimersByTimeAsync(started[0]! + 11 * duration - performance.now() - 1);
+      expect(started).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(duration + 50);
+      expect(started).toHaveLength(2);
+      expect(started[1]! - started[0]!).toBeGreaterThanOrEqual(11 * duration);
+      expect(started[1]! - started[0]!).toBeLessThan(11 * duration + 50);
+      expect(decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount).toBe(2);
+    } finally { release(); vi.useRealTimers(); }
+  });
+
+  it('opens a new period and manually refreshes during rest, then cancels deferred reads on close', async () => {
+    let reads = 0;
+    const captured = await context(async request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      reads++;
+      await new Promise(resolve => setTimeout(resolve, 6000));
+      return Response.json(value);
+    });
+    const query = normalizeUsageQuery({ period: { relative: '7days' },
+      includeComparison: false, includeQuota: false, includeQuotaHistory: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+    const store = getUsageQueryResourceStore(captured);
+    const entry = (query: ReturnType<typeof normalizeUsageQuery>) => store.getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const week = entry(query);
+    const custom = entry(normalizeUsageQuery({ ...query, period: { startMs: 1, endMs: 1000 } }));
+    const push = () => publishHomeAccountChange(captured.accountLifetime.scope.serverId, ['usage-accounting'], {
+      changeKinds: ['account'], feedPageConsumed: true, usageQueryAffects: true, usageAccountingAffects: true,
+    });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const releaseWeek = week.subscribe(() => {}, true);
+    let releaseCustom: (() => void) | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(reads).toBe(1);
+      push();
+      publishHomeAccountChange(captured.accountLifetime.scope.serverId, undefined,
+        { source: 'connected', changesCatchUp: true });
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(reads).toBe(2);
+
+      push();
+      const refreshed = week.refresh();
+      releaseCustom = custom.subscribe(() => {}, true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(reads).toBe(4);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect((await refreshed).pending).toBe('idle');
+      expect(custom.getSnapshot().pending).toBe('idle');
+
+      const before = vi.getTimerCount();
+      push();
+      expect(vi.getTimerCount()).toBe(before + 2);
+      releaseWeek();
+      releaseCustom();
+      expect(vi.getTimerCount()).toBeLessThanOrEqual(before);
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(reads).toBe(4);
+    } finally { releaseWeek(); releaseCustom?.(); vi.useRealTimers(); }
+  });
+
+  it('stays quiet in a hidden tab and reads exactly once on becoming visible with pending changes', async () => {
+    let reads = 0;
+    const captured = await context(async request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      reads++;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return Response.json(value);
+    });
+    const query = normalizeUsageQuery({ period: { relative: '7days' },
+      includeComparison: false, includeQuota: false, includeQuotaHistory: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const tab = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const oldDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { value: tab, configurable: true });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const release = entry.subscribe(() => {}, true);
+    const push = () => publishHomeAccountChange(captured.accountLifetime.scope.serverId, ['usage-accounting'], {
+      source: 'socket', changeKinds: ['account'], usageQueryAffects: true, usageAccountingAffects: true,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(150);
+      push(); // Arm the rest while visible, then leave before it fires.
+      tab.visibilityState = 'hidden';
+      tab.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(2000);
+      push();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reads).toBe(1);
+      tab.visibilityState = 'visible';
+      tab.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reads).toBe(2);
+      tab.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reads).toBe(2);
+    } finally {
+      release();
+      vi.useRealTimers();
+      if (oldDocument) Object.defineProperty(globalThis, 'document', oldDocument);
+      else Reflect.deleteProperty(globalThis, 'document');
+    }
+  });
+
+  it('batches a reply burst for mounted views due together and leaves identical inputs idle for sixty seconds', async () => {
     let now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
+    // Control completion times too so all five readers become due together.
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
     let revision = 1;
     let held: ReturnType<typeof createDeferred<void>> | undefined;
     const captured = await context(async request => {
@@ -3563,6 +3735,9 @@ describe('usage query captured Resource adapter', () => {
         tokens: { total: 1 }, cost: { total: 0 }, timestamp: now,
         accountingChange: { sessionId: 'reply-session', observedFromMs: now - 1 } },
       captured.accountLifetime.scope.serverId, captured.accountLifetime.scope.accountId);
+      await expect.poll(() => requests().length).toBe(after + 1);
+      await expect.poll(() => entries.map(entry => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount),
+        { timeout: 5000 }).toEqual([4, 4, 4, 4, 4]);
       await settled();
       const newer = requests().slice(after).map(request => UsageAnalyticsQueryBatchRequestSchema.parse(request.body));
       expect.soft(newer, 'A fact newer than the prior answer also refreshes exactly once').toHaveLength(1);
@@ -3575,6 +3750,8 @@ describe('usage query captured Resource adapter', () => {
       publishHomeAccountChange(captured.accountLifetime.scope.serverId, ['reply-session'], {
         changeKinds: ['session'], feedPageConsumed: true, usageQueryAffects: true, usageAccountingAffects: true,
       });
+      await expect.poll(() => entries.map(entry => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount),
+        { timeout: 5000 }).toEqual([5, 5, 5, 5, 5]);
       await settled();
       expect(requests().length - beforeOwnedPage, 'A named page for the owned Session still refreshes exactly once').toBe(1);
       expect(entries.map(entry => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.accounting?.totals.eventCount))
@@ -3660,6 +3837,7 @@ describe('usage query captured Resource adapter', () => {
       const earlierBefore = earlier.getSnapshot().value;
       revision = 2;
       push({ sessionId: 'affected', observedFromMs: 500 });
+      await expect.poll(reads).toBe(before + 1);
       await settled();
       expect.soft(reads() - before, 'One ingest reads only its consumed Session/range').toBe(1);
       expect.soft(unrelated.getSnapshot().value).toBe(unrelatedBefore);
@@ -3690,7 +3868,7 @@ describe('usage query captured Resource adapter', () => {
       await settled();
       // USAGE-PENDING-STARVATION: newer ingests age the finite read;
       // they must not keep its selected answer pending through replacement reads.
-      expect.soft(reads() - beforeBurst, 'Ten ingests during an active read settle its answer without an automatic follow-up').toBe(1);
+      expect.soft(reads() - beforeBurst, 'Ten ingests during an active read let it settle before the delayed follow-up').toBe(1);
       const settledBurst = decodeUsageQueryResource(relevant.getSnapshot().value!).results[0]!;
       expect.soft(settledBurst.accounting?.totals.tokens.total).toBe(3);
       expect.soft(settledBurst.pending).toBe(false);
@@ -3699,11 +3877,13 @@ describe('usage query captured Resource adapter', () => {
       const beforeNative = reads();
       revision = 5;
       push({ sessionId: null });
+      await expect.poll(reads).toBe(beforeNative + 3);
       await settled();
       expect.soft(reads() - beforeNative, 'Native subjects may cross Session identities and historical ranges').toBe(3);
       const beforeLegacy = reads();
       revision = 6;
       push();
+      await expect.poll(reads).toBe(beforeLegacy + 3);
       await settled();
       expect.soft(reads() - beforeLegacy, 'Older producers without routing facts remain conservative').toBe(3);
 
@@ -3717,6 +3897,7 @@ describe('usage query captured Resource adapter', () => {
       const beforeBaseline = reads();
       revision = 7;
       push({ sessionId: 'affected', observedFromMs: 500 });
+      await expect.poll(reads).toBe(beforeBaseline + 2);
       await expect.poll(() => withBaseline.getSnapshot().pending).toBe('idle');
       expect.soft(reads() - beforeBaseline, 'Pre-range baseline changes refresh current and comparison reads').toBe(2);
       expect.soft(decodeUsageQueryResource(withBaseline.getSnapshot().value!).results[0]?.accounting?.totals.tokens.total).toBe(7);
@@ -3724,7 +3905,8 @@ describe('usage query captured Resource adapter', () => {
       const beforeCurrent = reads();
       revision = 8;
       push({ sessionId: 'affected', observedFromMs: 800 });
-      await settled();
+      await expect.poll(reads).toBe(beforeCurrent + 1);
+      await expect.poll(() => withBaseline.getSnapshot().pending).toBe('idle');
       expect.soft(reads() - beforeCurrent, 'A change inside a fixed current period reads only that period').toBe(1);
       const current = decodeUsageQueryResource(withBaseline.getSnapshot().value!).results[0]!;
       expect.soft(current.accounting?.totals.tokens.total).toBe(8);
@@ -13212,6 +13394,8 @@ describe('usage query Work composition', () => {
       const content = entry.getSnapshot().value;
       return content && decodeUsageQueryResource(content).results[0];
     };
+    // Exercise Work admission without making it depend on the fixture's real CPU time.
+    const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0);
     const counts: number[] = [];
     const stop = entry.subscribe(() => {
       const slice = read();
@@ -13291,6 +13475,7 @@ describe('usage query Work composition', () => {
     } finally {
       held.resolve();
       stop();
+      elapsed.mockRestore();
     }
   });
 
@@ -13439,6 +13624,7 @@ describe('usage query Work composition', () => {
       id: machineId, accountId: 'account-a', machine: { active: true, activeAt: firstReadAt, presenceProtocolVersion: 1 },
     })]);
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0);
     const linked = {
       sessionId: first.sessionId, turnId: first.turnId, repositoryKey: 'repo', checkpointRef: 'checkpoint/turn',
       checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed',
@@ -13585,6 +13771,7 @@ describe('usage query Work composition', () => {
       release();
       account.dispose();
       clock.mockRestore();
+      elapsed.mockRestore();
     }
   });
 

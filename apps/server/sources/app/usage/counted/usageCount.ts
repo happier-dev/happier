@@ -1,3 +1,4 @@
+import { USAGE_WORK_REST_MULTIPLIER } from '@happier-dev/protocol/changes';
 import type { UsageCounted } from '@prisma/client';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -226,12 +227,12 @@ export function startUsageCounter(): { stop(): Promise<void> } {
                     try {
                         if (await countUsageConversation(next.id, notices, stop.signal)) {
                             const duration = performance.now() - started;
-                            resting.set(next.id, performance.now() + 10 * duration);
+                            resting.set(next.id, performance.now() + USAGE_WORK_REST_MULTIPLIER * duration);
                             if (next.firstCount) await setTimeout(duration, undefined, { signal: stop.signal });
                         }
                     } catch (error) {
                         if (stop.signal.aborted || error instanceof UsageCountVersionMismatchError) return;
-                        resting.set(next.id, performance.now() + Math.max(retryMaxDelayMs, 10 * (performance.now() - started)));
+                        resting.set(next.id, performance.now() + Math.max(retryMaxDelayMs, USAGE_WORK_REST_MULTIPLIER * (performance.now() - started)));
                         log({ module: 'usage', level: 'error' }, `Could not count usage conversation ${next.id}: ${error instanceof Error ? error.name : typeof error}`);
                     }
                     continue;

@@ -62,6 +62,9 @@ it.each([
     const openedAtMs = wake === 'midnight binding' ? midnight - 30_000 : Date.UTC(2026, 10, 25, 12);
     let nowMs = openedAtMs;
     vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    // Keep this quota-routing fixture independent of real CPU time. The Usage
+    // Resource has its own clock test for delayed accounting wakes.
+    vi.spyOn(performance, 'now').mockReturnValue(0);
     const usesDescriptors = producer === 'descriptor catalog';
     const records = Array.from({ length: 18 }, (_, index) => {
       const accountId = `fixture-${index}`;

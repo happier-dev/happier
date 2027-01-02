@@ -25,7 +25,7 @@ export function applyUsageSocketUpdate(
     // publishes its own usage event; a source-only wake changes no query answer.
     publishHomeAccountChange(serverId, [], { changeKinds: ['account'], usageQueryAffects: update.type === 'usage',
         sessionReadinessChanges: { sessionIds: [], machineIds: [] },
-        ...(update.type === 'usage' && update.accountingChange ? { usageAccountingChange: update.accountingChange } : {}),
+        ...(update.type === 'usage' ? { usageAccountingChange: update.accountingChange ?? { sessionId: null } } : {}),
         ...(update.type === 'usage-sources-invalidated' ? { usageSourcesMachineIds: [update.machineId] } : {}),
         machineResourcesAffect: false,
         accountSettingsAffects: false, profileCatalogAffects: false, publicProfileAffects: false, connectedAccountProfileAffects: false,

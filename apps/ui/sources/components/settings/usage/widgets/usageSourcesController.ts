@@ -10,6 +10,7 @@ import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, UsageSourceD
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { canRetainUsageReadFailure } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -255,6 +256,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
                 sources.splice(index < 0 ? sources.length : index, 0, data.source);
                 publish({ ...snapshot, sources: reconcile(sources) });
             } else if ('deletedEventCount' in data && sourceId !== undefined) {
+                invalidateUsageQueryResources(options.lifetime);
                 const range = 'dateRange' in input ? input.dateRange : undefined;
                 publish({ ...snapshot, historyDeletion: { sourceId, deletedEventCount: data.deletedEventCount,
                     ...(range === undefined ? {} : { dateRange: range }) } });
