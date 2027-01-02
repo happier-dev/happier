@@ -7,7 +7,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1, readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -1640,7 +1640,8 @@ export function registerExternalActionRoutes(
                         installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
                         accessClass: installed.accessClass,
                         ...installationKeys,
-                        ...(principal.accountId === admission.custodianAccountId
+                        ...(request.headers.accept === EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1
+                            && principal.accountId === admission.custodianAccountId
                             ? projectOwnMachineInstallationKeySelfBinding(installed.installationKeySelfBindingV1) : {}),
                         ...(enrolledWorkflowRunStep || restrictedWorkflowStart || plainScopedBackgroundStart
                             || fullRequesterStart && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && workflowConfirmation

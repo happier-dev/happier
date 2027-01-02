@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
+    EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1,
     ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV2Schema,
@@ -296,8 +297,10 @@ describe('session.message.send settled encryption currentness and own installati
             const selfBinding = makeSelfBinding({ contentRoot, recipient });
             seedSettledOwnMachineInStore({ serverId, account, accountId: ACCOUNT_ID, resourceMode: 'e2ee', recipient });
 
+            let observedMintAccept: string | null = null;
             homes.answer(serverId, MINT_PATH, {
-                select: body => {
+                select: (body, req) => {
+                    observedMintAccept = new Headers(req.init?.headers).get('accept');
                     const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                     return {
                         body: ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -367,6 +370,7 @@ describe('session.message.send settled encryption currentness and own installati
             expect(res, JSON.stringify(res)).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'msg-happy-1' } });
             const paths = homes.requests.slice(before).map(r => `${r.method} ${r.path}`);
             expect(paths).toEqual([`POST ${MINT_PATH}`, `POST ${EXEC_PATH}`]);
+            expect(observedMintAccept).toBe(EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1);
         } finally {
             obs.dispose();
             account.dispose();
@@ -1005,8 +1009,10 @@ describe('session.message.send settled encryption currentness and own installati
             homes.answer(serverId, 'POST /v1/account/sign-ins/other-computer', {
                 body: { token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true, signInId: 'other-comp-sign-in' }) },
             });
+            let observedGuestMintAccept: string | null = null;
             homes.answer(serverId, MINT_PATH, {
-                select: body => {
+                select: (body, req) => {
+                    observedGuestMintAccept = new Headers(req.init?.headers).get('accept');
                     const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                     return {
                         body: ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -1075,6 +1081,7 @@ describe('session.message.send settled encryption currentness and own installati
             const paths = homes.requests.slice(before).map(r => `${r.method} ${r.path}`);
             expect(paths).toContain('GET /v1/account/encryption/currentness');
             expect(paths).toContain('POST /v1/account/sign-ins/other-computer');
+            expect(observedGuestMintAccept).not.toBe(EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1);
         } finally {
             obs.dispose();
             account.dispose();

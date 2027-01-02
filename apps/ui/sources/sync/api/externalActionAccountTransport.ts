@@ -118,7 +118,7 @@ import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1
 import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
     ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationV1Schema,
-    ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, startsEncryptedForeignRunV1,
+    EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1, ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, startsEncryptedForeignRunV1,
     isExternalActionSubmittedUnknownHttpResponse, projectExternalActionManagedAdmissionV1, projectExternalActionWorkflowPreparationTargetV1,
     projectExternalSessionCloudActionScopeV1, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -2995,14 +2995,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(params.startsWithoutSignIn || plainRecapMove || plainScopedReview ? { startsWithoutSignIn: true as const } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         // Runs beside the Home's admission, so an own computer waits for no extra round trip.
-        // For session.message.send, execution-authorization carries installationKeySelfBindingV1 for own computers;
-        // verify it from that answer first and only fall back to read-batch if missing or mismatched.
+        // For session.message.send, opt in via Accept so older Apps with strict recipient parsing
+        // keep working against newer Homes, then verify installationKeySelfBindingV1 from the
+        // authorization answer before falling back once to read-batch if missing or mismatched.
         const deferOwnSignInPinToAuthorization = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
-            && admitted?.machine === undefined && readActiveContentRoot(account) !== undefined;
+            && admitted?.machine === undefined
+            && (readActiveContentRoot(account) !== undefined
+                || (accountCrypto?.kind === 'account_owner' && accountCrypto.material.contentRoot !== undefined));
         const ownSignInPin = custody && !foreignGuest && !restrictedWorkflowCandidate && params.invocation && custody.accountMode === 'e2ee' && !codecMaterial && !deploymentReadCarrier && !deferOwnSignInPinToAuthorization
             ? settleRead(readOwnSignInExecutorKeyPin(account, receivingMachineId, params.signal, admitted?.machine, params.freshAccountAuthority?.identity, params.freshAccountAuthority?.settled)) : undefined;
+        const mintHeaders = deferOwnSignInPinToAuthorization && custody && !foreignGuest && custody.accountMode === 'e2ee'
+            ? { ...headers, Accept: EXTERNAL_ACTION_OWN_INSTALLATION_SELF_BINDING_ACCEPT_V1 }
+            : headers;
         const signStart = () => account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
-            method: 'POST', headers, body: JSON.stringify(mintRequest),
+            method: 'POST', headers: mintHeaders, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),
         }, { includeAuth: true, retry: 'none', requestOrigin: ACTION_MINT_ORIGIN, requestTraceId: binding.requestId });
         const mint = await signStart();
