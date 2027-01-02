@@ -2627,6 +2627,7 @@ it('keeps returned editions through repeated Account encryption switches', async
                 by: { kind: 'session' | 'execution_run'; id: string }, eventId: string, deliverables: Deliverable[]) => {
                 const kept = await keepReportFiles({
                     report: { deliverables }, by, forSessionId: identity.sessionId, eventId, recordReturn: store.recordReturn,
+                    publishItem: async () => { throw new Error('Unexpected returned item'); },
                     publish: (input, returnPublication, signal) => publishArtifactFromWorkspaceFile({
                         caller: { ...identity, directory }, store, input, returnPublication, signal,
                     }),

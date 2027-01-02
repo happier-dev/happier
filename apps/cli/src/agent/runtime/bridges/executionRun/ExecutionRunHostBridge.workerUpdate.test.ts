@@ -191,6 +191,7 @@ describe('Session-owned Run completion and transcript custody', () => {
       structuredMeta: answer.structuredMeta,
       reportArtifacts: () => ({
         publish: async () => { throw new Error('Unexpected file publication'); },
+        publishItem: async () => { throw new Error('Unexpected returned item'); },
         recordReturn,
       }),
     });
@@ -219,6 +220,7 @@ describe('Session-owned Run completion and transcript custody', () => {
           await readArtifactWorkspaceFile({ caller: { sessionId, machineId: 'machine', directory }, path });
           return { artifactId: 'artifact-from-home', revision: { bodyVersion: 1 } };
         },
+        publishItem: async () => { throw new Error('Unexpected returned item'); },
         recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
       }),
     });
@@ -245,6 +247,7 @@ describe('Session-owned Run completion and transcript custody', () => {
           publishing.resolve();
           return new Promise(() => {});
         },
+        publishItem: async () => { throw new Error('Unexpected returned item'); },
         recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
       }),
     });
@@ -282,6 +285,7 @@ describe('Session-owned Run completion and transcript custody', () => {
       await finishExecutionRun({ ...fixture, next: { ...fixture.next, summary: completed.summary },
         reportArtifacts: () => ({
           publish: (input, publication) => publishReportFile(fixture.runs.get(fixture.runId)!, input, publication),
+          publishItem: async () => { throw new Error('Unexpected returned item'); },
           recordReturn: async () => { throw new Error('Unexpected existing Artifact'); },
         }),
         toolResult: { output: completed.toolResultOutput }, structuredMeta: completed.structuredMeta,
