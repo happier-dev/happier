@@ -104,16 +104,16 @@ export function findEnglishWords(locale: string, text: string): ReadonlyArray<st
         .filter((word) => word.length > 1 && word !== word.toUpperCase() && !shared?.has(word.toLowerCase()));
 }
 
-export function findUntranslatedStrings(
-    enRoot: unknown,
+function findUntranslatedStrings(
+    english: ReadonlyArray<Readonly<{ leaf: TranslationLeaf; texts: ReadonlyArray<string | null> }>>,
     locale: { code: string; root: unknown }
 ): ReadonlyArray<UntranslatedString> {
     const localeByKey = new Map(flattenTranslationLeaves(locale.root).map((leaf) => [leaf.key, leaf]));
-    return flattenTranslationLeaves(enRoot).flatMap((enLeaf) => {
+    return english.flatMap(({ leaf: enLeaf, texts }) => {
         const localeLeaf = localeByKey.get(enLeaf.key);
         if (!localeLeaf || localeLeaf.kind !== enLeaf.kind) return [];
         const localeTexts = readTexts(localeLeaf);
-        const same = readTexts(enLeaf).find((text, index) => (
+        const same = texts.find((text, index) => (
             text !== null && text === localeTexts[index] && findEnglishWords(locale.code, text).length > 0
         ));
         return same ? [{ locale: locale.code, key: enLeaf.key, en: same, value: same }] : [];
@@ -130,11 +130,12 @@ export function auditTranslations(args: Readonly<{
     locales: ReadonlyArray<{ code: string; root: unknown }>;
 }>): Record<string, LocaleAuditReport> {
     const out: Record<string, LocaleAuditReport> = {};
+    const english = flattenTranslationLeaves(args.en).map((leaf) => ({ leaf, texts: readTexts(leaf) }));
 
     for (const locale of args.locales) {
         if (locale.code === 'en') continue;
         out[locale.code] = {
-            untranslatedStrings: findUntranslatedStrings(args.en, locale),
+            untranslatedStrings: findUntranslatedStrings(english, locale),
             missingKeys: findMissingKeys(args.en, locale),
         };
     }
