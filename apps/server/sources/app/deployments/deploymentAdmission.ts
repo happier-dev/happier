@@ -28,12 +28,15 @@ import { readDeploymentEnvironmentPrincipals, type DeploymentEnvironmentPrincipa
     type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 
 type DeploymentActionFailure = z.infer<typeof DeploymentActionFailureV1Schema>;
-export const deploymentSourceUnavailable = Symbol('deploymentSourceUnavailable');
 // Shared resource admission never executes an unavailable native operation.
 export type DeploymentFailure = DeploymentActionFailure & Readonly<{
     error: Exclude<DeploymentActionFailure['error'], 'unsupported_action'>;
-    [deploymentSourceUnavailable]?: true;
 }>;
+// The Source owner's refusals, kept beside the public failure instead of on it: an admitted push reads which one it got.
+const sourceUnavailableFailures = new WeakSet<DeploymentFailure>();
+export function isDeploymentSourceUnavailable(failure: DeploymentFailure): boolean {
+    return sourceUnavailableFailures.has(failure);
+}
 export type DeploymentAuthentication = Partial<TeamOperationAuthenticationContext>;
 
 /** Scheduled/automated deployment operations respect Machine maintenanceWindowV1; interactive present-user operations are exempt. */
@@ -241,10 +244,8 @@ export function projectDeploymentSourceAdmissionRead(read: ProjectSourceAccessRe
             phase: 'deployment.source.admission.read',
             causeKind: read?.failure.error === 'source_invalid' ? 'incomplete' : 'not_found',
         });
-        // Preserve the Source owner's refusal for admitted pushes without exposing it through the public Action result.
-        return read?.failure.error === 'source_unavailable'
-            ? Object.assign(failure, { [deploymentSourceUnavailable]: true as const })
-            : failure;
+        if (read?.failure.error === 'source_unavailable') sourceUnavailableFailures.add(failure);
+        return failure;
     }
     return { ok: true, admission: projectDeploymentSourceAdmission(read) };
 }

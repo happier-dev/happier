@@ -31,7 +31,7 @@ import { readHostedDeploymentCredentialUseInTx } from '@/app/teams/credentials/p
 import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { storageSql } from '@/storage/storageSql';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentMachinesInTx, deploymentFailure, deploymentSourceUnavailable, canAdmitHostedTeamDeployment, canAdmitHostedDeployment, isHostedDeploymentOwner, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachinesInTx, deploymentFailure, isDeploymentSourceUnavailable, canAdmitHostedTeamDeployment, canAdmitHostedDeployment, isHostedDeploymentOwner, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -375,7 +375,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const admittedTeam = admittedBrokerPush?.teamId;
     const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
-    if (!loaded.ok && (!admittedBrokerPush || !(deploymentSourceUnavailable in loaded) || !loaded[deploymentSourceUnavailable])) {
+    if (!loaded.ok && (!admittedBrokerPush || !isDeploymentSourceUnavailable(loaded))) {
         return loaded;
     }
     if (!loaded.ok || !(operation === 'teardown' ? canTeardownDeploymentEnvironment(loaded.admission, loaded.row)
