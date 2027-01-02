@@ -592,7 +592,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             const admissionCosts = costs();
             expect(admission).toMatchObject({ disposition: "created", invocations: [{ id: nextId, lifecycle: "admitting" }] });
             statements.length = 0;
-            const resolved = await completeWorkflowInvocationReview({ ...input,
+            const { lifecycle: _heldLifecycle, ...reviewInput } = input;
+            const resolved = await completeWorkflowInvocationReview({ ...reviewInput,
                 expectedContentRevision: BigInt(changed.contentRevision), mode: "use_result" });
             const resolutionCosts = costs();
             expect(resolved.disposition).toBe("completed");
