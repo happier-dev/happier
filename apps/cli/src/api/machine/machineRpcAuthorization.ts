@@ -1648,8 +1648,36 @@ export async function authorizeMachineRpcRequest(
 
   const custody = machine.readOwnerShareCustody?.(request.signal);
   if (!custody) return authorizeMachineRpcRoute(request, machine, source);
+  return authorizeMachineRpcRoute(request, machine, source,
+    createOwnerShareCheck({ custody, machine, method, source, signal: request.signal }));
+}
 
-  const checkOwnerShare: CheckMachineOwnerShare = async (
+/**
+ * Admits the person a claimed scoped start names, on a computer signed in with its owner's own sign-in. Such a computer
+ * runs its owner's work with that sign-in, so a scoped start is only ever another person's, and the owner must have shared with them.
+ */
+export async function authorizeClaimedRequester(
+  machineAdmission: SocketRpcMachineAdmissionContextV1,
+  installedAccountId: string,
+  machine: MachineRpcAdmissionBoundary,
+  signal?: AbortSignal,
+): Promise<RpcAuthorizationResult> {
+  if (machineAdmission.actorAccountId === installedAccountId) return forbidden('machine_admission');
+  const custody = machine.readOwnerShareCustody?.(signal);
+  if (!custody) return { ok: true };
+  const result = await createOwnerShareCheck({ custody, machine, source: 'authenticated_home_socket', signal })(machineAdmission, machineAdmission);
+  // The start was prepared for the role it names, so a lower one can't carry it.
+  return result.ok && result.machineAdmission ? ownerShareRefusal('role_changed') : result;
+}
+
+function createOwnerShareCheck({ custody, machine, method, source, signal }: Readonly<{
+  custody: NonNullable<ReturnType<NonNullable<MachineRpcAdmissionBoundary['readOwnerShareCustody']>>>;
+  machine: MachineRpcAdmissionBoundary;
+  method?: string;
+  source?: 'authenticated_home_socket';
+  signal?: AbortSignal;
+}>): CheckMachineOwnerShare {
+  return async (
     original: SocketRpcMachineAdmissionContextV1 | undefined,
     receiving: SocketRpcMachineAdmissionContextV1 | undefined,
     executionAuthorization,
@@ -1680,13 +1708,13 @@ export async function authorizeMachineRpcRequest(
       const admittedMetadataVersion = source === 'authenticated_home_socket' || physical === receiving
         ? physical.metadataVersion : undefined;
       const [storage, homeId] = await Promise.all([
-        custody.read(admittedMetadataVersion), machine.resolveHomeServerIdentityId?.(request.signal),
+        custody.read(admittedMetadataVersion), machine.resolveHomeServerIdentityId?.(signal),
       ]);
       if (!storage || !homeId) return forbidden('machine_admission');
       const record = await openMachineOwnerShareStatementV1(storage.statement, {
         accountId: storage.accountId, homeId, machineId: machine.machineId, installationId,
       }, storage.contentRoot, storage.readHistory);
-      if (request.signal?.aborted) return forbidden('request_cancelled');
+      if (signal?.aborted) return forbidden('request_cancelled');
       if (installationId !== machine.resolveInstallationId()) return forbidden('machine_installation');
       const teams = physical.admittedTeamIds
         ?? (source === 'authenticated_home_socket' && root?.machineId === machine.machineId ? root.admittedMachineTeamIds : undefined);
@@ -1723,8 +1751,6 @@ export async function authorizeMachineRpcRequest(
         failureCause: projectActionFailureCauseV1(typed, 'rpc.admission') } : forbidden('authorization_unavailable');
     }
   };
-
-  return authorizeMachineRpcRoute(request, machine, source, checkOwnerShare);
 }
 
 type CheckMachineOwnerShare = (

@@ -55,7 +55,7 @@ import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WORKFLOW_TRIGGER_PROJECT_REQUIRED, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 import { formatWorkflowFieldLabel } from './workflowValuePresentation';
-import { describeSavedContentAuthorshipRefusal, readMachineAvailabilityReason, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { describeSavedContentAuthorshipRefusal, readMachineAvailabilityReason, resolveMachineShareRefusalCopy, resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { isWorkflowConversationAgentIssueV1, WorkflowValidationIssueV1Schema, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -624,6 +624,8 @@ function resolveWorkflowProblemCopy(
         if (authorizationCopy) {
             return present(null, { ...workflowProblemShape('access_denied'), messageKey: authorizationCopy.key });
         }
+        const shareRefusal = resolveMachineShareRefusalCopy(error.rawCode, null);
+        if (shareRefusal) return { ...present(null, { ...GENERIC_SHAPE, repair: 'none' }), message: shareRefusal.message };
         // A computer that keeps no usable sign-in of this person can't start their repository file on a schedule.
         if (error.rawCode === WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1) return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.destination.repository.scheduleRestricted', repair: 'none',

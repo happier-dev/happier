@@ -13,7 +13,7 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
-import { authorizeMachineRpcRequest, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
+import { authorizeClaimedRequester, authorizeMachineRpcRequest, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
 
 it('admits a named guest at the Machine ingress and keeps local owner work available', async () => {
     const identity = { homeId: 'srv_home', accountId: 'owner', machineId: 'machine', installationId: 'installation' };
@@ -100,6 +100,11 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
         }, actionBoundary, 'authenticated_home_socket');
     };
     expect(await admit('owner')).toMatchObject({ ok: true });
+    // A claimed start names its person only on the Home's word.
+    const claimed = (actor: string, role: 'use' | 'manage' = 'use', teams?: string[]) =>
+        authorizeClaimedRequester(stamp(actor, role, teams), identity.accountId, boundary);
+    expect(await claimed('owner', 'manage')).toMatchObject({ ok: false });
+    expect(await claimed('guest', 'manage', ['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
     expect(await admit('guest', 'use', undefined, stamp('owner', 'manage'))).toMatchObject({ ok: false });
 
     expect(await admit('guest', 'manage', ['engineering'])).toMatchObject({
@@ -112,6 +117,9 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     expect(await admit('guest', 'manage', ['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_share_sync_pending' });
     applyPushedMetadata();
     expect(await admit('guest', 'manage', ['engineering'])).toMatchObject({ ok: true });
+    expect(await claimed('guest', 'manage', ['engineering'])).toEqual({ ok: true });
+    expect(await claimed('guest', 'manage')).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    expect(await claimed('owner', 'manage')).toMatchObject({ ok: false });
     contentRoot = deriveAccountContentRootV2(recoverySecret);
     expect(await admit('guest', 'manage', ['engineering'])).toMatchObject({ ok: true });
     expect(await change('use')).toBe('applied');
@@ -120,6 +128,8 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     expect(await admit('guest', 'manage', ['engineering'])).toMatchObject({
         ok: true, machineAdmission: { actorAccountId: 'guest', role: 'use' },
     });
+    expect(await claimed('guest', 'use', ['engineering'])).toEqual({ ok: true });
+    expect(await claimed('guest', 'manage', ['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
     expect(await admitAction('use', stamp('guest', 'use', ['engineering']))).toMatchObject({ ok: true });
     expect(await admitAction('use', stamp('owner', 'manage', ['engineering']))).toMatchObject({ ok: false });
     // A start by the guest's own API key passes the same record as one from their app.

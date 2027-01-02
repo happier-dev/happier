@@ -454,7 +454,7 @@ import { authorizeMachineRpcRequest,
     readMachineRpcAdmissionCurrent, doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting, doesWorkspaceSyncSeedRootMatchRouting,
     type MachineRpcAdmissionVerificationFailure,
     doesWorkspaceSyncTargetRequestMatchRouting, doesWorkspaceSyncTargetRoutingMatchWriterTarget,
-    readWorkspaceSyncTargetMethod, admitSameMachineWorkspaceSyncTargetPhase, type MachineRpcAdmissionBoundary } from './machine/machineRpcAuthorization';
+    authorizeClaimedRequester, readWorkspaceSyncTargetMethod, admitSameMachineWorkspaceSyncTargetPhase, type MachineRpcAdmissionBoundary } from './machine/machineRpcAuthorization';
 import type { MachineTerminalAccountReadRuntime, MachineTerminalOwnSessionReadRuntime } from './machine/rpcHandlers.terminal';
 import { resolvePrivateWorkspaceSyncTargetExecution } from './machine/rpcHandlers.workspaceSync';
 import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -6983,6 +6983,11 @@ export class ApiMachineClient {
                 }
             },
         });
+    }
+
+    /** Whether the owner shared this computer with the person a claimed scoped start names. */
+    async authorizeClaimedRequester(machineAdmission: Parameters<typeof authorizeClaimedRequester>[0], installedAccountId: string, signal?: AbortSignal) {
+        return await authorizeClaimedRequester(machineAdmission, installedAccountId, this.machineRpcAdmissionBoundary, signal);
     }
 
     async enqueueSessionPendingByMachine(

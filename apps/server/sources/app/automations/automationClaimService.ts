@@ -13,7 +13,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storag
 import { db } from "@/storage/db";
 import type { AutomationV3RunMoveRequest, AutomationV3WorkerAssignmentsResponse, AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
-import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
+import { readActiveMachineAdmissionInTx, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { readMachineDriveRefusalInTx, type readRequestMachineDriveCaller } from "@/app/machines/machineDriveReach";
 import { ManagedMachineError } from "@/app/machines/managed/managedRows";
 import { publishManagedRunWakeInTx } from "@/app/machines/managed/managedWake";
@@ -2085,11 +2085,16 @@ export async function claimAutomationRun(params: {
                 && candidate.assignments.some(item => item.machineId === params.machineId && item.admittedMachineInstallationId === null);
             const role = MachineAccessRoleV1Schema.safeParse(isOwnUnboundAssignment ? "manage" : candidateAssignment?.admittedMachineRole);
             const admissionMode = pressedClaim ? accountCurrentness.mode : machineEncryptionMode;
+            // The computer compares another person's start with its owner's share record.
+            const ownerShareFacts = params.claimRequest && machineCustodianAccountId !== params.accountId
+                ? await readActiveMachineAdmissionInTx(tx, { actorAccountId: params.accountId, machineId: params.machineId }) : null;
             const machineAdmission = recipeKind !== "action-v1" && params.claimRequest
                 && role.success && machineInstallationId && machineCustodianAccountId && admissionMode ? {
                     actorAccountId: params.accountId, custodianAccountId: machineCustodianAccountId,
                     machineId: params.machineId, installationId: machineInstallationId,
                     role: role.data, encryptionMode: admissionMode,
+                    ...(ownerShareFacts?.admittedTeamIds ? { admittedTeamIds: ownerShareFacts.admittedTeamIds } : {}),
+                    ...(ownerShareFacts?.metadataVersion === undefined ? {} : { metadataVersion: ownerShareFacts.metadataVersion }),
                 } : undefined;
             let workflowSnapshot: AutomationClaimResult["workflowSnapshot"];
             if (

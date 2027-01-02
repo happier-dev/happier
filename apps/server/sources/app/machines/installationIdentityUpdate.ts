@@ -256,6 +256,10 @@ export async function updateMachineInstallationIdentityInTx(
     if (changesRecipient) {
         await tx.accessKey.updateMany({ where: { machineId: machine.id, machineEnvelope: { not: null } }, data: { machineEnvelope: null } });
     }
+    if (data.accessClass === 'full' && machine.accessClass === 'restricted') {
+        const { releaseOwnKeptStartsInTx } = await import('@/app/automations/automationKeptStart');
+        await releaseOwnKeptStartsInTx(tx, { accountId: machine.accountId, machineId: machine.id });
+    }
     if (data.installationId && data.installationId !== machine.installationId) {
         const where = installationReplacementFilter(machine.accountId, machine.id, data.installationId);
         const managed = await tx.managedMachine.findMany({ where });

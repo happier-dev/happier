@@ -945,9 +945,15 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
   expect(search.operations().filter(operation => operation === 'admit')).toHaveLength(1);
 }, 120_000);
 
-it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app'] as const)('opens the enrolled Run repository (%s)', async (scenario) => {
-  const { randomUUID } = await import('node:crypto');
+it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app', 'full-sign-in', 'full-sign-in-encrypted', 'shared-full-sign-in'] as const)('opens the enrolled Run repository (%s)', async (scenario) => {
+  const fullSignIn = scenario === 'full-sign-in' || scenario === 'full-sign-in-encrypted';
+  const shared = scenario === 'shared' || scenario === 'shared-full-sign-in';
+  let homeKnown = true;
+  const mode = scenario === 'full-sign-in-encrypted' ? 'e2ee' : 'plain';
+  const { randomBytes, randomUUID } = await import('node:crypto');
   const { writeFile } = await import('node:fs/promises');
+  const { readOrCreateInstallationXWingSeed } = await import('@/daemon/identity/store');
+  const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
   const { AccountSettingsSchema, AutomationRunCauseSchema, AutomationStoredWorkflowDefinitionV2Schema } = await import('@happier-dev/protocol');
   const { AutomationKeptStartClaimV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
   const { prepareAutomationKeptStartGrantV1 } = await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
@@ -965,7 +971,7 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   const homeId = 'srv_enrolled-workflow-repository';
   const machineId = 'machine';
   const accountId = 'workflow-requester';
-  const custodianAccountId = scenario === 'shared' ? 'installed-account' : accountId;
+  const custodianAccountId = shared ? 'installed-account' : accountId;
   vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', serverUrl);
   vi.stubEnv('HAPPIER_LOCAL_SERVER_URL', serverUrl);
   const h = await createInstalledProjectAgentLaunchFixture({ serverId, serverUrl, homeServerIdentityId: homeId,
@@ -987,15 +993,17 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   await writeFile(join(h.cwd, 'sentinel.txt'), 'computer home');
   const branchOnly = 'binary.bin';
   const { installationId } = h.f.installation;
-  const installed = { token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installed-only',
-    provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
-    restrictedMachine: { v: 1, homeId, machineId, installationId },
-  })).toString('base64url')}.fixture`, encryption: null };
+  // Only a computer added as Restricted takes its own person's kept start; with their full sign-in it starts their work with that sign-in.
+  const installed = fullSignIn || scenario === 'shared-full-sign-in' ? { token: requesterToken(custodianAccountId), encryption: null }
+    : { token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installed-only',
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      restrictedMachine: { v: 1, homeId, machineId, installationId },
+    })).toString('base64url')}.fixture`, encryption: null };
   const automationId = 'saved-automation';
   const armingGrantId = randomUUID();
-  const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId, role: scenario === 'shared' ? 'use' as const : 'manage' as const,
-    encryptionMode: 'plain' as const };
-  const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+  const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId, role: shared ? 'use' as const : 'manage' as const,
+    encryptionMode: mode } as const;
+  const accountCurrentness = { mode, version: 1, contentKeyFingerprint: mode === 'plain' ? null : 'requester-root' } as const;
   const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
     inlineDefinition: { version: 1, inputs: [],
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } },
@@ -1022,8 +1030,12 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
         : scenario === 'app' ? { gitHubApp: RUN_REPOSITORY.app } : {}) } } },
     executionTarget: { kind: 'session' },
   });
-  const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
-  const { keptMaterial, stepActionIds } = await prepareAutomationKeptStartGrantV1({ mode: 'plain', armingGrantId,
+  const random = (length: number) => new Uint8Array(randomBytes(length));
+  const recipient = await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(h.f.installation));
+  const { keptMaterial, stepActionIds } = await prepareAutomationKeptStartGrantV1({
+    ...(mode === 'plain' ? { mode } : { mode, contentRoot: random(32), randomBytes: random, runKeyCensus: { ownerAccountId: accountId,
+      ownerAccountCurrentness: accountCurrentness, ownerWriteRecipient: { kind: 'other' as const, publicKey: Buffer.from(recipient.publicKey).toString('base64'),
+        bindingFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) } } }), armingGrantId,
     settings: AccountSettingsSchema.parse({}), keepStartContent: false,
     computer: { homeId, accountId, automationId, machineId, installationId,
       installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') },
@@ -1042,18 +1054,24 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
       claim: AutomationV3WorkerClaimResponseSchema.parse({
         run: { id: runId, automationId, recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 120_000,
           attempt: 1, revision: 0, triggerId: null, triggerRetired: false, cause, causeWorkDepth: 0,
-          machineAdmission, automationEvidenceEnvelope: null, executionInputEnvelope: JSON.stringify({ t: 'plain', v: definition }) },
+          machineAdmission, automationEvidenceEnvelope: null, executionInputEnvelope: JSON.stringify(mode === 'plain' ? { t: 'plain', v: definition } : { t: 'encrypted', c: 'sealed-template' }) },
         automation: { id: automationId, name: 'Repository', enabled: true }, accountCurrentness,
         keptStart: AutomationKeptStartClaimV1Schema.parse({ v: 1, runId, homeId, automationId, templateVersion: 4,
           ...machineAdmission, armingGrantId, tokenEpoch: 0, stepActionIds, keptMaterial }),
       }) };
   });
-  const awaiting = [...queued];
+  const awaiting = scenario === 'shared-full-sign-in' ? [] : [...queued];
+  let claims = 0;
   const basePost = vi.mocked(axios.post).getMockImplementation()!;
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     const path = new URL(String(url)).pathname;
     if (path.endsWith('/runs/claim')) {
       expect(options?.headers?.Authorization).toBe(`Bearer ${installed.token}`);
+      if (scenario === 'shared-full-sign-in') {
+        // Right after a reconnect this computer doesn't know its Home yet. The Home gives the same Run out again.
+        homeKnown = ++claims !== 1;
+        if (claims < 3) return { status: 200, data: queued[0]!.claim };
+      }
       return { status: 200, data: awaiting.shift()?.claim ?? { run: null, automation: null, accountCurrentness: null } };
     }
     if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
@@ -1073,10 +1091,13 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
     }
     return await basePost(url, body, options);
   });
+  const baseGet = vi.mocked(axios.get).getMockImplementation()!;
+  vi.spyOn(axios, 'get').mockImplementation(async (url, options) => new URL(String(url)).pathname.endsWith('/worker/assignments')
+    ? { status: 200, data: { assignments: [], runLifecycleSources: [], settings: { maxActiveRunsPerMachine: 1 } } } : await baseGet(url, options));
   const api = await ApiClient.create(h.installedCredentials!);
   vi.spyOn(api, 'machineSyncClient').mockReturnValue(h.machine);
   const bootstrap = createDaemonMachineBootstrapRuntime({ api, credentials: installed, controlPort: 43129, requesterServerId: serverId,
-    resolveCurrentServerIdentityId: () => homeId, runtimeId: 'workflow-repository', publicReleaseChannel: 'dev',
+    resolveCurrentServerIdentityId: () => homeKnown ? homeId : null, runtimeId: 'workflow-repository', publicReleaseChannel: 'dev',
     startupSource: 'manual', serviceLabel: undefined, transferRuntimeStatePublisher: null,
     spawnSessionForInternalResume: async () => { throw new Error('Unexpected Session'); },
     spawnSession: async () => { throw new Error('Unexpected Session'); }, stopSession: async () => true,
@@ -1136,14 +1157,20 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   const worker = await bootstrap.startAutomationWorkerForMachine(machineId);
   if (!worker) throw new Error('Expected the installed first-start worker');
   onTestFinished(() => worker.stop());
-  await worker.catchUp();
+  await (fullSignIn || scenario === 'shared-full-sign-in' ? worker.resume() : worker.catchUp());
+  if (fullSignIn) {
+    const [{ completion, report }] = queued;
+    expect(await Promise.race([report.promise, completion.promise.then(result => ({ ran: result }))])).toBe('automation_rearm_required');
+    expect(forge.requests).toEqual([]);
+    return;
+  }
   const results = await Promise.all(queued.map(({ completion }) => completion.promise));
   const clones = forge.requests.filter(request => request.method === 'GET'
     && request.path.endsWith('/info/refs') && request.status === 200);
   expect(hostSignInsUsed).toEqual([]);
   expect(forge.requests.every(request => request.hadAuthorizationHeader === (scenario === 'carried-sign-in'))).toBe(true);
-  if (scenario === 'missing-sign-in' || scenario === 'shared' || scenario === 'app') {
-    const reason = scenario === 'shared' ? 'workspace_private_checkout_required'
+  if (scenario === 'missing-sign-in' || shared || scenario === 'app') {
+    const reason = shared ? 'workspace_private_checkout_required'
       : scenario === 'app' ? 'requester_unavailable' : 'workflow_repository_sign_in_required';
     expect(results).toEqual([expect.objectContaining({ state: 'failed', reason })]);
     expect(forge.requests).toEqual([]);
@@ -1170,4 +1197,4 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   if (scenario === 'code') {
     expect(results).toEqual(queued.map(() => expect.objectContaining({ state: 'succeeded' })));
   }
-}, 45_000);
+}, 120_000);

@@ -48,6 +48,7 @@ import { inTx } from "@/storage/inTx";
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { cancelWorkflowRunTx, failUninitializedWorkflowRunForPrivateRefusal } from '@/app/workflows/workflowRunService';
 import { readWorkflowRunRecipientCensusInTx } from '@/app/workflows/workflowRunAccess';
+import { resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from '@/app/machines/installationIdentityUpdate';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -426,6 +427,57 @@ describe("automationClaimService (integration)", () => {
             const row = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, include: { assignments: true } });
             expect(row.assignments.map(assignment => assignment.machineId)).toEqual([ordinaryMachineId]);
         });
+    });
+
+    it("starts a waiting schedule the ordinary way once the person's Restricted computer became Full", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        const homeId = await getOrCreateServerIdentityId(process.env);
+        await publishInstalledTestMachine(machineId);
+        const signIn = await db.accountSignIn.create({ data: { accountId, kind: "terminal" } });
+        const restricted = await db.machine.update({ where: { id: machineId }, data: {
+            signInId: signIn.id, accessClass: "restricted", installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
+        } });
+        const { installationId, installationMlDsa65PublicKey } = restricted;
+        if (!installationId || !installationMlDsa65PublicKey) throw new Error("Expected an installed computer");
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/reports", prompt: "Prepare a report" });
+        if (fixture.workflow.t !== "plain") throw new Error("Expected a plain Workflow recipe fixture");
+        await createAutomation({ accountId, input: {
+            automationId, name: "Own schedule", enabled: true, workflowDefinitionId: "builtin:keep-going",
+            executionRecipe: fixture, assignments: [{ machineId }],
+            restrictedArmingGrant: await prepareAutomationKeptStartGrantV1({
+                mode: "plain", computer: { homeId, accountId, machineId, installationId },
+                armingGrantId: randomUUID(), keepStartContent: false, settings: AccountSettingsSchema.parse({}),
+                start: { automationId, templateVersion: 1, content: fixture.workflow.v, workflowCopy: { children: {} } },
+            }),
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "cron", everyMs: null, scheduleExpr: "* * * * *", timezone: "UTC" } } }],
+        } });
+        const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { nextRunAt: true } });
+        if (!nextRunAt) throw new Error("Expected a due time");
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(nextRunAt);
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: nextRunAt } });
+            await runAutomationScheduleWorkerPass({ now: nextRunAt });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId, triggerId }, include: { assignments: true } });
+            expect(run.assignments[0]?.restrictedRunGrant).not.toBeNull();
+
+            const paired = resolveInstallationIdentityUpdate(restricted, { installationId, installationMlDsa65PublicKey,
+                installationXWingPublicKey: restricted.installationXWingPublicKey, installationPublicKey: null,
+                contentPublicKeyFingerprint: null, replacesMachineId: null }, null, true);
+            if (!paired.ok) throw new Error(paired.reason);
+            await inTx(tx => updateMachineInstallationIdentityInTx(tx, restricted, paired.data));
+
+            expect((await db.automation.findUniqueOrThrow({ where: { id: automationId } })).armedWorkflowGrant).toBeNull();
+            const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" });
+            expect(claimed.run).toMatchObject({ id: run.id, state: "claimed", attempt: 1 });
+            expect(claimed).not.toHaveProperty("keptStart");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("settles a kept scheduled spending skip and closes the Restricted computer's lease", async () => {
@@ -812,12 +864,16 @@ describe("automationClaimService (integration)", () => {
                 if (!removeGuest) expect(await setFixed(true, 0)).toMatchObject({ ok: true });
                 await wake();
                 expect((await claim(randomUUID())).statusCode).toBe(401);
+                await db.machine.update({ where: { id: machineId }, data: {
+                    operationProtocolCapabilities: { ownerShareAdmission: { protocolVersions: [1] } },
+                } });
                 const response = await claim();
                 expect(response.statusCode, response.body).toBe(200);
                 const first = AutomationV3WorkerClaimResponseSchema.parse(response.json());
                 expect(first).toMatchObject({
                     run: { id: admitted.id, triggerId: firstTrigger, attempt: 1,
-                        machineAdmission: { actorAccountId: accountId, custodianAccountId } },
+                        // The computer compares the Team with its owner's own share record before it starts anything.
+                        machineAdmission: { actorAccountId: accountId, custodianAccountId, admittedTeamIds: [team.id] } },
                     keptStart: { encryptionMode: mode, templateVersion: 2, armingGrantId: renewed.grant.armingGrantId },
                 });
                 if (!first.keptStart) throw new Error("Expected the installed computer's kept start");

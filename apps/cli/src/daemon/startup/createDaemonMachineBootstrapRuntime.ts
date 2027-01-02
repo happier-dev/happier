@@ -3,6 +3,7 @@ import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import type { ApiClient } from '@/api/api';
 import type { DaemonState } from '@/api/types';
 import { randomUUID } from 'node:crypto';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type {
   ApiMachineClient,
@@ -1261,7 +1262,17 @@ export function createDaemonMachineBootstrapRuntime(
           const unavailable = { state: 'failed', reason: 'content_unavailable', admission: 'refused' } as const;
           const installation = readInstallationIdentityIfExistsSync();
           const homeId = await params.resolveCurrentServerIdentityId?.();
-          if (!installation || installation.installationId !== automationInstallationId || !homeId || !automationAccountId) return unavailable;
+          if (!installation || installation.installationId !== automationInstallationId || !automationAccountId) return unavailable;
+          // Right after a reconnect the Home, or the owner's share record, may not be known yet: the next claim asks again.
+          if (!homeId) throw new Error('This computer does not know its Home yet');
+          const { machineAdmission } = scopedClaim.run;
+          if (!machineAdmission || !automationApiMachine) return unavailable;
+          const admitted = await automationApiMachine.authorizeClaimedRequester(machineAdmission, automationAccountId, claim.signal);
+          if (!admitted.ok) {
+            if (machineAdmission.actorAccountId === automationAccountId) return { ...unavailable, reason: 'automation_rearm_required' };
+            if (admitted.errorCode === MACHINE_OWNER_SHARE_REQUIRED) return { ...unavailable, reason: admitted.errorCode };
+            throw new Error('Claimed requester admission is not available yet');
+          }
           const [{ openPressedWorkflowClaim, coordinateInstalledKeptWorkflowClaim }, { readOrCreateInstallationXWingSeed }] = await Promise.all([
             import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
             import('../identity/store'),

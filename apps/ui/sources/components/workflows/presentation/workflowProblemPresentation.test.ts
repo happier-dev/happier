@@ -298,6 +298,12 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    it('says that the owner has to share the computer when it refused the Run for that', () => {
+        const rawCode = 'machine_owner_share_required';
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({ message: rawCode, rawCode })))
+            .toMatchObject({ message: 'errors.machineOwnerShareRequired', repair: 'none' });
+    });
+
     it.each([
         ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired', 'retry'],
         ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired', 'retry'],

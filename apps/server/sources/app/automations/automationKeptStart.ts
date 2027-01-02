@@ -21,6 +21,9 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readMachineIdsMadeForOneRunInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { decryptString, encryptString } from '@/modules/encrypt';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { getActivePrismaRuntime } from '@/storage/db';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 
 import { choosesComputerAtAdmission } from './automationPresetPoolSelection';
@@ -46,6 +49,23 @@ export function readAutomationKeptConversationRecipient(value: unknown) {
     if (grant?.keptMaterial.mode !== 'e2ee' || !grant.conversationRecipient) return null;
     const { homeId, accountId, automationId, machineId, installationId, armingGrantId, conversationRecipient } = grant;
     return { homeId, accountId, automationId, machineId, installationId, armingGrantId, conversationRecipient };
+}
+
+/** A person's own computer that became Full starts their schedules with their own sign-in, so it needs no kept start for them. */
+export async function releaseOwnKeptStartsInTx(tx: Tx, { accountId, machineId }: Readonly<{ accountId: string; machineId: string }>): Promise<void> {
+    const { DbNull } = getActivePrismaRuntime();
+    const rows = await tx.automation.findMany({
+        where: { accountId, assignments: { some: { machineId } }, armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'kept_start') },
+        select: { id: true, armedWorkflowGrant: true },
+    });
+    const ids = rows.filter(row => readAutomationKeptStartGrant(row.armedWorkflowGrant)?.machineId === machineId).map(row => row.id);
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 5 })) {
+        await tx.automationRunAssignment.updateMany({
+            where: { machineId, run: { accountId, automationId: { in: [...chunk] }, state: 'queued', attempt: 0 } },
+            data: { restrictedRunGrant: DbNull },
+        });
+        await tx.automation.updateMany({ where: { id: { in: [...chunk] }, accountId }, data: { armedWorkflowGrant: DbNull } });
+    }
 }
 
 export async function readAutomationKeptConversationRecipientInTx(

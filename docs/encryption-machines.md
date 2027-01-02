@@ -21,6 +21,12 @@ the daemon is still receiving its metadata, the guest is prompted to try again
 in a moment. When a signed Action needs a higher role than the owner record
 allows, the owner can apply the intended role again with Share again.
 
+A Full daemon asks the same record before it starts a Workflow that Home hands it
+for another person, scheduled or pressed (`authorizeClaimedRequester`). Its own
+Account's schedules run with the computer's own sign-in, so it refuses a kept start
+for that Account. A computer whose owner doesn't use encryption has no record: there
+Home's grant decides.
+
 Some calls carry nothing under the Machine's key, so the record isn't asked and
 their own handler decides. `RpcHandlerManager.isContentFreeRequest` is the one
 list:
