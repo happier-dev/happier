@@ -17,13 +17,12 @@ import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/com
 
 import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
 import {
-  KeptHomeEnrollmentDestinationError,
   TerminalAuthEnrollmentVerificationError,
+  verifyKeptStoredHomeSignIn,
   verifyTerminalAuthEnrollmentRuntime,
-  type TerminalAuthEnrollmentRuntime,
   type TerminalAuthEnrollmentVerificationErrorCode,
 } from './terminalAuthEnrollmentClient';
-import { acquireTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentRuntime';
+import { acquireTerminalAuthEnrollmentRuntime, type AcquiredTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentRuntime';
 
 /**
  * Closed, content-free validation reasons. Nothing from a response body or an
@@ -47,7 +46,7 @@ export type ActiveServerStoredTokenValidationResult = Readonly<
   /** `accountLabel`: a readable name for the validated account (username, else display name), never an email. */
   | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null; keptApplicationUrl?: string }
   | { state: 'invalid'; httpStatus: number; reasonCode: StoredTokenValidationReason; bearerRefused?: true }
-  | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason; credentialRefusal?: KeptHomeEnrollmentDestinationError }
+  | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason }
 >;
 
 type StoredAuthTokenValidationParams = Readonly<{
@@ -180,10 +179,6 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   signal?.throwIfAborted();
   const selection = await resolveCurrentCliHomeTargetWithProfile().catch(() => null);
   signal?.throwIfAborted();
-  if (selection?.keptEnrollment?.kind === 'public_only') {
-    const credentialRefusal = new KeptHomeEnrollmentDestinationError(selection.keptEnrollment.gatewayUrl);
-    return { state: 'unknown', httpStatus: null, reasonCode: credentialRefusal.code, credentialRefusal };
-  }
   const validate = async (baseUrl: string, check: (token: string, detectBearerRefusal: boolean) => Promise<ActiveServerStoredTokenValidationResult>) => {
     const prepared = prepareToken ? await prepareToken(baseUrl) : token;
     const result = await check(prepared, Boolean(recoverToken));
@@ -202,8 +197,7 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     }
   };
   const target = selection?.target;
-  const keptHttps = selection?.keptEnrollment?.kind === 'https';
-  if (!target?.descriptor) {
+  if (!selection || !target?.descriptor) {
     const baseUrl = resolveServerHttpBaseUrl();
     return validate(baseUrl, (token, detectBearerRefusal) => validateStoredAuthTokenAgainstServer({
       token, baseUrl, detectBearerRefusal, ...(signal ? { signal } : {}),
@@ -212,9 +206,7 @@ export async function validateStoredAuthTokenAgainstActiveServer(
 
   let acquired: Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>;
   try {
-    acquired = keptHttps
-      ? await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal, 'standard_only', selection?.keptEnrollment?.redirect)
-      : await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
+    acquired = await acquireTerminalAuthEnrollmentRuntime({ ...selection, credentialUse: 'stored_home_sign_in' }, target.preferredTransport, signal);
   } catch (error) {
     signal?.throwIfAborted();
     const failure = readProtectedHomeValidationFailure(error);
@@ -229,20 +221,21 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   const baseUrl = acquired.runtime.runtimeOrigin;
   try {
     const validation = await validate(baseUrl, (token, detectBearerRefusal) =>
-      validateStoredAuthTokenOnEnrollmentRuntime(token, target, acquired.runtime, detectBearerRefusal, signal));
-    return keptHttps && validation.state === 'valid' ? { ...validation, keptApplicationUrl: baseUrl } : validation;
+      validateStoredAuthTokenOnRuntime(token, target, acquired, detectBearerRefusal, signal));
+    return acquired.keptStoredSignIn && validation.state === 'valid' ? { ...validation, keptApplicationUrl: baseUrl } : validation;
   } finally {
     await acquired.close().catch(() => undefined);
   }
 }
 
-async function validateStoredAuthTokenOnEnrollmentRuntime(
+async function validateStoredAuthTokenOnRuntime(
   token: string,
   target: ResolvedHomeTarget,
-  runtime: TerminalAuthEnrollmentRuntime,
+  acquired: Extract<AcquiredTerminalAuthEnrollmentRuntime, { ok: true }>,
   detectBearerRefusal: boolean,
   signal?: AbortSignal,
 ): Promise<ActiveServerStoredTokenValidationResult> {
+  const { runtime, keptStoredSignIn } = acquired;
   const baseUrl = runtime.runtimeOrigin;
   try {
     if (!token || readRestrictedMachineCredentialScope(token) !== undefined) {
@@ -267,11 +260,8 @@ async function validateStoredAuthTokenOnEnrollmentRuntime(
         if (gatewayFailure) return gatewayFailure;
       }
     }
-    verifyTerminalAuthEnrollmentRuntime({
-      target,
-      runtime,
-      snapshot,
-    });
+    if (keptStoredSignIn) verifyKeptStoredHomeSignIn({ target, snapshot });
+    else verifyTerminalAuthEnrollmentRuntime({ target, runtime, snapshot });
     return await validateStoredAuthTokenAgainstServer({
       token,
       baseUrl, detectBearerRefusal,

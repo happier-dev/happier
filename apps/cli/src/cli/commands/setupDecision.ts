@@ -1,5 +1,4 @@
 import type {
-  ActiveServerAuthReadiness,
   CredentialReadinessState,
   MachineRegistrationState,
 } from '@/auth/resolveActiveServerAuthReadiness';
@@ -17,14 +16,11 @@ export type SetupReadinessDecision =
  */
 export function decideSetupReadiness(params: Readonly<{
   credentialState: CredentialReadinessState;
-  credentialReason?: ActiveServerAuthReadiness['credentialReason'];
   machineRegistrationState: MachineRegistrationState;
   hasExplicitTarget: boolean;
 }>): SetupReadinessDecision {
   if (params.credentialState === 'unknown') {
-    return params.credentialReason === 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED'
-      ? { kind: 'authenticate', reason: 'sign-in' }
-      : { kind: 'home-unavailable' };
+    return { kind: 'home-unavailable' };
   }
   if (params.credentialState === 'valid') {
     return params.machineRegistrationState === 'server-confirmed'

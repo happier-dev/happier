@@ -217,6 +217,22 @@ export function verifyTerminalAuthEnrollmentFirstContact(params: Readonly<{
     : assertResolvedHomeTargetIdentity(target, requireTerminalAuthHomeIdentity(snapshot, 'https', 'first_contact'));
 }
 
+/** Checks the responder to a saved Home sign-in independently of enrollment destinations. */
+export function verifyKeptStoredHomeSignIn(params: Readonly<{
+  target: ResolvedHomeTarget;
+  snapshot: CliServerFeaturesSnapshot;
+}>): void {
+  const observedIdentity = requireTerminalAuthHomeIdentity(params.snapshot, 'https');
+  if (observedIdentity !== params.target.homeServerIdentityId) {
+    throw new TerminalAuthEnrollmentVerificationError(
+      'HOME_AUTHORITY_MISMATCH', 'Authenticated Home identity does not match the selected Home',
+    );
+  }
+  resolveAuthenticatedExactHomeConnectionDescriptorObservation({
+    snapshot: params.snapshot, expectedHomeServerIdentityId: observedIdentity,
+  });
+}
+
 /**
  * Verifies the acquired first-contact runtime before request/status/claim and again after claim.
  * The loopback runtime origin is transport-only; credential authority comes from the authenticated

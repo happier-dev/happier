@@ -2165,6 +2165,8 @@ export async function handleHomeCliCommand(
       'account_service_credentials_unavailable',
       'home_transport_unavailable',
       'HOME_CREDENTIAL_DESTINATION_UNVERIFIED',
+      'credential_request_redirect_refused',
+      'organization_policy_locked',
       'link_account_failed',
     ]);
     const mapped = rawCode && (errorRecord?.personalHomeTaskFailure === true || expectedHomeCodes.has(rawCode))

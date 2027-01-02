@@ -75,6 +75,10 @@ const acceptedCertificateToken = `e30.${Buffer.from(JSON.stringify({
   sub: 'fixture-certificate-account', provenance: { v: 1, kind: 'account', authority: 'present_user' },
 })).toString('base64url')}.fixture`;
 
+const storedHomeToken = `e30.${Buffer.from(JSON.stringify({
+  sub: 'fixture-stored-account', provenance: { v: 1, kind: 'account', authority: 'present_user' },
+})).toString('base64url')}.fixture`;
+
 const certificateHomeIdentity = 'srv_certificate_home';
 const issuerIdentity = 'srv_fixture_account_service';
 const issuerSigning = {
@@ -83,7 +87,7 @@ const issuerSigning = {
 };
 const directoryLinkPath = buildAccountDirectoryLinkHttpPathV1(issuerIdentity);
 
-type RedirectedPath = '/v1/features' | '/v1/features/authenticated' | '/v1/auth/entry' | '/v1/auth/request/status';
+type RedirectedPath = typeof directoryLinkPath | '/v1/features' | '/v1/features/authenticated' | '/v1/auth/entry' | '/v1/auth/request/status';
 type KeptAddressOrder = 'add then observe' | 'observe then set';
 type RecordedRequest = Readonly<{
   route: 'saved' | 'announced';
@@ -104,6 +108,7 @@ async function withCertificateHome(run: (home: Readonly<{
   countGatewayConnections(): number;
   answerAnnouncedAs(identity: string): void;
   answerSavedAs(identity: string): void;
+  publishSavedEndpoint(): void;
   redirectSavedRead(path: RedirectedPath, sameOrigin?: boolean): void;
 }>) => Promise<void>, options: Readonly<{
   keptAddressOrder: KeptAddressOrder;
@@ -112,6 +117,7 @@ async function withCertificateHome(run: (home: Readonly<{
   acceptSavedCertificate?: boolean;
   unknownMethod?: boolean;
   admitSavedAddress?: boolean;
+  acceptSavedBearer?: boolean;
   declineAnnouncedAddress?: boolean;
   setByUrl?: 'fresh' | 'existing' | 'unadvertised';
   publicSplitGateway?: boolean;
@@ -142,6 +148,8 @@ async function withCertificateHome(run: (home: Readonly<{
     let savedAddress: string;
     let announcedIdentity = certificateHomeIdentity;
     let savedIdentity = certificateHomeIdentity;
+    let admitsSavedAddress = options.admitSavedAddress;
+    let revision = 1;
     let savedRedirect: { path: RedirectedPath; sameOrigin: boolean } | undefined;
     const acceptsCertificate = (route: RecordedRequest['route']) => route === 'announced'
       ? options.acceptAnnouncedCertificate : options.acceptSavedCertificate;
@@ -183,13 +191,17 @@ async function withCertificateHome(run: (home: Readonly<{
         } else {
           response.writeHead(401).end();
         }
-      } else if (request.url === '/v1/account/profile?projection=self' && options.admitSavedAddress
-        && route === 'saved' && request.headers.authorization) {
-        response.end(JSON.stringify({ id: 'fixture-certificate-account' }));
-      } else if ((acceptsCertificate(route) || (options.acceptAnnouncedCertificate && options.publicSplitGateway)) && request.url === '/v1/account/encryption') {
+      } else if (request.url === '/v1/account/profile?projection=self'
+        && (admitsSavedAddress || options.acceptSavedBearer) && route === 'saved' && request.headers.authorization) {
+        response.end(JSON.stringify({ id: request.headers.authorization === `Bearer ${storedHomeToken}`
+          ? 'fixture-stored-account' : 'fixture-certificate-account' }));
+      } else if ((acceptsCertificate(route) || (route === 'saved' && options.acceptSavedBearer)
+        || (options.acceptAnnouncedCertificate && options.publicSplitGateway)) && request.url === '/v1/account/encryption') {
         response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
-      } else if ((acceptsCertificate(route) || (options.acceptAnnouncedCertificate && options.publicSplitGateway))
-        && request.method === 'POST' && request.url === '/v1/machines' && request.headers.authorization === `Bearer ${acceptedCertificateToken}`) {
+      } else if (request.method === 'POST' && request.url === '/v1/machines'
+        && (((acceptsCertificate(route) || (options.acceptAnnouncedCertificate && options.publicSplitGateway))
+          && request.headers.authorization === `Bearer ${acceptedCertificateToken}`)
+          || (route === 'saved' && options.acceptSavedBearer && request.headers.authorization === `Bearer ${storedHomeToken}`))) {
         const body: Buffer[] = [];
         for await (const chunk of request) body.push(Buffer.from(chunk));
         const machine = JSON.parse(Buffer.concat(body).toString('utf8'));
@@ -224,11 +236,11 @@ async function withCertificateHome(run: (home: Readonly<{
           },
           ...(options.publicSplitGateway || request.headers.authorization ? { homeConnectionDescriptor: {
             v: 1,
-            revision: 1,
+            revision,
             homeServerIdentityId: options.publicDescriptorMismatch === 'identity' ? 'srv_other_certificate_home' : certificateHomeIdentity,
             canonicalServerUrl: options.publicDescriptorMismatch === 'canonical' ? 'https://other.example.test' : canonical,
             endpoints: [{ kind: 'https', url: announced },
-              ...(options.admitSavedAddress ? [{ kind: 'https', url: savedAddress }] : [])],
+              ...(admitsSavedAddress ? [{ kind: 'https', url: savedAddress }] : [])],
           } } : {}),
         }));
       } else if (request.url === '/health' || (request.url === '/v1/auth/ping' && request.headers.authorization)) {
@@ -300,6 +312,7 @@ async function withCertificateHome(run: (home: Readonly<{
       await run({ saved, announced, profileId, caCertificatePath: server.caCertificatePath, homeDir, output, requests, countGatewayConnections: () => gatewayConnections,
         answerAnnouncedAs(identity) { announcedIdentity = identity; },
         answerSavedAs(identity) { savedIdentity = identity; },
+        publishSavedEndpoint() { admitsSavedAddress = true; revision += 1; },
         redirectSavedRead(path, sameOrigin = false) {
           savedRedirect = { path, sameOrigin };
         },
@@ -422,10 +435,8 @@ describe('certificate Home saved at a second HTTPS address', () => {
     const { answer, fresh } = scenario;
     const admitSavedAddress = fresh && !('publicOnly' in scenario);
     await withCertificateHome(async ({ saved, announced, profileId, requests, output, countGatewayConnections }) => {
-      const fixtureToken = fresh ? undefined : 'fixture-kept-home';
-      if (fixtureToken) {
-        await writeCredentialsTokenOnlyForServerId(profileId, { token: fixtureToken });
-        await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: fixtureToken });
+      if (!fresh) {
+        await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: storedHomeToken });
       } else {
         expect(await getServerProfile(profileId)).toMatchObject({ serverUrl: saved });
         expect((await getServerProfile(profileId)).homeConnectionDescriptor).toBeUndefined();
@@ -470,7 +481,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
         } else {
           output.logs.length = 0;
           await expect.soft(command()).rejects.toThrow('fixture exit:1');
-          expect.soft((await readStoredCredentialCustodyForServerId(profileId))?.token === fixtureToken).toBe(true);
+          expect.soft(await readStoredCredentialCustodyForServerId(profileId)).toBeNull();
           expect.soft(output.logs.some(line => line.includes(announced))).toBe(true);
         }
         expect.soft(prompts).toBe(answer === 'headless' || answer === 'unknown method' ? 0 : 1);
@@ -496,20 +507,12 @@ describe('certificate Home saved at a second HTTPS address', () => {
           const status: unknown = JSON.parse(output.logs.join(''));
           expect.soft(countGatewayConnections()).toBe(statusConnections);
           const statusRequests = requests.slice(statusStart).map(request => `${request.route}:${request.path?.split('?')[0]}`);
-          if (admitSavedAddress) {
-            expect.soft(status).toMatchObject({
-              ok: true, kind: 'auth_status', data: { authenticated: true, machineRegistered: true },
-            });
-            expect.soft(statusRequests).toEqual([
-              'saved:/v1/features', 'saved:/v1/features/authenticated', 'saved:/v1/account/profile',
-            ]);
-          } else {
-            expect.soft(status).toMatchObject({
-              ok: false, kind: 'auth_status',
-              error: { code: 'auth_status_unavailable', reason: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', message: expect.stringContaining(announced) },
-            });
-            expect.soft(statusRequests).toEqual([]);
-          }
+          expect.soft(status).toMatchObject({
+            ok: true, kind: 'auth_status', data: { authenticated: true, machineRegistered: true },
+          });
+          expect.soft(statusRequests).toEqual([
+            'saved:/v1/features', 'saved:/v1/features/authenticated', 'saved:/v1/account/profile',
+          ]);
           expect.soft((await readStoredCredentialCustodyForServerId(profileId))?.token === acceptedCertificateToken).toBe(true);
           expect.soft((await readMachineRegistration(profileId)).confirmedByServer).toBe(true);
         }
@@ -525,7 +528,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
       }
     }, {
       keptAddressOrder: 'add then observe', acceptAnnouncedCertificate: answer === 'yes', unknownMethod: answer === 'unknown method',
-      declineAnnouncedAddress: fresh, publicSplitGateway: fresh, admitSavedAddress,
+      declineAnnouncedAddress: fresh, publicSplitGateway: fresh, admitSavedAddress, acceptSavedBearer: answer === 'yes',
     });
   }, 60_000);
 
@@ -690,10 +693,11 @@ describe('certificate Home saved at a second HTTPS address', () => {
     ] as const),
     { entry: 'named setup self service', read: '/v1/auth/entry', admission: 'credentials allowed' },
     { entry: 'stored login', read: '/v1/features/authenticated', admission: 'credentials allowed' },
+    { entry: 'stored login', read: '/v1/features/authenticated', admission: 'public only' },
     { entry: 'email login', read: '/v1/features', admission: 'credentials allowed' },
   ] as const)('refuses a $read redirect from B to G during $entry ($admission)', async ({ entry, read, admission }) => {
     const chooseSelf = entry === 'named setup self service';
-    const hasSavedSignIn = entry === 'stored login' || admission === 'public only';
+    const hasSavedSignIn = entry === 'stored login';
     const admitSavedAddress = admission === 'credentials allowed';
     await withCertificateHome(async ({ saved, profileId, requests, countGatewayConnections, redirectSavedRead }) => {
       const token = 'fixture-kept-home';
@@ -812,14 +816,16 @@ describe('certificate Home saved at a second HTTPS address', () => {
     }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: !('setByUrl' in options), ...options });
   });
 
-  it.each(['no', 'yes', 'headless', 'admitted B', 'locked B', 'active B'] as const)('uses the kept address through setup (%s)', async answer => {
+  it.each(['no', 'yes', 'headless', 'admitted B', 'stored B', 'locked B', 'active B'] as const)('uses the kept address through setup (%s)', async answer => {
     await withCertificateHome(async ({ saved, announced, profileId, requests, output, countGatewayConnections }) => {
-      const fixtureToken = 'fixture-kept-home';
-      await writeCredentialsTokenOnlyForServerId(profileId, { token: fixtureToken });
-      if (answer === 'admitted B') {
-        await updateMachineRegistration(current => ({ ...current, machineId: 'fixture-registered-machine', confirmedByServer: true }), profileId);
+      const usesStoredBearer = answer === 'admitted B' || answer === 'stored B' || answer === 'active B';
+      if (usesStoredBearer) {
+        await writeCredentialsTokenOnlyForServerId(profileId, { token: storedHomeToken });
+        if (answer !== 'stored B') {
+          await updateMachineRegistration(current => ({ ...current, machineId: 'fixture-registered-machine', confirmedByServer: true }), profileId);
+        }
       }
-      await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: fixtureToken });
+      await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token: storedHomeToken });
       reloadConfiguration();
       output.logs.length = 0;
 
@@ -845,8 +851,16 @@ describe('certificate Home saved at a second HTTPS address', () => {
       const connectionsBefore = countGatewayConnections();
       const gatewayPaths = () => requests.slice(before).filter(request => request.route === 'announced').map(request => request.path);
       let namedPrompts = 0;
-      terminal.choose = methods => methods.includes('certificate') ? 'certificate' : null;
+      let offeredCertificate = false;
+      const questions = new Set<string>();
+      terminal.choose = methods => {
+        if (offeredCertificate || !methods.includes('certificate')) return null;
+        offeredCertificate = true;
+        return 'certificate';
+      };
       terminal.answer = question => {
+        if (questions.has(question)) throw new Error('Setup repeated a prompt without advancing');
+        questions.add(question);
         if (!question.includes(announced)) return answer === 'active B' ? 'x' : answer === 'no' ? 's' : 'd';
         expect.soft(countGatewayConnections()).toBe(connectionsBefore);
         expect.soft(gatewayPaths()).toEqual([]);
@@ -872,8 +886,15 @@ describe('certificate Home saved at a second HTTPS address', () => {
             }
           },
         });
-        expect.soft(namedPrompts).toBe(headless || answer === 'admitted B' || answer === 'locked B' ? 0 : 1);
-        if (!headless) {
+        expect.soft(namedPrompts).toBe(headless || usesStoredBearer || answer === 'locked B' ? 0 : 1);
+        if (usesStoredBearer) {
+          const savedRequests = requests.slice(before);
+          expect.soft(savedRequests.some(request => request.route === 'saved'
+            && request.path === '/v1/account/profile?projection=self' && request.authenticated)).toBe(true);
+          expect.soft(savedRequests.filter(request => request.path === '/v1/machines')).toHaveLength(answer === 'stored B' ? 1 : 0);
+          expect.soft(savedRequests.some(request => request.presentedClientCertificate)).toBe(false);
+          expect.soft((await readMachineRegistration(profileId)).confirmedByServer).toBe(true);
+        } else if (!headless) {
           expect.soft(requests.slice(before, before + 2).map(request => [request.route, request.path]))
             .toEqual([['saved', '/v1/features'], ['saved', '/v1/auth/entry']]);
         }
@@ -885,7 +906,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
         } else {
           expect.soft(countGatewayConnections()).toBe(connectionsBefore);
           expect.soft(gatewayPaths()).toEqual([]);
-          if (answer !== 'admitted B') expect.soft(output.logs.some(line => line.includes(announced))).toBe(true);
+          if (!usesStoredBearer) expect.soft(output.logs.some(line => line.includes(announced))).toBe(true);
         }
         expect(resolveServerHttpBaseUrl()).toBe(saved);
       } finally {
@@ -901,6 +922,8 @@ describe('certificate Home saved at a second HTTPS address', () => {
     }, {
       keptAddressOrder: 'add then observe', acceptAnnouncedCertificate: answer === 'yes', admitSavedAddress: answer === 'admitted B',
       recommendSelfSignInService: answer === 'no',
+      acceptSavedBearer: answer === 'yes' || answer === 'stored B' || answer === 'active B',
+      declineAnnouncedAddress: answer === 'admitted B' || answer === 'stored B' || answer === 'active B',
     });
   });
 
@@ -1025,14 +1048,21 @@ describe('certificate Home saved at a second HTTPS address', () => {
     },
   );
 
-  it.each([true, false])('uses the invocation Home for pair, link and unlink (kept address admitted: %s)', async (admitSavedAddress) => {
-    await withCertificateHome(async ({ saved, announced, profileId, requests, homeDir, output }) => {
+  it.each(['admitted', 'unlisted', 'stale descriptor', 'different Home', 'redirected discovery', 'redirected write', 'managed policy'] as const)(
+    'uses the invocation Home for link and unlink (%s)', async scenario => {
+    const admitSavedAddress = scenario === 'admitted';
+    await withCertificateHome(async ({
+      saved, profileId, requests, homeDir, output,
+      answerSavedAs, redirectSavedRead, publishSavedEndpoint, countGatewayConnections,
+    }) => {
       const { getActiveServerProfile } = await import('@/server/serverProfiles');
       const { createCliAccountServiceSessionOwner } = await import('@/auth/accountService/cliAccountServiceSession');
       const { dispatchCli } = await import('@/cli/dispatch');
       const environment = createEnvKeyScope(['HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
         'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
       const focusRequests: string[] = [];
+      const publishedRevisions: number[] = [];
+      const previousPolicy = configuration.organizationPolicy;
       const focusServer = createHttpServer((request, response) => {
         focusRequests.push(request.url ?? '');
         response.setHeader('content-type', 'application/json');
@@ -1062,7 +1092,8 @@ describe('certificate Home saved at a second HTTPS address', () => {
           const chunks: Buffer[] = [];
           for await (const chunk of request) chunks.push(Buffer.from(chunk));
           const { label, connectionDescriptor } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-          response.end(JSON.stringify({ v: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
+          publishedRevisions.push(connectionDescriptor.revision);
+          response.end(JSON.stringify({ v: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: connectionDescriptor.canonicalServerUrl,
             label: { content: label.content, recipientEnvelope: null }, connectionDescriptor,
             createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_000, preferred: false }));
         } else response.writeHead(404).end();
@@ -1097,29 +1128,51 @@ describe('certificate Home saved at a second HTTPS address', () => {
             reloadConfiguration();
           }
         }
-        if (!admitSavedAddress) {
-          for (const verb of ['link-account', 'unlink-account']) {
-            await run('--server', profileId, 'home', verb, '--json');
-            expect.soft(JSON.parse(output.logs.join('\n'))).toMatchObject({
-              ok: false, error: { code: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', message: expect.stringContaining(announced) },
-            });
+        if (scenario === 'stale descriptor') publishSavedEndpoint();
+        if (scenario === 'different Home') answerSavedAs('srv_different_home');
+        if (scenario === 'redirected discovery') redirectSavedRead('/v1/features');
+        if (scenario === 'redirected write') redirectSavedRead(directoryLinkPath);
+        const refusal = scenario === 'different Home' ? 'identity_mismatch'
+          : scenario === 'managed policy' ? 'organization_policy_locked'
+          : scenario === 'redirected discovery' || scenario === 'redirected write' ? 'credential_request_redirect_refused'
+          : null;
+        const gatewayConnectionsBefore = countGatewayConnections();
+        if (refusal) {
+          // Explicit --home goes through the command owner rather than the prefix selector.
+          for (const command of ['link-account', 'unlink-account']) {
+            if (scenario === 'managed policy') {
+              Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+                schemaVersion: 1, organization: 'Example', home: { url: focusUrl, locked: true },
+              })) });
+            }
+            await run('home', command, '--home', profileId, '--json');
+            expect.soft(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: false, error: { code: refusal } });
           }
-          expect(requests.slice(before)).toEqual([]);
-          expect(focusRequests).toEqual([]);
+          expect.soft(publishedRevisions).toEqual([]);
+          expect.soft(countGatewayConnections()).toBe(gatewayConnectionsBefore);
+          expect.soft(focusRequests).toEqual([]);
+          const observed = requests.slice(before);
+          expect.soft(observed.every(request => request.route === 'saved' && !request.presentedClientCertificate)).toBe(true);
+          if (scenario === 'managed policy') expect.soft(observed).toEqual([]);
+          if (scenario !== 'redirected write') expect.soft(observed.some(request => request.authenticated)).toBe(false);
+          else expect.soft(observed.filter(request => request.path === directoryLinkPath).map(request => request.method)).toEqual(['PUT', 'DELETE']);
           return;
         }
-
-        await run('--server', profileId, 'home', 'pair-device', '--copy-link');
+        if (admitSavedAddress) await run('--server', profileId, 'home', 'pair-device', '--copy-link');
         await run('--server-url', saved, 'home', 'link-account');
         expect.soft(output.logs.join('\n')).toContain('This Home is now available on your other devices.');
         await run('--server', profileId, 'home', 'unlink-account');
         expect.soft(output.logs.join('\n')).toContain('Stopped future account-based sign-in for this Home.');
         expect.soft(requests.slice(before)).toEqual(expect.arrayContaining([
-          expect.objectContaining({ route: 'saved', path: '/v1/auth/pairing/start', authenticated: true }),
           expect.objectContaining({ route: 'saved', path: directoryLinkPath, method: 'PUT', authenticated: true }),
           expect.objectContaining({ route: 'saved', path: directoryLinkPath, method: 'DELETE', authenticated: true }),
         ]));
-        expect.soft(requests.slice(before).filter(request => request.route === 'announced')).toEqual([]);
+        expect.soft(countGatewayConnections()).toBe(gatewayConnectionsBefore);
+        expect.soft(requests.slice(before).every(request => request.route === 'saved' && !request.presentedClientCertificate)).toBe(true);
+        expect.soft(publishedRevisions).toEqual([scenario === 'stale descriptor' ? 2 : 1]);
+        expect.soft((await getServerProfile(profileId)).homeConnectionDescriptor?.revision)
+          .toBe(scenario === 'stale descriptor' ? 2 : 1);
+        expect.soft(requests.slice(before).some(request => request.path === '/v1/auth/pairing/start')).toBe(admitSavedAddress);
         expect.soft(focusRequests).toEqual([]);
         expect((await getActiveServerProfile()).id).toBe(focus.id);
 
@@ -1132,6 +1185,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
         expect(focusRequests).toContain('/v1/features/authenticated');
         expect((await getActiveServerProfile()).id).toBe(focus.id);
       } finally {
+        Object.defineProperty(configuration, 'organizationPolicy', { value: previousPolicy });
         await Promise.all([focusServer, issuerServer].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
       }
     }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true, admitSavedAddress });

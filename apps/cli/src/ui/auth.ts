@@ -77,6 +77,7 @@ import {
     TerminalAuthRequestDeclinedError,
     readTerminalAuthRequestStatus,
     resolveAuthenticatedExactHomeConnectionDescriptorObservation,
+    verifyKeptStoredHomeSignIn,
     verifyTerminalAuthEnrollmentRuntime,
     verifyTerminalAuthEnrollmentFirstContact,
     type TerminalAuthEnrollmentRuntime,
@@ -1254,23 +1255,14 @@ async function authAndPrepareMachineIfNeeded(
             if (opts.requireAccountMaterial === true) throw error;
             return null;
         }) : null;
-    const keptEnrollment = selection?.keptEnrollment;
-    if (keptEnrollment?.kind === 'public_only') {
-        if (!opts.explicitSignIn || opts.requireAccountMaterial === true) {
-            throw new TerminalAuthEnrollmentVerificationError(
-                'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', certificateGatewayNeeded(keptEnrollment.gatewayUrl),
-            );
-        }
-        // Keep the on-disk sign-in until the person completes a new sign-in.
-        credentials = null;
-    } else if (credentials && usesAuthenticatedRuntime) {
+    if (credentials && usesAuthenticatedRuntime) {
         const authenticatedCredentials = credentials;
         const target = selection?.target;
-        const acquired = target?.descriptor ? await acquireTerminalAuthEnrollmentRuntime(
-            target, target.preferredTransport, opts.signal, keptEnrollment?.kind === 'https' ? 'standard_only' : undefined,
-            keptEnrollment?.redirect,
+        const acquired = selection && target?.descriptor ? await acquireTerminalAuthEnrollmentRuntime(
+            { ...selection, credentialUse: 'stored_home_sign_in' }, target.preferredTransport, opts.signal,
         ) : null;
         if (acquired && !acquired.ok) {
+            if (selection?.keptEnrollment) throw acquired.error;
             throw new Error('Unable to reach the selected Home through an authenticated enrollment carrier');
         }
         try {
@@ -1282,7 +1274,8 @@ async function authAndPrepareMachineIfNeeded(
                     redirect: acquired.runtime.featuresRedirect,
                     ...(opts.signal ? { signal: opts.signal } : {}),
                 });
-                verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
+                if (acquired.keptStoredSignIn) verifyKeptStoredHomeSignIn({ target, snapshot });
+                else verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
             }
             if (opts.requireAccountMaterial === true) {
                 const mode = await readAccountEncryptionModeOnce({

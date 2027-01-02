@@ -1,18 +1,21 @@
 import { publishAccountServiceHomeLink } from '@happier-dev/cli-common/accountService';
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryHomeLabelV1Schema, AccountDirectoryHomePutRequestV1Schema, AccountDirectoryHomePutResponseV1Schema, AccountDirectoryLinkDeleteRequestV1Schema, AccountDirectoryLinkDeleteResponseV1Schema, AccountDirectoryLinkPutRequestV1Schema, AccountDirectoryLinkPutResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, buildAccountDirectoryHomeHttpPathV1, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { OrganizationPolicyActionError } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { CliPrivateLabelError, prepareCliPrivateLabel } from '@/api/privateLabels';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 
-import { KeptHomeEnrollmentDestinationError } from '@/auth/terminalAuthEnrollmentClient';
+import { TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
 import { resolveSavedCliHomeEnrollmentSelection } from '@/server/homeTarget';
+import { observeServerProfileHomeConnection } from '@/server/profileObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -44,7 +47,7 @@ export type CliHomeLinkResult =
   | Readonly<{ kind: 'cancelled' }>
   | Readonly<{
       kind: 'failed';
-      refusal?: CliAccountModeDowngradeUnverifiedError | CredentialRequestRedirectError | KeptHomeEnrollmentDestinationError;
+      refusal?: CliAccountModeDowngradeUnverifiedError | CredentialRequestRedirectError;
     }>;
 
 export type CliHomeUnlinkResult =
@@ -108,6 +111,17 @@ function withDirectoryHomeProfile<T>(profile: ServerProfile, request: () => Prom
   return runWithServerHttpBaseUrl({ serverId: profile.id, serverApiUrl: profile.serverUrl }, request);
 }
 
+async function acquireDirectoryHomeRuntime(profile: ServerProfile, signal?: AbortSignal) {
+  const enrollment = await resolveSavedCliHomeEnrollmentSelection(profile);
+  const acquired = await acquireTerminalAuthEnrollmentRuntime({ ...enrollment, credentialUse: 'stored_home_sign_in' }, undefined, signal);
+  if (!acquired.ok && (acquired.error instanceof CredentialRequestRedirectError
+      || acquired.error instanceof HomeClientCertificateUnavailableError
+      || (acquired.error instanceof HomeCarrierPolicyError && acquired.error.code === 'identity_mismatch'))) {
+    throw acquired.error;
+  }
+  return acquired;
+}
+
 type CliHomeLinkInput = Readonly<{
   homeServerIdentityId?: string;
   relink: boolean;
@@ -119,7 +133,7 @@ export async function linkCliHomeToAccountService(input: CliHomeLinkInput): Prom
   try {
     return await publishCliHomeLink(input);
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError || error instanceof KeptHomeEnrollmentDestinationError) {
+    if (error instanceof CredentialRequestRedirectError) {
       return { kind: 'failed', refusal: error };
     }
     throw error;
@@ -198,6 +212,7 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
     accountServiceCredential = renewal.credential;
   }
 
+  let publishedDescriptor = descriptor;
   const result = await publishAccountServiceHomeLink({
     home: {
       homeServerIdentityId: descriptor.homeServerIdentityId,
@@ -233,11 +248,24 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
         return { accountId: me.accountId, encryptionMode };
       },
       publishLinkToHome: async ({ credential, issuerSubjectId, relink }) => withDirectoryHomeProfile(profile, async () => {
-        const enrollment = await resolveSavedCliHomeEnrollmentSelection(profile);
-        const acquired = await acquireTerminalAuthEnrollmentRuntime(enrollment, undefined, input.signal);
-        if (!acquired.ok && acquired.error instanceof KeptHomeEnrollmentDestinationError) throw acquired.error;
+        const acquired = await acquireDirectoryHomeRuntime(profile, input.signal);
         if (!acquired.ok) throw new CliHomeTransportUnavailableError();
         try {
+          if (acquired.keptStoredSignIn) {
+            const observed = await observeServerProfileHomeConnection({
+              profileId: profile.id, serverUrl: acquired.runtime.runtimeOrigin, token: credential.token,
+              redirect: acquired.runtime.featuresRedirect, signal: input.signal,
+            });
+            const exactDescriptor = observed.profile.homeConnectionDescriptor;
+            if (observed.profile.homeConnectionDescriptorAuthority === 'exact' && exactDescriptor) {
+              if (exactDescriptor.homeServerIdentityId !== descriptor.homeServerIdentityId) {
+                throw new TerminalAuthEnrollmentVerificationError(
+                  'HOME_AUTHORITY_MISMATCH', 'Authenticated Home identity does not match the selected Home',
+                );
+              }
+              publishedDescriptor = exactDescriptor;
+            }
+          }
           const body = AccountDirectoryLinkPutRequestV1Schema.parse({
             v: 1,
             issuerServerIdentityId: selection.serverIdentityId,
@@ -283,7 +311,7 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
         const body = AccountDirectoryHomePutRequestV1Schema.parse({
           v: 1,
           label,
-          connectionDescriptor: home.connectionDescriptor,
+          connectionDescriptor: publishedDescriptor,
         });
         await parsedRequest({
           url: endpointUrl(selection.endpoint, buildAccountDirectoryHomeHttpPathV1(home.homeServerIdentityId)),
@@ -299,7 +327,8 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
   if (result.kind === 'cancelled') return { kind: 'cancelled' };
   if (result.kind === 'unavailable') return { kind: 'unavailable', reason: result.reason };
   if (result.error instanceof HomeClientCertificateUnavailableError || result.error instanceof CredentialRequestRedirectError
-    || result.error instanceof KeptHomeEnrollmentDestinationError) {
+    || result.error instanceof OrganizationPolicyActionError || result.error instanceof TerminalAuthEnrollmentVerificationError
+    || (result.error instanceof HomeCarrierPolicyError && result.error.code === 'identity_mismatch')) {
     throw result.error;
   }
   if (result.error instanceof CliAccountModeDowngradeUnverifiedError) {
@@ -345,9 +374,7 @@ export async function unlinkCliHomeFromAccountService(input: Readonly<{
   if (input.signal?.aborted) return { kind: 'cancelled' };
 
   return withDirectoryHomeProfile(linked.profile, async () => {
-    const enrollment = await resolveSavedCliHomeEnrollmentSelection(linked.profile);
-    const acquired = await acquireTerminalAuthEnrollmentRuntime(enrollment, undefined, input.signal);
-    if (!acquired.ok && acquired.error instanceof KeptHomeEnrollmentDestinationError) throw acquired.error;
+    const acquired = await acquireDirectoryHomeRuntime(linked.profile, input.signal);
     if (!acquired.ok) return { kind: 'unavailable', reason: 'home_transport_unavailable' };
     try {
       await parsedRequest({

@@ -18,6 +18,9 @@ import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHo
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { readHomeEnrollmentCarrierFailure, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
+import { readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { isHomeHttpRefusal } from '@/api/client/httpStatusError';
 import { allowsHomeCarrierFallbackAfterApplicationProbe } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -39,6 +42,7 @@ export type AcquiredTerminalAuthEnrollmentRuntime =
       ok: true;
       runtime: TerminalAuthEnrollmentRuntime;
       publicFeaturesSnapshot?: CliServerFeaturesSnapshot;
+      keptStoredSignIn?: true;
       close(): Promise<void>;
     }>
   | Readonly<{
@@ -119,8 +123,30 @@ async function observeHttpsHome(
   };
 }
 
+function refuseDeclaredOrigin(
+  { error, featuresFailure }: HomeApplicationObservationFailure,
+  irohFailureReason?: HomeEnrollmentCarrierFailure['reason'],
+): AcquiredTerminalAuthEnrollmentRuntime {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : 'unknown';
+  const httpsFailureReason = featuresFailure?.reason === 'timeout' ? 'transport_timeout'
+    : featuresFailure?.reason === 'network' && !featuresFailure.transportCategory ? 'home_unreachable'
+    : undefined;
+  const carrierFailure = readHomeEnrollmentCarrierFailure({
+    attemptedCarrier: 'https', reason: code === 'unavailable' ? httpsFailureReason ?? code : code,
+    ...(irohFailureReason ? { irohAttempt: { outcome: 'unavailable', reason: irohFailureReason } } : {}),
+  }) ?? { attemptedCarrier: 'https', reason: 'unknown' };
+  return {
+    ok: false,
+    reason: allowsHomeCarrierFallbackAfterApplicationProbe(error) ? 'unavailable' : 'fail_closed',
+    error, carrierFailure,
+    ...(featuresFailure ? { publicFeaturesFailure: featuresFailure } : {}),
+  };
+}
+
 export async function acquireTerminalAuthEnrollmentRuntime(
-  selection: HomeConnectionDescriptorV1 | ResolvedHomeTarget | CliHomeEnrollmentSelection,
+  selection: HomeConnectionDescriptorV1 | ResolvedHomeTarget | (CliHomeEnrollmentSelection & Readonly<{
+    credentialUse?: 'stored_home_sign_in';
+  }>),
   preferredTransportOrDeps: HomeCarrierPreferredTransport | TerminalAuthEnrollmentRuntimeDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility,
@@ -128,6 +154,27 @@ export async function acquireTerminalAuthEnrollmentRuntime(
 ): Promise<AcquiredTerminalAuthEnrollmentRuntime> {
   const { target: descriptorOrTarget, keptEnrollment } = 'keptEnrollment' in selection
     ? selection : { target: selection, keptEnrollment: null };
+  if ('credentialUse' in selection && selection.credentialUse === 'stored_home_sign_in' && keptEnrollment
+      && 'descriptor' in descriptorOrTarget && descriptorOrTarget.authority === 'saved_profile' && descriptorOrTarget.descriptor) {
+    // This Machine's saved sign-in is bound to the person-selected HTTPS address.
+    // Enrollment authority still comes from the descriptor and never from this route.
+    const runtimeOrigin = keptEnrollment.applicationUrl;
+    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', runtimeOrigin);
+    if (!readHomeHttpsOrigin(runtimeOrigin)) {
+      return {
+        ok: false, reason: 'fail_closed',
+        error: new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable'),
+        carrierFailure: { attemptedCarrier: 'none', reason: 'unavailable' },
+      };
+    }
+    const observation = await observeHttpsHome(runtimeOrigin, descriptorOrTarget.descriptor, signal, keptEnrollment.redirect);
+    if ('error' in observation) return refuseDeclaredOrigin(observation);
+    return {
+      ok: true, keptStoredSignIn: true, publicFeaturesSnapshot: observation.snapshot,
+      runtime: { runtimeOrigin, carrier: 'https', featuresRedirect: keptEnrollment.redirect, authenticatedCredentialDestination: null },
+      close: async () => {},
+    };
+  }
   if (keptEnrollment?.kind === 'public_only') {
     return {
       ok: false,
@@ -222,26 +269,10 @@ export async function acquireTerminalAuthEnrollmentRuntime(
     },
   });
 
-  const refuseDeclaredOrigin = ({ error, featuresFailure }: HomeApplicationObservationFailure): AcquiredTerminalAuthEnrollmentRuntime => {
-    const code = error && typeof error === 'object' && 'code' in error ? error.code : 'unknown';
-    const httpsFailureReason = featuresFailure?.reason === 'timeout' ? 'transport_timeout'
-      : featuresFailure?.reason === 'network' && !featuresFailure.transportCategory ? 'home_unreachable'
-      : undefined;
-    const carrierFailure = readHomeEnrollmentCarrierFailure({
-      attemptedCarrier: 'https', reason: code === 'unavailable' ? httpsFailureReason ?? code : code,
-      ...(irohFailureReason ? { irohAttempt: { outcome: 'unavailable', reason: irohFailureReason } } : {}),
-    }) ?? { attemptedCarrier: 'https', reason: 'unknown' };
-    return {
-      ok: false,
-      reason: allowsHomeCarrierFallbackAfterApplicationProbe(error) ? 'unavailable' : 'fail_closed',
-      error, carrierFailure,
-      ...(featuresFailure ? { publicFeaturesFailure: featuresFailure } : {}),
-    };
-  };
   if (result.kind === 'unavailable' || result.kind === 'fail_closed') {
     await shutdownCreatedSession().catch(() => undefined);
     if (observedHome && 'error' in observedHome && (result.kind === 'unavailable' || result.error === observedHome.error)) {
-      return refuseDeclaredOrigin(observedHome);
+      return refuseDeclaredOrigin(observedHome, irohFailureReason);
     }
     const code = result.error && typeof result.error === 'object' && 'code' in result.error
       ? result.error.code : 'unknown';
@@ -254,7 +285,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
     await shutdownCreatedSession().catch(() => undefined);
     const runtimeOrigin = selectApplicationOrigin(result.runtimeOrigin);
     const observation = observedHome ?? await observeHttpsHome(runtimeOrigin, descriptor, signal, redirect);
-    if ('error' in observation) return refuseDeclaredOrigin(observation);
+    if ('error' in observation) return refuseDeclaredOrigin(observation, irohFailureReason);
     return {
       ok: true,
       publicFeaturesSnapshot: observation.snapshot,

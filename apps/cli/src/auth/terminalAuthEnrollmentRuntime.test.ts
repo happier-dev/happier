@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 import { acquireTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentRuntime';
@@ -78,6 +79,17 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   afterEach(() => {
     envScope.restore();
     vi.unstubAllGlobals();
+  });
+
+  it('refuses remote HTTP as a kept sign-in route before any network request', async () => {
+    const fetch = serveHomeFeatures();
+    const target = resolveHomeTargetFromDescriptor({ descriptor: DESCRIPTOR, authority: 'saved_profile' });
+    await expect(acquireTerminalAuthEnrollmentRuntime({
+      target,
+      keptEnrollment: { kind: 'public_only', applicationUrl: 'http://home.example.test', redirect: 'error', publicFeaturesRedirect: 'error' },
+      credentialUse: 'stored_home_sign_in',
+    })).resolves.toMatchObject({ ok: false, reason: 'fail_closed', carrierFailure: { attemptedCarrier: 'none' } });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('signs in over the declared HTTPS Home without waiting for a native dial', async () => {
