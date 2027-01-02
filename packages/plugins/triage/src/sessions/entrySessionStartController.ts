@@ -1705,7 +1705,10 @@ export function createTriageEntrySessionStartController(
             const taskSourceLabel = request.display.taskSourceLabel;
             const entryPresentation = configuredOutcomeUnknown || resumeStart !== undefined
                 ? preparedAction?.entryPresentation
-                : instruction !== undefined || taskSourceLabel !== undefined ? { instruction, taskSourceLabel } : undefined;
+                : instruction === undefined && taskSourceLabel === undefined ? undefined : {
+                    ...(instruction === undefined ? {} : { instruction }),
+                    ...(taskSourceLabel === undefined ? {} : { taskSourceLabel }),
+                };
             if (!sameRequest) configuredResult = null;
             preparedAction = TriageRunConfiguredActionInputV1Schema.parse({ v: 1, handoff,
                 ...(taskTake === undefined ? {} : { taskTake }),
