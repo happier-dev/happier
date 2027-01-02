@@ -50,7 +50,9 @@ function inTurn<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
 /** What a small picture of exactly this version shows, opened on this device through the entry's own read. */
 export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVersion: number }>, lifetime: ServerAccountScopeLifetime,
     canDrawPages: boolean, signal: AbortSignal,
-    onChecks?: (checks: ArtifactRevisionProvenanceV1['checks']) => void): Promise<ResourceFilePreviewBytes> {
+    onChecks?: (checks: ArtifactRevisionProvenanceV1['checks']) => void,
+    /** Null: the whole picture, for a place that shows it large. */
+    maxBytes: number | null = PICTURE_MAX_BYTES): Promise<ResourceFilePreviewBytes> {
     return inTurn(signal, async () => {
         const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
         const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion }).catch((error: unknown) => {
@@ -68,7 +70,7 @@ export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVe
         const mimeType = artifact.body !== null && typeof artifact.body === 'object' ? artifact.body.mime : null;
         if (binaryBytes && mimeType?.startsWith('image/')) {
             // A drawing (SVG) has no pixels to make fewer of; it is shown as it is.
-            return encodeImageToFit(binaryBytes, mimeType, PICTURE_MAX_BYTES).catch(() => ({ bytes: binaryBytes, mimeType }));
+            return maxBytes === null ? { bytes: binaryBytes, mimeType } : encodeImageToFit(binaryBytes, mimeType, maxBytes).catch(() => ({ bytes: binaryBytes, mimeType }));
         }
         if (binaryBytes && mimeType === 'application/pdf' && canDrawPages) {
             const { readPdfFirstPage } = await import('@/components/ui/media/pdf/readPdfFirstPage');

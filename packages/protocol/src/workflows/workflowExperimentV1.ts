@@ -21,7 +21,9 @@ import { listWorkflowAcceptedLeafSelectionsV1 } from './workflowStepSelectionV1.
 import type { WorkflowInvocationBindingRowV1 } from './workflowInvocationStructureV1.js';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowRevisionAddressedReadingV1 } from './workflowReadingV1.js';
 
-import { readVersionedArtifactReportV1 } from '../sessions/relations/workerUpdateV1.js';
+import {
+  isVersionedArtifact, readVersionedArtifactReportV1, WorkerKeptArtifactAddressV1Schema,
+} from '../sessions/relations/workerUpdateV1.js';
 
 type InvocationAddress = z.infer<typeof WorkflowAcceptedInvocationAddressV1Schema>;
 type ExperimentCondition = z.infer<typeof WorkflowGoalConditionWithoutSourceV1Schema>;
@@ -221,7 +223,15 @@ async function readWorkflowExperimentCheckV1(invocation: ExperimentInvocation | 
     invocationAttempt: row.index.attempt } };
 }
 
-function readBuildReport(row: ExperimentInvocation['row'] | undefined) {
+const experimentPicture = lazyZodSchema(() => z.strictObject({
+  address: WorkerKeptArtifactAddressV1Schema, width: positive, height: positive,
+}));
+export const WorkflowExperimentPicturesV1Schema = lazyZodSchema(() => z.strictObject({
+  before: experimentPicture, after: experimentPicture,
+}));
+export type WorkflowExperimentPicturesV1 = z.infer<typeof WorkflowExperimentPicturesV1Schema>;
+
+function readBuildReturn(row: ExperimentInvocation['row'] | undefined) {
   if (row?.progress.blockKind !== 'step' || row.index.lifecycle !== 'completed') return;
   const { blockId, scope: [trial, ...rest] } = row.progress.invocationPath;
   if (trial?.kind !== 'iteration' || trial.blockId !== 'trials') return;
@@ -229,7 +239,14 @@ function readBuildReport(row: ExperimentInvocation['row'] | undefined) {
   const [candidate] = rest;
   const parallel = rest.length === 1 && candidate?.kind === 'iteration' && candidate.blockId === loop;
   if (!(blockId === first && (rest.length === 0 || parallel) || blockId === refine && parallel)) return;
-  return readVersionedArtifactReportV1(build.safeParse(row.progress.result).data?.report);
+  const result = build.safeParse(row.progress.result).data;
+  const report = readVersionedArtifactReportV1(result?.report);
+  if (!report) return;
+  const pair = WorkflowExperimentPicturesV1Schema.safeParse(result?.pictures).data;
+  const pictures = pair && [pair.before, pair.after].every(({ address }) => report.deliverables?.some(item =>
+    isVersionedArtifact(item) && !item.notKept && item.artifactId === address.artifactId && item.bodyVersion === address.bodyVersion))
+    ? pair : undefined;
+  return { report, pictures };
 }
 
 function invocationAddress({ runId, id, attempt }: ExperimentInvocation['row']['index']): InvocationAddress {
@@ -242,6 +259,7 @@ const comparedVersion = lazyZodSchema(() => z.strictObject({
   index: count,
   readings: readingsSchema,
   checks: z.array(checkedVersion),
+  pictures: z.optional(WorkflowExperimentPicturesV1Schema),
   reportInvocation: z.optional(WorkflowAcceptedInvocationAddressV1Schema),
 }));
 const measurementSample = z.strictObject({ measure: z.string(), subject: z.string(), unit: z.string() });
@@ -281,6 +299,7 @@ const workspaceVersion = lazyZodSchema(() => z.strictObject({
 }));
 const build = z.strictObject({
   idea: z.string(), change: z.string(), lesson, olderLessons: z.optional(lesson), report: z.optional(StrictJsonValueSchema),
+  pictures: z.optional(StrictJsonValueSchema),
 });
 const lessonFields = { recentLessons: z.array(lesson), olderLessons: lesson };
 const leftOut = z.strictObject({ round: count, reason: z.string() });
@@ -400,6 +419,7 @@ const firstReading = lazyZodSchema(() => z.strictObject({
 const settledCandidate = lazyZodSchema(() => z.strictObject({
   refined: z.boolean(), readings: readingsSchema, check: z.optional(checkedVersion), lesson: lesson,
   olderLessons: z.optional(lesson), reportInvocation: z.optional(WorkflowAcceptedInvocationAddressV1Schema),
+  pictures: z.optional(WorkflowExperimentPicturesV1Schema),
   builderSessionId: z.optional(z.string()),
   builderRunId: z.optional(z.string()),
 }));
@@ -668,12 +688,14 @@ export async function executeWorkflowExperimentV1(
     observed: readonly WorkflowRevisionAddressedReadingV1[], plan: boolean) => {
     const checked = plan ? await readCheck(checkBlocks.candidate) : undefined;
     const source = readVersionedArtifactReportV1(result?.report) ? await readSibling(block, 'step') : undefined;
+    const returned = readBuildReturn(source?.row);
     return {
       readings: [...observed],
       ...(checked ? { check: checked } : {}),
       lesson: result?.lesson ?? 'The build produced no candidate.',
       ...(result?.olderLessons === undefined ? {} : { olderLessons: result.olderLessons }),
-      ...(source && readBuildReport(source.row) ? { reportInvocation: invocationAddress(source.row.index) } : {}),
+      ...(source && returned ? { reportInvocation: invocationAddress(source.row.index) } : {}),
+      ...(returned?.pictures ? { pictures: returned.pictures } : {}),
     };
   };
   if (input.phase === 'settle_candidate') {
@@ -744,13 +766,14 @@ export async function executeWorkflowExperimentV1(
     const openedVersions = await Promise.all(requested.map(async ({ revision, name, invocations }, index) => {
       const readingById = new Map((fresh.get(revision) ?? []).map(reading => [JSON.stringify(reading.source.invocation), reading]));
       const checks = new Map<string, CheckedVersion>();
-      const builds: ExperimentInvocation['row'][] = [];
+      const builds: Array<{ row: ExperimentInvocation['row']; pictures?: WorkflowExperimentPicturesV1 }> = [];
       const measured = new Map<InvocationAddress, ExperimentInvocation['row']>();
       for (const address of invocations ?? []) {
         const opened = await readHeld(address);
         if (!opened) continue;
         const { row } = opened;
-        if (readBuildReport(row)) builds.push(row);
+        const returned = readBuildReturn(row);
+        if (returned) builds.push({ row, pictures: returned.pictures });
         const reading = WorkflowRevisionAddressedReadingV1Schema.safeParse(row.progress.reading).data;
         if (wordsToCheck(input.conditions).length) {
           const check = await readWorkflowExperimentCheckV1(opened);
@@ -773,13 +796,14 @@ export async function executeWorkflowExperimentV1(
       const accepted = candidate && selectComparable?.(candidate);
       const comparable = accepted ? readings.filter(reading => accepted.has(reading.source.invocation)) : readings;
       // A reported file can accompany the readings only when they were produced in its build's trial.
-      const source = builds.find(build => comparable.some(reading => {
+      const source = builds.find(({ row: build }) => comparable.some(reading => {
         const row = measured.get(reading.source.invocation);
         return row?.index.runId === build.index.runId && sameStrictJsonValue(build.progress.invocationPath.scope,
           row.progress.invocationPath.scope.slice(0, build.progress.invocationPath.scope.length));
       }));
       return { revision, index, ...(name === undefined ? {} : { name }), readings: comparable, checks,
-        ...(source ? { reportInvocation: invocationAddress(source.index) } : {}) };
+        ...(source ? { reportInvocation: invocationAddress(source.row.index) } : {}),
+        ...(source?.pictures ? { pictures: source.pictures } : {}) };
     });
     const measurementBase = primaryReading(input.conditions, retained)?.source.revision ?? versions[0]?.revision;
     return { versions, repeats: input.repeats, conditions: input.conditions, measurement: input.measurement,
@@ -995,7 +1019,7 @@ export async function executeWorkflowExperimentV1(
     const retained = status === 'held' ? incumbent : status === 'did_not_hold' ? priorTry : undefined;
     const kept = retained && primaryReading(conditions, retained.readings);
     const source = kept?.source.revision && retained?.reportInvocation ? await readHeld(retained.reportInvocation) : undefined;
-    const report = readBuildReport(source?.row);
+    const report = readBuildReturn(source?.row)?.report;
     const keptVersion: WorkflowExperimentKeepDecisionV1 = kept?.source.revision
       ? { status: 'kept', revision: kept.source.revision, invocation: kept.source.invocation }
       : { status: 'none' };

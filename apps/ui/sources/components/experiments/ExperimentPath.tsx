@@ -8,10 +8,12 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { capitalizeExperimentWords, describeExperimentNotHeld, describeExperimentOpenTry, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
-import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentBestValue, readExperimentTryBase, type ExperimentView } from './experimentView';
+import { ExperimentStepPicture } from './ExperimentStepPicture';
+import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentBestValue, readExperimentStepPictures, readExperimentTryBase, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
 /** One time it was measured: 8 px wide inside its ring. */
@@ -31,6 +33,8 @@ const SMALL_NAME_MIN_PX = 96;
 const PICTURE_TOP_ROOM_PX = 84;
 /** In a lower path a picture would cover the words of that line, so the steps stand without one. */
 const PICTURES_MIN_HEIGHT_PX = 300;
+/** The picture of a try is higher: in a lower path its room would press the steps flat. */
+const TRY_PICTURES_MIN_HEIGHT_PX = 400;
 
 /**
  * The path of an experiment on a wide page: every try that helped is a step one can stand on, as high as what
@@ -43,6 +47,8 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     onOpen: (id: string) => void;
     /** Inside a list: fewer words, and nothing below the ground. */
     small?: boolean;
+    /** Who may read the pictures of the tries; without it the steps stand without them. */
+    pictureLifetime?: ServerAccountScopeLifetime;
     /** Stands over the path; what lies beyond it (the aim) is noted at its right. */
     header?: React.ReactNode;
     testID?: string;
@@ -55,14 +61,20 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
         setSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
     }, []);
     const pictures = small || size.height < PICTURES_MIN_HEIGHT_PX ? undefined : view.visitors?.pictures;
+    const { pictureLifetime } = props;
+    const tryPictures = React.useMemo(() => small || !pictureLifetime || size.height < TRY_PICTURES_MIN_HEIGHT_PX ? undefined : readExperimentStepPictures(view), [pictureLifetime, size.height, small, view]);
+    const [targetWidth, setTargetWidth] = React.useState(0);
     const layout = React.useMemo(() => {
+        if (tryPictures) {
+            const pictureRatios = Object.fromEntries(Object.entries(tryPictures).map(([id, { width, height }]) => [id, width / height]));
+            return layoutExperimentPath(view, { ...size, topRoom: M.minimumTopRoom, pictureRatios, targetWidth });
+        }
         const plain = layoutExperimentPath(view, { ...size, topRoom: M.minimumTopRoom, small });
         const { targetY = null } = plain ?? {};
         const pictureOnTop = plain !== null && pictures !== undefined && Object.keys(pictures).length > 0 && (targetY === null || plain.steps.some((step) => step.y < targetY));
         return pictures === undefined ? plain : layoutExperimentPath(view, { ...size, topRoom: pictureOnTop ? PICTURE_TOP_ROOM_PX : M.minimumTopRoom, small, pictureIds: Object.keys(pictures) });
-    }, [pictures, size, small, view]);
+    }, [pictures, size, small, targetWidth, tryPictures, view]);
     // The words stand where the line is free of steps and pictures; beside a step they would run into it.
-    const [targetWidth, setTargetWidth] = React.useState(0);
     const targetLeft = layout?.targetWords.find(([from, to]) => to - from >= targetWidth)?.[0] ?? (layout?.earlier ? null : 0);
     // Beside the line of a new target its words have the room over the tries that were judged by the old one.
     const targetBeside = layout?.earlier && layout.earlier.until - layout.earlier.wordsFrom >= targetWidth ? layout.earlier.until - targetWidth : null;
@@ -81,6 +93,12 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     const direction = measure.lowerIsBetter ? -1 : 1;
     const aimOpen = measure.aim !== null && best !== null && direction * (measure.aim - best) > 0
         && (measure.target === null || direction * (measure.aim - measure.target) > 0);
+    /** It belongs to its step, so a press on it opens the same. */
+    const stepPicture = ({ id, x, y }: Readonly<{ id: string; x: number; y: number }>) => {
+        const at = layout?.pictures.find((picture) => picture.id === id);
+        const picture = tryPictures?.[id];
+        return at && picture && pictureLifetime ? <ExperimentStepPicture id={id} picture={picture} lifetime={pictureLifetime} width={at.width} height={at.height} style={[styles.tryPicture, { left: at.x - x, top: at.y - y }]} /> : null;
+    };
 
     return (
         <View testID={props.testID} style={[styles.root, small ? styles.small : null]}>
@@ -96,6 +114,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                         <HappierPressable testID={`experiment-step-${EXPERIMENT_BEFORE_ID}`} accessibilityRole="button" selected={openId === EXPERIMENT_BEFORE_ID}
                             accessibilityLabel={`${beforeName}, ${describeExperimentUnmeasuredBefore(view)}`} onPress={() => onOpen(EXPERIMENT_BEFORE_ID)}
                             style={[styles.pendingStep, place ? { width: place.width, height: layout!.wordsHeight } : null, place && layout?.open[0]?.x === place.x + place.width ? styles.pendingBeside : null, openId === EXPERIMENT_BEFORE_ID ? styles.pendingOpen : null]}>
+                            {place ? stepPicture(place) : null}
                             <Text variant="body" emphasis="medium">{beforeName}</Text>
                             <Text variant="meta" style={styles.quiet}>{describeExperimentUnmeasuredBefore(view)}</Text>
                         </HappierPressable>
@@ -186,6 +205,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 accessibilityLabel={[name, change, value].filter(Boolean).join(', ')} selected={openId === step.id}
                                 onPress={() => onOpen(item?.id ?? EXPERIMENT_BEFORE_ID)}
                                 style={[styles.words, { left: step.x, top: step.y, width: step.ownWidth, height: layout.groundY - step.y }]}>
+                                {stepPicture(step)}
                                 <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={small ? 1 : 2} style={[styles.figure, change && !small && item?.outcome === 'kept' && isExperimentGain(view, from, item.value) && (!view.chosen || item.improved) ? { color: reached } : null]}>{small ? measure.formatBare(item?.value ?? view.before.value!) : change ?? value}</Text>
                                 {small && step.ownWidth < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{name}</Text>}
                                 {change && !small ? <Text variant="meta" style={styles.quiet}>{value}</Text> : null}
@@ -198,6 +218,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             <HappierPressable key={item.id} testID={`experiment-step-${item.id}`} accessibilityRole="button" selected={openId === item.id}
                                 accessibilityLabel={[item.name, value === null ? null : measure.format(value), describeExperimentOpenTry(view, item)].filter(Boolean).join(', ')} onPress={() => onOpen(item.id)}
                                 style={[styles.words, { left: x, top: y, width, height: layout.groundY - y }]}>
+                                {stepPicture({ id: item.id, x, y })}
                                 {value === null ? null : <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={small ? 1 : 2} style={styles.figure}>{small ? measure.formatBare(value) : measure.format(value)}</Text>}
                                 {small && width < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{item.name}</Text>}
                                 {small || !followed || currentNumber === item.name ? null : <Text variant="meta" style={styles.quiet}>{currentNumber}</Text>}
@@ -259,6 +280,7 @@ const styles = StyleSheet.create((theme) => ({
     target: { position: 'absolute', height: 24, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     words: { position: 'absolute', paddingTop: theme.space.s8, paddingLeft: M.wordsInset, paddingRight: theme.space.s2, alignItems: 'flex-start' },
     picture: { position: 'absolute', borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.base, boxShadow: '0 4px 12px rgba(40, 25, 10, 0.16)' },
+    tryPicture: { position: 'absolute' },
     figure: { fontVariant: ['tabular-nums'] },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     post: { position: 'absolute' },

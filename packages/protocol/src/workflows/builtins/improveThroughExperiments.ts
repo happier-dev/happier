@@ -135,9 +135,10 @@ const candidateMeasurements = {
 const candidateResult = {
   kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
     properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' },
-      olderLessons: { type: 'string' }, report: { type: 'object' } } },
+      olderLessons: { type: 'string' }, report: { type: 'object' }, pictures: {} } },
 } satisfies Extract<WorkflowBlock, { kind: 'step' }>['result'];
 const reportInstructions = 'Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands, every file listed in measurementFiles, and what the commands measure. Do not change the benchmark scripts, fixtures, workload or reset to improve the number.';
+const pictureInstructions = 'Only when the change can be seen on a screen, take a before picture of the starting revision before making the change and an after picture of your revision. Use the same view and size. If both pictures are available, save them as Artifacts, list them in report.deliverables, and return pictures with before and after. For each, give address with artifactId and the exact bodyVersion, plus width and height in pixels. If a picture is unavailable, carry on with the try.';
 const useOnlyRankedIdea = 'When an idea is supplied, build that idea only. Leave ideas assigned to other versions to their own builders.';
 const roundRule = (path: (string | number)[]) => result('what-counts-now', path, outer(1));
 const { $schema: _ideasSchema, ...ideasSchema } = z.toJSONSchema(WorkflowExperimentIdeaCollectionV1Schema,
@@ -171,7 +172,7 @@ const trialBlocks: WorkflowBlock[] = [
     body: [
       {
         kind: 'step', id: build, name: 'Build the candidate',
-        document: document(`Build one isolated candidate. Read the starting revision in the supplied context. When the previous builder’s conversation is supplied, use its replies and lessons to continue in small steps from this worktree. ${useOnlyRankedIdea} Use the admitted rule, the retained version and the lessons. If no idea is assigned, use one of the remaining ideas unless the lessons suggest something better. When you use an assigned or remaining idea, return its name unchanged. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. When at least two previous recent lessons are supplied, combine the older summary and all but the newest of those previous recent lessons into one short sentence. Return that sentence in olderLessons. ${reportInstructions}`),
+        document: document(`Build one isolated candidate. Read the starting revision in the supplied context. When the previous builder’s conversation is supplied, use its replies and lessons to continue in small steps from this worktree. ${useOnlyRankedIdea} Use the admitted rule, the retained version and the lessons. If no idea is assigned, use one of the remaining ideas unless the lessons suggest something better. When you use an assigned or remaining idea, return its name unchanged. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. When at least two previous recent lessons are supplied, combine the older summary and all but the newest of those previous recent lessons into one short sentence. Return that sentence in olderLessons. ${reportInstructions} ${pictureInstructions}`),
         execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(admittedRound(['baseRevision'])) },
           conversation: { kind: 'fresh' } },
         input: [
@@ -202,7 +203,7 @@ const trialBlocks: WorkflowBlock[] = [
         input: { phase: literal('peer_lessons') } },
       {
         kind: 'step', id: refine, name: 'Refine this version', onlyWhen: exists(result('peer-lessons', [0])),
-        document: document(`Use this version’s first measurement and the available results and dead ends from the other versions. Keep this version’s distinct idea and improve it where the evidence supports a change. ${reportInstructions}`),
+        document: document(`Use this version’s first measurement and the available results and dead ends from the other versions. Keep this version’s distinct idea and improve it where the evidence supports a change. ${reportInstructions} ${pictureInstructions}`),
         execution: { roleId: 'builder', workspace: { kind: 'from_step', producer: result(build).producer },
           conversation: { kind: 'from_step', producer: result(build).producer } },
         input: [result('what-counts-now', [], outer(2)), result(firstReading), result('peer-lessons')],

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { ExperimentMessageBox } from '@/components/experiments/ExperimentMessageField';
+import { imagePreviewCache } from '@/components/ui/media/imagePreviewCache';
 import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { capitalizeExperimentWords, describeExperimentAgent, describeExperimentMessagePlaceholder, describeExperimentTime } from '@/components/experiments/experimentCopy';
 import type { ExperimentAnswer } from '@/components/experiments/useExperimentAnswer';
@@ -13,6 +14,7 @@ import { buildProjectRouteHref } from '@/components/projects/detail/projectRoute
 import { describeWorkflowReviewUpdateRefusal } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
 import { t } from '@/text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExperimentAttempt, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import { listExperimentOpenTries, withNextExperimentTarget, type ExperimentCurrentTry, type ExperimentMeasure, type ExperimentTry, type ExperimentView } from '@/components/experiments/experimentView';
 
@@ -54,6 +56,22 @@ const sideReady = { ...ready, id: 'try-2', order: 2, baseId: null, begunDifferen
 const sideScript = { ...script, id: 'try-3', order: 3, baseId: null };
 const sideCode = { ...code, id: 'try-3', order: 3, baseId: null, outcome: 'worse' as const, improved: true, value: 2.4, readings: [around(3.4, 'before'), around(2.4, 'with')] };
 
+/** The shop's page as a phone showed it after two seconds: with its picture, or still without, and further down as far as it was loaded. */
+const shopPage = (loaded: boolean, height = 844) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="390" height="${height}" font-family="Georgia,serif"><rect width="390" height="${height}" fill="#fbf6ea"/>
+<rect width="390" height="56" fill="#fff"/><text x="24" y="36" font-size="20" font-weight="700" fill="#2c2620">Little Kiln</text><circle cx="354" cy="28" r="9" fill="none" stroke="#2c2620" stroke-width="2.5"/>
+<rect y="56" width="390" height="430" fill="${loaded ? '#e6b184' : '#ddd8ca'}"/>${loaded ? '<path d="M125 210h124v88a42 42 0 0 1-42 42h-40a42 42 0 0 1-42-42z" fill="#fffaf0"/><path d="M249 232h20a30 30 0 0 1 0 60h-20" fill="none" stroke="#fffaf0" stroke-width="15"/>' : ''}
+<text x="24" y="540" font-size="30" font-weight="700" fill="#2c2620">Breakfast mug</text><g font-size="17" fill="#6a6156"><text x="24" y="576">Holds a big coffee. Made by hand,</text><text x="24" y="600">so no two are the same.</text></g>
+${loaded ? '<text x="24" y="676" font-size="26" font-weight="700" fill="#2c2620">€28</text><rect x="206" y="642" width="160" height="52" rx="12" fill="#2c2620"/><text x="286" y="674" font-size="17" fill="#fff" text-anchor="middle">Add to basket</text>' : '<rect x="24" y="654" width="72" height="24" rx="6" fill="#e6e0d1"/><rect x="206" y="642" width="160" height="52" rx="12" fill="#e6e0d1"/>'}
+${height > 844 ? '<text x="24" y="800" font-size="20" font-weight="700" fill="#2c2620">What people say</text><g font-size="17" fill="#6a6156"><text x="24" y="836">“My favourite cup in the morning.”</text><text x="24" y="866">“Keeps the tea warm for long.”</text></g>' : ''}</svg>`)}`;
+const PICTURE_SCOPE = { serverId: 'home', accountId: 'specimen' };
+const PICTURE_LIFETIME: ServerAccountScopeLifetime = { scope: PICTURE_SCOPE, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+const SHOWN: Readonly<Record<string, string>> = { waiting: shopPage(false), ready: shopPage(true), longer: shopPage(true, 1100) };
+const picture = (artifactId: string, height = 844) => ({ address: { artifactId, bodyVersion: 1 }, width: 390, height });
+const PAIR = { before: picture('waiting'), after: picture('ready') };
+/** The App's own picture store holds the shop's pages; `gone` is not in it, so its read finds nothing. */
+const holdPictures = () => Object.entries(SHOWN).forEach(([artifactId, uri]) => void imagePreviewCache.load(
+    { sessionId: JSON.stringify(['experiment-picture', PICTURE_SCOPE, artifactId]), signature: 'version:1', filePath: 'picture' }, async () => ({ status: 'loaded', uri }), PICTURE_LIFETIME));
+
 const base = { title: 'Product page under 2 seconds', measure, before: { value: 3.4, readings: [3.3, 3.4, 3.5, 3.4, 3.6] }, maxTries: 12, reached: false, paused: false, end: null, confirmed: null } as const;
 const milliseconds = (value: number) => `${value} ms`;
 const search = { ...base, title: 'Make the teapot search answer in under 60 ms', maxTries: 10, before: { value: 400, readings: [400] }, measure: { ...measure, target: 60, aim: null, format: milliseconds, formatBare: String, formatSpelled: (value: number) => `${value} milliseconds`,
@@ -81,6 +99,14 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     running: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, spending: '€2.04 of €6',
         current: { id: 'try-6', order: 6, name: ready.name, change: ready.change, baseId: null, begunDifferently: true, stage: 'measuring', readingsDone: 2, readingsTotal: 5, readings: [around(2.8, 'before'), { label: 'with', value: 2, values: [2, 2.1] }] } },
     ended: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, code], bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€3.61 of €6' },
+    /** `pictures*`: tries that can be seen. Then while it goes on, with many tries, while none is best yet, with one picture that can't be read, and with a longer page after it. */
+    get pictures() { return { ...this.ended!, tries: this.ended!.tries.map((item) => item.value === null ? item : { ...item, pictures: PAIR }) }; },
+    get pictures_going() { return { ...this.running!, tries: this.running!.tries.map((item) => ({ ...item, pictures: PAIR })), current: { ...this.running!.current!, pictures: PAIR } }; },
+    get pictures_many() { return { ...this.pictures!, tries: [...this.pictures!.tries, ...Array.from({ length: 9 }, (_, index) => ({ ...cache, pictures: PAIR, baseId: code.id, id: `more-${index}`, order: 20 + index, value: [1.5, 1.8, 2.3][index % 3]!, outcome: index % 3 === 0 ? 'broke' as const : 'tie' as const }))] }; },
+    get pictures_running() { return { ...this.nothing!, end: null, tries: this.nothing!.tries.map((item) => ({ ...item, pictures: PAIR })), current: open(3, ready, 'making') }; },
+    get pictures_gone() { return { ...this.ended!, tries: this.ended!.tries.map((item) => item.id === code.id ? { ...item, pictures: { ...PAIR, before: picture('gone') } } : item) }; },
+    get pictures_longer() { return { ...this.ended!, tries: this.ended!.tries.map((item) => item.id === code.id ? { ...item, pictures: { ...PAIR, after: picture('longer', 1100) } } : item) }; },
+    get pictures_compared() { return { ...this.compared!, tries: this.compared!.tries.map((item) => ({ ...item, pictures: PAIR })) }; },
     three_ideas: { ...base, tries: [], bestId: null, current: null, collectsIdeas: true, spending: '€0.05 of €6' },
     /** `ideas_*`: the board of ideas while they are looked for, final, stopped and failed, and the list with what nobody tried. */
     get ideas_one() { return { ...this.three_ideas!, ideas: found(1) }; },
@@ -194,7 +220,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|three_ideas|three_making|three_waits|three_waits_one|three_measuring|three_measured|three_failed|three_done|three_ended|three_more|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (a running one that takes nothing, and one that somebody else started), `not_taken|alone|last|long_title` (running: what was asked for with the answer wasn’t taken, one without a Session, one in its last try, and one with a long name), `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|pictures|pictures_going|pictures_many|pictures_running|pictures_gone|pictures_longer|pictures_compared|three_ideas|three_making|three_waits|three_waits_one|three_measuring|three_measured|three_failed|three_done|three_ended|three_more|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (a running one that takes nothing, and one that somebody else started), `not_taken|alone|last|long_title` (running: what was asked for with the answer wasn’t taken, one without a Session, one in its last try, and one with a long name), `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -202,7 +228,11 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
         return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), ...(scene.beside ? { beside: scene.beside.map(name) } : {}), ...(scene.waitsFor ? { waitsFor: scene.waitsFor.map(name) } : {}), paused: props.paused === true };
     }, [props.names, props.paused, scene]);
     const ended = view.end !== null;
-    const [accountLifetime] = React.useState(() => props.scene === 'source' ? captureActiveServerAccountScopeLifetime() : null);
+    const pictured = props.scene?.startsWith('pictures') === true;
+    const [accountLifetime] = React.useState(() => {
+        if (pictured) holdPictures();
+        return props.scene === 'source' ? captureActiveServerAccountScopeLifetime() : pictured ? PICTURE_LIFETIME : null;
+    });
     const [answer, setAnswer] = React.useState<ExperimentAnswer | null>(null);
     const [words, setWords] = React.useState('');
     // What a person changes of a running experiment stays in the specimen.
@@ -235,7 +265,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
                 setTold([t('experiments.changes.targetFrom', { target: capitalizeExperimentWords(`${t('experiments.comparators.lt')} ${measure.formatSpelled(change.target)}`), count: next }), scene.current ? t('experiments.changes.endsAsBegun', { count: scene.current.order }) : null].filter(Boolean).join(' '));
                 return null;
             } } : undefined}
-            tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
+            tryEvidence={accountLifetime ? { experiment: pictured ? null : SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
             messageField={<View style={{ gap: 8 }}>{props.scene === 'not_taken' ? <FieldErrorText>{describeWorkflowReviewUpdateRefusal({ code: 'stale_revision', reviewUpdateRefused: true })}</FieldErrorText> : null}{problem !== null && words !== '' ? <FieldErrorText>{problem}</FieldErrorText> : null}<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude', onlooker)} agentId="claude" onSend={send} /></View>} onOpenSession={props.scene === 'alone' ? undefined : () => {}} openChat={() => () => {}}
             note={view.moved && view.endReason === undefined ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}

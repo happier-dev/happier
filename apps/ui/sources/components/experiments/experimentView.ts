@@ -1,4 +1,5 @@
 import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
+import type { WorkflowExperimentPicturesV1 } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import type { WorkflowItemWorkerRef } from '@/components/workflows/run/workflowInvocationStructure';
 import { findExperimentNumber, replaceExperimentNumber } from './experimentUnits';
 import type { ExperimentVisitors } from './experimentVisitorView';
@@ -17,6 +18,8 @@ export type ExperimentMustStay = Readonly<{ id: string; name: string; state: 'he
 type ExperimentTryRevision = Readonly<{
     fullRevision?: string;
     reviewComparison?: ScmRevisionRangeV1;
+    /** What it looked like before this try and with it, where that can be seen. */
+    pictures?: WorkflowExperimentPicturesV1;
 }>;
 
 export type ExperimentTry = ExperimentTryRevision & Readonly<{
@@ -220,6 +223,19 @@ export function readExperimentBaseValue(view: ExperimentView, baseId: string | n
 export function readExperimentTryBase(view: ExperimentView, item: ExperimentTry): number | null {
     if (item.comparisonBase !== undefined) return item.comparisonBase;
     return item.readings.find((entry) => entry.label === 'before')?.value ?? readExperimentBaseValue(view, item.baseId);
+}
+
+/** The numbers that belong to its two pictures, as far as they were measured. */
+export function readExperimentPairValues(view: ExperimentView, item: ExperimentTry | ExperimentCurrentTry): Readonly<{ before: number | null; after: number | null }> {
+    return 'outcome' in item ? { before: readExperimentTryBase(view, item), after: item.value }
+        : { before: item.readings.find((entry) => entry.label === 'before')?.value ?? readExperimentBaseValue(view, item.baseId), after: readExperimentValueSoFar(item) };
+}
+
+/** The small picture of every version that can be a step: what each try looks like, and for Before what the first pictured one started from. */
+export function readExperimentStepPictures(view: ExperimentView): Readonly<Record<string, WorkflowExperimentPicturesV1['after']>> | undefined {
+    if (view.visitors) return undefined;
+    const pictured = [...view.tries, ...listExperimentOpenTries(view)].flatMap(({ id, order, pictures }) => pictures ? [{ id, order, pictures }] : []).sort((left, right) => left.order - right.order);
+    return pictured.length === 0 ? undefined : { [EXPERIMENT_BEFORE_ID]: pictured[0]!.pictures.before, ...Object.fromEntries(pictured.map(({ id, pictures }) => [id, pictures.after])) };
 }
 
 /** Its number is better than the one it is told against. What is kept beat the start twice, and can still be behind the step below it. */

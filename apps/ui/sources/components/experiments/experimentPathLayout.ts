@@ -40,7 +40,7 @@ export type ExperimentPathLayout = Readonly<{
     targetReached: boolean;
     /** The line of what was good enough before, over the tries that were judged by it and are over, and where the new one begins. */
     earlier: Readonly<{ y: number; lines: readonly (readonly [number, number])[]; until: number; wordsFrom: number }> | null;
-    /** What visitors saw, over the step of its version. */
+    /** What visitors saw, or what a try looks like, over the step of its version. */
     pictures: readonly Readonly<{ id: string; x: number; y: number; width: number; height: number }>[];
     /** Too many tries for words below the ground: they stay in the list and in the open try. */
     dense: boolean;
@@ -110,6 +110,22 @@ const PICTURE_WIDTH_PX = 92;
 const PICTURE_MIN_WIDTH_PX = 60;
 const PICTURE_RATIO = 320 / 236;
 const PICTURE_LIFT_PX = 4;
+/** The picture of a try stands on the edge of its step: a phone's page this high, a wide one as wide as what visitors saw. */
+const TRY_PICTURE_HEIGHT_PX = 94;
+const TRY_PICTURE_LIFT_PX = 2;
+/** A longer page shows its top in this form. */
+const TRY_PICTURE_MIN_RATIO = 0.64;
+/** A step that can't give this share of its size shows none. */
+const TRY_PICTURE_MIN_SHARE = 0.55;
+/** Between a picture and a mark (with the ring of an open one), its line or its number. */
+const TRY_PICTURE_GAP_PX = 6;
+
+/** The small picture of a try, from its own proportions: never higher or wider than its place, and of a long page the top. */
+export function experimentPictureTile(ratio: number, tallest: number = TRY_PICTURE_HEIGHT_PX, widest: number = PICTURE_WIDTH_PX): Readonly<{ width: number; height: number }> {
+    const shape = Math.max(TRY_PICTURE_MIN_RATIO, ratio);
+    const width = Math.min(widest, tallest * shape);
+    return { width, height: width / shape };
+}
 
 /** One that didn't hold stands where it was measured first; its words say both numbers. */
 const markValue = (item: ExperimentTry) => readExperimentNotHeld(item)?.first ?? item.value;
@@ -119,7 +135,11 @@ const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text
 const isBelowWords = (y: number, stepY: number, wordsHeight: number) => y - VALUE_LINE_PX / 2 >= stepY + wordsHeight;
 const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_GAP_PX + valueWidth(text);
 
-export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean; pictureIds?: readonly string[] }>): ExperimentPathLayout | null {
+export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean; pictureIds?: readonly string[];
+    /** Width by height of each try's picture, and how wide the words of good enough are, which such a picture never takes the place of. */
+    pictureRatios?: Readonly<Record<string, number>>; targetWidth?: number;
+    /** Its steps already made room for the highest picture. */
+    lowered?: boolean }>): ExperimentPathLayout | null {
     const before = view.before.value;
     if (size.width <= 0 || size.height <= 0) return null;
     if (before === null && (size.small || view.tries.length === 0 && view.current === null)) return null;
@@ -269,30 +289,60 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     const targetLines = targetY === null ? [] : lineOver(targetY, until, size.width - depthX);
     const earlier = changed ? { y: yOf(changed.value), lines: lineOver(yOf(changed.value), 0, until), until,
         wordsFrom: Math.max(0, ...steps.filter((step) => targetY !== null && step.y < targetY + TARGET_WORDS_PX / 2).map((step) => step.x + step.width + depthX)) } : null;
-    const pictures = [...(unmeasured ? [unmeasured] : []), ...steps, ...open.map((place) => ({ ...place, id: place.item.id, ownWidth: place.width }))].flatMap((step) => {
+    const places = [...(unmeasured ? [unmeasured] : []), ...steps, ...open.map((place) => ({ ...place, id: place.item.id, ownWidth: place.width }))];
+    let pictures = size.pictureRatios ? places.flatMap((step) => {
+        const ratio = size.pictureRatios![step.id];
+        if (ratio === undefined) return [];
+        const tile = experimentPictureTile(ratio);
+        const left = step.x + EXPERIMENT_PATH_METRICS.wordsInset;
+        // What stands on the step or above it begins here; what hangs below it is in nobody's way.
+        const taken = [
+            ...posts.filter((post) => post.x >= step.x && post.x < step.x + step.width && post.y !== null && Math.min(post.y, post.fromY) - EXPERIMENT_PATH_METRICS.markRadius < step.y && post.y - EXPERIMENT_PATH_METRICS.markRadius < step.y)
+                .map(({ x: start, width, value }) => start + width / 2 - (value?.side === 'left' ? valueReach(value.text) : EXPERIMENT_PATH_METRICS.markRadius)),
+            ...(open.find(({ item }) => item.id === step.id)?.dots.filter((dot) => dot.y - DOT_STEP_PX / 2 < step.y).map((dot) => dot.x - DOT_STEP_PX / 2 + TRY_PICTURE_GAP_PX / 2) ?? []),
+        ];
+        const width = Math.min(tile.width, step.x + step.width - depthX - left, ...taken.map((edge) => edge - TRY_PICTURE_GAP_PX - left));
+        const height = width * tile.height / tile.width;
+        const y = step.y - TRY_PICTURE_LIFT_PX - height;
+        return width < tile.width * TRY_PICTURE_MIN_SHARE ? [] : [{ id: step.id, x: left, y, width, height }];
+    }) : places.flatMap((step) => {
         const width = Math.min(PICTURE_WIDTH_PX, step.ownWidth - EXPERIMENT_PATH_METRICS.wordsInset - depthX);
         const height = width / PICTURE_RATIO;
         return size.pictureIds?.includes(step.id) !== true || width < PICTURE_MIN_WIDTH_PX ? []
             : [{ id: step.id, x: step.x + EXPERIMENT_PATH_METRICS.wordsInset, y: step.y - PICTURE_LIFT_PX - height, width, height }];
     });
-    let targetWords: [number, number][] = [];
+    if (size.pictureRatios) {
+        // The highest step stands lower when its picture would reach out of the path; all steps keep their proportions.
+        const highestPicture = pictures.reduce((lowestY, { y }) => Math.min(lowestY, y), Infinity);
+        const rise = groundY - wordsHeight - Math.min(...places.map(({ y }) => y));
+        if (highestPicture < TRY_PICTURE_GAP_PX && !size.lowered && rise > 0) return layoutExperimentPath(view, { ...size, lowered: true, topRoom: size.topRoom + 1 + (TRY_PICTURE_GAP_PX - highestPicture) * room / rise });
+        pictures = pictures.filter(({ y }) => y >= 0);
+    }
+    const openWords: [number, number][] = [];
     for (const [start, end] of targetLines) {
         let free = start;
         for (const { x: left, width, y, fromY, value } of posts) {
             const center = left + width / 2;
             if (y === null || center < start || center > end || Math.min(y, fromY) > targetY! || Math.max(y, fromY) < targetY! - TARGET_WORDS_PX) continue;
             const beside = (side: 'left' | 'right') => value?.side === side ? valueReach(value.text) : EXPERIMENT_PATH_METRICS.markRadius;
-            targetWords.push([free, center - beside('left')]);
+            openWords.push([free, center - beside('left')]);
             free = center + beside('right');
         }
-        targetWords.push([free, end]);
+        openWords.push([free, end]);
     }
-    for (const picture of pictures) {
-        if (targetY === null || picture.y >= targetY || picture.y + picture.height <= targetY - TARGET_WORDS_PX) continue;
+    const isAtTarget = (picture: (typeof pictures)[number]) => targetY !== null && picture.y < targetY && picture.y + picture.height > targetY - TARGET_WORDS_PX;
+    const besidePictures = () => pictures.filter(isAtTarget).reduce((targetWords, picture) => {
         const step = steps.find(({ id }) => id === picture.id);
         // Beside the picture they stand on its step or behind it, never across its edge.
         const clear = [[0, picture.x], [picture.x + picture.width, step ? step.x + step.width : size.width], [step ? step.x + step.width + depthX : size.width, size.width]] as const;
-        targetWords = targetWords.flatMap(([start, end]) => clear.flatMap(([from, to]): [number, number][] => Math.max(start, from) < Math.min(end, to) ? [[Math.max(start, from), Math.min(end, to)]] : []));
+        return targetWords.flatMap(([start, end]) => clear.flatMap(([from, to]): [number, number][] => Math.max(start, from) < Math.min(end, to) ? [[Math.max(start, from), Math.min(end, to)]] : []));
+    }, openWords);
+    let targetWords = besidePictures();
+    const { targetWidth } = size;
+    // The words of a new target stand beside its line; those of any other need one free piece of it.
+    if (targetWidth !== undefined && (earlier || !targetWords.some(([from, to]) => to - from >= targetWidth))) {
+        pictures = pictures.filter((picture) => !isAtTarget(picture) && (!earlier || targetY === null || picture.y >= targetY + TARGET_WORDS_PX / 2 || picture.y + picture.height <= targetY - TARGET_WORDS_PX));
+        targetWords = besidePictures();
     }
     return {
         groundY,

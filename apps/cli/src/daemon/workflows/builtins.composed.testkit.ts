@@ -10,6 +10,7 @@ import axios from 'axios';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
+import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
@@ -1521,6 +1522,7 @@ export const reopenExperimentRows = {
   ],
   experimentReopenRetainedFiles: [
     { target: 'same with a returned file', intent: 'another_round', keepEarlier: false },
+    { target: 'same with pictures', intent: 'another_round', keepEarlier: false },
     { target: 'same with a confirmed predecessor', intent: 'another_round', keepEarlier: false },
   ],
   experimentReopenKeptChoice: [
@@ -1586,6 +1588,12 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
     const cannotMeasureRetained = target === 'missing commit';
     const withReport = 'keepEarlier' in scenario;
     const keepEarlier = withReport && scenario.keepEarlier;
+    const withPictures = target === 'same with pictures';
+    const pixels = [
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQazwCAAI8AWyGmJYeAAAAAElFTkSuQmCC',
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQkZkGAAEmAM+LNmlQAAAAAElFTkSuQmCC',
+    ].map(pixel => Uint8Array.from(Buffer.from(pixel, 'base64')));
+    let firstPictureBuild = true;
     const later = 'd'.repeat(40);
     const retainedRevision = nothingKept ? today : kept;
     const newMachine = moved ? 'other-machine' : workspace.machineId;
@@ -1618,8 +1626,9 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
     let teamQuietMinutes: number | undefined;
     const builderQuiet: unknown[] = [];
     const reportHome = withReport ? createKeepingArtifactHome(accountId, {}) : undefined;
-    const credentials = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId },
-      foreign: { accountId: 'unrelated' }, sessionId: 'not-the-run-session' }).requester.credentials;
+    const people = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId },
+      foreign: { accountId: 'unrelated' }, sessionId: 'not-the-run-session' });
+    const credentials = people.requester.credentials;
     const encryptedCredentials = { ...credentials, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
     const artifactStore = reportHome && createAccountArtifactStore({ credentials: encryptedCredentials, serverIdentityId: reportHomeId,
       getAccountEncryptionMode: async () => 'e2ee' });
@@ -1630,13 +1639,17 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
         expect(origin).toBe(reportHomeUrl);
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (pathname.startsWith('/v1/artifacts/') && config?.headers?.Authorization === `Bearer ${people.foreign.credentials.token}`) {
+          return { status: 404, data: { error: 'artifact_not_found' } };
+        }
+        if (pathname.includes('/blobs/')) return { status: 200, data: reportHome.rows.get(pathname.split('/')[3]!)?.blob };
         return reportHome.handle('GET', pathname, undefined, config);
       });
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         const { origin, pathname } = new URL(url);
         expect(origin).toBe(reportHomeUrl);
         expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-        return reportHome.handle('POST', pathname, body, config);
+        return reportHome.handle('POST', pathname === ARTIFACT_UPLOAD_PATH_V1 ? '/v1/artifacts' : pathname, body, config);
       });
       onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
     }
@@ -1679,7 +1692,26 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
       session: async stepId => {
         const answer = { idea: 'Candidate', change: 'Changed the page',
           lesson: round === 1 ? priorLesson : round === 2 ? secondLesson : 'Next lesson' };
-        if (!artifactStore || stepId !== 'build' || round !== 1) return answer;
+        if (!artifactStore || stepId !== 'build' || (round !== 1 && !withPictures)) return answer;
+        if (withPictures) {
+          const missingAfter = round === 1 && !firstPictureBuild;
+          firstPictureBuild = false;
+          return inReportHome(async () => {
+            const deliverables: Array<{ kind: 'artifact'; artifactId: string; bodyVersion: number; mime: string }> = [];
+            const pictures: Record<string, { address: { artifactId: string; bodyVersion: number }; width: number; height: number }> = {};
+            for (const [label, bytes] of [
+              ['before', pixels[round - 1]!], ...(missingAfter ? [] : [['after', pixels[2 - round]!] as const]),
+            ] as const) {
+              const mime = 'image/png';
+              const { artifactId, revision: { bodyVersion } } = await artifactStore.create({
+                header: { title: label, mime }, binary: { bytes, mime }, savedBy: { kind: 'person', accountId },
+              });
+              deliverables.push({ kind: 'artifact', artifactId, bodyVersion, mime });
+              pictures[label] = { address: { artifactId, bodyVersion }, width: 1, height: 1 };
+            }
+            return { ...answer, report: { summary: 'Pricing page pictures', deliverables }, pictures };
+          });
+        }
         const summary = `Finished pricing page ${reports.length + 1}`;
         const report = await inReportHome(async () => {
           const header = { title: summary };
@@ -1893,7 +1925,11 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
       }
       return;
     }
-    if (artifactStore) {
+    if (withPictures) {
+      expect(oldView.attempts.find(attempt => attempt.revision === kept)?.pictures).toBeDefined();
+      expect(oldView.attempts.find(attempt => attempt.revision === later)?.pictures).toBeUndefined();
+      expect(oldView.keptVersion).toMatchObject({ status: 'kept', revision: kept });
+    } else if (artifactStore) {
       const expectReturned = async (choice: number, runId: string, revision: string) => {
         const { summary, deliverables: [{ artifactId, bodyVersion }] } = reports[choice]!;
         const opened = await open(runId);
@@ -1996,7 +2032,7 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
     ]);
     expect(await open(priorId)).toEqual(opened);
     const reopened = await open(newId);
-    if (artifactStore) {
+    if (artifactStore && !withPictures) {
       expect(reopened.result).not.toHaveProperty(WORKFLOW_FINAL_REPORT_RESULT_V1);
       const { artifactId, bodyVersion } = reports[0]!.deliverables[0];
       const artifact = await inReportHome(() => artifactStore.read(artifactId));
@@ -2004,6 +2040,24 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
     }
     expect(await project(opened.run)).toEqual(oldView);
     const newView = await project(reopened.run);
+    if (withPictures && artifactStore) {
+      const oldPair = (await project((await open(priorId)).run)).attempts.find(attempt => attempt.revision === kept)?.pictures;
+      const newPair = newView.attempts.find(attempt => attempt.revision === next)?.pictures;
+      expect(oldPair).toBeDefined();
+      expect(newPair).toBeDefined();
+      expect(newPair).not.toEqual(oldPair);
+      for (const [pair, [before, after]] of [[oldPair!, pixels], [newPair!, [...pixels].reverse()]] as const) {
+        for (const [{ address: { artifactId, bodyVersion }, width, height }, bytes] of [[pair.before, before], [pair.after, after]] as const) {
+          expect({ width, height }).toEqual({ width: 1, height: 1 });
+          const reopened = await inReportHome(() => artifactStore.readRevisionContent(artifactId, { bodyVersion }));
+          expect(reopened?.bytes).toEqual(bytes);
+        }
+      }
+      const refused = createAccountArtifactStore({ credentials: { ...encryptedCredentials, token: people.foreign.credentials.token },
+        serverIdentityId: reportHomeId, getAccountEncryptionMode: async () => 'e2ee' });
+      const { artifactId, bodyVersion } = oldPair!.before.address;
+      await expect(inReportHome(() => refused.readRevisionContent(artifactId, { bodyVersion }))).resolves.toBeNull();
+    }
     expect(newView).toMatchObject({ machineId: newMachine,
       baselineReadings: cannotMeasureRetained ? [] : [{ reading: { value: 14 }, source: { invocation: { runId: newId } } }] });
     if (usesRetained && !cannotMeasureRetained) {

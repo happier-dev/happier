@@ -1,4 +1,4 @@
-import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
+import { executeWorkflowExperimentV1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema, type WorkflowExperimentPicturesV1 } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -10,9 +10,10 @@ const at = (blockId: string, index: number) => ({ kind: 'iteration' as const, bl
 
 /**
  * The retained rows of an experiment that used both of its tries: 3.4 s, then 2.6 s, then 1.8 s, which didn't hold when
- * it was measured again. The experiment's own operation gives every rule, verdict and confirmation.
+ * it was measured again. The experiment's own operation gives every rule, verdict and confirmation. `pictures`: what the
+ * agent of each try delivered of the page before and with it; such a try is the one version of its round, `trials:<round × 3>`.
  */
-export async function createFallenExperimentRows(runId: string, again: number | null = 2.4) {
+export async function createFallenExperimentRows(runId: string, again: number | null = 2.4, pictures: readonly (WorkflowExperimentPicturesV1 | undefined)[] = []) {
     const rows: WorkflowInvocationBindingRowV1[] = [];
     const opened = (row: WorkflowInvocationBindingRowV1 | undefined) => row && { row, readRun: async () => { throw new Error('Nobody asked for this Run'); } };
     const execute = async (input: unknown) => json(await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
@@ -38,13 +39,20 @@ export async function createFallenExperimentRows(runId: string, again: number | 
     const trials: unknown[] = [];
     for (const [round, [idea, revision, value]] of ([['Send smaller pictures', 'b', 2.6], ['Load only this page', 'c', 1.8]] as const).entries()) {
         const scope = [at('trials', round)];
+        const pair = pictures[round];
         row('trials', scope, { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: String(round) } }, container: { kind: 'body', nextBlockOrdinal: '0' } });
         const input = { phase: 'rule', ...recipe, ...carried, boldness: 'careful', misses: 0, strikes: 3, round };
         const rule = await execute(input);
         row('what-counts-now', scope, { input, result: rule });
-        const build = { idea, change: 'Less to load', lesson: 'Pictures were half of it' };
-        row('build', scope, { blockKind: 'step', result: build });
-        const evaluation = await execute({ phase: 'evaluate', rule, round, baseline, measurements: await measure('measure', scope, 'repeat-measure', revision, value), build });
+        const build = { idea, change: 'Less to load', lesson: 'Pictures were half of it', ...(pair ? { pictures: pair, report: { summary: idea, deliverables: [pair.before, pair.after].map(({ address }) => ({ kind: 'artifact', ...address, mime: 'image/png' })) } } : {}) };
+        const { loop, settle } = workflowExperimentCandidateBlocks;
+        const made = pair ? [...scope, at(loop, 0)] : scope;
+        if (pair) row(loop, made, { blockKind: 'loop', frame: { ownerBlockId: loop, source: { kind: 'item', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '0' } });
+        row('build', made, { blockKind: 'step', result: build });
+        const measurements = await measure('measure', made, 'repeat-measure', revision, value);
+        const settled = pair && await execute({ phase: 'settle_candidate', build, measurements });
+        if (pair) row(settle, made, { result: settled });
+        const evaluation = await execute({ phase: 'evaluate', rule, round, baseline, ...(pair ? { candidates: [{ status: 'completed', results: { [settle]: settled } }] } : { measurements, build }) });
         row('evaluate', scope, { result: evaluation });
         carried = { previous: { incumbent: evaluation.incumbent, recentLessons: evaluation.recentLessons, olderLessons: evaluation.olderLessons }, priorRule: rule };
         trials.push({ 'what-counts-now': rule, 'trial-work': { evaluate: evaluation } });

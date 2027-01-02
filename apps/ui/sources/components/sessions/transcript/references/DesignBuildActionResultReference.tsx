@@ -8,7 +8,7 @@ import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/mac
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpc/errors';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { ToolCall } from '@happier-dev/session-core/messages';
-import { HappierPictureComparison, HappierPressable, type HappierPictureComparisonColors, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/presentation';
+import { HappierPictureComparison, HappierPressable, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/presentation';
 import { designBuiltPairPicture, type DesignBuiltPairPicture } from '@happier-dev/plugins-design/build-pair';
 import { DesignBuildSaveResultV1Schema, loadDesignBuildPairModel, type DesignBuildActionResultReference as Reference, type DesignBuildPairModel } from '@happier-dev/plugins-design/build-result';
 import { z } from 'zod';
@@ -20,6 +20,7 @@ import { runDesignPreviewAction } from '@/components/sharing/documents/runDesign
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useFilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
+import { usePictureComparisonColors } from '@/components/ui/media/usePictureComparisonColors';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { decodeBase64 } from '@/encryption/base64';
@@ -252,11 +253,7 @@ function EmptyPair({ design, icon, label, says }: Readonly<{ design: Design; ico
 function Small({ shape, ...props }: Pick<React.ComponentProps<typeof HappierPictureComparison>, 'look'> & Readonly<{
     shape: number; before: HappierPictureComparisonSide; after: HappierPictureComparisonSide;
 }>) {
-    const { theme } = useUnistyles();
-    const { text, surface, border, accent } = theme.colors;
-    const colors: HappierPictureComparisonColors = { text: text.primary, secondaryText: text.secondary, inset: surface.inset, edge: border.default,
-        mark: accent.blue, onMark: surface.base, handle: surface.base, onHandle: text.primary };
-    return <HappierPictureComparison {...props} view="small" colors={colors} sliderLabel="" narrowestFrame={shape} narrowestLook={shape} />;
+    return <HappierPictureComparison {...props} view="small" colors={usePictureComparisonColors()} sliderLabel="" narrowestFrame={shape} narrowestLook={shape} />;
 }
 
 /** One stored picture of a saved build. It never changes, so the App's picture cache holds it. */

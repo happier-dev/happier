@@ -435,7 +435,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         }).data;
         const shared = { id, order, name, baseId, readings, begunDifferently: admitted?.differentBeginning === true,
             ...(build ? { change: build.change } : {}),
-            ...(fullRevision ? { fullRevision } : {}), ...(reviewComparison ? { reviewComparison } : {}),
+            ...(fullRevision ? { fullRevision } : {}), ...(reviewComparison ? { reviewComparison } : {}), ...(attempt.pictures ? { pictures: attempt.pictures } : {}),
         };
         // Its result is known before the question about it is asked, and stays so while the next try gets ready.
         const asked = attempt.question?.lifecycle === 'waiting_for_review' || attempt.question?.lifecycle === 'completed';

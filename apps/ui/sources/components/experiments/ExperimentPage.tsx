@@ -233,7 +233,7 @@ export function ExperimentPage(props: Readonly<{
                 {pageView === 'steps' ? <View style={styles.fill}>{props.steps(<View style={styles.phoneLead}>{lead}</View>, asks)}</View> : (
                     <ScrollView contentContainerStyle={styles.phoneBody}>
                         {lead}
-                        {pageView === 'path' ? ideas ? <ExperimentIdeaBoard ideas={ideas.found} columns={1} /> : <ExperimentLadder view={view} onOpen={open} />
+                        {pageView === 'path' ? ideas ? <ExperimentIdeaBoard ideas={ideas.found} columns={1} /> : <ExperimentLadder view={view} onOpen={open} pictureLifetime={props.tryEvidence?.accountLifetime} />
                             : <ExperimentTryList view={view} openId={null} compact onOpen={open} />}
                     </ScrollView>
                 )}
@@ -252,7 +252,7 @@ export function ExperimentPage(props: Readonly<{
                 {pageView === 'steps' ? props.steps() : pageView === 'list' ? <ExperimentTryList view={view} openId={openId} compact={false} onOpen={open} /> : ideas ? (
                     <ScrollView style={styles.ideasScroll} contentContainerStyle={styles.ideas}><Headline view={view} /><ExperimentIdeaBoard ideas={ideas.found} columns={roomy ? 4 : 2} /></ScrollView>
                 ) : (
-                    <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} header={<Headline view={view} />} />
+                    <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} pictureLifetime={props.tryEvidence?.accountLifetime} header={<Headline view={view} />} />
                 )}
             </View>
             <View style={styles.dockRoot}>

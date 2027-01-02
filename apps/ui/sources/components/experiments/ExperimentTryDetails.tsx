@@ -11,6 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 
 import { describeExperimentBeside, describeExperimentConfirmation, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
+import { ExperimentPicturePair } from './ExperimentPicturePair';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
 import { listExperimentOpenTries, isExperimentMeasuredTwice, isExperimentTryBroken, isExperimentTryRefused, readExperimentTryBase, readExperimentTryMeasure, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
@@ -88,7 +89,8 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
                     <Text variant="body" style={styles.quietFill}>{t('experiments.begunDifferently')}</Text>
                 </View>
             ) : null}
-            {round ? <ExperimentVisitorRoundPictures round={round} /> : null}
+            {round ? <ExperimentVisitorRoundPictures round={round} />
+                : subject?.pictures && props.tryEvidence?.accountLifetime ? <ExperimentPicturePair view={view} item={subject} lifetime={props.tryEvidence.accountLifetime} /> : null}
             {item ? <Verdict item={item} view={view} /> : null}
             {current && view.beside?.includes(current) && current.stage !== 'measured' && !current.readings.some((entry) => entry.label === 'with') ? (
                 <View style={styles.line}>

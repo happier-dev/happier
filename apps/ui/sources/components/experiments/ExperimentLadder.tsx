@@ -7,16 +7,23 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { describeExperimentOpenTry, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
-import type { ExperimentVisitorVersion } from './experimentVisitorView';
-import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, listExperimentOpenTries, readExperimentNotHeld, readExperimentTryBase, readExperimentValueSoFar, resolveExperimentStepId, type ExperimentCurrentTry, type ExperimentTry, type ExperimentView } from './experimentView';
+import { experimentPictureTile } from './experimentPathLayout';
+import { ExperimentStepPicture } from './ExperimentStepPicture';
+import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, listExperimentOpenTries, readExperimentNotHeld, readExperimentStepPictures, readExperimentTryBase, readExperimentValueSoFar, resolveExperimentStepId, type ExperimentCurrentTry, type ExperimentTry, type ExperimentView } from './experimentView';
 
 const LONGEST_RISE_PX = 72;
+/** As high as the two lines beside it, and as wide as what visitors saw. */
+const PICTURE_HEIGHT_PX = 44;
+const PICTURE_WIDTH_PX = 50;
 
 /** The same path from top to bottom, for a phone: the best on top, and the space below a step is what it brought. */
-export const ExperimentLadder = React.memo(function ExperimentLadder(props: Readonly<{ view: ExperimentView; onOpen: (id: string) => void }>) {
-    const { view, onOpen } = props;
+export const ExperimentLadder = React.memo(function ExperimentLadder(props: Readonly<{ view: ExperimentView; onOpen: (id: string) => void;
+    /** Who may read the pictures of the tries; without it the steps stand without them. */
+    pictureLifetime?: ServerAccountScopeLifetime }>) {
+    const { view, onOpen, pictureLifetime } = props;
     const { theme } = useUnistyles();
     const { measure } = view;
     const reached = theme.colors.state.success.textForeground;
@@ -33,12 +40,19 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
         const soFar = view.visitors ? null : readExperimentValueSoFar(item);
         return view.paused ? t('experiments.paused') : soFar === null ? describeExperimentOpenTry(view, item) : measure.format(soFar);
     };
+    const tryPictures = React.useMemo(() => pictureLifetime && readExperimentStepPictures(view), [pictureLifetime, view]);
+    const pictureOf = (id: string) => {
+        const version = view.visitors?.pictures[id];
+        if (version) return <View style={styles.picture}><VersionPicture version={version} page /></View>;
+        const picture = tryPictures?.[id];
+        return picture && pictureLifetime ? <ExperimentStepPicture id={id} picture={picture} lifetime={pictureLifetime} {...experimentPictureTile(picture.width / picture.height, PICTURE_HEIGHT_PX, PICTURE_WIDTH_PX)} /> : null;
+    };
     const highest = Math.max(...view.tries.filter((item) => item.outcome === 'kept').map(rise), 0) || 1;
 
     return (
         <View testID="experiment-ladder">
             {listExperimentOpenTries(view).slice().reverse().map((item, index) => (
-                <Rung key={item.id} mark="open" first={index === 0} last={false} onPress={() => onOpen(item.id)} testID={`experiment-rung-${item.id}`} name={item.name} picture={view.visitors?.pictures[item.id]}
+                <Rung key={item.id} mark="open" first={index === 0} last={false} onPress={() => onOpen(item.id)} testID={`experiment-rung-${item.id}`} name={item.name} picture={pictureOf(item.id)}
                     line={openLine(item)} />
             ))}
             {steps.slice().reverse().map((item, index) => {
@@ -51,7 +65,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
                         {misses.slice().reverse().map((miss, missIndex) => (
                             <Miss key={miss.id} item={miss} view={view} first={!view.current && index === 0 && missIndex === 0} onPress={() => onOpen(miss.id)} />
                         ))}
-                        <Rung mark={id === (view.bestId ?? EXPERIMENT_BEFORE_ID) ? 'best' : 'step'} testID={`experiment-rung-${id}`} picture={view.visitors?.pictures[id]}
+                        <Rung mark={id === (view.bestId ?? EXPERIMENT_BEFORE_ID) ? 'best' : 'step'} testID={`experiment-rung-${id}`} picture={pictureOf(id)}
                             first={!view.current && index === 0 && misses.length === 0} last={item === null}
                             name={item?.name ?? (view.compared ? t('experiments.today') : t('experiments.before'))} line={value === null ? describeExperimentUnmeasuredBefore(view) : measure.format(value)}
                             change={item && from !== null && item.value !== null ? measure.formatChange(from, item.value) : undefined} changeColor={isExperimentGain(view, from, value) ? reached : theme.colors.text.secondary}
@@ -67,13 +81,13 @@ function Rail(props: Readonly<{ first: boolean; last: boolean }>) {
     return <View pointerEvents="none" style={[styles.rail, props.first ? styles.railFirst : null, props.last ? styles.railLast : null]} />;
 }
 
-function Rung(props: Readonly<{ mark: 'open' | 'best' | 'step'; first: boolean; last: boolean; name: string; line: string; change?: string; changeColor?: string; room?: number; picture?: ExperimentVisitorVersion; onPress: () => void; testID: string }>) {
+function Rung(props: Readonly<{ mark: 'open' | 'best' | 'step'; first: boolean; last: boolean; name: string; line: string; change?: string; changeColor?: string; room?: number; picture?: React.ReactNode; onPress: () => void; testID: string }>) {
     return (
         <HappierPressable testID={props.testID} accessibilityRole="button" onPress={props.onPress}
             accessibilityLabel={[props.name, props.line, props.change].filter(Boolean).join(', ')} style={[styles.row, { paddingBottom: 8 + (props.room ?? 0) }]}>
             <Rail first={props.first} last={props.last} />
             <View style={[styles.mark, props.mark === 'best' ? styles.markBest : props.mark === 'open' ? styles.markOpen : null]} />
-            {props.picture ? <View style={styles.picture}><VersionPicture version={props.picture} page /></View> : null}
+            {props.picture}
             <View style={styles.words}>
                 <Text variant="label" emphasis="semiBold">{props.name}</Text>
                 <Text variant="body" style={styles.quiet}>{props.line}</Text>
@@ -114,7 +128,7 @@ const styles = StyleSheet.create((theme) => ({
     markOpen: { borderWidth: 2 },
     missMark: { width: 16, height: 16, marginTop: 1, borderRadius: 8, borderWidth: 1.75, alignItems: 'center', justifyContent: 'center' },
     /** Smaller than a card: its corners follow. */
-    picture: { width: 50, borderRadius: theme.borderRadius.sm, overflow: 'hidden' },
+    picture: { width: PICTURE_WIDTH_PX, borderRadius: theme.borderRadius.sm, overflow: 'hidden' },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     /** A long one goes on in a second line; the name keeps half of the row. */

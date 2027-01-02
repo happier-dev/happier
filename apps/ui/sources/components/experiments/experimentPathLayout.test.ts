@@ -138,6 +138,85 @@ describe('layoutExperimentPath', () => {
         expect(layoutExperimentPath(early, { ...size, pictureIds: ['before'] })!.targetWords).toEqual(layoutExperimentPath(early, size)!.targetWords);
     });
 
+    describe('the small pictures of the tries', () => {
+        const shown = (ids: readonly string[], ratio = 390 / 844) => ({ pictureRatios: Object.fromEntries(ids.map((id) => [id, ratio])) });
+        const overlaps = (picture: { x: number; y: number; width: number; height: number }, [left, top, right, bottom]: readonly [number, number, number, number]) =>
+            picture.x < right && picture.x + picture.width > left && picture.y < bottom && picture.y + picture.height > top;
+        const marksOf = (layout: NonNullable<ReturnType<typeof layoutExperimentPath>>) => layout.posts.flatMap(({ x, width, y, fromY, value }): (readonly [number, number, number, number])[] => {
+            if (y === null) return [];
+            const center = x + width / 2;
+            const reach = EXPERIMENT_PATH_METRICS.markRadius + 4 + (value?.width ?? 0);
+            return [[center - (value?.side === 'left' ? reach : 7), y - 8, center + (value?.side === 'right' ? reach : 7), y + 8], [center - 1, Math.min(y, fromY), center + 1, Math.max(y, fromY)]];
+        });
+
+        it('stand on the edge of their step in the form of a page, a wide one lower', () => {
+            const two = view([attempt('one', 8, 'kept')], 'one');
+            const layout = layoutExperimentPath(two, { ...size, ...shown(['before', 'one', 'dropped']) })!;
+            expect(layout.pictures.map(({ id }) => id)).toEqual(['before', 'one']);
+            layout.pictures.forEach((picture, index) => {
+                const step = layout.steps[index]!;
+                expect(picture.height).toBeGreaterThan(picture.width);
+                expect(picture.x).toBeGreaterThan(step.x);
+                expect(picture.x + picture.width).toBeLessThan(step.x + step.width);
+                expect(picture.y + picture.height).toBeLessThanOrEqual(step.y);
+                expect(picture.y + picture.height).toBeGreaterThan(step.y - EXPERIMENT_PATH_METRICS.depthY);
+            });
+            const [wide] = layoutExperimentPath(two, { ...size, ...shown(['before'], 16 / 9) })!.pictures;
+            expect(wide!.width / wide!.height).toBeCloseTo(16 / 9);
+        });
+
+        it('leave the steps where they stand when there is room above them', () => {
+            const item = view([attempt('one', 3, 'kept')], 'one');
+            const plain = layoutExperimentPath(item, size)!;
+            const layout = layoutExperimentPath(item, { ...size, ...shown(['before']) })!;
+            expect(layout.pictures.map(({ id }) => id)).toEqual(['before']);
+            expect(layout.steps.map(({ y }) => y)).toEqual(plain.steps.map(({ y }) => y));
+        });
+
+        it('never leave the path, also on a step right under the line of good enough', () => {
+            const near = view([attempt('one', 5.2, 'kept')], 'one', { measure: measure({ target: 5 }) });
+            for (const [height, item] of [[500, near], [340, near], [500, view([attempt('one', 5, 'kept')], 'one')]] as const) {
+                const layout = layoutExperimentPath(item, { ...size, height, ...shown(['before', 'one']) })!;
+                expect(layout.pictures.map(({ id }) => id)).toEqual(['before', 'one']);
+                expect(Math.min(...layout.pictures.map(({ y }) => y))).toBeGreaterThanOrEqual(6);
+                expect(layout.steps[1]!.y).toBeLessThan(layout.steps[0]!.y);
+            }
+        });
+
+        it('cover no mark, no number and no line between them, however narrow the steps get, and stay away where there is no room', () => {
+            let drawn = 0;
+            let left = 0;
+            for (const width of [420, 560, 700, 900]) for (let count = 1; count <= 16; count += 1) {
+                const tries = [attempt('kept', 8, 'kept'), ...Array.from({ length: count }, (_, index) => attempt(`miss-${index}`, [6.5, 8, 9, 7.9][index % 4]!, index % 4 === 0 ? 'broke' : 'tie', index % 3 ? 'kept' : null))];
+                const layout = layoutExperimentPath(view(tries, 'kept', { measure: measure({ format: (value) => `${value} s` }) }), { ...size, width, ...shown(['before', 'kept']) })!;
+                drawn += layout.pictures.length;
+                left += 2 - layout.pictures.length;
+                for (const picture of layout.pictures) expect(marksOf(layout).filter((mark) => overlaps(picture, mark)), `${width} px, ${count} tries`).toEqual([]);
+            }
+            expect(drawn).toBeGreaterThan(0);
+            expect(left).toBeGreaterThan(0);
+        });
+
+        it('stay off the dots of a running measurement', () => {
+            const current = { id: 'now', order: 2, name: 'now', baseId: 'one', stage: 'measuring' as const, readingsDone: 5, readingsTotal: 5, readings: [{ label: 'with' as const, value: 7, values: [6, 6.5, 7, 7.5, 8] }] };
+            for (const width of [420, 560, 790, 1400]) {
+                const layout = layoutExperimentPath(view([attempt('one', 8, 'kept')], 'one', { current }), { ...size, width, ...shown(['now']) })!;
+                expect(layout.pictures, `${width} px`).toHaveLength(width < 790 ? 0 : 1);
+                for (const picture of layout.pictures) for (const { x, y } of layout.open[0]!.dots) expect(overlaps(picture, [x - 5, y - 5, x + 5, y + 5])).toBe(false);
+            }
+        });
+
+        it('leave the words of good enough their place, and give way where there is none', () => {
+            const asked = view([attempt('one', 5.2, 'kept')], 'one', { measure: measure({ target: 5 }), before: { value: 5.4, readings: [] } });
+            const near = layoutExperimentPath({ ...asked, tries: [...asked.tries, attempt('far', 9, 'worse', 'one')] }, { ...size, ...shown(['before', 'one']), targetWidth: 120 })!;
+            expect(near.targetWords.some(([from, to]) => to - from >= 120)).toBe(true);
+            expect(near.pictures).toHaveLength(2);
+            const tight = layoutExperimentPath({ ...asked, tries: [...asked.tries, attempt('far', 9, 'worse', 'one')] }, { ...size, ...shown(['before', 'one']), targetWidth: 800 })!;
+            expect(tight.targetWords.some(([from, to]) => to - from >= 800)).toBe(true);
+            expect(tight.pictures).toEqual([]);
+        });
+    });
+
     it('stands the versions of a round side by side in their order, the one being measured the widest', () => {
         const open = (order: number) => ({ id: `v${order}`, order, name: `v${order}`, baseId: null, stage: 'waiting' as const, readingsDone: 0, readingsTotal: 1, readings: [] });
         const { open: drawn, steps } = layoutExperimentPath(view([], null, { current: open(2), beside: [open(1), open(3)] }), size)!;
