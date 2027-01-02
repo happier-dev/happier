@@ -111,6 +111,14 @@ describe('createVoiceMachineError', () => {
                 .toBe('settingsVoice.local.machineErrors.agent_selection_unavailable');
         },
     );
+    it('says an earlier conversation cannot continue instead of calling its Agent unavailable', () => {
+        const failure = classifyVoiceMachineError(Object.assign(new Error('private details'), {
+            code: 'VOICE_CONVERSATION_CANNOT_CONTINUE',
+        }), { kind: 'provider_error' });
+        expect(failure).toMatchObject({ kind: 'provider_setup_required', recoveryAction: 'open_settings', presentation: 'error' });
+        expect(resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason))
+            .toBe('settingsVoice.local.machineErrors.conversation_cannot_continue');
+    });
     it('keeps an unavailable Agent selection actionable without a provider Retry', () => {
         expect(classifyVoiceMachineError(Object.assign(new Error('voice_agent_selection_unavailable'), {
             code: 'VOICE_AGENT_SELECTION_UNAVAILABLE',

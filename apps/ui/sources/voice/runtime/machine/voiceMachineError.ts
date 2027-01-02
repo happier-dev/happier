@@ -1,4 +1,4 @@
-import { VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED } from '@/voice/persistence/voiceConversationScopeMetadata';
+import { VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED, VOICE_CONVERSATION_CANNOT_CONTINUE } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { CODEX_REALTIME_RETRY_UNAVAILABLE, CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import { isHostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
@@ -145,6 +145,7 @@ export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: Voi
         || reason === 'voice_session_config_rejected'
         || reason === 'voice_webrtc_unavailable'
         || reason === VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED
+        || reason === VOICE_CONVERSATION_CANNOT_CONTINUE
         || reason === 'execution_run_protocol_unsupported'
         || reason === 'codex_tool_restriction_unsupported_model'
         || reason === 'VOICE_AGENT_SELECTION_UNAVAILABLE'

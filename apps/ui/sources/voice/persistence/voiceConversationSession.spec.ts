@@ -2728,7 +2728,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       await expect(ensured).resolves.toBe('unproven-cold-resume');
       expect(resumeResponse).not.toHaveBeenCalled(); // W4A-03: active reachable carrier uses lazy recovery.
     } else {
-      await expect(ensured).rejects.toMatchObject({ code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
+      await expect(ensured).rejects.toMatchObject({ code: 'VOICE_CONVERSATION_CANNOT_CONTINUE' });
       expect(resumeResponse).not.toHaveBeenCalled();
     }
     expect(trustedSpawnResponse).not.toHaveBeenCalled();
@@ -2792,7 +2792,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       permissionIntent: 'safe-yolo',
       coldResumeStartupInstructionsEffective: false,
     }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'wrong-account' } })).rejects.toMatchObject({
-      code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED',
+      code: 'VOICE_CONVERSATION_CANNOT_CONTINUE',
     });
 
     expect(trustedSpawnResponse).not.toHaveBeenCalled();
@@ -2838,7 +2838,7 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
       permissionIntent: 'read-only',
       coldResumeStartupInstructionsEffective: false,
     }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId } })).rejects.toMatchObject({
-      code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED',
+      code: 'VOICE_CONVERSATION_CANNOT_CONTINUE',
     });
 
     expect(trustedSpawnResponse).not.toHaveBeenCalled();

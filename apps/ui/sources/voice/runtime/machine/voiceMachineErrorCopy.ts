@@ -108,6 +108,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     voice_provider_agent_unavailable: 'settingsVoice.local.machineErrors.provider_agent_unavailable',
     voice_session_config_rejected: 'settingsVoice.local.machineErrors.session_config_rejected',
     voice_webrtc_unavailable: 'voice.readiness.platform_unsupported',
+    voice_conversation_cannot_continue: 'settingsVoice.local.machineErrors.conversation_cannot_continue',
     voice_agent_startup_instructions_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     execution_run_protocol_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     [SERVER_UNREACHABLE_ERROR_CODE]: 'settingsPlugins.targetSelection.unreachableThisHome',

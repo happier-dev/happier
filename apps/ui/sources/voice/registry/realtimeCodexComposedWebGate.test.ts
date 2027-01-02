@@ -1986,7 +1986,7 @@ describe('realtime_codex normal web composed gate', () => {
           kind: 'continue',
           conversationSessionAddress: { serverId: activeServerId, sessionId: 'stopped-on-machine-global' },
         },
-      })).rejects.toMatchObject({ code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
+      })).rejects.toMatchObject({ code: 'VOICE_CONVERSATION_CANNOT_CONTINUE' });
 
       await expect(runtime.adapter.resolveConversationBinding?.({
         controlSessionId: 'codex-direct-session',

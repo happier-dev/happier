@@ -19756,6 +19756,7 @@ const enSettingsVoice = {
       voice_in_use: 'Voice is already in use on another device or tab.',
       speech_connection_lost: 'The connection to your computer dropped, so your last words weren\'t sent. Please say them again.',
       conversation_full: 'This conversation is full. Start a new one.',
+      conversation_cannot_continue: 'This conversation can’t continue with the current Voice settings. You can still read it, or start a new one.',
       hosted_out_of_credit: 'Happier Voice is out of credit on this Home.',
       agent_selection_unavailable: 'The selected agent is unavailable. Choose an agent in Voice settings.',
       provider_agent_unavailable: ({ service }: { service: string }) => `The ${service} agent isn't available. Review its Voice settings.`,

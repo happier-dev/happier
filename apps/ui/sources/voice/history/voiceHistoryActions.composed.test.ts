@@ -89,7 +89,7 @@ describe('History through the default Action composition', () => {
     { page: 'active', providerId: undefined, canContinue: true, code: 'voice.readiness.provider_unselected' },
     { page: 'archived', providerId: 'local_conversation', canContinue: true, code: 'voice.readiness.platform_unsupported' },
     { page: 'active', providerId: 'happier.agent.codex/realtime-codex', canContinue: false,
-      code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' },
+      code: 'VOICE_CONVERSATION_CANNOT_CONTINUE' },
   ] as const)('discovers and reopens $page history on $providerId', async ({ page, providerId, canContinue, code }) => {
     const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId } }));
     onTestFinished(account.dispose);

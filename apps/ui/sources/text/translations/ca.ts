@@ -16945,6 +16945,7 @@ settingsSession: {
                 voice_in_use: 'Voice ja s’està utilitzant en un altre dispositiu o pestanya.',
                 speech_connection_lost: 'S’ha tallat la connexió amb el teu ordinador i les teves últimes paraules no s’han enviat. Torna-les a dir, si us plau.',
                 conversation_full: 'Aquesta conversa és plena. Comença’n una de nova.',
+                conversation_cannot_continue: 'Aquesta conversa no pot continuar amb la configuració de veu actual. Encara la pots llegir o començar-ne una de nova.',
                 hosted_out_of_credit: 'Happier Voice s’ha quedat sense crèdit en aquest Home.',
                 agent_selection_unavailable: 'L’agent seleccionat no està disponible. Tria un agent a la configuració de veu.',
                 provider_agent_unavailable: ({ service }: { service: string }) => `L’agent de ${service} no està disponible. Revisa’n la configuració de veu.`,

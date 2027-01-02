@@ -17932,6 +17932,7 @@ settingsSession: {
         voice_in_use: 'O Voice já está em uso em outro dispositivo ou aba.',
         speech_connection_lost: 'A conexão com o seu computador caiu e suas últimas palavras não foram enviadas. Diga-as de novo, por favor.',
         conversation_full: 'Esta conversa está cheia. Inicie uma nova.',
+        conversation_cannot_continue: 'Esta conversa não pode continuar com as configurações de voz atuais. Você ainda pode lê-la ou iniciar uma nova.',
         hosted_out_of_credit: 'O Happier Voice ficou sem créditos neste Home.',
         agent_selection_unavailable: 'O agente selecionado não está disponível. Escolha um agente nas configurações de voz.',
         provider_agent_unavailable: ({ service }: { service: string }) => `O agente da ${service} não está disponível. Revise suas configurações de voz.`,

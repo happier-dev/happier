@@ -17702,6 +17702,7 @@ settingsSession: {
         voice_in_use: 'Voice est déjà utilisé sur un autre appareil ou dans un autre onglet.',
         speech_connection_lost: 'La connexion à votre ordinateur a été interrompue et vos derniers mots n’ont pas été envoyés. Répétez-les.',
         conversation_full: 'Cette conversation est pleine. Commences-en une nouvelle.',
+        conversation_cannot_continue: 'Cette conversation ne peut pas continuer avec les réglages vocaux actuels. Vous pouvez toujours la lire ou en commencer une nouvelle.',
         hosted_out_of_credit: 'Happier Voice n’a plus de crédit sur ce Home.',
         agent_selection_unavailable: 'L’agent sélectionné est indisponible. Choisissez un agent dans les réglages vocaux.',
         provider_agent_unavailable: ({ service }: { service: string }) => `L’agent ${service} est indisponible. Vérifiez ses réglages vocaux.`,

@@ -17656,6 +17656,7 @@ settingsSession: {
         voice_in_use: 'Voice jest już używany na innym urządzeniu lub karcie.',
         speech_connection_lost: 'Połączenie z komputerem zostało przerwane, więc ostatnie słowa nie zostały wysłane. Powiedz je jeszcze raz.',
         conversation_full: 'Ta rozmowa jest pełna. Zacznij nową.',
+        conversation_cannot_continue: 'Tej rozmowy nie można kontynuować przy obecnych ustawieniach głosu. Nadal możesz ją przeczytać lub zacząć nową.',
         hosted_out_of_credit: 'W tym Home skończyły się środki na Happier Voice.',
         agent_selection_unavailable: 'Wybrany agent jest niedostępny. Wybierz agenta w ustawieniach głosu.',
         provider_agent_unavailable: ({ service }: { service: string }) => `Agent ${service} jest niedostępny. Sprawdź jego ustawienia głosu.`,

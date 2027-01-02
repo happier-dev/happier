@@ -668,7 +668,7 @@ describe('voiceConversationSession', () => {
         permissionIntent: 'default',
         coldResumeStartupInstructionsEffective: true,
       }, undefined, { kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId } }))
-        .rejects.toMatchObject({ code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
+        .rejects.toMatchObject({ code: 'VOICE_CONVERSATION_CANNOT_CONTINUE' });
     }
 
     expect(spawnSession).not.toHaveBeenCalled();

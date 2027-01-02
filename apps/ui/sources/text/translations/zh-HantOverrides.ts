@@ -14956,6 +14956,7 @@ settingsSession: {
         voice_in_use: 'Voice 正在其他裝置或分頁中使用。',
         speech_connection_lost: '與你電腦的連線中斷，剛才說的話沒有傳送。請再說一遍。',
         conversation_full: '此對話已滿。請開始新的對話。',
+        conversation_cannot_continue: '使用目前的語音設定無法繼續此對話。你仍然可以查看它，或開始新的對話。',
         hosted_out_of_credit: '此 Home 的 Happier Voice 服務餘額不足。',
         agent_selection_unavailable: '所選的代理程式無法使用。請在語音設定中選擇代理程式。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} 代理程式無法使用。請檢查其語音設定。`,

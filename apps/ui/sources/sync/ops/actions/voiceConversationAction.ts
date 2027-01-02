@@ -60,7 +60,7 @@ import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/
 import { resolveHiddenCarrierLogicalTarget } from '@/voice/binding/resolveVoiceConversationBindingResolution';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { isVoiceConversationCustodySessionMetadata, isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
-import { readVoiceConversationScopeMetadata, VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED } from '@/voice/persistence/voiceConversationScopeMetadata';
+import { readVoiceConversationScopeMetadata, VOICE_CONVERSATION_CANNOT_CONTINUE } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { isVoiceTranscriptHistorySession } from '@/voice/persistence/voiceTranscriptHistorySession';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -274,7 +274,7 @@ async function resolveHistoryConversation(
 }
 
 function readVoiceContinueRefusal(code: string): VoiceStartRefusal | undefined {
-    if (code !== VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED) return;
+    if (code !== VOICE_CONVERSATION_CANNOT_CONTINUE) return;
     return {
         reasonKey: resolveVoiceMachineErrorTranslationKey(resolveVoiceMachineErrorKind(code), code),
         recoveryAction: 'open_provider_settings',

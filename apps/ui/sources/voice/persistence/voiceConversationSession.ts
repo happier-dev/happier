@@ -82,6 +82,7 @@ import {
     readVoiceHomeColdResumeRefusal,
     writeVoiceConversationScopeMetadata,
     VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED,
+    VOICE_CONVERSATION_CANNOT_CONTINUE,
     type VoiceConversationScopeMetadata,
 } from './voiceConversationScopeMetadata';
 import { rememberVoiceConversation, shouldRememberVoiceConversation, voiceConversationMemoryKey } from './voiceTranscriptMemory';
@@ -985,7 +986,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
                 || !matchesVoiceConversationExecutionSelection({ state, sessionId: retained.sessionId,
                     backendTarget: resolved.backendTarget, connectedServices: resolved.connectedServices, permissionMode: resolved.permissionIntent })) {
                 if (!implicitSelection) {
-                    throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), { code: VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED });
+                    throw Object.assign(new Error('voice_conversation_cannot_continue'), { code: VOICE_CONVERSATION_CANNOT_CONTINUE });
                 }
                 // Implicit native Start can join a carrier while it is still running
                 // with the requested recipe. Either can change while preparing it.

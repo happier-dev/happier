@@ -3,8 +3,11 @@ export const BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE = false;
 
 export const VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED = 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED';
 
+/** The chosen earlier conversation was made for another service, account or permission, or can't be woken with its instructions. */
+export const VOICE_CONVERSATION_CANNOT_CONTINUE = 'VOICE_CONVERSATION_CANNOT_CONTINUE';
+
 export function readVoiceHomeColdResumeRefusal(stopped: boolean, startupInstructionsEffective: boolean) {
-    return stopped && !startupInstructionsEffective ? VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED : null;
+    return stopped && !startupInstructionsEffective ? VOICE_CONVERSATION_CANNOT_CONTINUE : null;
 }
 
 type VoiceConversationScopeKind = 'voice_home' | 'session_root';

@@ -18119,6 +18119,7 @@ settingsSession: {
         voice_in_use: 'Voice は別のデバイスまたはタブですでに使用中です。',
         speech_connection_lost: 'コンピューターとの接続が切れたため、最後の発言は送信されませんでした。もう一度話してください。',
         conversation_full: 'この会話は上限に達しました。新しい会話を始めてください。',
+        conversation_cannot_continue: '現在の音声設定では、この会話を続けられません。内容は引き続き読めます。新しい会話を始めることもできます。',
         hosted_out_of_credit: 'この Home の Happier Voice はクレジット残高がなくなりました。',
         agent_selection_unavailable: '選択したエージェントを利用できません。音声設定でエージェントを選択してください。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} のエージェントを利用できません。音声設定を確認してください。`,
