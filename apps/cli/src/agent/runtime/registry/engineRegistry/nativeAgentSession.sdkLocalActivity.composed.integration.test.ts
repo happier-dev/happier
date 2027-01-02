@@ -26,6 +26,7 @@ import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from 
 import { writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 import { createStablePluginSettingsHost, createAccountSettingsBackedSettingsRecordStore } from '@/plugins/runtime/invocation/services/settings';
+import { createPluginAgentCliReadinessService } from '@/plugins/runtime/context/agents';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { createStablePluginStorageService } from '@/plugins/runtime/context/storage';
@@ -253,6 +254,7 @@ fs.appendFileSync(${JSON.stringify(nativeRecord)},JSON.stringify({pid:process.pi
                 const launchPreparation = await createNativeAgentLaunchPreparationFixture();
                 const exec = createStablePluginExecService({ signal: generation.signal, isOccurrenceCurrent: lease.isCurrent,
                     requesterIdentity: launchPreparation.requesterIdentity,
+                    agentCli: createPluginAgentCliReadinessService(),
                     resolveExecutable: async () => ({ command: nativePath }),
                     // The installed CLI is the simulated boundary; finding it on this computer isn't under test.
                     systemTools: { resolve: async request => ({ grantId: 'claude-fixture', toolId: request.toolId, displayName: 'Claude fixture',
