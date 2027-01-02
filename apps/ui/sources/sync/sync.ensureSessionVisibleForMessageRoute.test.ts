@@ -11,6 +11,7 @@ import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/me
 import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -445,8 +446,11 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
     it('FLOWBUDGET reads no unopened bodies, one body on open, and none on return', async () => {
         const sessionId = 'flowbudget-open';
         const row = createPlainSessionWithDisplayRecordFixture({ id: sessionId, seq: 1 });
-        const transport = countTransportRequests(sessionHttpBoundary, (input, init) =>
-            `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
+        const transport = countTransportRequests(
+            async (input, init) => createEmptyActionAutomationIndexHttpResponse(new URL(String(input)).pathname)
+                ?? await sessionHttpBoundary(input, init),
+            (input, init) => `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`,
+        );
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         setRuntimeFetch(transport.request);
         onTestFinished(() => setRuntimeFetch(sessionHttpBoundary));
@@ -479,6 +483,12 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         markSessionSurfaceVisible(sessionId, serverId);
         onTestFinished(() => markSessionSurfaceHidden(sessionId, serverId));
         sync.onSessionVisible(sessionId);
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const { warmUiActionAutomationIndexV1 } = await import('./ops/actions/actionAutomations');
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected authenticated Home scope');
+        // Settle the Home's independent index before measuring the return.
+        await warmUiActionAutomationIndexV1(scope);
         // Await the actual loader rather than guessing its completion from elapsed time.
         const queues = Reflect.get(sync, 'messagesSync') as ReadonlyMap<string, { awaitQueue(): Promise<void> }>;
         await act(async () => { await queues.get(sessionId)?.awaitQueue(); });
