@@ -793,6 +793,7 @@ type MachinePoolPlacementCaller = Readonly<{
 type MachinePoolResolveRequest = MachinePoolPlacementCaller & Readonly<{
     input: MachinePoolResolveInputV1;
     existingOnly?: boolean;
+    waitForWorkflowComputers?: boolean;
     workflowRunId?: string;
     workflowFunding?: AdmittedWorkflowPoolFunding;
     wakeTargets?: Map<string, ManagedWakeTargetV1>;
@@ -1146,7 +1147,7 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return outcome({ kind: "unavailable", poolId, reason: "presence_unavailable" });
     }
-    const disconnectedWorkflowMemberIds = pressPurpose === 'workflow' && params.existingOnly
+    const disconnectedWorkflowMemberIds = params.waitForWorkflowComputers || (pressPurpose === 'workflow' && 'startOrigin' in params.input && params.input.startOrigin === 'automatic')
         ? new Set(placementComputers.flatMap(member => !member.deleting && member.presetId === undefined
             && classifyMachineDaemonPresence(inventory, member.machineId) === 'disconnected' ? [member.machineId] : []))
         : undefined;

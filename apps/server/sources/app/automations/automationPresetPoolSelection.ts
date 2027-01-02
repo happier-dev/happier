@@ -43,7 +43,7 @@ export function isMachinePoolRefusalCode(code: string): boolean {
 
 /** What the person's own Machine Pool chose for a Run: a computer it has, a setup to make one from, or why neither. */
 export type AutomationMachinePoolSelection = PoolIdentity & (
-    | Readonly<{ kind: 'pool_computer'; machineId: string }>
+    | Readonly<{ kind: 'pool_computer'; machineIds: readonly string[] }>
     | Readonly<{ kind: 'pool_start'; presetId: string; controller?: PresetControllerSelection }>
     | Readonly<{ kind: 'pool_unavailable'; code: AutomationMachinePoolRefusalCode }>);
 
@@ -149,9 +149,10 @@ export async function readAutomationComputerChoiceAccountIdsInTx(tx: Tx, input: 
     return [...accountIds].sort();
 }
 
-/** Read current preset or Pool topology and select a live Machine before entering Run admission's write transaction. */
+/** Read current preset or Pool topology and select eligible machines before entering Run admission's write transaction. */
 export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     accountId: string;
+    startOrigin?: 'press';
     requests: readonly Readonly<{ automationId: string; requestKey: string;
         /** A just-authored Session birth has not inserted its Automation row yet. */
         executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 }>[];
@@ -208,13 +209,15 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
         const { encryptionMode } = await db.account.findUniqueOrThrow({ where: { id: params.accountId }, select: { encryptionMode: true } });
         // An encrypted Account's new computer needs one of the person's devices to sign it in.
         const resolved = await resolveMachinePool({ accountId: params.accountId, input: { poolId, requestKey },
-            existingOnly: encryptionMode !== 'plain', ...presence });
+            existingOnly: encryptionMode !== 'plain', waitForWorkflowComputers: params.startOrigin !== 'press', ...presence });
         if (!resolved.ok) return unavailable(resolved.error.code === 'pool_not_found' ? 'pool_not_found' : 'pool_no_available_machine');
         const { value } = resolved;
-        if (value.kind === 'resolved') return { kind: 'pool_computer', homeId, poolId, machineId: value.machineId };
+        if (value.kind === 'resolved') return { kind: 'pool_computer', homeId, poolId, machineIds: [value.machineId] };
+        if (value.kind === 'waiting_for_capacity' && value.blockers.length > 0) {
+            return { kind: 'pool_computer', homeId, poolId, machineIds: value.blockers.map(({ machineId }) => machineId) };
+        }
         if (value.kind === 'unavailable') return unavailable(value.reason === 'maximum_reached' ? 'maximum_reached'
             : value.code ?? 'pool_no_available_machine');
-        // Scheduled Pool resolution uses the ordinary fallback and never waits on placement capacity.
         if (value.kind !== 'start_preset') return unavailable('pool_no_available_machine');
         const presetId = value.preset.id;
         const controller = await selectController({ homeId, presetId }, requestKey);

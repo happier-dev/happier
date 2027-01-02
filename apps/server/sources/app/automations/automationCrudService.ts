@@ -8133,7 +8133,7 @@ export async function runAutomationNow(params: {
         throw new AutomationRunTargetUnavailableError('invalid_input');
     }
     const presetPoolSelections = !checkNow && params.io ? await resolveAutomationPresetPoolSelections({
-        accountId: params.accountId, io: params.io,
+        accountId: params.accountId, io: params.io, startOrigin: 'press',
         requests: [{ automationId: params.automationId,
             requestKey: idempotencyKey ?? randomUUID() }],
     }) : undefined;

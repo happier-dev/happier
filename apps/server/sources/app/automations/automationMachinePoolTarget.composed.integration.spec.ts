@@ -54,6 +54,7 @@ import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLab
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { AutomationRunTargetUnavailableError, createAutomation, runAutomationNow } from './automationCrudService';
 import { prepareMachineRunsEndPoolSelections } from './automationRunLifecycleAdmission';
+import { claimAutomationRun } from './automationClaimService';
 import { cancelAutomationRun } from './automationRunService';
 import { encodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import { emitHostedPresetWake } from './automationScheduleWake';
@@ -141,7 +142,7 @@ describe('a schedule that runs on a Machine Pool', () => {
         await runAutomationScheduleWorkerPass({ ...presence, now: nextRunAt! });
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId, causeScheduledFor: nextRunAt }, include: { assignments: true } });
         const after = await db.automationTrigger.findFirstOrThrow({ where: { automationId } });
-        return { run, movedOn: after.nextRunAt!.getTime() > nextRunAt!.getTime() };
+        return { run, movedOn: after.nextRunAt === null || after.nextRunAt.getTime() > nextRunAt!.getTime() };
     };
 
     it('prefers the idle computer for App placement, scheduled starts, and Run now', async () => {
@@ -217,17 +218,42 @@ describe('a schedule that runs on a Machine Pool', () => {
         expect(settled.find(row => row.assignments.length === 0)).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
     }, 60_000);
 
-    it('shows a Run that names the reason when the Pool has no computer, and goes on with the next time', async () => {
-        const offline = await computer();
+    it('queues an unattended one-time Run while the Pool is offline and lets the first computer back claim it', async () => {
+        const first = await computer({ active: false });
+        const returning = await computer({ active: false });
+        const disabled = await computer({ active: false });
         online.clear();
-        const poolId = await savePool([{ machineId: offline, priorityTier: 0, enabled: true }]);
-        const automationId = await schedule(poolId);
-        expect(await fire(automationId)).toMatchObject({ movedOn: true, run: { state: 'failed', errorCode: 'pool_no_available_machine', assignments: [] } });
+        const poolId = await savePool([
+            { machineId: first, priorityTier: 0, enabled: true },
+            { machineId: returning, priorityTier: 1, enabled: true },
+            { machineId: disabled, priorityTier: 0, enabled: false },
+        ]);
+        const automationId = await poolSet(poolId, [{
+            triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } },
+        }]);
+        const { run, movedOn } = await fire(automationId);
+        expect(movedOn).toBe(true);
+        expect(run).toMatchObject({ state: 'queued', errorCode: null });
+        expect(run.assignments.map(({ machineId }) => machineId).sort()).toEqual([first, returning].sort());
         await expect(runAutomationNow({ accountId: owner, automationId, io, idempotencyKey: randomUUID() }))
             .rejects.toBeInstanceOf(AutomationRunTargetUnavailableError);
 
-        online.add(offline);
-        expect((await fire(automationId)).run).toMatchObject({ state: 'queued', assignments: [{ machineId: offline }] });
+        const claim = async (machineId: string) => {
+            const { installationId } = await db.machine.update({ where: { id: machineId }, data: { active: true } });
+            online.add(machineId);
+            return claimAutomationRun({ accountId: owner, machineId, leaseDurationMs: 30_000, scope: 'workflow',
+                claimRequest: { machineInstallationId: installationId!, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+        };
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(run.dueAt.getTime());
+            await expect(claim(disabled)).resolves.toMatchObject({ run: null });
+            await expect(claim(returning)).resolves.toMatchObject({ run: { id: run.id } });
+            await expect(claim(first)).resolves.toMatchObject({ run: null });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('says that the most computers are made when the Pool\'s only one takes no Run', async () => {

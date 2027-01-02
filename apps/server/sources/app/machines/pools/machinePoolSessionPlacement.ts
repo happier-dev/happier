@@ -69,7 +69,7 @@ type SessionPoolPlacement = MachinePoolActor & Readonly<{
     pressureLimits?: Omit<MachinePoolPressureWatchV1, 'poolId' | 'reportRoom'>;
     /** Full observations from the eligible machines for this Pool's policy. */
     fullMachineIds?: ReadonlySet<string>;
-    /** Existing Pool members that can take a Workflow step when they reconnect. */
+    /** Existing Pool members that can take Workflow work when they reconnect. */
     disconnectedWorkflowMemberIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
     existingOnly?: boolean;
@@ -200,6 +200,10 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
         } else {
             const fallback = select(requestKey, running, true);
             if (fallback) return { kind: 'resolved', poolId, ...fallback, overfull: true };
+            if (params.disconnectedWorkflowMemberIds?.size) {
+                return { kind: 'waiting_for_capacity', poolId,
+                    blockers: Array.from(params.disconnectedWorkflowMemberIds, machineId => ({ machineId, reason: 'machine_busy' })) };
+            }
         }
         return maximumReached ? { kind: 'unavailable', poolId, reason: 'maximum_reached' }
             : { kind: 'unavailable', poolId, reason: 'no_available_machine', ...(refusal ? { code: refusal } : {}) };

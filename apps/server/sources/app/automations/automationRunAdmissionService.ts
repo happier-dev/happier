@@ -753,7 +753,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     scopedConversationMatches: boolean;
     placement: Extract<ParsedAutomationTemplate, { kind: 'workflow' }>['recipe']['placement'];
     checkNowReadyMachineIds: ReadonlySet<string>;
-    runTargetAdmission: WorkflowMachineAdmission | undefined;
+    runTargetAdmissions: readonly (WorkflowMachineAdmission | undefined)[] | undefined;
     assignmentAccessDenied: Readonly<{ some: boolean; all: boolean }>;
     pausedBotSessionIds: ReadonlySet<string>;
     parsedTemplate?: ParsedAutomationTemplate;
@@ -946,16 +946,19 @@ function prepareAutomationRunAdmission(params: Readonly<{
         ? presenceAtDue?.some(item => item.presence === "unavailable")
             ? "machine_presence_at_due_unavailable" : "machine_offline"
         : null;
-    const target = params.request.runTargetMachineId === undefined ? undefined : params.runTargetAdmission;
+    const target = params.runTargetAdmissions?.[0];
     if (params.placement === 'source_session'
         && (target?.kind !== 'admitted' || target.custodianAccountId !== automation.accountId)) {
         return { kind: "ineligible", reason: "target_unavailable" };
     }
-    const targetAssignments = target?.kind === 'admitted' && target.availability === 'available' && target.effectiveAccessClass !== 'restricted'
-        ? [{ machineId: target.machineId, priority: 0, admittedMachineRole: target.role,
-            machine: { accountId: target.custodianAccountId, installationId: target.installationId } }] : [];
-    const usePresetTarget = params.request.runTargetMachineId === undefined && params.presetPlacement !== undefined;
-    // Nobody waits for a schedule or trigger, so its Run says what the Pool did, or that this Preset never starts one.
+    const hasRunTarget = params.runTargetAdmissions !== undefined;
+    const targetAssignments = params.runTargetAdmissions?.flatMap(admission =>
+        admission?.kind === 'admitted' && admission.availability === 'available' && admission.effectiveAccessClass !== 'restricted'
+            ? [{ machineId: admission.machineId, priority: 0, admittedMachineRole: admission.role,
+                machine: { accountId: admission.custodianAccountId, installationId: admission.installationId } }]
+            : []) ?? [];
+    const usePresetTarget = !hasRunTarget && params.presetPlacement !== undefined;
+    // Pool placement supplies eligible reconnecting computers or a terminal refusal.
     // A person's own start is refused at once.
     const neverStarts = usePresetTarget && params.presetPlacement?.kind === "unavailable"
         && (params.presetPlacement.reason === PRESET_MANAGED_BY_OTHER_MEMBER
@@ -963,7 +966,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             || params.presetPlacement.reason === "preset_archived"
             || params.presetPlacement.reason === "permission_denied");
     const fixedScheduleAccessDenied = cause.kind === "trigger" && cause.triggerKind === "schedule"
-        && params.request.runTargetMachineId === undefined && !usePresetTarget && params.poolId === undefined
+        && !hasRunTarget && !usePresetTarget && params.poolId === undefined
         && params.assignmentAccessDenied.all;
     const placementRefusal = selected === null ? "workflow_conversation_unavailable"
         : selected === undefined && fixedScheduleAccessDenied ? "permission_denied"
@@ -972,7 +975,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         : !usePresetTarget && targetAssignments.length === 0 ? "pool_no_available_machine" as const : null;
     const admissionAutomation: PreparedAutomationRunAdmission['automation'] = {
         ...automation,
-        assignments: usePresetTarget ? [] : params.request.runTargetMachineId === undefined
+        assignments: usePresetTarget ? [] : !hasRunTarget
             ? missedReason !== null ? checkNowAssignments : onTimeAssignments
             : targetAssignments,
     };
@@ -1057,14 +1060,14 @@ function prepareAutomationRunAdmission(params: Readonly<{
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(removedSocialTarget ? { removedSocialTarget: true } : {}),
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
-            ...(once && params.request.runTargetMachineId === undefined ? { admittedWakeBindings: params.oneTimeWakeBindings } : {}),
+            ...(once && !hasRunTarget ? { admittedWakeBindings: params.oneTimeWakeBindings } : {}),
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset, scheduledPreset,
                 ...(params.poolId ? { presetPoolId: params.poolId } : {}) } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
                 : terminalSkippedReason ? { state: "skipped", errorCode: terminalSkippedReason }
                 : cloudPlacementRefusal === 'data_view_revision_invalidated' ? { state: "failed", errorCode: cloudPlacementRefusal }
                 : placementRefusal !== null ? { state: "failed", errorCode: placementRefusal }
-                : missedReason !== null && params.request.runTargetMachineId === undefined ? { state: "missed", errorCode: missedReason }
+                : missedReason !== null && !hasRunTarget ? { state: "missed", errorCode: missedReason }
                 : null,
         },
     };
@@ -1491,7 +1494,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
         return machineId === undefined ? [] : [machineId];
     });
     for (const selection of params.presetPoolSelections?.values() ?? []) {
-        if (selection.kind === 'pool_computer') machineIds.push(selection.machineId);
+        if (selection.kind === 'pool_computer') machineIds.push(...selection.machineIds);
     }
     const sessionIds = parsedAdmissions.flatMap(({ cause }) => {
         const sourceSessionId = getSessionReviewProjectionIdForRun(encodeAutomationRunCause(cause));
@@ -1767,11 +1770,13 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const poolSelection = pool && (readAutomationMachinePoolSelection(params.presetPoolSelections?.get(request.automationId), pool)
             ?? params.onUnpreparedPool?.()
             ?? { kind: 'pool_unavailable' as const, ...pool, code: 'pool_no_available_machine' as const });
-        return { request: { ...request, runTargetMachineId: poolSelection?.kind === 'pool_computer' ? poolSelection.machineId : machineId,
+        const runTargetMachineIds = poolSelection?.kind === 'pool_computer' ? poolSelection.machineIds
+            : machineId === undefined ? undefined : [machineId];
+        return { request: { ...request,
             ...(cause.kind === "manual" && workflowRecipes.has(request.automationId)
                 ? { scheduleTimezone: manualScheduleZones.get(request.automationId) ?? null }
                 : {}) },
-            cause, placement, position, poolSelection, selectedSessionId };
+            cause, placement, position, poolSelection, selectedSessionId, runTargetMachineIds };
     });
     const selectedSessionIds = [...new Set(placedAdmissions.flatMap(({ selectedSessionId }) => selectedSessionId ? [selectedSessionId] : []))];
     const selectedSessionRows = await collectTxChunks(
@@ -1804,8 +1809,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
         machineIds: [
             ...automations.filter(row => workflowRecipes.has(row.id))
                 .flatMap(row => row.assignments.map(assignment => assignment.machineId)),
-            ...placedAdmissions.flatMap(({ request }) => workflowRecipes.has(request.automationId)
-                && request.runTargetMachineId !== undefined ? [request.runTargetMachineId] : []),
+            ...placedAdmissions.flatMap(({ request, runTargetMachineIds }) => workflowRecipes.has(request.automationId)
+                ? runTargetMachineIds ?? [] : []),
             ...selectedMachineIds,
         ] });
     const selectedMachinesById = new Map(selectedMachines.map(({ id, ...machine }) => [id, machine]));
@@ -2017,11 +2022,11 @@ export async function admitAutomationRunsTx(params: Readonly<{
         .filter(row => row.cloudJobKind === 'workflow_template')
         .map(async row => [row.id, await freezeCloudGrowthLearningOccurrence({ automationId: row.id,
             workflow: row.workflowDefinitionId, target: row.cloudGrowthTarget })] as const)));
-    const managedOneTimeMachineIds = new Set(placedAdmissions.flatMap(({ request, cause, selectedSessionId }) => {
+    const managedOneTimeMachineIds = new Set(placedAdmissions.flatMap(({ request, cause, selectedSessionId, runTargetMachineIds }) => {
         if (cause.kind !== 'trigger' || cause.triggerKind !== 'schedule'
             || triggersById.get(cause.triggerId)?.scheduleKind !== 'once') return [];
         const automation = automationsById.get(request.automationId);
-        if (!automation || automation.cloudJobKind !== null || request.runTargetMachineId !== undefined) return [];
+        if (!automation || automation.cloudJobKind !== null || runTargetMachineIds !== undefined) return [];
         const selected = selectedSessionId === undefined ? undefined : selectedScheduleAssignments.get(automation.id);
         return (selected === undefined ? automation.assignments : selected ? [selected] : []).flatMap(assignment =>
             assignment.machine.managedResource ? [assignment.machineId] : []);
@@ -2029,7 +2034,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const oneTimeTargets = [...managedOneTimeMachineIds].map(machineId => ({ actorAccountId: params.accountId, machineId }));
     const oneTimeBindings = await readManagedWakeTargetBindingsInTx(params.tx, oneTimeTargets);
     const oneTimeWakeBindings = new Map(oneTimeTargets.map(({ machineId }, index) => [machineId, oneTimeBindings[index]]));
-    const prepared = placedAdmissions.map(({ request, cause, placement, poolSelection, selectedSessionId }, index) => {
+    const prepared = placedAdmissions.map(({ request, cause, placement, poolSelection, selectedSessionId, runTargetMachineIds }, index) => {
         const cloudAutomation = automationsById.get(request.automationId);
         const cloudSiteId = cloudAutomation?.cloudSiteId;
         const cloudDataViewId = cloudAutomation?.cloudDataViewId;
@@ -2049,7 +2054,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             scopedConversationMatches: scopedConversationMatches[index] === true,
             placement,
             checkNowReadyMachineIds,
-            runTargetAdmission: request.runTargetMachineId === undefined ? undefined : machineAdmissions.get(request.runTargetMachineId),
+            runTargetAdmissions: runTargetMachineIds?.map(machineId => machineAdmissions.get(machineId)),
             assignmentAccessDenied: cloudAutomation?.assignmentAccessDenied ?? { some: false, all: false },
             pausedBotSessionIds,
             parsedTemplate: parsedTemplatesById.get(request.automationId),
