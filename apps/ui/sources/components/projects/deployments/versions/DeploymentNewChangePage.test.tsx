@@ -400,7 +400,7 @@ async function saveEventChecks(serverId: string, serverIdentityId: string, accou
         }));
     }
     await homes.setActionPolicy(serverId, WORKFLOW_TRIGGER_LIST_ACTION_ID, 'ui', 'allowed');
-    homes.answer(serverId, 'POST /v3/automations/query', { select: async (_body, request) => {
+    for (const read of ['POST /v3/automations/query', 'GET /v3/automations/signup-check']) homes.answer(serverId, read, { select: async (_body, request) => {
         const response = await home.handle(new URL(request.url), request.init);
         if (!response) throw new Error('Expected the Home Automation query');
         return { status: response.status, body: await response.json() };
