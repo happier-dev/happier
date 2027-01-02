@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, isHomeReconnectInterruption, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { readSessionHostHomeFeatures } from './sessionHostHomeFeatures';
 import { readRetryLaterHints, type RetryLaterHints } from '@happier-dev/connection-supervisor';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
@@ -139,6 +140,19 @@ export function readServerFeaturesProbeInterruption(snapshot: CliServerFeaturesS
       : createHttpStatusError(snapshot.httpStatus, message, undefined, snapshot.homeRefusalCode, snapshot.retryLater?.reason);
   }
   return Object.assign(new Error(message), { code: snapshot.reason === 'timeout' ? 'ETIMEDOUT' : 'ECONNREFUSED' });
+}
+
+export function readServerFeaturesAfterHomeReconnect(
+  home: HomeReadConnection | undefined,
+  signal: AbortSignal | undefined,
+  read: () => Promise<CliServerFeaturesSnapshot>,
+): Promise<CliServerFeaturesSnapshot> {
+  return exchangeAfterHomeReconnect(home, signal, async () => {
+    const snapshot = await read();
+    const interruption = home && signal && readServerFeaturesProbeInterruption(snapshot);
+    if (interruption && isHomeReconnectInterruption(interruption)) throw interruption;
+    return snapshot;
+  });
 }
 
 function ttlForSnapshot(snapshot: CliServerFeaturesSnapshot): number {

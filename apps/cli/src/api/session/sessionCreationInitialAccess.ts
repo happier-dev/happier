@@ -18,6 +18,7 @@ import axios from '@/api/client/credentialAxios';
 import { carryServerRetryAfter } from '@/api/client/classifyServerEndpointError';
 import { throwIfSessionOwedKeyHomeUnavailable } from '@/api/session/sessionOwedKeyHome';
 import { createHttpStatusError, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { setImmediate } from 'node:timers/promises';
 
 import { getRandomBytes } from '@/api/encryption';
@@ -260,15 +261,21 @@ export async function materializeSessionInitialAccessCreateFields(params: Readon
   token: string;
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<Readonly<{ initialAccess?: SessionInitialAccessMaterializedV1; primaryTeamId?: string | null }>> {
   const readRecipient = async (accountId: string): Promise<unknown> => {
-    const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1}`, {
-      recipientAccountId: accountId, primaryTeamId: params.fields.primaryTeamId,
-    }, {
-      headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
-      timeout: configuration.sessionControlHttpTimeoutMs,
-      signal: params.signal,
-      validateStatus: () => true,
+    const response = await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, async () => {
+      const answer = await axios.post<unknown>(`${params.serverHttpBaseUrl}${PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1}`, {
+        recipientAccountId: accountId, primaryTeamId: params.fields.primaryTeamId,
+      }, {
+        headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
+        timeout: configuration.sessionControlHttpTimeoutMs,
+        signal: params.signal,
+        validateStatus: () => true,
+      });
+      const interruption = params.homeReadConnection && readHomeGatewayPageError(answer.status, answer.data);
+      if (interruption) throw interruption;
+      return answer;
     });
     params.signal?.throwIfAborted();
     if (response.status === 200) return response.data;

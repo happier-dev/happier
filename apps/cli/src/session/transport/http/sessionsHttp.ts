@@ -1,7 +1,7 @@
 import { SessionTeamCredentialBindingMutationRejectionV1AnswerSchema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
-import { retryHomeOperation } from '@/api/client/retryHomeOperation';
+import { exchangeAfterHomeReconnect, retryHomeOperation, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
@@ -624,6 +624,7 @@ export async function lookupSessionsByTags(params: Readonly<{
   matchExternalIdentity?: true;
   signal?: AbortSignal;
   deadlineAtMs?: number;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<SessionLookupByTagsHttpResult> {
   const request = parseOrThrow(
     SessionLookupByTagsRequestV2Schema,
@@ -644,32 +645,27 @@ export async function lookupSessionsByTags(params: Readonly<{
     method: 'POST', path, body: request,
   }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
   if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-  const response = await axios.post(
-    `${resolveServerHttpBaseUrl()}${path}`,
-    request,
-    {
-      headers: {
-        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        ...authorizationHeaders,
-        'Content-Type': 'application/json',
+  const response = await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, async () => {
+    const answer = await axios.post(
+      `${resolveServerHttpBaseUrl()}${path}`,
+      request,
+      {
+        headers: {
+          ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+          ...authorizationHeaders,
+          'Content-Type': 'application/json',
+        },
+        ...(params.signal ? { signal: params.signal } : {}),
+        timeout: remainingMs,
+        validateStatus: () => true,
       },
-      ...(params.signal ? { signal: params.signal } : {}),
-      timeout: remainingMs,
-      validateStatus: () => true,
-    },
-  );
-  if (
-    response.status === 404
-    && looksLikeMissingSessionLookupByTagsRoute404(response.data)
-  ) {
-    return { state: 'unavailable' };
-  }
-  if (isAuthenticationStatus(response.status)) {
-    throwAuthenticationStatusError(response.status, response.data);
-  }
-  if (response.status !== 200) {
-    throwUnexpectedStatusError(path, response.status, response.data);
-  }
+    );
+    if (answer.status === 404 && looksLikeMissingSessionLookupByTagsRoute404(answer.data)) return answer;
+    if (isAuthenticationStatus(answer.status)) throwAuthenticationStatusError(answer.status, answer.data);
+    if (answer.status !== 200) throwUnexpectedStatusError(path, answer.status, answer.data);
+    return answer;
+  });
+  if (response.status === 404) return { state: 'unavailable' };
   const parsed = parseAnswerOrThrow(
     SessionLookupByTagsResponseV2Schema,
     response.data,

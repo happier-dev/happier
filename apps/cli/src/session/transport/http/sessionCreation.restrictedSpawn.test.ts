@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
+import { AxiosError } from 'axios';
 import {
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -30,11 +31,30 @@ import { computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrant
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
-import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { HttpStatusError } from '@/api/client/httpStatusError';
+import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
+import {
+  SessionInitialAccessServerError,
+  SessionTeamCredentialBindingRejectedError,
+  SessionTeamCredentialBindingUpdateRequiredError,
+} from '@/api/session/sessionCreationInitialAccess';
+import { SessionCreationInitialTriggerError } from '@/api/session/sessionCreationInitialTriggerError';
+import { SessionCreationPlacementError } from '@/api/session/sessionCreationPlacementError';
+import {
+  readSessionCreationTerminalSpawnErrorDetail,
+  SessionCreationHomeRefusalError,
+  SessionCreationManagerRefusedError,
+} from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
+import { SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { buildSessionCreationTerminalSpawnErrorResult } from '@/daemon/sessions/onHappySessionWebhook';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readInstalledRestrictedSessionGrants } from './restrictedSessionGrantRead';
+import { postSessionCreationRequest } from './sessionCreation';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 
 const binding = {
   serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'custodian',
@@ -42,6 +62,174 @@ const binding = {
 } as const;
 
 describe('installed Restricted Session birth', () => {
+  it.each(['restart', 'reply lost after commit'] as const)('replays the exact restricted birth after %s', async fault => {
+    const rows = new Map<string, string>();
+    const exchanges: unknown[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      exchanges.push(body);
+      if (exchanges.length === 1 && fault === 'restart') {
+        res.writeHead(503, { 'Content-Type': 'text/plain', 'X-Happier-Retry-Reason': 'server_restarting', 'Retry-After': '1' });
+        res.end('Restarting');
+        return;
+      }
+      const created = !rows.has(body.tag);
+      if (created) rows.set(body.tag, 'born-session');
+      if (exchanges.length === 1) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ created, session: { id: rows.get(body.tag) } }));
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+      const online = { phase: 'online', lastConnectedAt: 1 } as const;
+      const homeReadConnection: HomeReadConnection = {
+        read: () => online,
+        subscribe: listener => { listener({ ...online, lastConnectedAt: 2 }); return () => {}; },
+      };
+      const request = {
+        serverUrl: `http://127.0.0.1:${address.port}`, token: 'fixture-installed', restrictedSpawn: binding,
+        body: { metadata: { path: '/work/repo' } }, authorizeRequest: () => ({ Authorization: 'Bearer fixture-installed' }),
+        homeReadConnection, signal: new AbortController().signal, validateStatus: () => true,
+      };
+      await expect(postSessionCreationRequest(request)).resolves.toMatchObject({ status: 200,
+        data: { created: fault === 'restart', session: { id: 'born-session' } } });
+      expect(exchanges).toHaveLength(2);
+      expect(exchanges[0]).toEqual(exchanges[1]);
+      expect([...rows.keys()]).toEqual([deriveRestrictedSpawnSessionCreationTagV1(binding)]);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
+  it.each([
+    {
+      name: 'manager refusal', status: 403,
+      requestFields: { manager: { sessionId: 'lead-session', setByAnotherPerson: true } },
+      response: { ok: false, error: 'manager_forbidden', reason: 'input' },
+      errorClass: SessionCreationManagerRefusedError,
+      fields: { refusal: { ok: false, error: 'manager_forbidden', reason: 'input' } },
+    },
+    {
+      name: 'Discussion launch refusal', status: 409,
+      response: { error: 'discussion_participant_launch_unavailable' },
+      errorClass: HttpStatusError, fields: { code: 'discussion_participant_launch_unavailable' },
+    },
+    {
+      name: 'correspondence conflict', status: 409,
+      response: { error: SESSION_RECORD_ASSOCIATION_CONFLICT },
+      errorClass: SessionCreationCorrespondenceConflictError, fields: { code: 'creation_conflict' },
+    },
+    {
+      name: 'Team binding update requirement', status: 409,
+      response: { error: 'update_required', kind: 'update_required', operation: 'session.spawn_new',
+        component: 'server', reason: 'session_team_credential_binding_update_required' },
+      errorClass: SessionTeamCredentialBindingUpdateRequiredError, fields: { code: 'update_required' },
+    },
+    {
+      name: 'Team binding refusal', status: 503,
+      requestFields: { teamCredentialBindings: [{ teamId: 'team', resourceId: 'resource', resourceRevision: 7 }] },
+      response: { error: 'resource_changed' },
+      errorClass: SessionTeamCredentialBindingRejectedError,
+      fields: { code: 'session_team_credential_binding_rejected', reason: 'resource_changed' },
+    },
+    {
+      name: 'content root upgrade', status: 409,
+      response: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE },
+      errorClass: HttpStatusError, fields: { code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE },
+    },
+    {
+      name: 'metadata privacy upgrade', status: 409,
+      response: { error: 'Upgrade this Session format', code: SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE },
+      errorClass: SessionCreationHomeRefusalError, fields: { code: SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE },
+    },
+    {
+      name: 'managed target busy', status: 409,
+      response: { error: SESSION_MANAGED_TARGET_BUSY_CODE },
+      errorClass: HttpStatusError, fields: { code: SESSION_MANAGED_TARGET_BUSY_CODE },
+    },
+    {
+      name: 'initial trigger refusal', status: 409,
+      response: { error: 'initial_trigger_admission_failed', code: 'target_unavailable' },
+      errorClass: SessionCreationInitialTriggerError, fields: { code: 'target_unavailable' },
+    },
+    {
+      name: 'initial access refusal', status: 503,
+      response: { error: 'recipient_changed' },
+      errorClass: SessionInitialAccessServerError, fields: { code: 'recipient_changed', status: 503 },
+    },
+    {
+      name: 'confirmed rollback', status: 503,
+      response: { error: 'database_transaction_conflict_exhausted', statusCode: 503 },
+      errorClass: HttpStatusError, fields: { code: 'database_transaction_conflict_exhausted' },
+    },
+    {
+      name: 'invalid placement', status: 400,
+      response: { error: 'invalid-params', code: 'invalid-session-organization-placement' },
+      errorClass: SessionCreationPlacementError, fields: { code: 'organization_invalid' },
+    },
+    {
+      name: 'named Home refusal', status: 403,
+      response: { error: 'credential_scope_denied' },
+      errorClass: SessionCreationHomeRefusalError, fields: { code: 'credential_scope_denied' },
+    },
+    {
+      name: 'named 503 reply', status: 503,
+      response: { error: 'session_capacity_exhausted' },
+      errorClass: AxiosError, handlesStatusInCaller: true,
+      fields: { code: 'ERR_BAD_RESPONSE', response: { status: 503, data: { error: 'session_capacity_exhausted' } } },
+    },
+  ])('delivers $name through either Axios status policy without waiting for a reconnect', async ({
+    status, requestFields, response, errorClass, fields, handlesStatusInCaller,
+  }) => {
+    let requests = 0;
+    const server = createServer((req, res) => {
+      requests++;
+      req.resume();
+      res.writeHead(status, {
+        'Content-Type': 'application/json',
+        // A confirmed refusal takes priority even when a gateway marks the response for retry.
+        ...(status === 503 ? { 'X-Happier-Retry-Reason': 'server_restarting', 'Retry-After': '1' } : {}),
+      }).end(JSON.stringify(response));
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+      const request = {
+        serverUrl: `http://127.0.0.1:${address.port}`,
+        token: 'fixture-installed', restrictedSpawn: binding,
+        body: { metadata: { path: '/work/repo' }, ...requestFields },
+        authorizeRequest: () => ({ Authorization: 'Bearer fixture-installed' }),
+        homeReadConnection: {
+          read: () => ({ phase: 'online', lastConnectedAt: 1 } as const),
+          subscribe: () => { throw new Error('A confirmed refusal must not wait for Home'); },
+        },
+        signal: new AbortController().signal,
+      };
+      for (const validateStatus of [undefined, () => true]) {
+        const outcome = postSessionCreationRequest({ ...request, validateStatus });
+        if (handlesStatusInCaller && validateStatus) {
+          await expect(outcome).resolves.toMatchObject({ status, data: response });
+        } else {
+          await expect(outcome).rejects.toBeInstanceOf(errorClass);
+          await expect(outcome).rejects.toMatchObject(fields);
+        }
+      }
+      expect(requests).toBe(2);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
   it('only opens revision-pinned Saved Secrets for the just-born Session through its signed grant read', async () => {
     const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const seed = new Uint8Array(32).fill(23);

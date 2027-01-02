@@ -1,3 +1,4 @@
+import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AutomaticCheckStartRefusalV1Schema } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -896,18 +897,16 @@ export async function runObservedWorkflowSessionStartup(
               const cached = scopeState?.features.find(entry => entry.serverUrl === serverHttpBaseUrl
                 && sameStoredCredentials(entry.credentials, input.request.credentials));
               if (cached) {
-                const snapshot = await cached.promise;
+                const snapshot = await waitForObservation(cached.promise, callerSignal);
                 callerSignal.throwIfAborted();
                 observedFeaturesSnapshot = snapshot;
                 return snapshot;
               }
               const fetchSignal = scopeState?.signal ?? callerSignal;
-              const promise = import('@/features/serverFeaturesClient').then(({ fetchServerFeaturesSnapshot }) =>
-                fetchServerFeaturesSnapshot({
-                  serverUrl: serverHttpBaseUrl,
-                  token: input.request.credentials.token,
-                  signal: fetchSignal,
-                }),
+              const promise = import('@/features/serverFeaturesClient').then(({ fetchServerFeaturesSnapshot, readServerFeaturesAfterHomeReconnect }) =>
+                readServerFeaturesAfterHomeReconnect(input.homeReadConnection, fetchSignal, () => fetchServerFeaturesSnapshot({
+                  serverUrl: serverHttpBaseUrl, token: input.request.credentials.token, signal: fetchSignal,
+                })),
               );
               let entry: CachedFeaturesEntry | undefined;
               if (scopeState && !scopeState.disposed && !scopeState.signal?.aborted) {
@@ -926,7 +925,7 @@ export async function runObservedWorkflowSessionStartup(
                   evict,
                 );
               }
-              const snapshot = await promise;
+              const snapshot = await waitForObservation(promise, callerSignal);
               callerSignal.throwIfAborted();
               observedFeaturesSnapshot = snapshot;
               return snapshot;

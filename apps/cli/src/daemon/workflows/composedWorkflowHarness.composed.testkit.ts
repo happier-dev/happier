@@ -472,6 +472,7 @@ export function workflowDaemonProcess(input: Readonly<{
   isAcceptedAuthorizationCurrent?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['isAcceptedAuthorizationCurrent'];
   encryption?: AdmittedAutomationAccountEncryptionV1;
   credentials?: StoredCredentials;
+  homeReadConnection?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['homeReadConnection'];
   conversationSessionId?: string;
   originAgentTarget?: NonNullable<WorkflowDefinitionV1['defaults']['agentTarget']>;
   originRuntimeSnapshot?: Parameters<typeof projectWorkflowConversationRoleSelection>[0]['runtimeSnapshot'];
@@ -517,6 +518,7 @@ export function workflowDaemonProcess(input: Readonly<{
   const coordinate = createProductionWorkflowRunCoordinator({
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
     token: credentials.token,
+    homeReadConnection: input.homeReadConnection,
     accountId: input.accountId ?? accountId,
     machineId: workflowMachineId,
     resolveAccountEncryption: async () => {

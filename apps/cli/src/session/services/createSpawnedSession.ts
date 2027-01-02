@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { placementFromManagedCreation } from '@/session/creation/retainedSessionPlacement';
 import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -136,6 +137,7 @@ type SeededSessionCreationV1 = Omit<ReplaySeededSessionCreationV1, 'flavor' | 's
   & Partial<Pick<ReplaySeededSessionCreationV1, 'flavor' | 'sourceRecipe'>>;
 
 export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
+  homeReadConnection?: HomeReadConnection;
   poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
   credentials: StoredCredentials;
   /** Private Account custody established by the receiving Action owner for this bearer and Home. */
@@ -397,7 +399,7 @@ async function waitForSpawnedSessionVisibility(params: Readonly<{
 
 async function readKnownSessionAccountEncryptionCurrentness(
   params: Pick<CreateSpawnedSessionParams,
-    'credentials' | 'signal' | 'accountEncryptionCurrentness' | 'launchOperationId'>,
+    'credentials' | 'signal' | 'accountEncryptionCurrentness' | 'launchOperationId' | 'homeReadConnection'>,
   sessionId?: string,
   options?: Readonly<{ forWrite?: boolean }>,
 ): Promise<AccountEncryptionCurrentnessResponse | null> {
@@ -414,17 +416,17 @@ async function readKnownSessionAccountEncryptionCurrentness(
     return params.accountEncryptionCurrentness;
   }
   try {
-    const currentness = options?.forWrite
-      ? await fetchAccountEncryptionCurrentness({
+    const currentness = await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, () => options?.forWrite
+      ? fetchAccountEncryptionCurrentness({
           token: params.credentials.token,
           credentials: params.credentials,
           ...(params.signal ? { signal: params.signal } : {}),
         })
-      : await readAccountEncryptionCurrentnessForRead({
+      : readAccountEncryptionCurrentnessForRead({
           token: params.credentials.token,
           credentials: params.credentials,
           ...(params.signal ? { signal: params.signal } : {}),
-        });
+        }));
     finish('completed', { source: 'fetched' });
     return currentness;
   } catch {
@@ -821,7 +823,8 @@ async function createSeededSpawnedSession(args: Readonly<{
   };
   const settingsRead = params.accountSettings !== undefined
     ? Promise.resolve({ settings: params.accountSettings, rawSettings: params.accountSettings })
-    : resolveAvailableAccountSettingsSnapshot({ credentials: params.credentials, publication: 'invocation', signal: params.signal });
+    : resolveAvailableAccountSettingsSnapshot({ credentials: params.credentials, publication: 'invocation',
+      signal: params.signal, homeConnection: params.homeReadConnection });
   const [accountEncryptionCurrentness, accountSettings, forkBirthSettings] = await Promise.all([
     readKnownSessionAccountEncryptionCurrentness(params, undefined, { forWrite: true }),
     settingsRead,
@@ -846,6 +849,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   const { birth, initialInput } = await commitPreparedSessionBirthV1({
     commit: async () => {
       const created = await getOrCreateSessionByTag({
+        homeReadConnection: params.homeReadConnection,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
         ...(params.creationAuthorization ? { creationAuthorizationToken: params.creationAuthorization.token,
@@ -1283,11 +1287,12 @@ async function createSpawnedSessionInTransportScope(
     const admittedAccount = params.admittedAccount;
     if (admittedAccount?.credentials.token === params.credentials.token
       && normalizeServerHttpBaseUrl(admittedAccount.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(resolveServerHttpBaseUrl())) {
-      if (!await admittedAccount.isCurrent()) {
+      if (!await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, () => admittedAccount.isCurrent())) {
         throw createAuthenticationHttpStatusError(401, 'Requester Account admission retired before spawning session');
       }
     } else {
-      await assertStoredAuthTokenValidForSpawn(params.credentials.token);
+      await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal,
+        () => assertStoredAuthTokenValidForSpawn(params.credentials.token));
     }
   }
   params.signal?.throwIfAborted();
@@ -1301,6 +1306,7 @@ async function createSpawnedSessionInTransportScope(
     const lookup = await lookupSessionsByTags({
       token: params.credentials.token,
       tags: [params.sessionCreationTag],
+      homeReadConnection: params.homeReadConnection,
       ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
       ...(signal ? { signal } : {}),
     });
@@ -1325,7 +1331,7 @@ async function createSpawnedSessionInTransportScope(
     if (existing) {
       const accountEncryptionCurrentness = await readKnownSessionAccountEncryptionCurrentness({ credentials: params.credentials,
         accountEncryptionCurrentness: params.accountEncryptionCurrentness, launchOperationId: params.launchOperationId,
-        signal }, existing.id);
+        homeReadConnection: params.homeReadConnection, signal }, existing.id);
       // A matching creation tag only finds a candidate. The immutable recipe
       // must be authenticated before this branch can rejoin it or attach input.
       if (!accountEncryptionCurrentness) {
@@ -1433,6 +1439,7 @@ async function createSpawnedSessionInTransportScope(
         // Discussion membership. Ordinary tag rejoin owns same-id restoration
         // and live-slot validation before input can attach.
         const current = await getOrCreateSessionByTag({
+          homeReadConnection: params.homeReadConnection,
           ...(params.signal ? { signal: params.signal } : {}),
           ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
           ...pickSessionCreateOriginFields(params),

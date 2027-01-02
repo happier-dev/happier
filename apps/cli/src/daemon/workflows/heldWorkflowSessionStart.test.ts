@@ -1,3 +1,5 @@
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
@@ -405,7 +407,8 @@ async function createFixture(homeNames: keyof typeof secrets,
     botStart?: { memoryEnabled?: boolean }, profileId?: string, modelSelection?: SessionModelSelection,
     capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1,
     promptStack?: import('@happier-dev/protocol/prompts/library/promptStacksV1').PromptStackEntryV1[],
-    pressed?: Parameters<typeof prepareHeldWorkflowSessionStart>[0]['pressed'], initialWorkCapacityLimit?: number) => {
+    pressed?: Parameters<typeof prepareHeldWorkflowSessionStart>[0]['pressed'], initialWorkCapacityLimit?: number,
+    lifetime?: Pick<Parameters<typeof prepareHeldWorkflowSessionStart>[0], 'homeReadConnection' | 'signal'>) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
@@ -417,7 +420,7 @@ async function createFixture(homeNames: keyof typeof secrets,
       } }),
     }, ...(pressed ? { pressed } : {}),
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
-      installation, isCurrent: async () => true, isAcceptedStep });
+      installation, isCurrent: async () => true, isAcceptedStep, ...lifetime });
   };
   // The computer itself is signed in as Alice; only the signed start says whose Session this is.
   const launch = async ({ authorization }: Pick<Awaited<ReturnType<typeof prepare>>, 'authorization'>, options?: LaunchOptions) => {
@@ -692,6 +695,41 @@ const stepStartRefusal = { code: 'target_unavailable', details: { kind: 'automat
   automationId: stepStartRule.automationId, triggerId: stepStartRule.triggerId, reason: 'start_unavailable', name: stepStartRuleName } };
 
 describe('prepareHeldWorkflowSessionStart', () => {
+  it.each(['connection refused', 'restart page'] as const)('keeps a held step waiting when its mint gets %s', async fault => {
+    await withGuestRun('guest', async f => {
+      const connected = Promise.withResolvers<void>();
+      let update: Parameters<HomeReadConnection['subscribe']>[0] | undefined;
+      const homeReadConnection: HomeReadConnection = {
+        read: () => ({ phase: 'offline' }),
+        subscribe(listener) {
+          update = listener;
+          connected.resolve();
+          return () => { update = undefined; };
+        },
+      };
+      const controller = new AbortController();
+      f.post.mockImplementationOnce(async () => {
+        if (fault === 'connection refused') throw new SavedHttpHomeUnavailableError({
+          status: 'server_unreachable', errorMessage: 'Home identity probe failed: network',
+        });
+        return { status: 503, data: 'Restarting',
+          headers: { 'x-happier-retry-reason': 'server_restarting', 'retry-after': '1' } };
+      });
+      const preparation = f.prepare(undefined, undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, undefined, { homeReadConnection, signal: controller.signal });
+      try {
+        expect(await Promise.race([connected.promise.then(() => 'waiting'),
+          preparation.then(() => 'settled', () => 'failed')])).toBe('waiting');
+        update?.({ phase: 'online', lastConnectedAt: 1 });
+        const started = await f.launch(await preparation);
+        expect(started).toMatchObject({ ok: true, session: { created: true } });
+        const [attempted, resumed] = f.post.mock.calls;
+        expect(resumed?.slice(0, 2)).toEqual(attempted?.slice(0, 2));
+        expect(f.rows.size).toBe(1);
+      } finally { controller.abort(); }
+    });
+  });
+
   it('refuses an encrypted enrolled step on its carried Before rule without opening an occurrence', async () => {
     await withGuestRun('guest', async f => {
       const credentials = bindPressedRestrictedStartToCredentials({ token: token('alice'), encryption: null }, runId, 'bob', {

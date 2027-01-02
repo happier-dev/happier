@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect } from '@/api/client/retryHomeOperation';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { randomUUID } from 'node:crypto';
 
@@ -158,6 +159,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const computerStays = !managedCreation && !input.options.managedTargetPlacement;
   const signal = input.signal ?? input.options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
+  const homeReadConnection = input.options.workflowHomeReadConnection;
+  const readHome = <T>(read: () => Promise<T>) => exchangeAfterHomeReconnect(homeReadConnection, signal, read);
   const savedDirect = input.options.transcriptStorage === undefined && computerStays
     && startsDirectBySavedChoiceV1(input.options.spawnActionContext?.admittedPresetSecretBindingsV1, input.agentId);
   const separateUser = (savedDirect || input.options.transcriptStorage === 'direct') && await guestAgentRunsAsAnotherUser({
@@ -343,11 +346,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       && readRestrictedSessionBirthCarrier(authorization)?.birth.sessionId !== movesSession.sessionId) return refuse('move_birth_carrier');
     // Read before the birth, so a conversation that can't be read leaves no empty copy.
     const copied = requester && !options.resume
-      ? await readCopiedSessionRecap({ requester, directory: input.directory, token, authority, signal }).catch(unreadRecap) : undefined;
+      ? await readHome(() => readCopiedSessionRecap({ requester, directory: input.directory, token, authority, signal })).catch(unreadRecap) : undefined;
     if (copied && 'unread' in copied) return { ok: false as const, result: projectSpawnValidationFailure(copied.unread.code, copied.unread.message) };
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
-      : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
+      : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal, homeReadConnection,
       metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation, manager: options.manager,
       discussion: { discussionParticipant: options.discussionParticipant, discussionParticipantLaunch: options.discussionParticipantLaunch },
       onHttpRefusal: status => noteRefusal('birth', status),
@@ -486,9 +489,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     input.accountSettings !== undefined
       ? Promise.resolve(input.accountSettings)
       : resolveAvailableAccountSettings({
-          credentials: input.credentials, publication: 'invocation', signal,
+          credentials: input.credentials, publication: 'invocation', signal, homeConnection: homeReadConnection,
         }),
-    input.readProjectPlacement ? input.readProjectPlacement() : Promise.resolve(undefined),
+    input.readProjectPlacement ? readHome(input.readProjectPlacement) : Promise.resolve(undefined),
   ]);
   if (accountSettingsResult.status === 'rejected') throw accountSettingsResult.reason;
   if (projectResult.status === 'rejected') throw projectResult.reason;
@@ -533,6 +536,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const creationOptions: Parameters<ApiClient['getOrCreateSession']>[0] = {
     ...pickSessionCreateOriginFields(options),
     ...(signal ? { signal } : {}),
+    homeReadConnection,
     tag,
     ...(!preparePendingBirth ? { requestLaunchWitness: true } : {}),
     ...(direct ? { currentStorageState: 'machine_only' as const } : {}),

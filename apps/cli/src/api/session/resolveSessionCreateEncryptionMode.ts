@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import {
   readResourceBirthRecipientStateV1,
   requireAccountSealCurrentnessProofV1,
@@ -7,7 +8,7 @@ import { admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happi
 
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { StoredCredentials } from '@/persistence';
-import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, readServerFeaturesAfterHomeReconnect, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   AccountEncryptionCurrentnessUnavailableError,
   fetchAccountEncryptionCurrentness,
@@ -44,17 +45,18 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
   serverFeaturesSnapshot?: Extract<CliServerFeaturesSnapshot, { status: 'ready' }>;
   acceptedOfflineAccountMode?: AccountEncryptionCurrentnessResponse['mode'];
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<SessionCreateEncryptionModeResolution> {
   params.signal?.throwIfAborted();
-  const readCurrentness = () => fetchAccountEncryptionCurrentness({
+  const readCurrentness = () => exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, () => fetchAccountEncryptionCurrentness({
     token: params.credentials.token, credentials: params.credentials, serverBaseUrl: params.serverBaseUrl,
     ...(params.signal ? { signal: params.signal } : {}),
-  });
+  }));
   // Both observations belong to this creation preflight, but neither consumes
   // the other. Join their lifetimes before deciding the mode or exposing failure.
   const [featuresResult, accountResult] = await Promise.allSettled([
-    params.serverFeaturesSnapshot ?? fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl,
-      ...(params.signal ? { signal: params.signal } : {}) }),
+    params.serverFeaturesSnapshot ?? readServerFeaturesAfterHomeReconnect(params.homeReadConnection, params.signal,
+      () => fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl, signal: params.signal })),
     params.accountEncryptionCurrentness
       ? Promise.resolve(params.accountEncryptionCurrentness)
       : readCurrentness(),

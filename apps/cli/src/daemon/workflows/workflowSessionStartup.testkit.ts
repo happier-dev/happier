@@ -36,7 +36,12 @@ export function createAdmittedWorkflowSessionHost(
 ) {
   const scope = { accountId: readAccountIdFromToken(deps.credentials.token) ?? 'account-1', machineId: deps.machineId };
   const operations = createHostActionOperationRuntime({ machineId: deps.machineId,
-    resolveAccountId: async () => scope.accountId });
+    resolveAccountId: async () => scope.accountId,
+    supportsCoreCancellation: (actionId, input) => actionId === 'session.spawn_new'
+      && typeof input === 'object' && input !== null && 'executionTarget' in input
+      && typeof input.executionTarget === 'object' && input.executionTarget !== null
+      && 'machineId' in input.executionTarget && input.executionTarget.machineId === deps.machineId,
+  });
   const { executor } = createCliActionExecutorHarness({ credentials: deps.credentials, token: deps.credentials.token,
     sessionId: deps.originSessionId ?? 'workflow-test', serverId: deps.serverId, serverIdentityId: deps.serverId,
     serverHttpBaseUrl: resolveServerHttpBaseUrl(), mode: 'plain', ctx: null });

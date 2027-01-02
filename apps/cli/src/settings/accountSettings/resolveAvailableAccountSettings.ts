@@ -1,5 +1,6 @@
 import type { AccountSettings } from '@happier-dev/protocol'
 
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation'
 import type { StoredCredentials } from '@/persistence'
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot'
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext'
@@ -11,6 +12,7 @@ type AccountSettingsReadInput = Readonly<{
   /** Before this process has read any settings, wait for the read that has just begun. */
   waitForFirstRead?: true;
   signal?: AbortSignal;
+  homeConnection?: HomeReadConnection;
 }>
 
 export type AvailableAccountSettingsSnapshot = Pick<AccountSettingsContext, 'settings' | 'rawSettings'>
@@ -35,6 +37,7 @@ export async function resolveAvailableAccountSettingsSnapshot(
       refresh: 'auto',
       publication: params.publication,
       signal: params.signal,
+      homeConnection: params.homeConnection,
     })
     params.signal?.throwIfAborted()
     const settled = params.waitForFirstRead && ctx.source === 'none' && ctx.whenRefreshed ? await ctx.whenRefreshed : ctx

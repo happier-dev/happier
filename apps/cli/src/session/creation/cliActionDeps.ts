@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect } from '@/api/client/retryHomeOperation';
 import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { SessionCreationHomeRefusalError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -618,7 +619,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const launchOperationId = context?.operationAcceptance?.operationId;
       const readSpawnAccountCurrentness = (request: Parameters<typeof fetchAccountEncryptionCurrentness>[0]) =>
         measureSessionLaunchPhase('spawn_requester_account_currentness_preflight', { operationId: launchOperationId },
-          () => fetchAccountEncryptionCurrentness(request));
+          () => exchangeAfterHomeReconnect(params.workflowHomeReadConnection, request.signal,
+            () => fetchAccountEncryptionCurrentness(request)));
       // Another person's Restricted start: Home signed their Account mode into this root, and this
       // Machine may not read their Account. The start consumes that mode and reads nothing.
       const installedRestrictedScope = readRestrictedMachineCredentialScope(params.credentials.token);
@@ -1730,6 +1732,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(creationAuthorization ? { creationAuthorization } : {}),
           ...(callerInputConstraints ? { callerInputConstraints } : {}),
           credentials: startCredentials,
+          homeReadConnection: params.workflowHomeReadConnection,
           ...(admittedRequester ? { admittedAccount: admittedRequester } : {}),
           ...(launchOperationId ? { launchOperationId } : {}),
           ...(crewLeadMemoryEnabled !== undefined ? { admittedCrewLeadMemoryEnabled: crewLeadMemoryEnabled } : {}),

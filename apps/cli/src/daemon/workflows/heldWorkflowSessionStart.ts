@@ -333,7 +333,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: length => seed('request-nonce', length),
     });
     const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
-      serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], ...(signal ? { signal } : {}),
+      serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], homeReadConnection: input.homeReadConnection, ...(signal ? { signal } : {}),
       ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel } : {}) },
         signRequest: signAsThisComputer(token) }
         : { pat: token, authorityCeiling: 'account_automation' as const }) });
@@ -533,7 +533,7 @@ async function preparePlainPressedWorkflowSessionStart(
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: creationKey, target, input: { creationKey } });
   const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
     serverHttpBaseUrl, enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel } : {}) },
-    signRequest: signAsThisComputer(input.credentials.token),
+    signRequest: signAsThisComputer(input.credentials.token), homeReadConnection: input.homeReadConnection,
     ...(signal ? { signal } : {}) });
   if (!minted.ok) {
     if (stepTeamModel && (minted.code === 'credential_scope_denied' || minted.code === 'invalid_envelope')) {

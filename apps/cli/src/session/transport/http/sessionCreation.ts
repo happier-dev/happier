@@ -7,7 +7,9 @@ import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRe
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import axios from '@/api/client/credentialAxios';
-import { type AxiosResponse } from 'axios';
+import { AxiosHeaders, type AxiosResponse } from 'axios';
+import { readRetryLaterReason } from '@happier-dev/connection-supervisor';
+import { exchangeAfterHomeReconnect, isHomeReconnectInterruption, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -90,6 +92,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   authorizeRequest?: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
   validateStatus?: (status: number) => boolean;
 }>): Promise<AxiosResponse<T>> {
   params.signal?.throwIfAborted();
@@ -120,88 +123,116 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   };
   const bindings = params.body.teamCredentialBindings;
   const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
-  const refuseConfirmedCreationFailure = (status: number, data: unknown): void => {
-    if (status < 400) return;
+  const readConfirmedCreationFailure = (status: number, data: unknown): Error | undefined => {
+    if (status < 400) return undefined;
     if (params.body.manager !== undefined && (status === 400 || status === 403 || status === 409)) {
       const refusal = SessionManagerRefusalV1Schema.safeParse(data);
-      if (refusal.success) throw new SessionCreationManagerRefusedError(refusal.data);
+      if (refusal.success) return new SessionCreationManagerRefusedError(refusal.data);
     }
     if (status === 409 && readServerRefusalCode(data) === 'discussion_participant_launch_unavailable') {
-      throw createHttpStatusError(status, 'Invite this Agent again', 'discussion_participant_launch_unavailable');
+      return createHttpStatusError(status, 'Invite this Agent again', 'discussion_participant_launch_unavailable');
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_RECORD_ASSOCIATION_CONFLICT) {
-      throw new SessionCreationCorrespondenceConflictError();
+      return new SessionCreationCorrespondenceConflictError();
     }
     if (status === 409) {
       const updateRequired = readSessionTeamCredentialBindingUpdateRequiredError(data);
-      if (updateRequired) throw updateRequired;
+      if (updateRequired) return updateRequired;
     }
     if (hasTeamCredentialBindings) {
       const rejection = readSessionTeamCredentialBindingRejectedError(data, status);
-      if (rejection) throw rejection;
+      if (rejection) return rejection;
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
-      throw createSessionContentRootUpgradePendingError();
+      return createSessionContentRootUpgradePendingError();
     }
     // Home names this refusal in `code`; its `error` is a sentence.
     if (status === 409 && typeof data === 'object' && data !== null
       && (data as Readonly<Record<string, unknown>>).code === SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE) {
-      throw new SessionCreationHomeRefusalError(status, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE, 'Home refused this Session format for the Account');
+      return new SessionCreationHomeRefusalError(status, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE, 'Home refused this Session format for the Account');
     }
     if (status === 409 && readServerRefusalCode(data) === SESSION_MANAGED_TARGET_BUSY_CODE) {
-      throw createHttpStatusError(status, 'The shared sandbox already has a Session', SESSION_MANAGED_TARGET_BUSY_CODE);
+      return createHttpStatusError(status, 'The shared sandbox already has a Session', SESSION_MANAGED_TARGET_BUSY_CODE);
     }
     const initialTrigger = readSessionCreationInitialTriggerError(data, status);
-    if (initialTrigger) throw initialTrigger;
+    if (initialTrigger) return initialTrigger;
     const initialAccess = readSessionInitialAccessServerError(data, status);
-    if (initialAccess) throw initialAccess;
+    if (initialAccess) return initialAccess;
 
     const rollback = readHomeDomainConfirmedRollbackV1(status, data);
-    if (rollback) throw createHttpStatusError(status, 'Session creation transaction rolled back', rollback.code);
+    if (rollback) return createHttpStatusError(status, 'Session creation transaction rolled back', rollback.code);
     // Availability failures and compatibility negotiation have their own recovery paths.
-    if (!isHomeHttpRefusal(status) || status === 426 || classifyServerEndpointError({ status }).kind === 'server_error') return;
+    if (!isHomeHttpRefusal(status) || status === 426 || classifyServerEndpointError({ status }).kind === 'server_error') return undefined;
 
     const errorCode = readServerRefusalCode(data);
     const reason = data && typeof data === 'object' && 'code' in data
       ? readServerRefusalCode({ error: data.code })
       : null;
     if (status === 400 && errorCode === 'invalid-params' && reason === 'invalid-session-organization-placement') {
-      throw new SessionCreationPlacementError();
+      return new SessionCreationPlacementError();
     }
     // A bare `invalid-params` names no reason. Other requests use the same word, so name this one here.
     const refusal = reason ?? errorCode;
     const code = refusal === 'invalid-params' ? 'home_refused_session_request' : refusal;
-    if (code) throw new SessionCreationHomeRefusalError(status, code);
+    return code ? new SessionCreationHomeRefusalError(status, code) : undefined;
   };
-  const authorizationHeaders = params.authorizeRequest
-    ? await params.authorizeRequest({ method: 'POST', path: '/v1/sessions', body })
-    : { Authorization: `Bearer ${params.token}` };
-  params.signal?.throwIfAborted();
-  if (!authorizationHeaders) throw createHttpStatusError(403, 'Session creation authorization unavailable');
-  const response = await axios.post<T>(`${params.serverUrl}/v1/sessions`, body, {
-    headers: {
-      ...requestOriginHeaders(REQUEST_ORIGIN),
-      ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-      ...(params.requestLaunchWitness ? { [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: '1' } : {}),
-      ...(!params.restrictedSpawn && params.initialProjectKey !== undefined
-        ? { [SESSION_BIRTH_PROJECT_HEADER_V1]: encodeURIComponent(JSON.stringify(params.initialProjectKey)) } : {}),
-      ...(managedBirthHeader ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: managedBirthHeader } : {}),
-      ...(launch.machineId || launch.profileDigest ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(launch) } : {}),
-      ...(params.creationAuthorizationToken ? { [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: params.creationAuthorizationToken } : {}),
-      ...authorizationHeaders,
-      'Content-Type': 'application/json',
-    },
-    // An admitted creation operation owns its lifetime through native open.
-    // Standalone callers without that lifetime retain the existing timeout.
-    timeout: params.signal ? 0 : 60_000,
-    ...(params.signal ? { signal: params.signal } : {}),
-    ...(params.validateStatus ? { validateStatus: params.validateStatus } : {}),
-  }).catch((cause: unknown) => {
-    // A response is handled by the existing refusal/rollback readers. Losing
-    // the response after dispatch cannot prove that Session birth rolled back.
-    if (axios.isAxiosError(cause) && cause.response) {
-      refuseConfirmedCreationFailure(cause.response.status, cause.response.data);
+  // The committed body (including the key, ciphertext and proof) belongs to this
+  // birth. Home looks up that same Account and tag if an answer was lost.
+  const home = typeof body.tag === 'string' && body.tag.length > 0 ? params.homeReadConnection : undefined;
+  const result = await exchangeAfterHomeReconnect(home, params.signal, async () => {
+    let authorizationHeaders: Readonly<Record<string, string>> | null;
+    try {
+      authorizationHeaders = params.authorizeRequest
+        ? await params.authorizeRequest({ method: 'POST', path: '/v1/sessions', body })
+        : { Authorization: `Bearer ${params.token}` };
+    } catch (error) {
+      return { kind: 'failed', error } as const;
     }
+    params.signal?.throwIfAborted();
+    if (!authorizationHeaders) throw createHttpStatusError(403, 'Session creation authorization unavailable');
+    const { answer, rejected } = await axios.post<T>(`${params.serverUrl}/v1/sessions`, body, {
+      headers: {
+        ...requestOriginHeaders(REQUEST_ORIGIN),
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        ...(params.requestLaunchWitness ? { [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: '1' } : {}),
+        ...(!params.restrictedSpawn && params.initialProjectKey !== undefined
+          ? { [SESSION_BIRTH_PROJECT_HEADER_V1]: encodeURIComponent(JSON.stringify(params.initialProjectKey)) } : {}),
+        ...(managedBirthHeader ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: managedBirthHeader } : {}),
+        ...(launch.machineId || launch.profileDigest ? { [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(launch) } : {}),
+        ...(params.creationAuthorizationToken ? { [SESSION_CREATION_AUTHORIZATION_HEADER_V1]: params.creationAuthorizationToken } : {}),
+        ...authorizationHeaders,
+        'Content-Type': 'application/json',
+      },
+      // An admitted creation operation owns its lifetime through native open.
+      // Standalone callers without that lifetime retain the existing timeout.
+      timeout: params.signal ? 0 : 60_000,
+      ...(params.signal ? { signal: params.signal } : {}),
+      ...(params.validateStatus ? { validateStatus: params.validateStatus } : {}),
+    }).then(
+      answer => ({ answer, rejected: undefined }),
+      (error: unknown) => {
+        if (!axios.isAxiosError<T>(error) || !error.response) throw error;
+        return { answer: error.response, rejected: error };
+      },
+    );
+    // Settle a response the Home authored before classifying a transport interruption.
+    const refusal = readConfirmedCreationFailure(answer.status, answer.data);
+    if (refusal) return { kind: 'failed', error: refusal } as const;
+    const refusalCode = readServerRefusalCode(answer.data);
+    if (home && answer.status >= 400 && (!refusalCode || refusalCode === 'server_restarting')) {
+      if (rejected) throw rejected;
+      const headers = answer.headers instanceof AxiosHeaders ? answer.headers : {
+        get: (name: string) => Object.entries(answer.headers ?? {})
+          .find(([header]) => header.toLowerCase() === name.toLowerCase())?.[1],
+      };
+      const failure = createHttpStatusError(answer.status, 'Home could not complete Session creation', refusalCode ?? undefined,
+        refusalCode, readRetryLaterReason(headers));
+      if (isHomeReconnectInterruption(failure)) throw failure;
+    }
+    if (rejected) return { kind: 'failed', error: rejected } as const;
+    return { kind: 'answered', answer } as const;
+  }).catch((cause: unknown) => {
+    // Losing the response after dispatch cannot prove that Session birth rolled back.
     if (readHttpStatus(cause) !== null || classifyHomeDomainHttpMutationFailureV1({
       error: cause, issued: true, aborted: params.signal?.aborted === true,
     }) !== 'outcome_unknown') throw cause;
@@ -210,11 +241,11 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
       cause: { ...serializeAxiosErrorForLog(cause), code: readNormalizedConnectionErrorCode(cause) },
     });
   });
-  refuseConfirmedCreationFailure(response.status, response.data);
+  if (result.kind === 'failed') throw result.error;
   // Cancellation cannot undo a remote commit, but it cannot report success to
   // an invocation that has already retired either.
   params.signal?.throwIfAborted();
-  return response;
+  return result.answer;
 }
 
 export async function getOrCreateSessionByTag(params: Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
@@ -244,6 +275,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   prepareCreationAuthorizationProof?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1['prepareRequestProof'];
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
 }>, olderFormatRefusal?: OlderSessionFormatRefusal): Promise<{
   session: V2SessionByIdResponse['session'];
   created: boolean;
@@ -255,6 +287,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
     credentials: params.credentials,
     serverBaseUrl: serverUrl,
+    homeReadConnection: params.homeReadConnection,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.accountEncryptionCurrentness
       ? { accountEncryptionCurrentness: params.accountEncryptionCurrentness }
@@ -280,15 +313,14 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   const preparedFinalSessionId = params.preparedFinalSessionId
     ?? (desiredSessionEncryptionMode === 'e2ee' ? randomUUID() : undefined);
   const birthServerId = configuration.activeServerId;
-  const { format, credentials } = await resolveSessionBirthEncryption({
+  const { format, credentials } = await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, () => resolveSessionBirthEncryption({
     credentials: params.credentials, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
     homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
     custody: 'local-root', predecessorRejoinCandidate: params.retainedSessionId !== undefined,
     ...(olderFormatRefusal ? { olderFormatRefusal } : {}), signal: params.signal,
-  });
-  const selfLaunch = format === 'self' ? await resolveSessionLaunchInstallation({
-    credentials, serverId: birthServerId, launchMachineId: params.launchMachineId, signal: params.signal,
-  }) : undefined;
+  }));
+  const selfLaunch = format === 'self' ? await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, () =>
+    resolveSessionLaunchInstallation({ credentials, serverId: birthServerId, launchMachineId: params.launchMachineId, signal: params.signal })) : undefined;
   const sessionEncryptionContext = format === 'self' || format === 'legacy'
     ? await resolveSessionEncryptionContext(credentials, { suite: format })
     : null;
@@ -323,6 +355,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
       ? encodeBase64(sessionEncryptionContext.dataEncryptionKey)
       : null;
   const materializedInitialAccessFields = await materializeSessionInitialAccessCreateFields({
+    homeReadConnection: params.homeReadConnection,
     recipientHomeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
     fields: initialAccessFields,
     sessionEncryptionMode: desiredSessionEncryptionMode,
@@ -372,6 +405,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
       ...(params.prepareCreationAuthorizationProof ? { prepareCreationAuthorizationProof: params.prepareCreationAuthorizationProof } : {}),
       ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
+      homeReadConnection: params.homeReadConnection,
       validateStatus: () => true,
     });
   } catch (error) {

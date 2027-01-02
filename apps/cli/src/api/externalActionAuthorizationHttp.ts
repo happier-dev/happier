@@ -9,7 +9,8 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { refuseExternalActionPhase, readSessionInputAdmissionDiagnostic } from '@/daemon/externalActions/externalActionPhase';
-import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { createHttpStatusError, readHomeGatewayPageError } from '@/api/client/httpStatusError';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
@@ -53,6 +54,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   armedActionKey?: ExternalActionExecutionAuthorizationRequestV1['armedActionKey'];
   startsWithoutSignIn?: true;
   pairedAttachedReviewStart?: true;
+  homeReadConnection?: HomeReadConnection;
   signal?: AbortSignal;
 }> & (
   | Readonly<{ pat: string; signRequest?: never }>
@@ -77,24 +79,29 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
         ...(input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
         ...(input.pairedAttachedReviewStart ? { pairedAttachedReviewStart: true } : {}),
         ...(input.installationProof ? { installationProof: input.installationProof } : {}) };
-    const headers = input.signRequest ? await input.signRequest(path, body)
-      : { Authorization: `Bearer ${input.pat}`, 'Content-Type': 'application/json',
-        ...(input.authorityCeiling === 'account_automation'
-          || input.authorityCeiling === undefined
-            && readAuthTokenProvenance(decodeJwtPayload(input.pat), { allowLegacyHome: false })?.provenance.kind === 'terminal'
-          ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
-    if (!headers) return { ok: false, code: 'auth_unavailable' };
-    response = await axios.post<unknown>(
-      `${input.serverHttpBaseUrl}${path}`, body,
-      {
-        headers: { ...headers, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
-        // An admitted Action owns cancellation; authorization preparation must
-        // not impose a shorter lifetime on that still-current operation.
-        timeout: input.signal ? 0 : 15_000,
-        ...(input.signal ? { signal: input.signal } : {}),
-        validateStatus: () => true,
-      },
-    );
+    response = await exchangeAfterHomeReconnect(input.homeReadConnection, input.signal, async () => {
+      const headers = input.signRequest ? await input.signRequest(path, body)
+        : { Authorization: `Bearer ${input.pat}`, 'Content-Type': 'application/json',
+          ...(input.authorityCeiling === 'account_automation'
+            || input.authorityCeiling === undefined
+              && readAuthTokenProvenance(decodeJwtPayload(input.pat), { allowLegacyHome: false })?.provenance.kind === 'terminal'
+            ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
+      if (!headers) return null;
+      const answer = await axios.post<unknown>(
+        `${input.serverHttpBaseUrl}${path}`, body,
+        {
+          headers: { ...headers, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+          // An admitted Action owns cancellation through authorization preparation.
+          timeout: input.signal ? 0 : 15_000,
+          ...(input.signal ? { signal: input.signal } : {}),
+          validateStatus: () => true,
+        },
+      );
+      const interruption = input.homeReadConnection && readHomeGatewayPageError(answer.status, answer.data);
+      if (interruption) throw interruption;
+      return answer;
+    });
+    if (!response) return { ok: false, code: 'auth_unavailable' };
   } catch (error) {
     refuseExternalActionPhase('authorization_mint_http', input.machineId, error);
     if (error instanceof SignedHomeAuthorizationHttpError

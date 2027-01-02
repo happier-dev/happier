@@ -1,3 +1,4 @@
+import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { AdmitWorkflowSessionCopySource } from './workflowSessionProjectCopy';
 import { nativeLaunchBoundary, deliverMuseToSshGuest, installPoolPublisherFixture, startWorkflowWithSelectedFreshSession } from './composedWorkflowHarnessCases.composed.testkit';
@@ -24,7 +25,9 @@ import * as fsPromises from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import axios from 'axios';
+import axios, { AxiosHeaders } from 'axios';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -2577,6 +2580,101 @@ describe('composed Workflow front door and claimed execution', () => {
     expect(kit.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false });
     expect(titles.get(freshThird ? 'fresh-2' : 'fresh-1')).toBe(freshThird ? '3 · Name' : '1 · One');
   });
+
+  it.each(['connection refused', 'restart page', 'Stop', 'named refusal'] as const)(
+    'handles %s during the creation-key lookup of one of three parallel Session steps', async fault => {
+      const runId = randomUUID();
+      const directory = await projectDirectory();
+      const definition: WorkflowDefinitionV1 = {
+        version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
+        blocks: [{ kind: 'parallel', id: 'batch', failurePolicy: 'collect_outcomes',
+          branches: ['one', 'two', 'three'].map(id => ({ id, blocks: [
+            step('launch-' + id, { execution: { conversation: { kind: 'fresh' } } }),
+          ] })) }],
+      };
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {} })));
+      const listening = Promise.withResolvers<void>();
+      type HomeState = ReturnType<HomeReadConnection['read']>;
+      let state: HomeState = { phase: 'online', lastConnectedAt: 1 };
+      const listeners = new Set<(value: HomeState) => void>();
+      const homeReadConnection: HomeReadConnection = {
+        read: () => state,
+        subscribe(listener) {
+          listeners.add(listener);
+          listener(state);
+          listening.resolve();
+          return () => { listeners.delete(listener); };
+        },
+      };
+      const spawns: string[] = [];
+      sessionReadiness.start = async () => {
+        const id = 'fresh-' + (spawns.length + 1);
+        spawns.push(id);
+        return { type: 'success', sessionId: id, sessionCreationOutcome: {
+          disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+        } };
+      };
+      const sessionInput = sessionInputBoundary();
+      sessionInput.observe.mockImplementation(async request => {
+        await request.onInputMaterialized?.(Date.now());
+        return { ok: true, sessionId: request.sessionId, localId: request.localId, result: { kind: 'final_text', text: 'done' } };
+      });
+      const lookups = new Map<string, number>();
+      let cut: string | undefined;
+      vi.mocked(axios.post).mockImplementation(async (url, body) => {
+        const tag = String(url).endsWith('/v2/sessions/lookup-by-tags')
+          ? SessionLookupByTagsRequestV2Schema.parse(body).tags[0]
+          : undefined;
+        if (tag?.startsWith('create:v1:')) {
+          lookups.set(tag, (lookups.get(tag) ?? 0) + 1);
+          if (!cut && lookups.size === 3) {
+            cut = tag;
+            if (fault === 'named refusal') return { status: 503, data: { error: 'session_capacity_exhausted' } };
+            state = { phase: 'offline', lastConnectedAt: 1 };
+            if (fault === 'restart page') return { status: 503, data: 'Restarting',
+              headers: new AxiosHeaders({ 'X-Happier-Retry-Reason': 'server_restarting', 'Retry-After': '1' }) };
+            throw new SavedHttpHomeUnavailableError({
+              status: 'server_unreachable', errorMessage: 'Home identity probe failed: network',
+            });
+          }
+        }
+        return await writeSessionReadiness(String(url), body);
+      });
+      const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+      const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+      const controller = new AbortController();
+      const coordinate = workflowDaemonProcess({ storage: kit, sessionInput, directory, homeReadConnection });
+      const running = coordinate({
+        runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope, signal: controller.signal,
+      });
+      const stopped = running.catch((error: unknown) => error);
+      const progress = () => JSON.stringify(kit.rows().map(({ index }) => openRowProgress(kit, index)));
+      try {
+        if (fault !== 'named refusal') {
+          expect(await Promise.race([listening.promise.then(() => 'waiting'), running.then(() => 'settled')]), progress()).toBe('waiting');
+          await vi.waitFor(() => expect(sessionInput.observe, progress()).toHaveBeenCalledTimes(2));
+          if (fault === 'Stop') {
+            await kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision });
+            controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+          } else {
+            state = { phase: 'online', lastConnectedAt: 2 };
+            for (const listener of listeners) listener(state);
+          }
+        }
+        const result = fault === 'Stop' ? await stopped : await running;
+        await vi.waitFor(() => expect(listeners.size).toBe(0));
+        expect(cut, progress()).toBeDefined();
+        const recovered = fault === 'connection refused' || fault === 'restart page';
+        expect(lookups.get(cut!)).toBe(recovered ? 2 : 1);
+        expect(new Set(spawns).size, progress()).toBe(recovered ? 3 : 2);
+        expect(sessionInput.observe).toHaveBeenCalledTimes(recovered ? 3 : 2);
+        if (recovered) expect(result, progress()).toMatchObject({ state: 'succeeded' });
+        if (fault === 'Stop') expect(result, progress()).toBeInstanceOf(WorkflowRuntimeInterruption);
+      } finally {
+        controller.abort();
+        await running.catch(() => undefined);
+      }
+    });
 
   it('launches a Session step with the workflow\'s connected account, saved secret and New Session choices', async () => {
     const runId = '15151515-1515-4515-8515-151515151517';

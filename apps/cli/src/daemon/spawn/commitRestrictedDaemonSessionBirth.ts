@@ -48,6 +48,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   manager?: SessionManagerV1;
   keptOutsideHome?: boolean;
   signal?: AbortSignal;
+  homeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   onHttpRefusal?: (status: number) => void;
 }>) {
   const { authorization, authority, token, metadata, signal } = input;
@@ -99,6 +100,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
     launchMachineId: binding.machineId, launchInstallationId: binding.installationId, accountEncryptionMode: mode,
     body: agentStartWorkDepth === undefined ? body : { ...body, workDepth: agentStartWorkDepth },
     authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
+    homeReadConnection: input.homeReadConnection,
     validateStatus: () => true,
   });
   if (response.status !== 200) input.onHttpRefusal?.(response.status);

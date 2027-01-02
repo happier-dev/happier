@@ -180,7 +180,7 @@ import {
   type ConnectedServiceProfileListResult,
 } from './client/connectedServiceCredentialApi';
 export { ConnectedServiceCredentialUnsupportedFormatError } from './client/connectedServiceCredentialApi';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, readHttpStatus } from './client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, readHomeRefusalCode, readHttpStatus, readServerRefusalCode } from './client/httpStatusError';
 import {
   createConnectedServiceQuotaApiError,
   createConnectedServiceQuotaHttpStatusError,
@@ -238,6 +238,7 @@ import type {
 } from '@happier-dev/protocol';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
 import { createSessionContentRootUpgradePendingError, readOlderSessionFormatRefusal, resolveSessionBirthEncryption, type OlderSessionFormatRefusal } from '@/api/session/rotatedSessionBirth';
+import { exchangeAfterHomeReconnect, isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { readCliAccountPredecessorHistory, resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
@@ -398,6 +399,7 @@ type SessionCreationOptions = import('@happier-dev/protocol').SessionCreateOrigi
     /** Machine chosen by admitted requester custody for the daemon's installation proof. */
     localBirthMachineId?: string,
     signal?: AbortSignal,
+    homeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection,
 };
 
 type PendingSessionBirthObservation = Required<Pick<Parameters<typeof resolveSessionCreateEncryptionMode>[0],
@@ -766,6 +768,7 @@ export class ApiClient {
       credentials: this.credential,
       serverBaseUrl,
       ...acceptedOffline,
+      homeReadConnection: opts.homeReadConnection,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     if (encryptionModeResolution.status === 'currentness_unavailable') {
@@ -798,22 +801,21 @@ export class ApiClient {
       && !this.credential.requesterSessionCredentialScope;
     const holdsAccountContentRoot = requesterEncryption !== null && requesterEncryption !== undefined
       && (requesterEncryption.type !== 'dataKey' || requesterEncryption.contentRoot !== undefined);
-    const { format, credentials: resourceCredentials } = await resolveSessionBirthEncryption({
+    const { format, credentials: resourceCredentials } = await exchangeAfterHomeReconnect(opts.homeReadConnection, opts.signal, () => resolveSessionBirthEncryption({
       credentials: this.credential, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
       homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
       // The controller runs the Agent for managed files and for its own sandbox. It holds the Account's secret, as for any Session.
       custody: managedCreation && !(managedCreation.controller?.machineId === this.localMachineId && usesLocalMachineAccountRoot && holdsAccountContentRoot) ? 'public-recipient' : 'local-root',
       predecessorRejoinCandidate: !usesLocalMachineAccountRoot && !usesRequesterAccountRoot,
       ...(olderFormatRefusal ? { olderFormatRefusal } : {}), signal: opts.signal,
-    });
+    }));
     const launchInstallationId = format === 'self' ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
     if (format === 'self' && (!localBirthMachineId || !launchInstallationId)) throw createSessionContentRootUpgradePendingError();
     if (format === 'self' && usesRequesterAccountRoot && !accountEncryptionCurrentness.rotatedContentKeyFingerprint) {
       // Predecessor owner metadata uses the Account's separate classical key.
       if (accountWritePolicy.writeRule === 'predecessor') {
-        await resolveCliAccountContentStorageForIdentity({
-          currentness: accountEncryptionCurrentness, credentials: this.credential, signal: opts.signal,
-        });
+        await exchangeAfterHomeReconnect(opts.homeReadConnection, opts.signal, () =>
+          resolveCliAccountContentStorageForIdentity({ currentness: accountEncryptionCurrentness, credentials: this.credential, signal: opts.signal }));
       }
       opts.signal?.throwIfAborted();
     }
@@ -835,6 +837,7 @@ export class ApiClient {
       ? encodeBase64(encryptionContext.dataEncryptionKey) : null;
     const ownerRecipientFingerprint = encryptionContext?.recipientFingerprint;
     const materializedInitialAccessCreateFields = await materializeSessionInitialAccessCreateFields({
+      homeReadConnection: opts.homeReadConnection,
       recipientHomeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
       fields: initialAccessCreateFields,
       sessionEncryptionMode: desiredSessionEncryptionMode,
@@ -875,6 +878,7 @@ export class ApiClient {
     const request: Parameters<typeof postSessionCreationRequest<CreateSessionResponse>>[0] = {
       serverUrl: serverBaseUrl,
       token: this.credential.token,
+      homeReadConnection: opts.homeReadConnection,
       accountEncryptionMode: accountEncryptionCurrentness.mode,
       ...((!recipe?.managedCreation || ownerRecipientFingerprint !== undefined) && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
         ? { localBirthMachineId } : {}),
@@ -1278,7 +1282,14 @@ export class ApiClient {
           // A Session already exists when access-key preparation starts.
           // Reconcile it by replaying the same creation tag.
           const retryableSessionAccessFailure = preparingSessionAccess && classifyServerEndpointError(error).retryable;
-          if ((outcomeUnknown || isRetryable5xx || retryableHomeRefusal || retryableSessionAccessFailure) && attempt < retryMaxAttempts) {
+          const birthRefusal = axios.isAxiosError(error) ? readServerRefusalCode(error.response?.data) : readHomeRefusalCode(error);
+          // The exchange settles named refusals before considering reconnect. A lost
+          // reply's outcome_unknown carries the sanitized transport cause for this check.
+          const reconnectOwnsBirthRetry = opts.homeReadConnection && signal && opts.tag.length > 0
+            && (!birthRefusal || birthRefusal === 'server_restarting') && isHomeReconnectInterruption(error);
+          const retryBirth = !reconnectOwnsBirthRetry
+            && (outcomeUnknown || isRetryable5xx || retryableHomeRefusal);
+          if ((retryBirth || retryableSessionAccessFailure) && attempt < retryMaxAttempts) {
             // Do not log raw Axios errors: they can contain bearer tokens or vendor keys.
             logger.debug('[API] [WARN] getOrCreateSession creation receipt unavailable, retrying the same tag:', serializeAxiosErrorForLog(error));
             const delayMs = Math.min(retryMaxDelayMs, retryBaseDelayMs * Math.pow(2, attempt - 1));
