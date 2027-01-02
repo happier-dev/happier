@@ -1,9 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { fetchChanges, fetchChangesAccountId } from './changes';
+import { fetchChanges, fetchChangesAccountId, hasPhysicalSessionDeletion } from './changes';
 import { HttpStatusError } from './client/httpStatusError';
 
 vi.mock('axios');
+
+describe('physical Session deletion', () => {
+  it.each([
+    { title: 'physical deletion of the recorded Session', status: 200, entityId: 'old-session', hint: { v: 2, lifecycle: 'deleted' }, expected: true },
+    { title: 'a different Session', status: 200, entityId: 'different-session', hint: { v: 2, lifecycle: 'deleted' }, expected: false },
+    { title: 'Account-relative removal', status: 200, entityId: 'old-session', hint: { v: 1, lifecycle: 'deleted' }, expected: false },
+    { title: 'withdrawn access', status: 200, entityId: 'old-session', hint: null, expected: false },
+    { title: 'Home unavailable', status: 503, entityId: 'old-session', hint: { v: 2, lifecycle: 'deleted' }, expected: false },
+  ])('requires Home evidence for $title', async ({ status, entityId, hint, expected }) => {
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      const target = new URL(String(url));
+      if (options?.headers?.Authorization !== 'Bearer requester') return { status: 403, data: {} };
+      if (target.pathname === '/v2/cursor') return { status: 200, data: { cursor: 9, changesFloor: 7 } };
+      if (target.pathname !== '/v2/changes' || target.searchParams.get('after') !== '7'
+        || target.searchParams.get('sessionId') !== 'old-session') return { status: 400, data: {} };
+      return { status, data: { changes: [{ cursor: 8, kind: 'session', entityId, changedAt: 1, hint }], nextCursor: 9 } };
+    });
+    await expect(hasPhysicalSessionDeletion({ token: 'requester', sessionId: 'old-session' })).resolves.toBe(expected);
+  });
+});
 
 describe('fetchChanges', () => {
   it('requests only caller-consumed domains while accepting an older unselected response', async () => {

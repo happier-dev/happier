@@ -4,6 +4,7 @@ import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/session
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import type { StoredCredentials } from '@/persistence';
+import { hasPhysicalSessionDeletion } from '@/api/changes';
 import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { resolveSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -508,10 +509,22 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     }
     const machineId = params.progress.workspace?.descriptor?.machineId;
     if (!machineId) return unavailable;
+    let sessionNotFound = false;
     const authorized = await resolveWorkflowAuthorizedSession({ credentials: params.credentials, machineId,
-      sessionId: execution.sessionId,
+      sessionId: execution.sessionId, exact: true,
+      onUnavailable: ({ observed }) => {
+        sessionNotFound = observed.kind === 'unavailable' && observed.ids?.[0] === 'session_not_found';
+      },
       ...(params.signal ? { signal: params.signal } : {}) });
-    if (!authorized) return unavailable;
+    if (!authorized) {
+      // The detail read also hides Sessions the requester lost access to. Only
+      // Home's physical deletion fact proves the recorded Session is gone.
+      if (sessionNotFound && await hasPhysicalSessionDeletion({ token: params.credentials.token,
+        sessionId: execution.sessionId, ...(params.signal ? { signal: params.signal } : {}) })) {
+        return { ...unavailable, activity: 'not_active' };
+      }
+      return unavailable;
+    }
     const observed = await observeWorkflowSessionInputResult({ credentials: params.credentials,
       sessionId: execution.sessionId, localId: execution.localInputId, snapshotAtMs: Date.now(),
       resolvedSessionTarget: authorized.target,

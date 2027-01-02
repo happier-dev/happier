@@ -14,7 +14,7 @@ export type WorkflowAuthorizedSession = Readonly<{
 }>;
 
 export async function resolveWorkflowAuthorizedSession(params: Readonly<{
-  credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal;
+  credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal; exact?: true;
   homeReadConnection?: HomeReadConnection;
   sessionCreationTag?: SessionCreationTagV1;
   /** What `sessionCreationTag` was derived from. */
@@ -40,7 +40,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   const target = enrolled ? enrolled.target : await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, () => resolveSessionTransportContext({ reason: 'session-control',
     usage: heldRun ? 'read' : 'owner-read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
-    ...(heldRun && params.creationKey !== undefined ? { exact: true } : {}),
+    ...(params.exact || (heldRun && params.creationKey !== undefined) ? { exact: true } : {}),
     ...(!heldRun && params.observedSession ? { session: params.observedSession } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}),

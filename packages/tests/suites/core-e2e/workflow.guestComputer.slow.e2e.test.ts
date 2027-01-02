@@ -1190,6 +1190,7 @@ it('finishes a three-Account Workflow with its accepted Preset after the author 
 it.each([
   { mode: 'plain', recovery: 'fresh_agent', signIn: 'kept' },
   { mode: 'encrypted', recovery: 'fresh_agent', signIn: 'kept' },
+  { mode: 'plain', recovery: 'fresh_agent', signIn: 'deleted' },
   { mode: 'plain', recovery: 'same_conversation', signIn: 'own' },
   { mode: 'encrypted', recovery: 'same_conversation', signIn: 'own' },
   { mode: 'plain', recovery: 'fresh_agent', signIn: 'pool' },
@@ -1197,15 +1198,19 @@ it.each([
   { mode: 'encrypted', recovery: 'fresh_agent', signIn: 'held-pool' },
   { mode: 'encrypted', recovery: 'same_conversation', signIn: 'pool' },
   { mode: 'encrypted', recovery: 'same_conversation', signIn: 'moved-pool' },
-] as const)("WAITDATE lets a Full guest retry a later interrupted step ($mode, $recovery, $signIn)", async ({ mode, recovery, signIn }) => {
+] as const)("retries a later interrupted Workflow step ($mode, $recovery, $signIn)", async ({ mode, recovery, signIn }) => {
   const { owner, guest, stranger } = people[mode];
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `guest-exit-${mode}-${signIn}-${recovery}`),
     captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
-  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
-  if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const deletesSession = signIn === 'deleted';
+  const machine = await fixture.enrollDaemon(deletesSession ? guest : owner,
+    { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  if (!deletesSession) {
+    expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+      principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
+    if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  }
 
   const { machineId } = machine.target;
   const onMachine = { executionRunTargetMachineId: machineId,
@@ -1246,6 +1251,7 @@ it.each([
       restoreWorkspace: { kind: 'unavailable', reason: 'workspace_unavailable' },
       ...(recovery === 'same_conversation' ? { continueSameConversation: { kind: 'available' } } : {}),
     });
+    return recoveryAvailability;
   };
   const modelSelection = { v: 1 as const, updatedAt: Date.now(), ref: {
     agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: 'claude-haiku-4-5',
@@ -1282,21 +1288,29 @@ it.each([
   const starter = signIn === 'own' ? await fixture.enrollDaemon(guest) : undefined;
   const word = `guest-exit-${randomUUID()}`;
   const retryWord = `guest-retry-${randomUUID()}`;
+  const followUpWord = `follow-up-${randomUUID()}`;
   const { exact, pid, sessionId, settledWait } = await guest.withPersonActionClient(async execute => {
     const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
       runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
-        version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
-          kind: 'wait', id: 'expired', waitEndsAt: new Date(Date.now() - 60_000).toISOString(), document: document('Prior question'),
-        }, ...(retriesOnCurrentPoolMember ? [{
+        version: 1, inputs: [], defaults: { ...(!deletesSession ? { agentTarget } : {}), permissionMode: 'read-only' }, blocks: [
+        deletesSession ? { kind: 'action', id: 'before-exit', actionId: 'machines.list', input: {} }
+          : { kind: 'wait', id: 'expired', waitEndsAt: new Date(Date.now() - 60_000).toISOString(), document: document('Prior question') },
+        ...(retriesOnCurrentPoolMember ? [{
           kind: 'step', id: 'seed', document: document('Set up the conversation'), input: [],
           execution: { conversation: { kind: 'fresh' }, modelSelection, connectedServices }, result: { kind: 'text' },
         }] : []), {
           kind: 'step', id: 'exits', document: document(`${word} lsl 400 20 100 `), input: [],
           execution: retriesOnCurrentPoolMember
             ? { conversation: { kind: 'from_step', producer: { blockId: 'seed', scope: { kind: 'current' } } }, modelSelection, connectedServices }
-            : { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) },
+            : { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}),
+              ...(deletesSession ? { agentTarget, modelSelection } : {}) },
           result: { kind: 'text' },
-        }, ...(signIn === 'held-pool' && nextCredential ? [{
+        }, ...(deletesSession ? [{
+          kind: 'step', id: 'follow-up', document: document(followUpWord), input: [],
+          execution: { conversation: { kind: 'from_step', producer: { blockId: 'exits', scope: { kind: 'current' } } },
+            agentTarget, modelSelection, connectedServices },
+          result: { kind: 'text' },
+        }] : []), ...(signIn === 'held-pool' && nextCredential ? [{
           kind: 'step', id: 'later', document: document('Use the separately selected account'), input: [],
           execution: { conversation: { kind: 'fresh' }, modelSelection, connectedServices: nextCredential.choice },
           result: { kind: 'text' },
@@ -1319,9 +1333,10 @@ it.each([
     const pid = launched?.pid;
     if (typeof pid !== 'number') throw new Error('Missing fixture Agent process');
     const invocations = await loadInvocations(execute, run.id);
-    const settledWait = invocations.find(row => row.progress.invocationPath.blockId === 'expired');
-    if (!settledWait) throw new Error('Missing settled date in Run History');
-    expect(settledWait).toMatchObject({ index: { lifecycle: 'skipped' }, progress: { reason: { code: 'wait_expired' } } });
+    const settledWait = invocations.find(row => row.progress.invocationPath.blockId === (deletesSession ? 'before-exit' : 'expired'));
+    if (!settledWait) throw new Error('Missing prior step in Run History');
+    expect(settledWait).toMatchObject(deletesSession ? { index: { lifecycle: 'completed' } }
+      : { index: { lifecycle: 'skipped' }, progress: { reason: { code: 'wait_expired' } } });
     const held = invocations.find(row => row.progress.invocationPath.blockId === 'exits');
     if (!held) throw new Error('Missing running invocation');
     const exact = { runId: run.id, invocationId: held.index.id };
@@ -1370,6 +1385,15 @@ it.each([
     }
     if (retriesOnCurrentPoolMember || signIn === 'moved-pool') await movePool?.();
     await requireComputerRecovery(exact);
+    if (deletesSession) {
+      if (await hasLiveMarker()) await act(execute, 'session.stop', { sessionId });
+      await waitFor(async () => !(await hasLiveMarker()),
+        { timeoutMs: 180_000, context: 'the stopped step Session retires its live marker' });
+      await act(execute, 'session.delete', { sessionId });
+      const recoveryAvailability = await requireComputerRecovery(exact);
+      expect(recoveryAvailability?.continueSameConversation).toMatchObject({ kind: 'unavailable' });
+      expect(recoveryAvailability?.reattach).toMatchObject({ kind: 'unavailable' });
+    }
     const interrupted = await loadRun(execute, exact.runId);
     const input = { runId: interrupted.id, expectedRevision: interrupted.revision,
       invocation: { recordId: exact.invocationId }, causalInvocationIds: [exact.invocationId], conversation: recovery,
@@ -1402,7 +1426,7 @@ it.each([
     })))).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
     const sent = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(retryWord));
     const afterRetry = await loadInvocations(execute, exact.runId);
-    const expiredWaits = afterRetry.filter(row => row.progress.invocationPath.blockId === 'expired');
+    const expiredWaits = afterRetry.filter(row => row.progress.invocationPath.blockId === settledWait.progress.invocationPath.blockId);
     expect(expiredWaits.map(({ index, progress }) => ({ index, progress }))).toEqual([
       { index: settledWait.index, progress: settledWait.progress },
     ]);
@@ -1415,10 +1439,17 @@ it.each([
     const execution = retried?.progress.execution;
     if (execution?.kind !== 'session') throw new Error('The retry did not record its Session');
     if (recovery === 'same_conversation') expect(execution.sessionId).toBe(sessionId);
-    if (retriesOnCurrentPoolMember || signIn === 'moved-pool') {
+    if (deletesSession) {
+      expect(execution.sessionId).not.toBe(sessionId);
+      expect(afterRetry.find(row => row.progress.invocationPath.blockId === 'follow-up')).toMatchObject({
+        index: { lifecycle: 'completed' }, progress: { execution: { kind: 'session', sessionId: execution.sessionId } },
+      });
+      expect(retryEvents.some(event => event.type === 'sdk_stdin' && String(event.userText).includes(followUpWord))).toBe(true);
+    }
+    if (deletesSession || retriesOnCurrentPoolMember || signIn === 'moved-pool') {
       const invoke = retryEvents.find(event =>
         event.type === 'invocation' && event.invocationId === retryInputs[0]?.invocationId);
-      if (retriesOnCurrentPoolMember) {
+      if (deletesSession || retriesOnCurrentPoolMember) {
         expect(execution.sessionId).not.toBe(sessionId);
         expect(invoke?.argv).toContain(modelSelection.ref.modelId);
       }
