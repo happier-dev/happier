@@ -339,6 +339,7 @@ const storage = vi.hoisted(() => ({ home: '', persistedToken: 'df38-owner-token'
   credentials: { token: 'df38-owner-token', encryption: null }, io: vi.fn(),
   ordinaryStoredCredentials: false,
   runnerCommand: '', runnerExited: false, sourceChecks: null as Array<{ command: string; args: string[] }> | null,
+  interceptSessionHost: false,
   beforeHostReady: null as (() => Promise<void>) | null,
   beforeHostedRunnerStopRegistration: null as (() => Promise<void>) | null,
   sessionHostCleanups: [] as Array<() => Promise<void>>,
@@ -411,7 +412,7 @@ vi.mock('node:child_process', async importOriginal => {
       return processCheck;
     }
     const options = args[2];
-    if (storage.runnerSpawn && Array.isArray(argv) && argv.includes('session-host')) {
+    if ((storage.interceptSessionHost || storage.runnerSpawn) && Array.isArray(argv) && argv.includes('session-host')) {
       // The OS process is synthetic; the actual host admits each Session over
       // its owner-only endpoint and runs the retained command in its scope.
       const hostProcess = new EventEmitter();
@@ -2993,6 +2994,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     });
     storage.sourceChecks = [];
     storage.runnerWrapperPid = process.pid + 1_000_000;
+    // The host can start before the Add admission hook supplies the runner.
+    storage.interceptSessionHost = true;
     storage.runnerCommand = `${process.execPath} ${join(process.cwd(), 'src', 'index.ts')} custom-acp`;
     storage.runnerExited = false;
     storage.io.mockImplementation((...args: Parameters<typeof import('socket.io-client')['io']>) => {
@@ -3038,6 +3041,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       await mutationCustody.close();
       reads.mockRestore(); writes.mockRestore(); kill.mockRestore(); metadataWrites.mockRestore(); stopTransport.mockRestore();
       if (originalSocket) storage.io.mockImplementation(originalSocket); else storage.io.mockReset();
+      storage.interceptSessionHost = false;
       storage.runnerCommand = ''; storage.runnerExited = false; storage.runnerWrapperPid = 0;
       storage.runnerSpawn = null; storage.runnerBootstrapPath = ''; storage.sourceChecks = null;
     })();
@@ -4900,6 +4904,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }));
     if (!producedDescriptor) throw new Error(`Real spawn preparation did not publish the retained descriptor: ${JSON.stringify(descriptorPreparation)}`);
     storage.runnerWrapperPid = process.pid + 1_000_000;
+    storage.interceptSessionHost = true;
     storage.runnerCommand = `${process.execPath} /tmp/versions/0.2.10/package-dist/index.mjs custom-acp --happy-starting-mode remote --started-by daemon`;
     storage.runnerExited = false;
     // The synthetic launcher already has an OS identity above. Supply its same
@@ -5014,6 +5019,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       await daemonMutationCustody.close();
       if (previousSocketBoundary) storage.io.mockImplementation(previousSocketBoundary);
       else storage.io.mockReset();
+      storage.interceptSessionHost = false;
       storage.runnerCommand = ''; storage.runnerExited = false; storage.runnerWrapperPid = 0;
       storage.runnerWrapperStartTimeMs = 2; storage.procfsRoot = '';
       storage.runnerSpawn = null; storage.runnerBootstrapPath = '';
