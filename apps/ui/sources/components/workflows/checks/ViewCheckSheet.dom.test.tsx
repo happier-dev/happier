@@ -81,6 +81,7 @@ const { SessionGoalScriptConditions } = await import('@/components/sessions/work
 const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
 const { openMonitoringMetricCheck, projectMonitoringMetricChecks } = await import('./monitoringMetricChecks');
 const { showCheckNumberPickSheet } = await import('./CheckNumberPickSheet');
+const { addNumberCheck } = await import('./addNumberCheck');
 const { showDiscussionCheckSheet } = await import('./DiscussionCheckSheet');
 const { createWorkflowDefinition, deleteWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
@@ -1063,6 +1064,17 @@ it('tells about an event of a connected service or an MCP server, and opens that
     const picked = vi.fn();
     const open = () => act(async () => { showCheckNumberPickSheet({ lifetime, onPick: () => {}, onPickScript: () => {}, onPickDiscussion: () => {}, onPickEvent: event => { picked(event); showEventCheckSheet({ event, lifetime }); } }); });
     const row = ({ pluginId, localId }: Readonly<{ pluginId: string; localId: string }>) => `check-number.event.${pluginId}/${localId}`;
+    // Somebody who brings a limit is asked for a number: an event has none to compare.
+    await act(async () => { await addNumberCheck(lifetime); });
+    await app.until(() => app.find(row(mail)));
+    await app.press('check-number.back');
+    await app.until(() => !app.find('check-number.back') && !app.find('check-number.search'));
+    await act(async () => { await addNumberCheck(lifetime, { rule: { side: 'above', limit: 30, unit: 'ms' } }); });
+    await app.until(() => app.find('check-number-sheet') && app.text().includes('Orders'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(app.find(row(mail))).toBeNull();
+    await app.press('check-number.back');
+    await app.until(() => !app.find('check-number.back') && !app.find('check-number.search'));
     await open();
     await app.until(() => app.find(row(mail)) && app.find(row(mcp.eventRef)));
     expect(app.find(row(mail))?.textContent).toContain('Mail');
@@ -2187,6 +2199,13 @@ it('saves the same statement binding from its plugin page and Monitoring, with t
         expect(readings[1]).toEqual(readings[0]);
         // Both tell when it gets slower, without the person turning the sentence round.
         for (const saved of automations.creates) expect(JSON.stringify(saved)).toContain('"direction":"above"');
+        // A limit that somebody brought along stands in this number's window too.
+        await act(async () => { await addNumberCheck(lifetime, { rule: { side: 'above', limit: 40 } }); });
+        await app.press(READING);
+        await app.press('check-number.option.Orders');
+        await app.press('check-number.option.select id from orders');
+        await app.until(() => app.find('view-check.limit-field'));
+        expect((app.find('view-check.limit-field') as HTMLInputElement).value).toBe('40');
     } finally {
         adapter.dispose();
         host.dispose?.();

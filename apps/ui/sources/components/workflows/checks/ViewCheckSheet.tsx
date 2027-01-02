@@ -98,6 +98,7 @@ type QualifiedCheckSheetProps = Readonly<{
     source: QualifiedCheckSource;
     name: string;
     lifetime: ServerAccountScopeLifetime;
+    start?: CheckStart;
 }>;
 
 function QualifiedCheckSheet(props: QualifiedCheckSheetProps & CustomModalInjectedProps) {

@@ -30,8 +30,9 @@ type CheckNumberPickSheetProps = Readonly<{
     onPick: (view: HostedDataViewSelection) => void;
     onPickPluginReading?: (choice: PluginReadingSelection) => void;
     onPickScript: React.ComponentProps<typeof CheckScriptRows>['onPick'];
-    onPickDiscussion: React.ComponentProps<typeof CheckDiscussionRows>['onPick'];
-    onPickEvent: React.ComponentProps<typeof CheckEventRows>['onPick'];
+    /** Left out where only a number will do. */
+    onPickDiscussion?: React.ComponentProps<typeof CheckDiscussionRows>['onPick'];
+    onPickEvent?: React.ComponentProps<typeof CheckEventRows>['onPick'];
     onPickReading?: undefined;
 }> | Readonly<{
     /** Only saved numbers that can be read for any period, with what reads them. */
