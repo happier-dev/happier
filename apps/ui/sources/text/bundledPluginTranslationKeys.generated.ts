@@ -5662,6 +5662,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.croppedSame'
     | 'plugins.documentPreviews.officePage.effectsGone'
     | 'plugins.documentPreviews.officePage.empty'
+    | 'plugins.documentPreviews.officePage.fileAsWas'
+    | 'plugins.documentPreviews.officePage.fileBack'
+    | 'plugins.documentPreviews.officePage.fileChangedSince'
+    | 'plugins.documentPreviews.officePage.fileKept'
+    | 'plugins.documentPreviews.officePage.fileNotReachable'
+    | 'plugins.documentPreviews.officePage.fileStays'
+    | 'plugins.documentPreviews.officePage.fileStillChanged'
+    | 'plugins.documentPreviews.officePage.filesAsWere'
+    | 'plugins.documentPreviews.officePage.filesBack'
+    | 'plugins.documentPreviews.officePage.filesKept'
+    | 'plugins.documentPreviews.officePage.filesNotReachable'
     | 'plugins.documentPreviews.officePage.follows'
     | 'plugins.documentPreviews.officePage.font'
     | 'plugins.documentPreviews.officePage.fontShown'
@@ -5690,10 +5701,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.noAnswer'
     | 'plugins.documentPreviews.officePage.noMessage'
     | 'plugins.documentPreviews.officePage.notAdded'
+    | 'plugins.documentPreviews.officePage.notAllowed'
     | 'plugins.documentPreviews.officePage.notCopied'
+    | 'plugins.documentPreviews.officePage.notOpened'
+    | 'plugins.documentPreviews.officePage.notReachable'
     | 'plugins.documentPreviews.officePage.notSentYet'
     | 'plugins.documentPreviews.officePage.notUndone'
     | 'plugins.documentPreviews.officePage.ofChanges'
+    | 'plugins.documentPreviews.officePage.ofChangesInSheet'
+    | 'plugins.documentPreviews.officePage.ofChangesOnSlide'
     | 'plugins.documentPreviews.officePage.ok'
     | 'plugins.documentPreviews.officePage.onSlide'
     | 'plugins.documentPreviews.officePage.ordinals'
@@ -5723,6 +5739,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.theLogo'
     | 'plugins.documentPreviews.officePage.thePicture'
     | 'plugins.documentPreviews.officePage.totalFollows'
+    | 'plugins.documentPreviews.officePage.twoFilesBack'
+    | 'plugins.documentPreviews.officePage.twoFilesKept'
     | 'plugins.documentPreviews.officePage.undo'
     | 'plugins.documentPreviews.officePage.undoAll'
     | 'plugins.documentPreviews.officePage.undone'
@@ -18701,6 +18719,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.croppedSame",
   "plugins.documentPreviews.officePage.effectsGone",
   "plugins.documentPreviews.officePage.empty",
+  "plugins.documentPreviews.officePage.fileAsWas",
+  "plugins.documentPreviews.officePage.fileBack",
+  "plugins.documentPreviews.officePage.fileChangedSince",
+  "plugins.documentPreviews.officePage.fileKept",
+  "plugins.documentPreviews.officePage.fileNotReachable",
+  "plugins.documentPreviews.officePage.fileStays",
+  "plugins.documentPreviews.officePage.fileStillChanged",
+  "plugins.documentPreviews.officePage.filesAsWere",
+  "plugins.documentPreviews.officePage.filesBack",
+  "plugins.documentPreviews.officePage.filesKept",
+  "plugins.documentPreviews.officePage.filesNotReachable",
   "plugins.documentPreviews.officePage.follows",
   "plugins.documentPreviews.officePage.font",
   "plugins.documentPreviews.officePage.fontShown",
@@ -18729,10 +18758,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.noAnswer",
   "plugins.documentPreviews.officePage.noMessage",
   "plugins.documentPreviews.officePage.notAdded",
+  "plugins.documentPreviews.officePage.notAllowed",
   "plugins.documentPreviews.officePage.notCopied",
+  "plugins.documentPreviews.officePage.notOpened",
+  "plugins.documentPreviews.officePage.notReachable",
   "plugins.documentPreviews.officePage.notSentYet",
   "plugins.documentPreviews.officePage.notUndone",
   "plugins.documentPreviews.officePage.ofChanges",
+  "plugins.documentPreviews.officePage.ofChangesInSheet",
+  "plugins.documentPreviews.officePage.ofChangesOnSlide",
   "plugins.documentPreviews.officePage.ok",
   "plugins.documentPreviews.officePage.onSlide",
   "plugins.documentPreviews.officePage.ordinals",
@@ -18762,6 +18796,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.theLogo",
   "plugins.documentPreviews.officePage.thePicture",
   "plugins.documentPreviews.officePage.totalFollows",
+  "plugins.documentPreviews.officePage.twoFilesBack",
+  "plugins.documentPreviews.officePage.twoFilesKept",
   "plugins.documentPreviews.officePage.undo",
   "plugins.documentPreviews.officePage.undoAll",
   "plugins.documentPreviews.officePage.undone",
