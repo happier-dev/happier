@@ -39,6 +39,7 @@ export async function prepareSessionHelperLoans(input: Readonly<{
     homeFeatures?: Pick<FeaturesResponse, 'features'>;
     machineCapabilities: unknown;
     machineId: string;
+    custodianAccountId: string;
     sessionId: string;
     directory: string;
     leader: AgentExecutionTargetV1;
@@ -52,7 +53,7 @@ export async function prepareSessionHelperLoans(input: Readonly<{
 }>): Promise<HelperLoans | undefined> {
     if (!input.homeFeatures || readServerEnabledBit(input.homeFeatures, 'machines.sessionHelperAccountLoans') !== true
         || !supportsMachineOperationProtocolCapabilityV1(input.machineCapabilities, 'sessionHelperAccountLoans')) return;
-    const { account, signal, machineId, leader, permissionMode } = input;
+    const { account, signal, machineId, custodianAccountId, leader, permissionMode } = input;
     const omitUnavailable = (error: unknown) => {
         if (signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
         return undefined;
@@ -126,7 +127,7 @@ export async function prepareSessionHelperLoans(input: Readonly<{
                 if (!active.has(key)) return;
                 let read = accountReads.get(key);
                 if (!read) {
-                    read = lendConnectedAccountsInContext(account, [ref], signal);
+                    read = lendConnectedAccountsInContext(account, [ref], custodianAccountId, signal);
                     accountReads.set(key, read);
                 }
                 const records = await read.catch(omitUnavailable);

@@ -10057,7 +10057,7 @@ async function loadPackagedPlugins() {
 }
 
 it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'explicit Team model', 'picked API key', 'withdrawn picked account',
-    'unusable picked account', 'deleted own Agent',
+    'unusable picked account', 'picked account with a shared Saved Secret', 'deleted own Agent',
     'requester custom Agent', 'deleted requester custom Agent',
     'requester custom Agent full replay', 'requester custom Agent full replay with deleted Preset',
     'Team model full replay with present preset', 'Team model full replay with deleted preset',
@@ -10080,7 +10080,9 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     const withdrawn = signer === 'withdrawn picked account';
     const unusable = signer === 'unusable picked account';
     const deletedAgent = signer === 'deleted own Agent';
-    const picked = signer === 'picked API key' || withdrawn || unusable;
+    const sharedSecret = signer === 'picked account with a shared Saved Secret';
+    const picked = signer === 'picked API key' || withdrawn || unusable || sharedSecret;
+    const savedRef = 'happier:shared-secret:v1:workflow-account-key';
     const services = { v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
         source: 'connected' as const, selection: 'profile' as const, profileId: pickedAccount.accountId,
     } } };
@@ -10094,8 +10096,16 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
             ref: pickedAccount, authenticationModeId: unusable ? 'removed-mode' : 'api-key', revisionSemantics: 'revisioned',
             credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
             metadata: { kind: 'token', displayName: 'Work account' },
-            content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', { v: 1, values: { token: apiKey } }),
+            content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', sharedSecret
+                ? { v: 1, values: {}, secretRefs: { token: savedRef } } : { v: 1, values: { token: apiKey } }),
         } });
+        if (sharedSecret) homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{
+            resourceId: 'workflow-account-key', encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Workflow key', kind: 'token', value: apiKey } },
+            entry: { ref: savedRef, source: 'shared_resource', relationship: 'recipient', ownerAccountId: 'secret-owner',
+                name: 'Workflow key', kind: 'token', revision: 1, materialStatus: 'ready', accessSources: [{ kind: 'account' }],
+                capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+        }] } });
     }
     const model = signer === 'explicit Team model' ? { teamId: 'lender-team', resourceId: 'shared-model',
         expectedResourceRevision: 7, deliveryMode: 'brokered' as const,
@@ -10485,7 +10495,11 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
         const signIns = opened?.restrictedWorkflowBirth?.birth.signIns;
         expect(signIns?.accounts.map(({ account }) => account)).toEqual([pickedAccount]);
         const grant = selectWorkflowStepSignInGrantsV1(signIns, services);
-        if (withdrawn || unusable) {
+        if (sharedSecret) {
+            expect(JSON.stringify(homes.requests.map(({ input }) => input)).includes(apiKey)).toBe(false);
+            expect(JSON.stringify(opened).includes(apiKey)).toBe(false);
+        }
+        if (withdrawn || unusable || sharedSecret) {
             expect(grant).toEqual({ ok: false, code: 'connected_service_credential_reconnect_required',
                 label: withdrawn ? pickedAccount.accountId : 'Work account' });
         } else {

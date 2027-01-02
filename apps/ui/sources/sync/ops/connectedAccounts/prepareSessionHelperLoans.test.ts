@@ -96,7 +96,7 @@ it.each([
                 capabilities: {},
             }),
             machineCapabilities: peers === true ? { sessionHelperAccountLoans: { protocolVersions: [1] } } : {},
-            machineId: machine.id, sessionId: 'new-session', directory: '/workspace',
+            machineId: machine.id, custodianAccountId: 'machine-owner', sessionId: 'new-session', directory: '/workspace',
             leader: agentTarget, permissionMode: 'default', starterDepth: 0,
         });
         // The ordinary lead read and an eligible helper share one start's persisted purpose row.

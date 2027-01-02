@@ -2465,7 +2465,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 prepareSessionHelperLoans({
                     account, homeFeatures: home?.status === 'ready' ? home.features : undefined,
                     machineCapabilities: custody.operationProtocolCapabilities,
-                    machineId: spawnMachineId,
+                    machineId: spawnMachineId, custodianAccountId: custody.custodian.accountId,
                     sessionId: deriveScopedStartSessionIdV1({ homeId: binding.serverIdentityId, accountId: binding.accountId,
                         machineId: spawnMachineId, requestId: binding.requestId }),
                     directory: path, leader, permissionMode, starterDepth: params.restrictedStartWorkDepth ?? 0,
@@ -3823,7 +3823,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             const { lendConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
             for (const { account: { service, accountId }, content } of await lendConnectedAccountsInContext(account,
-                direct, params.signal, !foreignGuest)) {
+                direct, root.custodianAccountId, params.signal)) {
                 if ('refusal' in content) return { ...failure(content.refusal), details: { accountName: content.label } };
                 lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });
             }

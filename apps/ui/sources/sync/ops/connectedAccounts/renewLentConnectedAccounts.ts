@@ -225,7 +225,7 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
                 }
             }
         }
-        if (direct.length > 0) for (const { account: lentAccount, content } of await lendConnectedAccountsInContext(account, direct, signal, custodianAccountId === accountId)) {
+        if (direct.length > 0) for (const { account: lentAccount, content } of await lendConnectedAccountsInContext(account, direct, custodianAccountId, signal)) {
             if ('refusal' in content) {
                 if (content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
                     return { ...ownMachineRequired(), details: { accountName: content.label } };

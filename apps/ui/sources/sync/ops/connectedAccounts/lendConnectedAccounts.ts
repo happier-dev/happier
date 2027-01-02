@@ -23,7 +23,7 @@ import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/acco
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { readProviderCatalogInContext } from '@/sync/api/account/apiProviderCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
-import { createSavedSecretComputerInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { createSavedSecretComputerInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
@@ -52,8 +52,10 @@ export async function readFixedReadConnectedAccountInContext(account: LazyAction
 
 /** Each account read once as this person and cut to what its mode may lend, before anything starts on the other Machine. */
 export async function lendConnectedAccountsInContext(account: LazyActionAccountContext,
-    accounts: readonly QualifiedConnectedAccountRef[], signal?: AbortSignal, ownMachine = false, restrictedWorkflow = false): Promise<LentRunConnectedAccountV1[]> {
+    accounts: readonly QualifiedConnectedAccountRef[], custodianAccountId: string, signal?: AbortSignal, restrictedWorkflow = false): Promise<LentRunConnectedAccountV1[]> {
     if (accounts.length === 0) return [];
+    const computer = createSavedSecretComputerInContext(account, custodianAccountId, signal);
+    const ownMachine = custodianAccountId === account.accountId;
     const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
     // The app lists a bundled plugin before it loads its declaration, which says what a sign-in may lend.
     const availability = readPluginAccountAvailability(account.accountLifetime.scope);
@@ -78,8 +80,8 @@ export async function lendConnectedAccountsInContext(account: LazyActionAccountC
                 },
                 openCredentialContent: (mode, envelope) => persistence.content.open('credential', mode, envelope),
                 secrets: { async admit() {}, async read(reference) {
-                    const secret = await readSavedSecretReferenceInContext(account, reference, signal);
-                    return secret.ok ? secret.value : null;
+                    const secret = (await readSavedSecretValuesInContext(account, [reference], computer, signal)).get(reference);
+                    return secret?.sendable ? secret.value : null;
                 } },
                 signal,
             }),
@@ -166,7 +168,7 @@ async function readSignInsInContext(account: LazyActionAccountContext,
     const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal, readPoolMember, preparedDefaults);
     const lentProviders = await lendProvidersInContext(account, needs.providerConnectionIds, computer, signal);
     if (!chosen) return { accounts: [], ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
-    const lent = await lendConnectedAccountsInContext(account, chosen.accounts, signal, computer.custodianAccountId === account.accountId, restrictedWorkflow);
+    const lent = await lendConnectedAccountsInContext(account, chosen.accounts, computer.custodianAccountId, signal, restrictedWorkflow);
     return { accounts: lent.map(({ account, credentialRevision }) => ({ account, credentialRevision })),
         signIns: { ...chosen.signIns, accounts: lent.map(({ account, content }) => ({ account, content })), ...lentProviders } };
 }

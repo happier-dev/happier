@@ -48,9 +48,20 @@ const agentTargetKey = 'agent:happier.agent.codex/codex';
 const ref = { source: 'connected_account' as const, purpose: { consumer: { pluginId: 'happier.provider.gateway', localId: 'gateway' }, purpose: 'inference' },
     endpointTemplateId: 'default', agentTargetKey, modelId: 'muse-1' };
 
-it.each(['API key', 'device sign-in', 'shared pool'] as const)('prepares an encrypted restricted Workflow on another computer with a picked %s', async kind => {
-    const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
-        access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } });
+it.each([
+    { kind: 'API key' },
+    { kind: 'device sign-in' },
+    { kind: 'shared pool' },
+    { kind: 'own Saved Secret on another computer', secret: 'own', custodianAccountId: 'foreign-custodian', allowed: true },
+    { kind: 'shared Saved Secret on a third person’s computer', secret: 'shared', custodianAccountId: 'foreign-custodian', allowed: false },
+    { kind: 'shared Saved Secret on the requester’s computer', secret: 'shared', custodianAccountId: 'workflow-guest', allowed: true },
+    { kind: 'shared Saved Secret on the sharer’s computer', secret: 'shared', custodianAccountId: 'secret-owner', allowed: true },
+] as const)('prepares encrypted Workflow sign-ins for a picked $kind', async row => {
+    const { kind } = row;
+    const custodianAccountId = row.custodianAccountId ?? 'foreign-custodian';
+    const ownMachine = custodianAccountId === 'workflow-guest';
+    const shared = createMachineFixture({ id: 'workflow-machine', activeAt: Date.now(), ...(!ownMachine ? { isShared: true,
+        access: { custodian: { accountId: custodianAccountId, displayName: 'Machine owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } } : {}) });
     const { serverId } = await account.restore({ accountId: 'workflow-guest', currentAccount: true,
         serverIdentityId: 'srv_workflow_guest', machines: [shared], e2eeSecret: new Uint8Array(32).fill(41) });
     account.home.answer(serverId, 'GET /v4/connect/qualified/group', { body: { group: {
@@ -72,7 +83,7 @@ it.each(['API key', 'device sign-in', 'shared pool'] as const)('prepares an encr
     const context = await captureLazyActionAccountContext(serverId);
     try {
         const prepare = () => readWorkflowRunSignInsInContext(context, needs,
-            { machineId: shared.id, custodianAccountId: 'foreign-custodian' }, undefined, 'restricted');
+            { machineId: shared.id, custodianAccountId }, undefined, ownMachine ? 'full' : 'restricted');
         if (kind === 'shared pool') {
             await expect(prepare()).rejects.toMatchObject({
                 errorCode: 'hosted_worker_use_not_allowed', effectAttempted: false,
@@ -87,20 +98,42 @@ it.each(['API key', 'device sign-in', 'shared pool'] as const)('prepares an encr
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         const picked = { service, accountId: 'personal-account' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-        const values = kind === 'API key'
-            ? { inferenceKey: 'fixture-inference' }
-            : { accountToken: 'fixture-account', inferenceKey: 'fixture-inference', expiresAtMs: String(Date.now() + 60_000) };
-        const content = await createUiConnectedAccountContent(context).seal('credential', 'e2ee', { v: 1, values });
+        const inferenceKey = 'fixture-inference';
+        const savedRef = 'happier:shared-secret:v1:workflow-inference';
+        const device = kind === 'device sign-in';
+        const credential = 'secret' in row ? { v: 1, values: {}, secretRefs: { inferenceKey: savedRef } } : {
+            v: 1, values: device
+                ? { accountToken: 'fixture-account', inferenceKey, expiresAtMs: String(Date.now() + 60_000) }
+                : { inferenceKey },
+        };
+        if ('secret' in row) {
+            const ownSecret = row.secret === 'own';
+            account.home.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{
+                resourceId: 'workflow-inference', encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'Inference', kind: 'token', value: inferenceKey } },
+                entry: { ref: savedRef, source: 'shared_resource', relationship: ownSecret ? 'owner' : 'recipient',
+                    ownerAccountId: ownSecret ? context.accountId : 'secret-owner', name: 'Inference', kind: 'token', revision: 1,
+                    materialStatus: 'ready', accessSources: ownSecret ? [] : [{ kind: 'account' }],
+                    capabilities: { use: true, rename: ownSecret, rotate: ownSecret, manageAccess: ownSecret, delete: ownSecret } },
+            }] } });
+        }
+        const content = await createUiConnectedAccountContent(context).seal('credential', 'e2ee', credential);
         account.home.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
-            ref: picked, authenticationModeId: kind === 'API key' ? 'api-key' : 'device',
+            ref: picked, authenticationModeId: device ? 'device' : 'api-key',
             revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
-            metadata: { kind: kind === 'API key' ? 'token' : 'oauth', displayName: 'My Muse sign-in' },
+            metadata: { kind: device ? 'oauth' : 'token', displayName: 'My Muse sign-in' },
             content,
         } });
-        if (kind === 'API key') {
+        if ('allowed' in row && !row.allowed) {
+            const signIns = await prepare();
+            expect(JSON.stringify(signIns).includes(inferenceKey)).toBe(false);
+            expect(signIns?.accounts).toEqual([{ account: picked, content: {
+                refusal: 'connected_service_credential_reconnect_required', label: 'My Muse sign-in',
+            } }]);
+        } else if (!device) {
             await expect(prepare()).resolves.toMatchObject({ accounts: [{ account: picked, content: {
                 kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision,
-                payload: { v: 1, values: { inferenceKey: 'fixture-inference' } },
+                payload: { v: 1, values: { inferenceKey } },
             } }] });
         } else {
             await expect(prepare()).rejects.toMatchObject({
