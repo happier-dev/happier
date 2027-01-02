@@ -18,8 +18,9 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { useDeviceType } from '@/utils/platform/responsive';
 
 type Block = NonNullable<Parameters<typeof createWorkflowSuiteRunFixture>[0]['tests'][number]['check']>;
-const click = { kind: 'action', id: 'check', name: 'Click “Save filter”', actionId: 'browser.automation.click', input: {
-    payload: { kind: 'literal', value: { locator: 'role=button[name="Save filter"]', button: 'left' } } } } as unknown as Block;
+const clickOn = (locator: string) => ({ kind: 'action', id: 'check', name: 'Click “Save filter”', actionId: 'browser.automation.click', input: {
+    payload: { kind: 'literal', value: { locator, button: 'left' } } } }) as unknown as Block;
+const click = clickOn('role=button[name="Save filter"]');
 const stop = { code: 'selector_not_found', message: 'No element matches the locator.' };
 
 const STOPS = ['test-filter-check', 'test-rename-check'];
@@ -53,7 +54,7 @@ const readSpecimenFilm = async (_reference: unknown, signal: AbortSignal) => new
 const FOUND: WorkflowLocatorRepairState = { kind: 'found', searchRunId: 'run-search', findings: verified };
 type Scene = Readonly<{ state: WorkflowLocatorRepairState }> & Partial<Pick<WorkflowLocatorRepairController, 'pending' | 'waiting' | 'problem'>>
     & Readonly<{ mayRepair?: false; offline?: true; searchRefusal?: string; searchAgent?: WorkflowLocatorRepairSearchAgent; tests?: typeof MANY | readonly (typeof MANY)[number][];
-        read?: WorkflowFailedStepsRead; film?: WorkflowTestFilm }>;
+        read?: WorkflowFailedStepsRead; film?: WorkflowTestFilm; check?: Block }>;
 const SCENES = {
     unsearched: { state: { kind: 'unsearched' } },
     'not-started': { state: { kind: 'unsearched' }, searchRefusal: 'encryption_material_unavailable' },
@@ -79,6 +80,10 @@ const SCENES = {
     approval: { state: FOUND, pending: 'accept', waiting: { artifactId: 'approval', serverId: 'home' } },
     reader: { state: FOUND, mayRepair: false },
     offline: { state: { kind: 'unsearched' }, offline: true },
+    /** The test knows the control only by the page's code, before and after. */
+    unnamed: { check: clickOn('#save-filter'), film: FILM, state: { kind: 'found', searchRunId: 'run-search', findings: { ...verified,
+        proposals: [{ locator: '#keep-filter', reason: 'The button is now called “Keep filter”.', stops: 2 }] } } },
+    'found-film': { state: FOUND, film: FILM },
     film: { state: { kind: 'unsearched' }, film: FILM },
     'film-saving': { state: { kind: 'unsearched' }, film: { status: 'saving' } },
     'film-missing': { state: { kind: 'unsearched' }, film: { status: 'not_kept', reason: 'quota_exceeded' } },
@@ -92,7 +97,7 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
     const scene: Scene = SCENES[props.scene];
     const data = React.useMemo(() => createWorkflowSuiteRunFixture({ id: 'run-broke', state: 'failed', errorCode: 'workflow_tests_failed', tests: [
         { id: 'signin', name: 'Sign in', outcome: 'passed', seconds: 9 },
-        ...(scene.tests ?? MANY.slice(0, 2)).map(([id, name]) => ({ id, name, outcome: 'failed' as const, check: click, stop, seconds: 22 })),
+        ...(scene.tests ?? MANY.slice(0, 2)).map(([id, name]) => ({ id, name, outcome: 'failed' as const, check: scene.check ?? click, stop, seconds: 22 })),
         { id: 'export', name: 'Export the list', outcome: 'passed', seconds: 14 },
     ] }), [scene]);
     const phone = useDeviceType() === 'phone';

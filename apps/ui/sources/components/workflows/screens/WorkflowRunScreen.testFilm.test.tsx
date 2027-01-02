@@ -110,7 +110,7 @@ const kept = (...starts: readonly number[]): WorkflowInvocationFilmV1 => ({ stat
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 
 /** The Home's stored Run and its file: the external system. Every parser, key and decision above it is the shipped one. */
-async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1; succeeded?: true; indexedTimingOnly?: true }> = {}) {
+async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1; succeeded?: true; indexedTimingOnly?: true; savedFrom?: string }> = {}) {
     const mode = options.mode ?? 'plain';
     const definition = options.definition ?? suite;
     const secret = new Uint8Array(32).fill(24);
@@ -125,7 +125,7 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: RUN, ownerAccountId: OWNER, access: 'owner', encryptionMode: mode, visibleTeamId: null,
         dataEncryptionKey: envelope, callerDataEncryptionKey: envelope, recipients: [], ownerAccountCurrentness: witness });
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' }, context: {
-        source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'detached_run' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+        source: { kind: 'inline', ...(options.savedFrom === undefined ? {} : { sourceArtifactId: options.savedFrom }) }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'detached_run' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
         workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
     } as never, effects: { resolveTargetAvailability: async () => true,
         readWorkflowDefinition: async (ref) => ref.kind === 'artifact' ? { definition: test, sourceKey: ref.artifactId } : null,
@@ -379,6 +379,22 @@ it.each([
         await vi.waitFor(() => expect(video.time).toBe(6));
         expect(video.playing).toBe(false);
     }
+});
+
+it.each([
+    ['before the repair it is decided on', 'selector_not_found', 'workflow-run-locator-repair', true],
+    ['after what to do about any other failure', 'action_failed', 'workflow-run-recovery-card', false],
+] as const)('shows the film %s', async (_where, failureCode, answer, filmLeads) => {
+    const opened = await openHome([
+        { id: ROOT, parent: null, block: '$root', kind: 'root', lifecycle: 'failed', film: kept(3, 14, 33) },
+        { ...step(SAVE, ROOT, 'save', 30, 'failed'), failureCode },
+    ], { definition: WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', blocks: [click('save', 'Click Save filter')] }), savedFrom: CHILD });
+    await opened.select(SAVE);
+    await showStage(opened);
+    const page = JSON.stringify(opened.screen.tree.toJSON());
+    const [film, decision] = ['workflow-run-film', answer].map((testID) => page.indexOf(`"testID":"${testID}"`));
+    expect([film, decision]).not.toContain(-1);
+    expect(film! < decision!).toBe(filmLeads);
 });
 
 it('stands at the beginning when the film can’t be matched to the steps', async () => {

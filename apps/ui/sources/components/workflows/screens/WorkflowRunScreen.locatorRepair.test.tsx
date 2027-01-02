@@ -180,10 +180,12 @@ function storedRow(runId: string, owner: string, id: string, lifecycle: 'failed'
 
 /** The Home's stored Runs and saved tests: the external system. Every parser and decision above it is the shipped one. */
 function createHome(options: Readonly<{ owner?: string; stops?: number; savedInline?: boolean; thirdTest?: boolean;
+    /** What the saved tests look for, and what the search finds. */ locators?: readonly [saved: string, found: string];
     /** So many records on the Run's first page; the rest need another one. */ firstPage?: number }> = {}) {
     const owner = options.owner ?? 'account-a';
     const tests = options.thirdTest ? [...TESTS, THIRD.test] : [...TESTS];
     const suite = suiteOf(tests);
+    const [saved, found] = options.locators ?? [OLD, NEW];
     let refusesPages = false;
     const definitions = new Map<string, WorkflowDefinitionV1>();
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -196,7 +198,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
     });
     const readDefinition = (id: string) => WorkflowDefinitionV1Schema.parse(JSON.parse(artifacts.readPlainBody(id)!).definition);
     saveDefinition(SUITE, suite);
-    for (const test of tests) saveDefinition(test, clickTest(OLD));
+    for (const test of tests) saveDefinition(test, clickTest(saved));
     const runs = new Map<string, StoredRun>();
     const starts: Record<string, any>[] = [];
     const writes: string[] = [];
@@ -284,7 +286,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
                 execution: { kind: 'session', sessionId: 'search-session', localInputId: 'search-input' },
                 result: storeWorkflowStepResult(search.step, { kind: 'locator_repair.v1', repairs: [...search.marker.targets.map((source, index) => {
                     const answer = repairs[index] ?? repairs[0]!;
-                    return answer === 'verified' ? { kind: 'verified', occurrence: source.occurrence, source, locator: NEW, reason: 'Same place, same dialog.' }
+                    return answer === 'verified' ? { kind: 'verified', occurrence: source.occurrence, source, locator: found, reason: 'Same place, same dialog.' }
                         : { kind: 'no_repair', occurrence: source.occurrence, ...answer };
                 }), ...search.marker.refusals ?? []] } as never) });
             runs.set(id, { ...runs.get(id)!, rows: [row] });
@@ -454,6 +456,22 @@ it('repairs both called tests of a suite started inline from its saved definitio
     const again = await openStep(STOPS[1]);
     await says(again, 'passed.title');
     expect(home.starts).toHaveLength(2);
+});
+
+it('knows a control without a name by its step, and keeps the page’s code out of the decision', async () => {
+    await connect(createHome({ locators: ['#save-filter', '#keep-filter'] }));
+    const screen = await openStep();
+    await findRepair(screen, ['verified']);
+    await says(screen, 'found.titleUnnamed');
+    expect(said(screen, 'headline')).toContain('Click Save filter');
+    expect(said(screen, 'count')).toContain('notFoundUnnamed');
+    expect(said(screen, 'why')).toContain('Same place, same dialog.');
+    expect(screen.findByTestId(`${CARD}-pair`)).toBeNull();
+    const shown = JSON.stringify(screen.tree.toJSON());
+    expect(shown).not.toContain('#save-filter');
+    expect(shown).not.toContain('#keep-filter');
+    await screen.pressByTestIdAsync(`${CARD}-details.header`);
+    expect(JSON.stringify(screen.tree.toJSON())).toContain('#keep-filter');
 });
 
 const askedFor = (start: Record<string, any>) => readWorkflowLocatorRepairSearchStepV1(start.source.definition)!.marker.occurrences;

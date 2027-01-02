@@ -93,7 +93,7 @@ export type WorkflowInvocationDetailProps = Readonly<{
     recovery: WorkflowInvocationRecoveryPresentation;
     /** A test stopped here because its control wasn't found: its repair takes the recovery card's place. */
     locatorRepair?: React.ReactNode;
-    /** The film of the test this step belongs to. It follows what stopped the test and what to do about it. */
+    /** The film of the test this step belongs to. It leads a repair, which is decided on what it shows, and follows any other failure. */
     testFilm?: React.ReactNode;
     /**
      * The workspace's source block label, already resolved against the frozen
@@ -616,6 +616,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
               * hold card's anatomy, headed by what happened, then only the choices the recovery projection
               * offers, each with its consequence and one primary. With none, the card says when they appear.
               */}
+            {locatorRepair === null ? null : props.testFilm ?? null}
             {locatorRepair}
             {!showRecoveryCard ? null : (
                 <View testID={`${testIDPrefix}-recovery-card`}><ListPresentationProvider value="page">
@@ -1010,7 +1011,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     {t('workflows.recovery.waitingForStop')}
                 </Text>
             )}
-            {props.testFilm ?? null}
+            {locatorRepair === null ? props.testFilm ?? null : null}
             {/* A finished Machine setup leads with what it installed; several packages open to their list. */}
             {props.setupOutcome == null ? null : (
                 <View testID={`${testIDPrefix}-setup-outcome`}><ListPresentationProvider value="page">

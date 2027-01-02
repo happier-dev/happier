@@ -32,6 +32,8 @@ export type WorkflowFailedStepsRead = 'all' | 'more' | 'loading' | 'unreadable';
 export type WorkflowMissingControl = Readonly<{
     locator: WorkflowLocator;
     ambiguous: boolean;
+    /** What the open step is called on this page: the words for a control the test knows only by the page's code. */
+    stepName: string | null;
     /** The stops one decision covers, the open one first. */
     occurrences: readonly string[];
     /** How many tests they stopped (a test's data rows count apart). */
@@ -98,7 +100,9 @@ export function readWorkflowMissingControl(input: Readonly<{
         if (known === undefined || (known !== selected && BigInt(known.row.attempt) < BigInt(row.attempt))) byPlace.set(place, stop);
     }
     const stops = [...byPlace.values()];
-    return { locator: selected.locator, ambiguous: selected.progress.reason?.code === 'selector_ambiguous',
+    const { blockId, scope } = selected.progress.invocationPath;
+    const stepNode = resolveWorkflowFlowScopedNodeId(blockId, scope.flatMap((marker) => marker.kind === 'workflow' ? [marker.blockId] : []));
+    return { locator: selected.locator, stepName: input.names.nodesById?.get(stepNode)?.label ?? null, ambiguous: selected.progress.reason?.code === 'selector_ambiguous',
         occurrences: stops.map((stop) => stop.row.id), testCount: new Set(stops.map((stop) => testsByStop.get(stop.row.id)!.key)).size,
         tests: testsByStop, read: input.read };
 }

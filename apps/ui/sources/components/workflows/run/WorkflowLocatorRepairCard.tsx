@@ -118,9 +118,11 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
     const say = presentAnswer(repair, after, subject, props.searchAgent, phone);
     const count = control.testCount > 1 ? t('workflowLocatorRepair.stoppedTests', { count: control.testCount })
         : control.occurrences.length > 1 ? t('workflowLocatorRepair.stoppedPlaces', { count: control.occurrences.length }) : null;
-    const headline = before.name === null
-        ? t(control.ambiguous ? 'workflowLocatorRepair.ambiguousUnnamed' : 'workflowLocatorRepair.notFoundUnnamed')
+    const unnamed = t(control.ambiguous ? 'workflowLocatorRepair.ambiguousUnnamed' : 'workflowLocatorRepair.notFoundUnnamed');
+    // A control without a name of its own is known by the step that looked for it.
+    const headline = before.name === null ? control.stepName ?? unnamed
         : t(control.ambiguous ? 'workflowLocatorRepair.ambiguous' : 'workflowLocatorRepair.notFound', { name: before.name });
+    const missing = before.name === null && control.stepName !== null ? unnamed : null;
     const kind = repair?.state.kind;
     const notice = control.read === 'unreadable' && kind !== 'accepted' && say.action?.id !== 'read-tests' ? t('workflowLocatorRepair.onlyShown')
         : (control.read === 'more' || control.read === 'loading') && kind === 'unsearched' ? t('workflowLocatorRepair.moreToLoad') : null;
@@ -171,12 +173,13 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
                             <View style={styles.mark}><Icon name="minus-circle" size={ICON_SIZE.md} color={theme.colors.state.danger.foreground} /></View>
                             <View style={styles.words}>
                                 <Text testID={`${testID}-headline`} style={styles.title} accessibilityRole="header">{headline}</Text>
-                                {count === null && notice === null ? null : <Text testID={`${testID}-count`} style={workflowRunStyles.provenance}>
-                                    {[count, notice].filter((line) => line !== null).join('. ')}
+                                {missing === null && count === null && notice === null ? null : <Text testID={`${testID}-count`} style={workflowRunStyles.provenance}>
+                                    {[missing, count, notice].filter((line) => line !== null).join('. ')}
                                 </Text>}
                             </View>
                         </View>
-                        {(after.length > 0 ? after : [null]).map((words, index) => (
+                        {/* Two controls without a name look the same here; how the test finds them stands below. */}
+                        {(after.length > 0 ? after : [null]).map((words, index) => before.name === null && (words?.name ?? null) === null ? null : (
                             <View key={words?.raw ?? index} testID={`${testID}-pair`} style={styles.pair}>
                                 <ControlTile caption={t('workflowLocatorRepair.before')} words={before} />
                                 <View style={styles.arrow}><Icon name="arrow-right" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} /></View>
@@ -242,10 +245,8 @@ function ControlTile(props: Readonly<{ caption: string; words: WorkflowControlWo
                 {words === null
                     ? <Text style={styles.why}>{props.nothing === true ? t('workflowLocatorRepair.nothingFits') : props.looking === true ? '…' : '?'}</Text>
                     : <>
-                        {words.name === null
-                            ? <Text style={styles.code} numberOfLines={2}>{words.raw}</Text>
-                            : <Text style={styles.name} numberOfLines={3}>{words.name}</Text>}
-                        <Text style={workflowRunStyles.provenance}>{kind}</Text>
+                        <Text style={styles.name} numberOfLines={3}>{words.name ?? kind}</Text>
+                        {words.name === null ? null : <Text style={workflowRunStyles.provenance}>{kind}</Text>}
                     </>}
             </View>
             <Text style={workflowRunStyles.provenance}>{props.caption}</Text>
@@ -422,5 +423,4 @@ const styles = StyleSheet.create((theme) => ({
     tileFound: { borderColor: theme.colors.border.focus },
     tileEmpty: { borderStyle: 'dashed', borderColor: theme.colors.border.default, backgroundColor: 'transparent' },
     name: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
-    code: { ...Typography.variant('meta'), ...Typography.mono(), color: theme.colors.text.primary },
 }));

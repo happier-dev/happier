@@ -239,6 +239,8 @@ export function workflowLocatorRepairDefinitionV1(
       'If there is no equivalent control or the evidence is insufficient, return {occurrence,noRepair} and explain what you found. For example, a control that saves invoice filters cannot stand in for one that exports a CSV.',
       `Once you have identified an equivalent control, confirm it matches exactly once with ${BROWSER_AUTOMATION_CHECK_ACTION_ID_V1} on that view using payload {locator,expect:{kind:"count",value:1}}. This check only confirms that the locator is unique.`,
       'Answer with one JSON object. Its repairs array lists {occurrence,locator,reason,requestId} or {occurrence,noRepair}. For a replacement, explain the evidence that it performs the same job. The requestId is for the uniqueness check.',
+      'Write each reason as one short plain sentence for the person who owns the test: what changed on the page and why this control does the same job, with its visible name, such as: The button is now called "Keep filter" and still saves the filter.',
+      'Leave selectors, Action names and check results out of the reason.',
       JSON.stringify(instructions),
     ].join('\n') },
     input: [{ kind: 'literal', value: StrictJsonValueSchema.parse(marker) }],
