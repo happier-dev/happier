@@ -38,7 +38,7 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { hasSessionUsageLimitResetElapsed, presentPoolWithoutAccount, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
-import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, describeQuestionAnswerRefusal, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -1306,8 +1306,8 @@ export function formatQuietSkippedRunRowSubtitle(params: QuietSkippedRunFacts & 
         case 'no_work':
         default: {
             const detailsUnavailable = params.stepProgress === null && !params.stepProgressCurrentness;
-            outcome = params.skippedSummary?.trim() || t(detailsUnavailable
-                ? 'tools.workflowActivityView.unavailable' : 'workflows.triggers.row.skippedNothingToDo');
+            outcome = describeQuestionAnswerRefusal(params.skippedSummary) ?? (params.skippedSummary?.trim() || t(detailsUnavailable
+                ? 'tools.workflowActivityView.unavailable' : 'workflows.triggers.row.skippedNothingToDo'));
         }
     }
     if (params.observedAgentTurns !== undefined) {

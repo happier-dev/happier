@@ -87,6 +87,11 @@ it('says in a Run row that its Bot was paused', () => {
     expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('workflows.problem.botPaused'));
 });
 
+it('says in a Run row that only a person may answer the question, not the refusal code', () => {
+    const summary = { ...createWorkflowRunSummaryFixture({ state: 'skipped', skippedReason: 'no_work' }), skippedSummary: 'question_kind_unknown' };
+    expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('askSomebody.needsPerson.question'));
+});
+
 it('says in a Run row that a schedule did not run because its monthly limit was reached', () => {
     const summary = createWorkflowRunSummaryFixture({ state: 'skipped', errorCode: WORK_SPENDING_LIMIT_REACHED_V1 });
     expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('stayInCharge.limitMonthlySkipped'));
