@@ -1,5 +1,6 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse, AccountEncryptionCurrentnessResponseSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderContributionV1Schema, ProviderSettingsV1Schema, V2SessionRecordSchema } from '@happier-dev/protocol';
+import { accountSettingsParse, AccountEncryptionCurrentnessResponseSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderContributionV1Schema, ProviderSettingsV1Schema, V2SessionRecordSchema } from '@happier-dev/protocol';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -8,6 +9,9 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { inspectSessionContinuation } from '@/session/agentTransition/sessionContinuationInspection';
 import { createSessionTransportResolverFixture } from '@/testkit/backends/sessionFixtures';
 import { commitActiveConnectedAccountCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
@@ -177,10 +181,55 @@ describe('resolveCurrentProviderSpawnDefinitiveRejection', () => {
       await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target,
         selection: { providerConnectionId: 'pc_gateway', modelId: 'model' } })).resolves.toMatchObject({ ok: true,
           ref: { providerConnectionId: 'pc_gateway', modelId: 'model' } });
+      const credentials = { token: 'guest-token', encryption: null };
+      const guestCatalog = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
+        ...providerSettings, connections: providerSettings.connections.map(row => ({ ...row, id: 'pc_guest' })),
+      })).catalog;
+      const base = 'https://guest-continuation-provider.invalid';
+      const providerReads = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        expect(config?.headers?.Authorization).toBe('Bearer guest-token');
+        if (url === `${base}/v1/account/encryption/currentness`) return { status: 200, data: {
+          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        expect(url).toBe(`${base}/v1/account/entity-rows/provider-connections`);
+        return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: guestCatalog } } };
+      });
+      const operationContext = runWithServerHttpBaseUrl(base, () => createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl: base, isCurrent: async () => true,
+        machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner' },
+        snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials),
+          providerConnectionsCatalog: { status: 'loading' } },
+      }));
+      const agentTargetKey = 'agent:happier.agent.codex/codex';
+      const providerLease = runtime.controller.tryAcquireRuntimeRegistry();
+      if (!providerLease) throw new Error('Expected Provider fixture registry');
+      const agentCatalog = providerLease.registry.contributes;
+      await providerLease.release();
+      for (const [providerConnectionId, available] of [['pc_guest', true], ['pc_gateway', false]] as const) {
+        const selection = { v: 1 as const, agentId: 'codex', modelSelection: { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse(providerConnectionId), modelId: 'model' } };
+        const rawSession = V2SessionRecordSchema.parse({ id: 'guest-session', machineId: 'shared-machine', encryptionMode: 'plain',
+          metadata: JSON.stringify({ flavor: 'codex', path: '/repo', machineId: 'shared-machine' }),
+          metadataVersion: 1, metadataLayoutVersion: 0, agentState: null, agentStateVersion: 1,
+          active: false, seq: 1, createdAt: 1, updatedAt: 1, activeAt: 1, dataEncryptionKey: null });
+        const accountEncryptionCurrentness = AccountEncryptionCurrentnessResponseSchema.parse({
+          mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+        const observed = await inspectSessionContinuation({ credentials, operationContext,
+          request: { v: 1, sourceSessionId: 'guest-session', selection },
+          deps: { resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
+            ok: true, sessionId: 'guest-session', rawSession, accountEncryptionCurrentness, ctx: null, mode: 'plain',
+          })),
+            readAgentCatalogSnapshot: () => agentCatalog,
+            resolveCurrentProviderSpawnDefinitiveRejection: input => resolveCurrentProviderSpawnDefinitiveRejection({ ...input, deps }) },
+        });
+        expect.soft(observed, providerConnectionId).toEqual(available
+          ? { type: 'available', protocolVersion: 1, sameSessionTransition: false }
+          : { type: 'unavailable', reason: 'target_unavailable' });
+      }
+      expect(providerReads.mock.calls.filter(([url]) => url.endsWith('/v1/account/entity-rows/provider-connections'))).toHaveLength(1);
       setActiveAccountSettingsSnapshot({ ...snapshot, settingsVersion: 2, providerConnectionsCatalog: { status: 'loading' } });
       await expect(resolveCurrentProviderSpawnDefinitiveRejection({ ...target,
         selection: { providerConnectionId: 'pc_missing', modelId: 'model' } })).resolves.toMatchObject({ ok: true });
     } finally {
+      vi.restoreAllMocks();
       resetActiveAccountSettingsSnapshotForTests();
       await runtime.dispose();
     }

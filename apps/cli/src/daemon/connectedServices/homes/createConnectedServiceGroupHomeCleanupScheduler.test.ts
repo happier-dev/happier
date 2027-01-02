@@ -7,6 +7,8 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveRequesterSessionRuntimeDirectories } from '../../sessionEncryption/requesterSessionRuntimeDirectories';
+import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
+import { resolveConnectedServiceNativeHomeTargetRoot } from '../materialize/resolveConnectedServiceNativeHomeTarget';
 import type { TrackedSession } from '../../types';
 import { createConnectedServiceGroupHomeCleanupScheduler } from './createConnectedServiceGroupHomeCleanupScheduler';
 import { resolveConnectedServiceHomeDir } from './resolveConnectedServiceHomeDir';
@@ -60,6 +62,44 @@ describe('createConnectedServiceGroupHomeCleanupScheduler', () => {
       }
       expect(await readFile(join(foreignHome, 'codex-home', 'auth.json'), 'utf8')).toBe('fake-selected-credential');
     } finally { await removeTempDir(root); }
+  });
+
+  it('preserves a stopped Codex conversation when revoking an Account used by its pool', async () => {
+    const root = await createTempDir('happier-stopped-pool-home-');
+    try {
+      const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+      const target = { kind: 'group' as const, service, groupId: 'work' };
+      const catalog = await runtime.registry.acquireAgentCatalogEntry!('codex');
+      const descriptor = await catalog!.getConnectedServiceStateSharingDescriptor!();
+      const nativeHome = resolveConnectedServiceNativeHomeTargetRoot({
+        agentId: 'codex', activeServerDir: root, nativeHome: descriptor!.nativeHome!, target,
+      })!;
+      const vendorResumeId = '019fea40-8040-7d00-9b7e-9b8f3b5cfca8';
+      const history = join(nativeHome, 'sessions', `rollout-2026-09-07T12-00-00-${vendorResumeId}.jsonl`);
+      const conversation = JSON.stringify({ type: 'session_meta', payload: { id: vendorResumeId } }) + '\n';
+      const credential = join(nativeHome, 'auth.json');
+      await mkdir(join(nativeHome, 'sessions'), { recursive: true });
+      await writeFile(history, conversation);
+      await writeFile(credential, 'fixture-sign-in');
+      const checkResume = () => verifyResumeReachableThroughCatalog('codex', {
+        targetMaterializedRoot: nativeHome, vendorResumeId,
+      });
+      await expect(checkResume()).resolves.toEqual({ ok: true, resolvedPath: history });
+
+      // The restarted daemon has no live registration for the stopped session.
+      const scheduler = createConnectedServiceGroupHomeCleanupScheduler({
+        activeServerDir: root, trackedSessionsByKey: new Map(),
+      });
+      await expect(scheduler.scheduleDeletedAccountCleanup({ account: { service, accountId: 'work' } })).resolves.toMatchObject({
+        cleaned: true,
+      });
+
+      await expect(stat(credential)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(checkResume()).resolves.toEqual({ ok: true, resolvedPath: history });
+      expect(await readFile(history, 'utf8')).toBe(conversation);
+    } finally {
+      await removeTempDir(root);
+    }
   });
 
   it('retains a revoked account home until its tracked Session exits', async () => {

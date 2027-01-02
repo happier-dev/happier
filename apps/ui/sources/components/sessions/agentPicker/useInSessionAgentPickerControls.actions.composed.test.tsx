@@ -339,4 +339,35 @@ describe('mounted Session draft Actions', () => {
         });
         expect(hook.getCurrent().armedContinuation).toBeNull();
     });
+
+    it('can select the previous model after a model-specific refusal', async () => {
+        const hook = await mountPicker();
+        inspect.mockImplementation(input => ({
+            status: 'batch',
+            inspections: (input as { selections: readonly { modelId?: string }[] }).selections.map(selection => ({
+                status: 'answered',
+                inspection: selection.modelId === 'refused-model'
+                    ? { type: 'unavailable', reason: 'target_unavailable' }
+                    : { type: 'available', protocolVersion: 1, sameSessionTransition: true },
+            })),
+        }));
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        await act(async () => {
+            const result = await createDefaultActionExecutor().execute('session.draft.agent.set', {
+                ref: { kind: 'session', sessionId: 'session-1' },
+                agent: { kind: 'picker',
+                    backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    selection: { modelId: 'refused-model', sessionModeId: null, configOverrides: {} } },
+            }, { surface: 'agent', authority: 'account_automation', serverId: scope.serverId, runtimeAccountId: scope.accountId });
+            expect(result).toMatchObject({ ok: true, result: { status: 'unavailable' } });
+        });
+        expect(hook.getCurrent().armedContinuation).toBeNull();
+
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(true));
+        const otherAgent = () => hook.getCurrent().composeAgentPickerOptions([])
+            .find(option => option.id === 'agent:happier.agent.codex/codex');
+        await vi.waitFor(() => expect(otherAgent()?.disabled).toBe(false));
+        await act(async () => { await otherAgent()?.onSelectImmediate?.(); });
+        expect(hook.getCurrent().armedContinuation?.selection).toMatchObject({ agentId: 'codex' });
+    });
 });
