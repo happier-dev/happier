@@ -1173,9 +1173,17 @@ describe('mounted Design panel result', () => {
         const isLive = entry === 'live';
         const variants = [candidate(0, centered), candidate(1, split)];
         let deliver!: (result: unknown) => void;
-        const panel = await fixture(async id => id === WORKFLOW_RUN_GET_ACTION_ID_V1
-            ? get(isLive ? { inputs: { engines: [{}, {}] } } : { finished: true, output: { variants } })
-            : new Promise<unknown>(() => {}), launchInput, read,
+        const active = run(false);
+        const running = { ...active, availability: { ...active.availability, cancel: true } };
+        const cancel = vi.fn(async (_value: unknown) => ({}));
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                return isLive ? { ...get({ inputs: { engines: [{}, {}] } }), run: running }
+                    : get({ finished: true, output: { variants } });
+            }
+            if (id === 'workflow.run.cancel') return cancel(value);
+            return new Promise<unknown>(() => {});
+        }, launchInput, read,
         async (_run, receive) => { deliver = receive; return { dispose() {} }; });
         if (isLive) await act(async () => {
             deliver(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1,
@@ -1201,6 +1209,13 @@ describe('mounted Design panel result', () => {
             title: 'Second finished preview', work: createPricingHeroResult() }));
         expect(titles()).toHaveLength(2);
         expect(read).toHaveBeenCalledTimes(2);
+        await act(async () => panel.button('More')?.click());
+        if (isLive) {
+            await act(async () => panel.button('Stop drawing')?.click());
+            expect(cancel).toHaveBeenCalledWith({ runId, expectedRevision: running.revision });
+        } else {
+            expect(panel.button('Stop drawing')).toBeUndefined();
+        }
     });
 
     it('lets Load again recover a refused invocation watch before the other variant finishes', async () => {

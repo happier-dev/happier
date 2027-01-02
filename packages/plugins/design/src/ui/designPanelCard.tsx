@@ -1016,7 +1016,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               text: selectedMode === dark.id ? say('plugins.design.ui.show2', 'Show {name}', { name: light.name }) : say('plugins.design.ui.show2', 'Show {name}', { name: dark.name }),
               onPress: () => setModeKind(selectedMode === dark.id ? 'light' : 'dark'),
             } : null,
-            props.onStop && (drawing || props.variants.some(({ status }) => status === 'failed')) ? { icon: 'stop', text: say('plugins.design.ui.stopDrawing', 'Stop drawing'), onPress: props.onStop } : null,
+            props.onStop ? { icon: 'stop', text: say('plugins.design.ui.stopDrawing', 'Stop drawing'), onPress: props.onStop } : null,
             ...restoring,
           ]} />
           {rounds && ready ? <span className="dpc-sends dpc-wide">{say('plugins.design.ui.sends', 'Sends {title}', { title: inSentence(focus.title) })}</span> : null}
