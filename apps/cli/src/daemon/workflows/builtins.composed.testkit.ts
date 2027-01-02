@@ -1017,7 +1017,7 @@ export function harness(fixtures: Fixtures = {}) {
     (params.execution.conversation?.kind !== 'from_step' && usesFreshModelConversation(params))
     || (fixtures.freshSessionId !== undefined && params.execution.conversation?.kind === 'fresh')
     || (fixtures.observeWorkerWorkspace !== undefined && params.step.id === 'acquire-work-session');
-  const session = createWorkflowSessionStepExecutor({ credentials, originSessionInput: fixtures.originSessionInput,
+  const session = createWorkflowSessionStepExecutor({ credentials, serverId, originSessionInput: fixtures.originSessionInput,
     materializeReview: input => materializeWorkflowSessionReview({ ...input,
       context: context({ runId: input.params.runId, authorization: input.params.authorization }),
       comments: nativeDeps.reviewCommentAction!, workspace: { machineId: workspace.machineId, path: workspace.directory },

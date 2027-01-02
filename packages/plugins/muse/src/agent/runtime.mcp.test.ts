@@ -11,6 +11,55 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { createAdmittedMuseSessionFixture } from './testkit/admittedSession.test-support.js';
 
+it.each([
+  ['create', true],
+  ['resume', true],
+  ['fork', true],
+  ['create', false],
+] as const)('opens a %s Session with the negotiated MCP call policy grant %s', async (kind, granted) => {
+  const capture = readMuseRecord(JSON.parse(await readFile(new URL('./testkit/fixtures/fork-mcp.json', import.meta.url), 'utf8')));
+  if (!Array.isArray(capture.rows)) throw new Error('Expected recorded native session lifecycle');
+  const rows = capture.rows.map(readMuseRecord);
+  const sessionIdAt = (row: number): string => {
+    const id = readMuseRecord(readMuseRecord(readMuseRecord(rows[row]?.message).result).session).sessionId;
+    if (typeof id !== 'string') throw new Error('Missing recorded native Session ID');
+    return id;
+  };
+  const initialize = readMuseRecord(rows[1]?.message);
+  const result = readMuseRecord(initialize.result);
+  if (!Array.isArray(result.grantedCapabilities)) throw new Error('Missing recorded native capability grants');
+  if (granted) {
+    // Schema-derived addition at the native process boundary. The older capture stays intact otherwise.
+    rows[1] = { ...rows[1], message: { ...initialize,
+      result: { ...result, grantedCapabilities: [...result.grantedCapabilities, 'sessionMcpCallPolicy'] } } };
+  }
+  const resume = { requestRow: 14, receiveUntilRow: 16 };
+  const pendingRequestRow = rows.length;
+  if (kind === 'resume') {
+    const pending = readMuseRecord(JSON.parse(await readFile(new URL('./testkit/fixtures/isolated-empty-pending.json', import.meta.url), 'utf8')));
+    if (!Array.isArray(pending.rows)) throw new Error('Expected captured pending interaction rows');
+    rows.push(...pending.rows.map(readMuseRecord));
+  }
+  const playbackSteps = kind === 'create' ? [{ requestRow: 2, receiveUntilRow: 5 }] : kind === 'resume' ? [resume]
+    : [{ requestRow: 5, receiveUntilRow: 9 }, { requestRow: 9, receiveUntilRow: 14 }, resume];
+  if (kind === 'resume') playbackSteps.push({ requestRow: pendingRequestRow, receiveUntilRow: rows.length });
+  const bridge = { command: '/fixture/happier-bridge' };
+  const fixture = await createAdmittedMuseSessionFixture({ native: {
+    recording: { ...capture, rows }, playbackSteps,
+    expectedMcpServers: { happier: { transport: 'stdio', ...bridge, mode: 'required', ...(granted ? { toolTimeoutSec: 86400 } : {}) } },
+  } });
+  try {
+    const base = { sessionId: fixture.context.session.id, cwd: process.cwd(), mcpServers: { happier: bridge } };
+    await fixture.open(kind === 'create' ? { ...base, kind }
+      : kind === 'resume' ? { ...base, kind, providerSessionId: sessionIdAt(15) }
+      : { ...base, kind, source: { sessionId: 'fork-source-host', providerSessionId: sessionIdAt(4), cwd: base.cwd } });
+    const audit = await fixture.readAudit();
+    expect(audit.requestedCapabilities).toEqual(['sessionMcp', 'sessionMcpCallPolicy']);
+    expect(audit.methods.filter(method => method.startsWith('session/'))).toEqual(
+      kind === 'create' ? ['session/start'] : kind === 'resume' ? ['session/resume'] : ['session/fork', 'session/leave', 'session/resume']);
+  } finally { await fixture.dispose(); }
+});
+
 it('advertises Direct Workflow Start on the Session MCP server registered with native Muse', async () => {
   vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
   const expectedMcpServers: Record<string, JsonValue> = {};

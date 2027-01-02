@@ -19,6 +19,7 @@ it.each([true, false])('tells the tester how to post each feature when the start
   const handoff = step?.kind === 'step' ? step.input[1] : undefined;
   if (handoff?.kind !== 'literal') throw new Error('The tester step has no handoff');
   const prompt = renderWorkflowSessionStepInput({ invocationRecordId: 'invocation', result: { kind: 'text' },
+    tryItExecutionAddress: { serverId: 'home', machineId: 'tester-machine' },
     input: { text: 'Start with payments.', values: [handoff.value, { reviewRound: round }] } });
   const example = prompt.match(/then go on with the next: (\{.*\})$/m)?.[1];
   expect(prompt.startsWith('Start with payments.')).toBe(true);
@@ -66,7 +67,8 @@ it('leaves ordinary Session inputs free of review finding instructions', () => {
 
 it.each([['with a sign-in', { signIn: { profileId: 'work' } }], ['without one', {}]] as const)('hands a tester calls %s that its own admission and the Actions accept as they stand', (_name, signIn) => {
   const url = 'http://localhost:39430/invoices';
-  const prompt = renderWorkflowSessionStepInput({ invocationRecordId: 'invocation', input: { text: 'Save a filter.', values: [
+  const prompt = renderWorkflowSessionStepInput({ invocationRecordId: 'invocation',
+    tryItExecutionAddress: { serverId: 'home', machineId: 'tester-machine' }, input: { text: 'Save a filter.', values: [
     { kind: 'review_session.v1', reviewerId: 'tester', tryIt: { app: { url }, ...signIn, targets: [
       { targetId: 'laptop', kind: 'browser', viewport: { width: 1280, height: 800 } }, { targetId: 'narrow', kind: 'browser', viewport: { width: 333, height: 700 } }] } },
     { reviewRound: { reviewId: 'review', roundOrdinal: 1 } },
@@ -74,9 +76,12 @@ it.each([['with a sign-in', { signIn: { profileId: 'work' } }], ['without one', 
   const views = JSON.parse(prompt.match(/Try only these targets[^\n]*: (\[.*\])/)![1]!) as { viewId: string }[];
   const scope = { reviewId: 'review', verify: true as const, tryIt: { browserSessionId: 'tester-session', viewIds: views.map(view => view.viewId),
     origin: 'http://localhost:39430', ...('signIn' in signIn ? { profileId: signIn.signIn.profileId } : {}) } };
+  expect(prompt).toContain('I’m waiting for you to approve private entry for this field.');
+  expect(prompt).toContain("Ask once and wait for the tool's answer");
+  expect(prompt).toContain('"serverId":"home","machineId":"tester-machine"');
   const calls = [...prompt.replaceAll('<this Session ID>', 'tester-session').matchAll(/^- [^\n]*: (browser\.[\w.]+) (\{.*\})$/gm)];
   expect(calls.map(call => call[1])).toEqual([1, 2].flatMap(() => ['browser.view.open', 'browser.recording.start', 'browser.recording.stop']));
-  const step: unknown = JSON.parse(prompt.replaceAll('<viewId>', views[0]!.viewId).match(/^Every browser\.automation call except status and cancelActive also takes (\{.*\}), with/m)![1]!);
+  const step: unknown = JSON.parse(prompt.replaceAll('<viewId>', views[0]!.viewId).match(/^Every browser\.automation call except status, cancelActive, and browser\.automation\.secret\.fill also takes (\{.*\}), with/m)![1]!);
   for (const actionKind of ['snapshot', 'navigate'] as const) {
     expect(getActionSpec(`browser.automation.${actionKind}`).inputSchema.safeParse({ ...step as object, actionKind,
       ...(actionKind === 'navigate' ? { payload: { url } } : {}) }), actionKind).toMatchObject({ success: true });

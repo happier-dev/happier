@@ -18,7 +18,8 @@ import { ReviewModelOutputV1Schema, ReviewTryItModelOutputV1Schema } from '@happ
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
 import { browserViewportEmulationForSizeV1, type BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/input/v1';
-import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { workflowLocatorRepairSearchRunIdV1, workflowLocatorRepairViewIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { REVIEW_CURRENT_FINDINGS_GUIDANCE } from '@/agent/reviews/prompt/buildStandardReviewPrompt';
@@ -806,6 +807,8 @@ function resolveWorkflowTryItViews(
   }));
 }
 
+type TryItExecutionAddress = Pick<BrowserAutomationSecretFillRequestV1, 'serverId' | 'machineId'>;
+
 type WorkflowSessionStepPromptInput = Readonly<{
   input: Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'text' | 'renderedText'> &
     Partial<Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'values'>>;
@@ -813,6 +816,7 @@ type WorkflowSessionStepPromptInput = Readonly<{
   decisionMode?: Parameters<WorkflowStepExecutor>[0]['step']['decisionMode'];
   roleInstructions?: string;
   invocationRecordId?: string;
+  tryItExecutionAddress?: TryItExecutionAddress;
   /** The app's saved map, read by the host. Absent or null leaves reading it to the tester. */
   savedAppFeatures?: readonly SavedAppFeature[] | null;
 }>;
@@ -838,6 +842,13 @@ Keep name lower-case with hyphens and use it as scenarioId in the final report, 
 
 const TRY_IT_AUTOMATION_FIELDS = { v: 1, automationRequestId: '<new ID>', browserSessionId: '<this Session ID>', viewId: '<viewId>', navigationGeneration: 0,
   requestedBy: 'agent', requesterRef: { kind: 'session', id: '<this Session ID>' }, actionKind: 'snapshot', timeoutMs: 30_000 };
+
+const TRY_IT_SECRET_FILL_EXAMPLE = {
+  sessionId: '<this Session ID>', purpose: 'Sign in to the app',
+  browserSessionId: '<this Session ID>', viewId: '<viewId>', tabId: '<tabId>', frameId: '<frameId>',
+  documentId: '<documentId>', navigationGeneration: 0, origin: '<origin>',
+  field: { fieldId: '<fieldId>', focusId: '<focusId>', locator: '<locator>' },
+} satisfies Omit<BrowserAutomationSecretFillRequestV1, keyof TryItExecutionAddress>;
 
 type TryItBrowserTarget = Readonly<{
   viewId: string;
@@ -920,14 +931,20 @@ ${targets.flatMap(target => describeTryItViewCalls({
   viewId: target.viewId, targetId: target.targetId, url: tryIt.app.url, profileId: tryIt.signIn?.profileId,
   emulation: target.emulation,
 }, true)).join('\n')}
-${tryIt.signIn ? "Follow the Browser's ordinary sign-in and approval controls.\n" : ''}Keep the Browser open until you return the report and keep workspace files read-only.
-Every browser.automation call except status and cancelActive also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time. Pass input as an object, never as a string.
+Keep the Browser open until you return the report and keep workspace files read-only.
+Every browser.automation call except status, cancelActive, and ${BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1} also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time. Pass input as an object, never as a string.
 What a step acts on or enters goes inside its payload, never beside it: {"payload":{"locator":"<selector>"}} for tap, with "value" for select and setValue and "text" for type.
 A browser.automation.check payload looks like {"locator":"<selector>","expect":{"kind":"text","match":"contains","value":"<text the page shows>"}}. To load the page again use browser.automation.reload with the payload {}.
 A freshly opened page has navigationGeneration 0. Afterwards use the number in the latest answer, also for navigationGenerationEnd.
 Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
-${targets.length > 1 && !review?.tryItRetry ? 'Try every expectation at every named size. Use the same scenarioId, stepId and titles for the same expectation and step at each size.\n' : ''}Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.
-When a private fill is declined, canceled, or the tool times out before a fill is confirmed, stop that sign-in step. Report that the secret was not entered if confirmed, or that its entry could not be confirmed after a timeout. Do not start a second private fill for the same field.
+${targets.length > 1 && !review?.tryItRetry ? 'Try every expectation at every named size. Use the same scenarioId, stepId and titles for the same expectation and step at each size.\n' : ''}Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.${params.tryItExecutionAddress ? `
+If the page needs a password or key, focus that field in the assigned view and take a semanticSnapshot. Use the snapshot's focusedCredentialTarget for the assigned origin. Copy all of that target, including the current navigationGeneration and the entire field object. Use this Session's own ID and the Home and machine IDs supplied below.
+Before calling private fill, tell the person: "I’m waiting for you to approve private entry for this field." Ask once and wait for the tool's answer even if nobody is connected. Keep the report open until the tool answers.
+For private fill call ${BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1} with ${JSON.stringify({
+    ...TRY_IT_SECRET_FILL_EXAMPLE, ...params.tryItExecutionAddress,
+  })}
+Pass just those Session request fields. Omit executionOrigin, savedSecretReference and submit. The person chooses or enters the credential in the approval. Keep the credential out of tool inputs and messages.
+When a private fill is declined, canceled, or the tool times out before a fill is confirmed, stop that sign-in step. Report that the secret was not entered if confirmed, or that its entry could not be confirmed after a timeout. Do not start a second private fill for the same field.` : ''}
 Do not repeat values you entered in the report’s words. In tryIt.howToTry, briefly describe only what you did in this run to start the app, sign in, or fill it with test data. Include a start command only if you ran it. Refer to passwords and keys by name only. Leave out howToTry if you did none of this.` : '';
   const repairGuidance = repairTargets?.length ? `\n\nMake these calls using this Session's own ID. If the open is accepted or in_progress, repeat the snapshot until the page answers. Use the Browser's ordinary sign-in and approval controls. For each automation call set actionKind to the last part of the Action ID, use a new automationRequestId, and use navigationGeneration 0 on open or the generation from the latest answer. Put the locator, values, and expectations inside payload. After replaying up to the failed step, use the snapshot to inspect the controls. Run the check and return its request ID only if you found a control that does the same thing. Otherwise answer with noRepair.
 ${repairTargets.flatMap(target => describeTryItViewCalls(target, false)).join('\n')}` : '';
@@ -944,6 +961,7 @@ export function buildWorkflowStepReportInstruction(sessionId: string): string {
 /** Session-first leaf adapter. Conversation selection/creation stays in its injected Session owner. */
 export function createWorkflowSessionStepExecutor(deps: Readonly<{
   credentials: StoredCredentials;
+  serverId?: string;
   /** Frozen role block rendered by ORC's canonical role renderer. */
   resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined | Promise<string | undefined>;
   workDepth?: number;
@@ -1441,6 +1459,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ? await deps.readSavedAppFeatures?.(params) : undefined;
     const text = renderSessionStepPrompt({ input: params.input, result: params.step.result, savedAppFeatures,
       ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
+      ...(assignedViews && deps.serverId ? { tryItExecutionAddress: {
+        serverId: deps.serverId, machineId: prepared.existing?.machineId ?? params.workspace.machineId,
+      } } : {}),
       roleInstructions: await deps.resolveRoleInstructions?.(params, prepared.existing) }, review, assignedViews, repairTargets);
     const sidecars = {
       ...(review ? { review: { reviewId: review.prepared.reviewRound.reviewId } } : {}),

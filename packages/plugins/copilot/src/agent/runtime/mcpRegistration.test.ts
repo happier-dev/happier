@@ -174,6 +174,7 @@ describe('Copilot Session MCP registration', () => {
         expect(observed.tools).toEqual(expectedTools);
         expect(observed.acpServers ?? []).toEqual([]);
         expect(observed.config.mcpServers.happier.env.QA_CONTEXT).toBe(kind);
+        expect(observed.config.mcpServers.happier.timeout).toBe(86_400_000);
         expect(configPath).not.toBe(join(directory, '.copilot', 'mcp-config.json'));
         await opened?.dispose();
         opened = undefined;

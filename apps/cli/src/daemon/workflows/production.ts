@@ -6391,6 +6391,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       executeStep: createWorkflowStepExecutorDispatcher({
         session: createWorkflowSessionStepExecutor({
           credentials: params.execution.credentials,
+          serverId: params.execution.serverIdentityId ?? params.execution.serverId,
           homeOrigin,
           workDepth: accepted.workDepth,
           resolveRoleInstructions,

@@ -115,13 +115,6 @@ async function openMuseConversation<SessionId extends string | undefined>(
     || Object.keys(request.mcpToolPolicy ?? {}).length) {
     throw new PluginError({ code: 'unsupported', message: 'Native Muse cannot enforce the selected tool filter or policy.' });
   }
-  const nativeMcpServers = Object.fromEntries(selectedMcp.map(([name, server]) => [name, {
-    transport: 'stdio', command: server.command,
-    ...(server.args === undefined ? {} : { args: [...server.args] }),
-    ...(server.env === undefined ? {} : { env: { ...server.env } }),
-    mode: request.mcpServersStrictMode === false ? 'optional' : 'required',
-  }]));
-  const nativeMcpConfig: Readonly<Record<string, JsonValue>> = selectedMcp.length ? { config: { mcpServers: nativeMcpServers } } : {};
   const permissions = musePermissions(request.configuration);
   const explicitNativeProfile = request.configuration?.permissionIntent.value != null
     || request.configuration?.workspaceWrites === 'deny' || request.configuration?.workspaceWrites === 'ask';
@@ -179,7 +172,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
   };
   let catalogSource: MuseCatalog | undefined;
   const projection = createMuseEventProjection({ sessionId,
-    mcpServerNames: new Set(Object.keys(nativeMcpServers)),
+    mcpServerNames: new Set(selectedMcp.map(([name]) => name)),
     resolveModelId: id => catalogSource?.resolveModelId(id) ?? null,
     async onHostPromptEcho(localId) {
       await sessionServices?.transcripts.markSourceFactConsumed?.({ localId, reason: 'host_prompt_echo' });
@@ -229,7 +222,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
       ...(selectedMcp.length ? { args: ['--trust-workspace'] } : {}) },
     signal: context.signal, nativeLaunch: scopeServices.nativeLaunch,
     initialize: { capabilities: { experimentalApi: true,
-      ...(selectedMcp.length ? { requestedCapabilities: ['sessionMcp'] } : {}) } },
+      ...(selectedMcp.length ? { requestedCapabilities: ['sessionMcp', 'sessionMcpCallPolicy'] } : {}) } },
     onRequest: interactions.onRequest,
     async onNotification(message) {
       if (message.method === 'usage/changed' && sessionServices && sessionId) {
@@ -252,10 +245,21 @@ async function openMuseConversation<SessionId extends string | undefined>(
   let modelsBinding: ReturnType<AgentSessionHostServices['models']['bind']> | undefined;
   void msp.wait().then(() => end('processExited'), () => end('protocolError'));
   try {
-    const grantedCapabilities = readMuseRecord(msp.initializeResult).grantedCapabilities;
-    if (selectedMcp.length && (!Array.isArray(grantedCapabilities) || !grantedCapabilities.includes('sessionMcp'))) {
+    const granted = readMuseRecord(msp.initializeResult).grantedCapabilities;
+    const grantedCapabilities = Array.isArray(granted) ? granted : [];
+    if (selectedMcp.length && !grantedCapabilities.includes('sessionMcp')) {
       throw new PluginError({ code: 'unsupported', message: 'Native Muse did not grant session MCP configuration.' });
     }
+    const hasMcpCallPolicy = grantedCapabilities.includes('sessionMcpCallPolicy');
+    const nativeMcpServers = Object.fromEntries(selectedMcp.map(([name, server]) => [name, {
+      transport: 'stdio', command: server.command,
+      ...(server.args === undefined ? {} : { args: [...server.args] }),
+      ...(server.env === undefined ? {} : { env: { ...server.env } }),
+      mode: request.mcpServersStrictMode === false ? 'optional' : 'required',
+      // Muse documents 86400 seconds as the maximum MCP call budget.
+      ...(hasMcpCallPolicy ? { toolTimeoutSec: 86400 } : {}),
+    }]));
+    const nativeMcpConfig: Readonly<Record<string, JsonValue>> = selectedMcp.length ? { config: { mcpServers: nativeMcpServers } } : {};
     modelsBinding = sessionServices?.models.bind(catalog);
     const selectedId = request.kind === 'create' ? requestedModelId : undefined;
     let selected: ReturnType<typeof catalog.resolveModelSelection> = { status: 'nativeDefault' };

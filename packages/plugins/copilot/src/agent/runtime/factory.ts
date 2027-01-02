@@ -109,6 +109,8 @@ async function prepareCopilot(
         mcpServers: Object.fromEntries(servers.map(([name, server]) => [name, {
           type: 'local', command: server.command, args: [...(server.args ?? [])],
           env: { ...server.env },
+          // Copilot's per-server timeout is in milliseconds. Allow a day for private approvals.
+          ...(name === 'happier' ? { timeout: 86_400_000 } : {}),
           // Copilot reserves '*' for all tools, while enabledTools carries exact names.
           tools: server.enabledTools?.filter(tool => tool !== '*') ?? ['*'],
         }])),

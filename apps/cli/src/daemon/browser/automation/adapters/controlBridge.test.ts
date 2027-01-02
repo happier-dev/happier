@@ -50,6 +50,7 @@ import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actio
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
@@ -659,7 +660,9 @@ describe('control adapter automation transport bridge', () => {
     } finally { service.dispose(); }
   });
 
-  it.each(['later answer', 'tool cancellation', 'Session stopped'] as const)('waits in the real Read only Try it Session: %s', async ending => {
+  it.each(['Full access with the recorded Run request', 'later answer', 'tool cancellation', 'Session stopped'] as const)('uses the Try it Session tool: %s', async ending => {
+    const fullAccess = ending === 'Full access with the recorded Run request';
+    const permissionMode: 'yolo' | 'read-only' = fullAccess ? 'yolo' : 'read-only';
     let boundView: { browserSessionId: string; viewId: string } | undefined;
     const browser = confidentialBoundary('not_observable', () => boundView);
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'scheduled-review', loadedAtMs: 1, settingsVersion: 1,
@@ -766,17 +769,32 @@ describe('control adapter automation transport bridge', () => {
         const assigned = verification?.tryIt;
         if (!assigned?.viewIds[0] || !assigned.origin) throw new Error('Try it Session step did not admit its Browser view');
         expect(input.permissionMode).toBe('read-only');
-        expect(input.workflow?.purpose).toBe('invocation');
+        if (input.workflow?.purpose !== 'invocation') throw new Error('Missing tester invocation');
         const target = { browserSessionId: assigned.browserSessionId, viewId: assigned.viewIds[0] };
         expect(target.browserSessionId).toBe(input.sessionId);
         boundView = target;
-        const request = { ...confidentialRequest, ...target, sessionId: input.sessionId, origin: assigned.origin };
+        const { sessionId: _sessionId, ...fieldRequest } = confidentialRequest;
+        const recordedRunRequest = { ...fieldRequest, ...target, origin: assigned.origin,
+          executionOrigin: { kind: 'run', runId: input.workflow.runId, invocationRecordId: input.workflow.invocationRecordId },
+          savedSecretReference: { ref: 'credential-fixture' } };
+        const example = input.text.match(/^For private fill call browser\.automation\.secret\.fill with (\{.*\})$/m)?.[1];
+        // Without Session fill guidance, replay the shape the live tester chose.
+        const request = BrowserAutomationSecretFillRequestV1Schema.parse(fullAccess || !example ? recordedRunRequest :
+          JSON.parse(example, (key, value: unknown) => {
+            if (value === '<this Session ID>') return input.sessionId;
+            if (key === 'serverId' || key === 'machineId') return value;
+            return Object.hasOwn(target, key) ? target[key as keyof typeof target]
+              : Object.hasOwn(fieldRequest, key) ? fieldRequest[key as keyof typeof fieldRequest] : value;
+          }));
+        expect(request).toMatchObject({ serverId: 'home', machineId: workspace.machineId });
         const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const,
           admittedPermissionCeiling: 'read-only' as const, reviewVerification: verification };
         const callerSession = { sessionId: input.sessionId, serverId: 'home' };
         const witness = { turnId: 'try-it-turn', inputId: 'tester-input', userMessageSeq: 1, userMessageSeqs: [1],
-          actionRequestAttributionV1: input.actionRequestAttributionV1, signal: stop.signal,
-          callerPermissionMode: 'read-only' as const, causalPermissionAuthority,
+          signal: stop.signal, callerPermissionMode: permissionMode,
+          // A hand-started Review still caps the tester at Read only. Use a standalone
+          // Full access Session turn at the tool boundary for the permission comparison.
+          ...(fullAccess ? {} : { actionRequestAttributionV1: input.actionRequestAttributionV1, causalPermissionAuthority }),
           agentStartCaller: { kind: 'session' as const, sessionId: input.sessionId, starterDepth: 0, turnDepth: 0 } };
         transport = await createSessionDaemonAuthorityFixture({ sessionId: input.sessionId,
           execute: (operation, signal) => executeOnDaemon(operation, { sessionId: input.sessionId, signal, isCurrent: async () => true }) });
@@ -787,10 +805,14 @@ describe('control adapter automation transport bridge', () => {
             getActiveTurnAdmissionWitness: () => witness },
         });
         const ingress = createHappierActionIngressExecutor({ executor: sessionExecutor, callerSession, callerIsSession: true,
-          readPermission: () => ({ mode: input.permissionMode ?? null, witness }) });
+          readPermission: () => ({ mode: permissionMode, witness }) });
         let calls = 0;
-        const call = (signal?: AbortSignal) =>
-          ingress.execute(actionId, request, { surface: 'mcp', actionRequestId: 'session-tool-' + ++calls, signal });
+        const toolBridge = createActionToolExecutorBridge({ executor: ingress, surface: 'agent',
+          resolveActiveTurnPermissionWitness: () => witness, sessionInputVia: 'mcp' });
+        const call = (signal?: AbortSignal) => toolBridge.executeActionByToolName(
+          'action_execute', { actionId, input: fullAccess || !example ? JSON.stringify(request) : request }, input.sessionId,
+          { actionRequestId: 'session-tool-' + ++calls, signal },
+        );
         admitted.resolve({ target, request, tool: call(toolLifetime.signal), repeat: () => call() });
         return { status: 'accepted', localId: 'tester-input' };
       },
@@ -807,7 +829,7 @@ describe('control adapter automation transport bridge', () => {
     });
     try {
       const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
-        directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } };
+        directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode } };
       const start = await h.executeAction('review.start', ReviewStartInputSchema.parse({
         sessionId: 'origin', cwd: workspace.directory, scope: 'repository', reviewers: [tester], instructions: 'Try the sign-in flow',
         steps: [{ kind: 'try', instructions: 'Fill the protected field', reviewers: [tester],
@@ -821,6 +843,15 @@ describe('control adapter automation transport bridge', () => {
       const { request, target, tool, repeat } = await Promise.race([admitted.promise, reviewRun.then((result: unknown) => {
         throw new Error('Review ended before admitting the Try it Session: ' + JSON.stringify(result));
       })]);
+      if (fullAccess) {
+        const refusal = await tool;
+        expect(refusal).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
+        expect(writes).toBe(0);
+        expect(browser.state.inserted).toBe(false);
+        reportResult.resolve(refusal);
+        await expect(reviewRun).resolves.toMatchObject({ state: 'succeeded' });
+        return;
+      }
       await Promise.race([registered.promise, tool.then((result: ActionExecuteResult) => {
         throw new Error('Session tool ended before a person could answer: ' + JSON.stringify(result));
       })]);

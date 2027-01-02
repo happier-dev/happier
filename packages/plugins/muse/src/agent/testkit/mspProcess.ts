@@ -130,6 +130,7 @@ export async function readMuseHistoryRecording(): Promise<JsonValue> {
 export type MuseMspProcessAudit = Readonly<{
     initializeCount: number;
     initializedCount: number;
+    requestedCapabilities?: readonly string[];
     methods: readonly string[];
     commandCount: number;
     /** Fixture-only native inputs, never a production diagnostic/log carrier. */
@@ -277,7 +278,8 @@ function writeAudit() {
     const path = process.env.MUSE_TEST_AUDIT_PATH;
     const fs = require('node:fs');
     // Several stand-ins share one audit; each prepares its own bytes.
-    fs.writeFileSync(path + '.' + process.pid + '.tmp', JSON.stringify({ initializeCount, initializedCount, methods: requests,
+    fs.writeFileSync(path + '.' + process.pid + '.tmp', JSON.stringify({ initializeCount, initializedCount,
+        requestedCapabilities: initializeParams?.capabilities?.requestedCapabilities, methods: requests,
         commandCount: commands.length, commandTargets, turnInputs, modelSelections, modelListSessionIds, viewPages, sessionReads, earlyTurnCount, readinessState, cwd: process.cwd(), args: process.argv.slice(1),
         autoUpdate: process.env.MUSE_NO_AUTO_UPDATE, selectedHome: process.env.MUSE_TEST_SELECTED_HOME,
         nativeResponseCount: receipts.length,
