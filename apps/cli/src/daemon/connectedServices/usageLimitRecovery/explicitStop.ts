@@ -52,13 +52,14 @@ export async function readStoredSessionUsageLimitWait(input: StoredWaitAddress):
 /** Cancels the wait the Session's Account keeps at Home or delegates the exact Stop to its live runner. */
 export async function cancelStoredSessionUsageLimitWait(input: StoredWaitAddress & Readonly<{
   mutationCustody: Pick<DaemonSessionMutationCustody, 'stage'>;
+  reason?: string;
   shouldCancel?: (stored: Readonly<{ recovery: SessionUsageLimitRecoveryV1; metadata: Record<string, unknown>; rawSession: RawSessionRecord }>) => Promise<boolean>;
   stopRunningWait?: (rawSession: RawSessionRecord, identity: Pick<SessionUsageLimitRecoveryV1, 'issueFingerprint' | 'armedAtMs'>) => Promise<boolean | undefined>;
 }>): Promise<SessionUsageLimitRecoveryV1 | null> {
   const snapshot = await readStoredSessionUsageLimitWait(input);
   if (!snapshot?.recovery) return null;
   const { metadata: currentMetadata, rawSession, recovery } = snapshot;
-  const nextMetadata = cancelLatestUsageLimitRecoveryInMetadataAfterExplicitStop(currentMetadata);
+  const nextMetadata = cancelLatestUsageLimitRecoveryInMetadataAfterExplicitStop(currentMetadata, input.reason);
   if (nextMetadata === currentMetadata || (input.shouldCancel && !await input.shouldCancel({ ...snapshot, recovery }))) return null;
 
   if (rawSession.active && input.stopRunningWait) {

@@ -9527,14 +9527,16 @@ export async function startDaemonSessionControlRuntime(
     250,
     { min: 1, max: 60_000 },
   );
-  const settleLostSessionRuntimeAuthUsageLimitWait = async (sessionId: string): Promise<void> =>
+  const settleLostSessionRuntimeAuthUsageLimitWait = async (
+    sessionId: string, retired?: Readonly<{ attemptId: string; reason: string }>,
+  ): Promise<void> =>
     await withSessionAccountContext(sessionId, async (accountContext) =>
       await withSessionAccountHome(accountContext, async () => {
         const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
         if (!stage) throw new Error('lost_runtime_auth_wait_custody_unavailable');
         await settleLostRuntimeAuthUsageLimitWait({ sessionId,
           credentials: accountContext?.bootstrap.credentials ?? params.credentials,
-          mutationCustody: { stage }, recordedRecoveries: runtimeAuthRecoveryScheduler,
+          mutationCustody: { stage }, recordedRecoveries: runtimeAuthRecoveryScheduler, retired,
           machine: { id: params.machineId, host: params.currentMachineHost ?? null, homeDir: params.currentMachineHomeDir ?? null } });
       }));
   const recordRuntimeAuthRecoveryDiagnostic = (
@@ -9561,8 +9563,11 @@ export async function startDaemonSessionControlRuntime(
       });
     }
     // A superseded recovery leaves no record behind, so nothing else would end the wait it showed.
-    if (diagnostic.event === 'runtime_auth_recovery_superseded') {
-      void settleLostSessionRuntimeAuthUsageLimitWait(diagnostic.sessionId).catch((error) => {
+    if (diagnostic.event === 'runtime_auth_recovery_superseded' && diagnostic.failureKind === 'usage_limit'
+      && diagnostic.attemptId && diagnostic.reason) {
+      const { sessionId, attemptId, reason } = diagnostic;
+      logger.infoFile('[DAEMON RUN] Automatic usage-limit recovery ended', { sessionId, attemptId, reason });
+      void settleLostSessionRuntimeAuthUsageLimitWait(sessionId, { attemptId, reason }).catch((error) => {
         logger.warn('[DAEMON RUN] Superseded recovery could not end its Session wait; the next connection retries it', {
           sessionId: diagnostic.sessionId, error: serializeAxiosErrorForLog(error) });
       });
@@ -10719,7 +10724,7 @@ export async function startDaemonSessionControlRuntime(
       continueAfterUsageLimitReset: async (intent, { probeRequired, requestedResumePromptMode, signal }) => {
         const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(intent.serviceId);
         const profileId = intent.profileId;
-        if (!service || !profileId) return { status: 'recovery_superseded' };
+        if (!service || !profileId) return { status: 'recovery_superseded', reason: 'usage_limit_reset_account_changed' };
         const scopedRequester = await readKeptScopedSessionRequester(intent.sessionId);
         if (scopedRequester) {
           return await continueSessionGrantUsageLimitReset({

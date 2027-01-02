@@ -10081,6 +10081,7 @@ export const zhHans: TranslationStructure = {
         readyTitle: "使用限制已重置",
         readyBody: "你现在可以恢复此会话。",
         noWaitBody: "限制重置后，你可以恢复此会话。",
+        waitEndedBody: "自动等待已结束，但未继续此会话。准备好后可以恢复。",
         ownerBody: "会话所有者可以切换账户，或在限制重置后恢复此会话。",
         ownerReadyBody: "会话所有者现在可以恢复此会话。",
         accountReached: ({ account }: { account: string }) => `${account} 已达到使用上限`,

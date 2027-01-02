@@ -10983,6 +10983,7 @@ const enSession = {
       readyTitle: 'Usage limit reset',
       readyBody: 'You can resume this session now.',
       noWaitBody: 'You can resume this session after the limit resets.',
+      waitEndedBody: 'The automatic wait ended without continuing this session. Resume it when you’re ready.',
       ownerBody: 'The session owner can switch the account, or resume this session after the limit resets.',
       ownerReadyBody: 'The session owner can resume this session now.',
       accountReached: ({ account }: { account: string }) => `${account} reached its usage limit`,

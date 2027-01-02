@@ -121,6 +121,7 @@ export type SessionUsageLimitRecoveryTranslationKey =
     | 'session.usageLimitRecovery.banner.readyTitle'
     | 'session.usageLimitRecovery.banner.readyBody'
     | 'session.usageLimitRecovery.banner.noWaitBody'
+    | 'session.usageLimitRecovery.banner.waitEndedBody'
     | 'session.usageLimitRecovery.banner.retryManually'
     | 'session.usageLimitRecovery.banner.ownerBody'
     | 'session.usageLimitRecovery.banner.ownerReadyBody'
@@ -278,6 +279,11 @@ function readUsageLimitResetAtMs(
 ): number | null {
     if (recoveryState) return recoveryState.resetAtMs;
     return readNumberField((issue as { usageLimit?: unknown }).usageLimit, 'resetAtMs');
+}
+
+/** The computer ended this wait itself; `lastProbeError` keeps its reason. */
+function endedWithoutContinuing(recovery: SessionUsageLimitRecoveryState | null): boolean {
+    return recovery?.status === 'cancelled' && recovery.lastProbeError?.startsWith('usage_limit_reset_') === true;
 }
 
 function isExhaustedGroupRecoveryForIssue(
@@ -547,7 +553,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingTitle')
         : params.translate('session.usageLimitRecovery.banner.title');
-    const body = poolRecovery?.body || (lifted
+    const body = poolRecovery?.body || (lifted && endedWithoutContinuing(params.recoveryState) && mayViewerAct(params.guest, mode)
+        ? params.translate('session.usageLimitRecovery.banner.waitEndedBody') : lifted
         ? params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.readyBody'
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditRecovery')

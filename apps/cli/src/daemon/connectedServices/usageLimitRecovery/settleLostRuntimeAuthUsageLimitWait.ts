@@ -10,14 +10,17 @@ import { cancelStoredSessionUsageLimitWait } from './explicitStop';
  */
 export async function settleLostRuntimeAuthUsageLimitWait(input: Readonly<{
   sessionId: string;
+  retired?: Readonly<{ attemptId: string; reason: string }>;
   recordedRecoveries: Pick<RuntimeAuthRecoveryScheduler, 'readForSession'>;
   machine: Readonly<{ id: string; host: string | null; homeDir: string | null }>;
 }> & Pick<Parameters<typeof cancelStoredSessionUsageLimitWait>[0], 'credentials' | 'mutationCustody'>): Promise<void> {
   const { sessionId, credentials, mutationCustody, machine } = input;
   await cancelStoredSessionUsageLimitWait({ sessionId, credentials, mutationCustody,
+    ...(input.retired ? { reason: input.retired.reason } : {}),
     shouldCancel: async ({ recovery, metadata, rawSession }) => {
       const attemptId = recovery.runtimeAuthRecoveryAttemptId;
-      if (!attemptId || input.recordedRecoveries.readForSession(sessionId).some(recorded => recorded.attemptId === attemptId)) return false;
+      if (!attemptId || (input.retired && input.retired.attemptId !== attemptId)
+        || input.recordedRecoveries.readForSession(sessionId).some(recorded => recorded.attemptId === attemptId)) return false;
       const locality = readSessionOwnerLocality({ metadata, rawSession });
       return locality !== null && await resolveMachineControlLocalityProof({ credentials,
         sessionMachineId: locality.machineId, sessionHost: locality.host, sessionHomeDir: locality.homeDir,

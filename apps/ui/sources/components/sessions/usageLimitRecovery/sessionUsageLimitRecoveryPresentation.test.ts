@@ -1159,6 +1159,26 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         })?.banner.mode).toBe('enable');
     });
 
+    it('says that the automatic wait ended without continuing the Session', () => {
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({
+            sessionUsageLimitRecoveryV1: {
+                v: 1, status: 'cancelled', issueFingerprint: buildUsageLimitIssueFingerprint(usageLimitIssue),
+                armedAtMs: usageLimitIssue.occurredAt, runtimeAuthRecoveryAttemptId: 'account-wait',
+                resetAtMs: usageLimitIssue.usageLimit.resetAtMs, nextCheckAtMs: null, attemptCount: 2, maxAttempts: 3,
+                lastProbeError: 'usage_limit_reset_account_changed',
+                selectedAuth: { kind: 'profile', serviceId: 'openai-codex', profileId: 'primary' },
+            },
+        });
+        expect(buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: usageLimitIssue, latestTurnStatus: 'failed',
+            recoveryState, hasInterruptedWorkToResume: true, settings: { v: 1, mode: 'ask' },
+            nowMs: usageLimitIssue.usageLimit.resetAtMs + 1, translate: translateUsageLimitRecoveryPresentationKey,
+        })).toMatchObject({
+            waiting: false,
+            banner: { body: t('session.usageLimitRecovery.banner.waitEndedBody') },
+        });
+    });
+
     it('keeps the current failed recovery visible when the provider emits its terminal limit notice', () => {
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true,

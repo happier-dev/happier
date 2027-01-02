@@ -1,3 +1,6 @@
+import { MACHINE_RESOURCES_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
+import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { SessionGuardStateV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -672,6 +675,51 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       throw cause;
     }
   }, 600_000);
+
+  it.each(['at reset', 'after a service restart', 'when Check now finds room'] as const)(
+    'continues a Claude limit wait %s after the idle Guard stops its runner', async (when) => {
+      const resetDelayMs = when === 'when Check now finds room' ? 3600_000 : 150_000;
+      const { sessionId, initialPrompt, prepared } = await startLimitedSession({ resetDelayMs });
+      const waiting = await readHomeWait(sessionId);
+      if (waiting?.status !== 'armed' || waiting.dueAtMs === null) throw new Error('Expected an armed limit wait');
+      const before = (await readSessionContent(sessionId)).session.latestTurnId;
+      const [getPolicy, setPolicy] = MACHINE_RESOURCES_ACTION_IDS;
+      await withPersonSessionAction(async (ui) => {
+        const execute = signedMachineAction(prepared, ui);
+        const machineId = prepared.enrolled.target.machineId;
+        const policy = MachineResourcesPolicyGetResultV1Schema.parse(await execute(getPolicy, { machineId }));
+        if (policy.status !== 'ready') throw new Error('Idle Guard policy unavailable');
+        const saved = await execute(setPolicy, {
+          machineId, expectedRevision: policy.revision,
+          patch: { guard: { idleSessions: { enabled: true, afterMs: 60_000, warnBeforeMs: 0 } } },
+        });
+        expect(MachineResourcesPolicyMutationResultV1Schema.parse(saved).status).toBe('applied');
+      });
+      await waitFor(async () => {
+        const { session, metadata } = await readSessionContent(sessionId);
+        return !session.active && SessionGuardStateV1StoredSchema.safeParse(metadata?.sessionGuardStateV1).data?.kind === 'stopped';
+      }, { timeoutMs: Math.min(waiting.dueAtMs - Date.now(), 125_000), context: 'the idle Guard retires the limited runner before reset' });
+      expect(await readHomeWait(sessionId)).toMatchObject({ status: 'armed', dueAtMs: waiting.dueAtMs });
+      expect((await readSessionContent(sessionId)).session.latestTurnId).toBe(before);
+      if (when === 'after a service restart') {
+        const current = fixture!;
+        newerHomeReplacement = await replaceService(prepared, 'graceful stop', { keepProviderProofPending: true });
+        fixture = { ...current, daemon: newerHomeReplacement, daemonPort: newerHomeReplacement.state.httpPort,
+          controlToken: newerHomeReplacement.state.controlToken };
+        expect(Date.now()).toBeLessThan(waiting.dueAtMs);
+        expect(await readHomeWait(sessionId)).toMatchObject({ status: 'armed', dueAtMs: waiting.dueAtMs });
+      }
+      let readyAtMs = waiting.dueAtMs;
+      if (when === 'when Check now finds room') {
+        expect(Date.now()).toBeLessThan(readyAtMs);
+        fiveHourLimit = { utilization: 0, resets_at: null };
+        readyAtMs = Date.now();
+        const check = await runUsageLimitAction(sessionId, usageLimitActions.checkNow, {}, 'idle-quota-available');
+        expect(check).toMatchObject({ ok: true, data: { result: { ok: true } } });
+      }
+      await expectContinued(sessionId);
+      expectExactlyOneContinuation(await providerEvents(fixture!.fakeClaudeLogPath), initialPrompt, readyAtMs);
+    }, 360_000);
 
   it('continues the incumbent failed turn on revision A after the same quota account rotates to B', async () => {
     const { sessionId, initialPrompt, runnerPid } = await startLimitedSession({ resetDelayMs: 30_000 });

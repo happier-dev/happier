@@ -8859,6 +8859,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               readyTitle: '使用限制已重設',
               readyBody: '你現在可以恢復此工作階段。',
               noWaitBody: '限制重設後，你可以恢復此工作階段。',
+              waitEndedBody: '自動等待已結束，但未繼續此工作階段。準備好後可以恢復。',
               ownerBody: '工作階段擁有者可以切換帳號，或在限制重設後恢復此工作階段。',
               ownerReadyBody: '工作階段擁有者現在可以恢復此工作階段。',
               accountReached: ({ account }: { account: string }) => `${account} 已達到使用上限`,

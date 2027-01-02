@@ -155,6 +155,7 @@ export type RuntimeAuthRecoveryDiagnostic = Readonly<{
   profileId?: string | null;
   failurePhase?: RuntimeAuthRecoveryPhase;
   attemptCount?: number;
+  attemptId?: string;
   nextRetryAtMs?: number | null;
   reason?: string | null;
   errorClassification?: DaemonServerWorkErrorClassification | null;
@@ -1373,9 +1374,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               wakeResult: { status: 'terminal', errorCode, uxDiagnostic: buildReconnectRequiredUxDiagnostic(intent.classification) } };
           }
           if (asRecord(result)?.status === 'continuation_cancelled') {
-            return { status: 'terminal' as const, lastError: 'usage_limit_continuation_cancelled', intent: {
-              ...intent, terminalReason: 'usage_limit_continuation_cancelled',
-            } };
+            const reason = readString(asRecord(result)?.reason) ?? 'usage_limit_continuation_cancelled';
+            return { status: 'terminal' as const, intent: { ...intent, lastError: reason, terminalReason: reason } };
           }
           const disposition = resolveRuntimeAuthRecoveryDisposition({ result, intent, nowMs: this.#nowMs() });
           if (disposition?.kind === 'provider_outcome_proven') {
@@ -1609,6 +1609,13 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         });
       },
       onSettled: ({ intent }) => {
+        if (intent.status === 'cancelled' && intent.classification.kind === 'usage_limit'
+          && intent.terminalReason?.startsWith('usage_limit_reset_')) {
+          this.#emit({
+            event: 'runtime_auth_recovery_terminal', sessionId: intent.sessionId, attemptId: intent.attemptId,
+            failureKind: 'usage_limit', reason: intent.terminalReason,
+          });
+        }
         this.#notifyInputContinuation(intent.sessionId);
         this.wakePendingVisibleEventDrain(intent.sessionId);
       },
@@ -1624,6 +1631,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           failurePhase: intent.failurePhase,
           attemptCount: intent.attemptCount,
           reason: reason ?? 'recovery_superseded',
+          attemptId: intent.attemptId,
+          failureKind: intent.classification.kind,
         });
       },
       onDelayed: ({ intent, retryAtMs, reason }) => this.#emit({

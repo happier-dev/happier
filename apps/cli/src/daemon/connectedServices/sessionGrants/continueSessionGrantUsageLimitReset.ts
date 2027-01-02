@@ -22,7 +22,7 @@ export async function continueSessionGrantUsageLimitReset<
   const { profileId } = intent;
   const { readKeptScopedSession, readKeptScopedSessionConnectedServices } = await import('../../sessionRegistry');
   const requester = continuation.scopedRequester ?? (await readKeptScopedSession(intent.sessionId))?.scopedSessionRequester;
-  if (!profileId || !requester) return { status: 'recovery_superseded' as const };
+  if (!profileId || !requester) return { status: 'recovery_superseded' as const, reason: 'usage_limit_reset_account_changed' };
 
   // Check the loan a reopen would use, including a retained Automatic choice.
   let selectedGrant: RestrictedDaemonSessionConnectedServiceGrant | undefined;

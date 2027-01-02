@@ -14,6 +14,7 @@ export type StageUsageLimitRecoveryMutation = (
 
 export function cancelLatestUsageLimitRecoveryInMetadataAfterExplicitStop(
   metadata: Record<string, unknown>,
+  reason?: string,
 ): Record<string, unknown> {
   const parsed = SessionStateUsageLimitRecoveryValueSchema.safeParse(
     metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY],
@@ -31,6 +32,7 @@ export function cancelLatestUsageLimitRecoveryInMetadataAfterExplicitStop(
       ...parsed.data,
       status: 'cancelled',
       nextCheckAtMs: null,
+      ...(reason ? { lastProbeError: reason } : {}),
     },
   };
 }

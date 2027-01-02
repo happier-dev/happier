@@ -10703,6 +10703,7 @@ localTailscale: {
         readyTitle: "使用上限がリセットされました",
         readyBody: "このセッションを今すぐ再開できます。",
         noWaitBody: "上限のリセット後に、このセッションを再開できます。",
+        waitEndedBody: "自動待機は、このセッションを続行せずに終了しました。準備ができたら再開してください。",
         ownerBody: "セッションの所有者は、アカウントを切り替えるか、上限のリセット後にこのセッションを再開できます。",
         ownerReadyBody: "セッションの所有者は、このセッションを今すぐ再開できます。",
         accountReached: ({ account }: { account: string }) => `${account} は使用上限に達しました`,

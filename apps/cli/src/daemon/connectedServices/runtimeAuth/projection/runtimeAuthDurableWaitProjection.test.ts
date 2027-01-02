@@ -187,8 +187,10 @@ describe('durable runtime-auth wait presentation', () => {
     const directory = await mkdtemp(join(tmpdir(), 'runtime-auth-projection-'));
     let nowMs = 1_000;
     let home: SessionUsageLimitRecoveryV1 | null = null;
+    const diagnostics: RuntimeAuthRecoveryDiagnostic[] = [];
     const scheduler = new RuntimeAuthRecoveryScheduler({
       nowMs: () => nowMs,
+      recordDiagnostic: (event) => { diagnostics.push(event); },
       durableStore: createRecoveryIntentFileStore(join(directory, 'recovery.json')),
       recover: async () => input.onDue,
       continueAfterUsageLimitReset: async () => input.onDue,
@@ -215,7 +217,7 @@ describe('durable runtime-auth wait presentation', () => {
     await vi.waitFor(() => expect(home).toMatchObject({ status: 'waiting', nextCheckAtMs: 60_000 }));
     // The Home holds the Session's messages for this wait like for any other.
     expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: 60_000 });
-    return { scheduler, key, attemptId: intake.attemptId, readHome: () => home,
+    return { scheduler, key, attemptId: intake.attemptId, readHome: () => home, diagnostics,
       reachReset: () => { nowMs = 60_000; },
       close: async () => { scheduler.dispose(); await rm(directory, { recursive: true, force: true, maxRetries: 5 }); } };
   }
@@ -259,12 +261,18 @@ describe('durable runtime-auth wait presentation', () => {
     }
   });
 
-  it('tells the Home when a due wait ends without a continuation', async () => {
-    const wait = await openDueWait({ groupId: null, onDue: { status: 'continuation_cancelled' } });
+  it('tells the Home why a due wait ended without a continuation', async () => {
+    const reason = 'usage_limit_reset_prompt_disabled';
+    const wait = await openDueWait({ groupId: null, onDue: { status: 'continuation_cancelled', reason } });
     try {
       wait.reachReset();
       await wait.scheduler.wake({ sessionId: 'session', reason: 'timer' });
-      await vi.waitFor(() => expect(wait.readHome()).toMatchObject({ status: 'cancelled', nextCheckAtMs: null }));
+      await vi.waitFor(() => expect(wait.readHome()).toMatchObject({
+        status: 'cancelled', nextCheckAtMs: null, lastProbeError: reason,
+      }));
+      expect(wait.diagnostics).toContainEqual(expect.objectContaining({
+        event: 'runtime_auth_recovery_terminal', reason, attemptId: wait.attemptId,
+      }));
     } finally {
       await wait.close();
     }

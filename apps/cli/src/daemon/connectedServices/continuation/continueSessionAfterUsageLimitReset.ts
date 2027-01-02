@@ -31,6 +31,7 @@ import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServ
 
 export type UsageLimitContinuationResult = Readonly<{
   status: 'continued' | 'suppressed' | 'disabled' | 'superseded' | 'not_ready' | 'reconnect_required';
+  reason?: string;
 }>;
 
 export async function continueSingleAccountUsageLimitReset(input: Readonly<{
@@ -54,16 +55,26 @@ export async function continueSingleAccountUsageLimitReset(input: Readonly<{
   nowMs?: () => number;
 }>): ReturnType<typeof continueAccountQualifiedSessionAfterUsageLimitReset> {
   const { intent, credentials } = input;
+  let invalidationReason = 'usage_limit_reset_attempt_changed';
   const isCurrent = async () => {
     await input.assertAccountCurrent?.();
-    return input.scheduler.isCurrentUsageLimitContinuation(intent) && (input.isBindingCurrent?.() ?? true);
+    if (!input.scheduler.isCurrentUsageLimitContinuation(intent)) return false;
+    if (input.isBindingCurrent?.() === false) {
+      invalidationReason = 'usage_limit_reset_binding_changed';
+      return false;
+    }
+    return true;
   };
-  if (!(await isCurrent())) return { status: 'recovery_superseded' };
+  if (!(await isCurrent())) return { status: 'recovery_superseded', reason: invalidationReason };
   const { rawSession, metadata } = await readSingleAccountUsageLimitResetSession({
     credentials, sessionId: intent.sessionId, scopedRequester: input.scopedRequester, signal: input.signal,
   });
   const recovery = buildRuntimeAuthUsageLimitRecoveryProjection(intent);
-  if (!rawSession || !metadata || metadata.machineId !== input.machineId || !recovery) return { status: 'recovery_superseded' };
+  if (!rawSession || metadata?.machineId !== input.machineId) {
+    return { status: 'recovery_superseded', reason: rawSession && !metadata
+      ? 'usage_limit_reset_metadata_unreadable' : 'usage_limit_reset_session_unavailable' };
+  }
+  if (!recovery) return { status: 'recovery_superseded', reason: 'usage_limit_reset_wait_unreadable' };
   const attemptId = intent.attemptId;
   const runtimeAuthRecovery: RuntimeAuthRecoveryContinuationAdmission | undefined = attemptId && intent.inputContinuations ? {
     armedAtMs: intent.armedAtMs,
@@ -95,6 +106,7 @@ export async function continueSingleAccountUsageLimitReset(input: Readonly<{
       signal: input.signal,
       isCurrent,
     },
+    readInvalidationReason: () => invalidationReason,
   });
 }
 
@@ -129,20 +141,25 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
   continuation: Parameters<typeof continueSessionAfterUsageLimitReset>[0];
   classification: ConnectedServiceRuntimeFailureClassification;
   readAccount: () => Promise<UsageLimitRecoveryAccount | null>;
+  readInvalidationReason?: () => string;
   readActiveBinding?: () => ConnectedServiceRuntimeBindingIdentity | undefined;
 }>): Promise<Readonly<{
   status: 'continuation_enqueued' | 'continuation_cancelled' | 'recovery_superseded' | 'not_ready' | 'reconnect_required';
   credentialRevision?: string | null;
+  reason?: string;
 }>> {
   let admittedCredentialRevision: string | null = null;
+  let accountChanged = false;
   const result = await continueSessionAfterUsageLimitReset({
     ...input.continuation,
     isCurrent: async () => {
       if (!(await input.continuation.isCurrent())) return false;
       const freshAccount = await input.readAccount();
-      if (!freshAccount
-        || !isCurrentUsageLimitRecoveryAccount({ classification: input.classification, ...freshAccount })
-        || !(await input.continuation.isCurrent())) return false;
+      if (!freshAccount || !isCurrentUsageLimitRecoveryAccount({ classification: input.classification, ...freshAccount })) {
+        accountChanged = true;
+        return false;
+      }
+      if (!(await input.continuation.isCurrent())) return false;
       admittedCredentialRevision = 'scopedCredentialRevision' in freshAccount
         ? freshAccount.scopedCredentialRevision : freshAccount.credentialRevision;
       return true;
@@ -152,9 +169,13 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
     return { status: result.status };
   }
   if (result.status !== 'continued') {
-    return result.status === 'suppressed' || result.status === 'disabled'
-      ? { status: 'continuation_cancelled' }
-      : { status: 'recovery_superseded' };
+    const reason = accountChanged ? 'usage_limit_reset_account_changed'
+      : result.reason === 'usage_limit_reset_attempt_changed' ? input.readInvalidationReason?.() ?? result.reason
+        : result.reason;
+    return {
+      status: result.status === 'suppressed' || result.status === 'disabled' ? 'continuation_cancelled' : 'recovery_superseded',
+      reason,
+    };
   }
   // The message is accepted: only the provider's answer settles the wait from here.
   // An incumbent may accept a refresh while Pending is being admitted. Capture its
@@ -203,7 +224,7 @@ async function readResetReadiness(input: Readonly<{
   if (input.checkAccount) {
     const answer = await input.checkAccount();
     if (answer === 'reconnect_required') return { status: answer };
-    if (answer === 'cannot_check' && dueAtMs === null) return { status: 'suppressed' };
+    if (answer === 'cannot_check' && dueAtMs === null) return { status: 'suppressed', reason: 'usage_limit_reset_quota_unavailable' };
     // When usage is unreadable, the scheduled attempt lets the provider answer.
     if (answer === 'waiting' || (answer !== 'ready' && (!due || recovery.resetAtMs === null))) {
       return { status: 'not_ready' };
@@ -238,20 +259,25 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<UsageLimitContinuationResult> {
   const recovery = input.recovery;
-  if (isTerminal(recovery) || !(await input.isCurrent())) return { status: 'superseded' };
+  if (isTerminal(recovery)) return { status: 'superseded', reason: 'usage_limit_reset_wait_ended' };
+  if (!(await input.isCurrent())) return { status: 'superseded', reason: 'usage_limit_reset_attempt_changed' };
   const currentValue = input.metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY];
   const currentParsed = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(currentValue);
-  if (currentValue !== undefined && !currentParsed.success) return { status: 'superseded' };
+  if (currentValue !== undefined && !currentParsed.success) return { status: 'superseded', reason: 'usage_limit_reset_wait_unreadable' };
   if (currentParsed.success) {
     const current = currentParsed.data;
     if ((!isEarlierStateOfAttempt(current, recovery) && (isTerminal(current) || !hasSameUsageLimitRecoveryIdentity(current, recovery)))
       || current.resetAtMs !== recovery.resetAtMs
-      || !matchesAuth(current.selectedAuth, recovery.selectedAuth)) return { status: 'superseded' };
+      || !matchesAuth(current.selectedAuth, recovery.selectedAuth)) return { status: 'superseded', reason: 'usage_limit_reset_wait_changed' };
   }
 
   // Scoped recovery qualifies the live loan in isCurrent, using the same picker as reopening.
-  if (input.rawSession.id !== input.sessionId || input.rawSession.archivedAt != null
-    || (!input.scopedRequester && !matchesCurrentBinding(input.metadata, recovery.selectedAuth))) return { status: 'superseded' };
+  if (input.rawSession.id !== input.sessionId || input.rawSession.archivedAt != null) {
+    return { status: 'superseded', reason: 'usage_limit_reset_session_unavailable' };
+  }
+  if (!input.scopedRequester && !matchesCurrentBinding(input.metadata, recovery.selectedAuth)) {
+    return { status: 'superseded', reason: 'usage_limit_reset_binding_changed' };
+  }
   if (input.rejectedInput) {
     const refusal = await readResetReadiness(input);
     if (refusal) return refusal;
@@ -263,23 +289,29 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
       signal: input.signal,
       recordLocalId: input.runtimeAuthRecovery?.recordLocalId,
     });
-    return { status: released.status === 'released' ? 'continued' : released.status };
+    if (released.status === 'superseded') return { status: 'superseded', reason: 'usage_limit_reset_refused_input_changed' };
+    return { status: released.status === 'released' ? 'continued' : 'not_ready' };
   }
 
   const issue = input.rawSession.latestTurnStatus === 'failed'
     ? readLatestUsageLimitFailureIssue(input.rawSession) : null;
-  if (!issue?.usageLimit || issue.usageLimit.recoverability === 'switch_account'
-    || (issue.usageLimit.recoverability === 'manual' && input.readiness !== 'explicit_retry')) return { status: 'superseded' };
+  if (!issue?.usageLimit) return { status: 'superseded', reason: 'usage_limit_reset_failed_turn_changed' };
+  if (issue.usageLimit.recoverability === 'switch_account'
+    || (issue.usageLimit.recoverability === 'manual' && input.readiness !== 'explicit_retry')) {
+    return { status: 'superseded', reason: 'usage_limit_reset_manual_recovery_required' };
+  }
   const fallbackAgentId = readUsageLimitIssueFingerprintAgentId(recovery.issueFingerprint);
   const fingerprint = buildUsageLimitIssueFingerprint(issue, fallbackAgentId);
   const owned = Boolean(recovery.runtimeAuthRecoveryAttemptId);
   const sameFailure = isSessionUsageLimitRecoveryForIssue(issue, recovery, fallbackAgentId);
   const legacyOwnedAttempt = owned && recovery.issueFingerprint === recovery.runtimeAuthRecoveryAttemptId;
-  if (issue.occurredAt > recovery.armedAtMs || (!sameFailure && !legacyOwnedAttempt)) return { status: 'superseded' };
+  if (issue.occurredAt > recovery.armedAtMs || (!sameFailure && !legacyOwnedAttempt)) {
+    return { status: 'superseded', reason: 'usage_limit_reset_failed_turn_changed' };
+  }
   const interruptedOriginId = resolveUsageLimitContinuationOriginId(
     input.rawSession.latestTurnId, issue.agentTurnId, sameFailure ? recovery.issueFingerprint : null,
   );
-  if (!interruptedOriginId) return { status: 'superseded' };
+  if (!interruptedOriginId) return { status: 'superseded', reason: 'usage_limit_reset_failed_turn_unidentified' };
   const refusal = await readResetReadiness(input);
   if (refusal) return refusal;
   // The wait may outlive a policy change. A failed policy read remains retryable
@@ -320,8 +352,12 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
     },
   });
   if (enqueued.status !== 'enqueued') {
-    if (!(await input.isCurrent())) return { status: 'superseded' };
-    return { status: enqueued.status === 'suppressed_newer_user_input' ? 'suppressed' : 'disabled' };
+    if (!(await input.isCurrent())) return { status: 'superseded', reason: 'usage_limit_reset_attempt_changed' };
+    if (enqueued.status === 'suppressed_newer_user_input') {
+      return { status: 'suppressed', reason: 'usage_limit_reset_input_not_admitted' };
+    }
+    return { status: 'disabled', reason: resumePromptMode === 'off'
+      ? 'usage_limit_reset_prompt_disabled' : 'usage_limit_reset_input_not_admitted' };
   }
   // Ordinary Pending admission owns activation, including adoption after a stale active projection.
   return { status: 'continued' };

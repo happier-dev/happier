@@ -742,7 +742,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
       const asked = admittedInput(ownerAccountId, 'default', {
         models: [{ agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'claude-haiku-5-5' }], permissionModes: null });
-      expect(await continueSessionAfterUsageLimitReset(fixture({}, [asked]))).toEqual({ status: 'suppressed' });
+      expect(await continueSessionAfterUsageLimitReset(fixture({}, [asked]))).toMatchObject({ status: 'suppressed' });
       expect(postedModes()).toEqual(['queued_user_input_only']);
       expect(admitted).not.toHaveBeenCalled();
     });
@@ -832,7 +832,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
         actorAccountId: ownerAccountId, sessionRelationship: 'owner', sentByEmbedVisitor: true } })]],
     ] as const)('adds no prompt when %s, and starts only the message already waiting', async (_case, inputs) => {
       http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
-      expect(await continueSessionAfterUsageLimitReset(fixture({}, inputs))).toEqual({ status: 'suppressed' });
+      expect(await continueSessionAfterUsageLimitReset(fixture({}, inputs))).toMatchObject({ status: 'suppressed' });
       expect(postedModes()).toEqual(['queued_user_input_only']);
       expect(admitted).not.toHaveBeenCalled();
     });
@@ -897,7 +897,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
         const asked = { ...admittedInput(ownerAccountId, 'default', { permissionModes: null,
           models: [{ agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'claude-haiku-5-5' }] }), localId: 'background-run' };
         const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf({ serverId: homeId, accountId: ownerAccountId }) }, [], {}, asked);
-        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+        expect(await continueSessionAfterUsageLimitReset(input)).toMatchObject({ status: 'suppressed' });
         expect(postedModes()).toEqual(['queued_user_input_only']);
       });
 
@@ -906,7 +906,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
         ['starting event', [storedInput(guestAccountId, 1, { messageRole: 'event' })], {}],
       ])('doesn\u2019t take a %s another person sent for the Session\u2019s own', async (_case, inputs, { inputAdmissionReceipt }) => {
         expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({}, inputs, inputAdmissionReceipt ? { inputAdmissionReceipt } : {})))
-          .toEqual({ status: 'suppressed' });
+          .toMatchObject({ status: 'suppressed' });
         expect(postedModes()).toEqual(['queued_user_input_only']);
       });
 
@@ -930,7 +930,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
 
       it('adds no prompt when the person it worked for isn\u2019t known', async () => {
         const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf(null) });
-        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+        expect(await continueSessionAfterUsageLimitReset(input)).toMatchObject({ status: 'suppressed' });
         expect(postedModes()).toEqual(['queued_user_input_only']);
         expect(admitted).not.toHaveBeenCalled();
       });
@@ -1557,7 +1557,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       readActiveBinding: () => undefined,
       readAccount: async () => ({ providerAccountId: 'substituted', credentialRevision: null }),
     });
-    expect(result).toEqual({ status: 'recovery_superseded' });
+    expect(result).toEqual({ status: 'recovery_superseded', reason: 'usage_limit_reset_account_changed' });
     expect(checkAccount).not.toHaveBeenCalled();
     expect(http.post).not.toHaveBeenCalled();
   });
@@ -1579,7 +1579,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       readActiveBinding: () => undefined,
       readAccount: async () => ({ providerAccountId, credentialRevision: null }),
     });
-    expect(result).toEqual({ status: 'recovery_superseded' });
+    expect(result).toMatchObject({ status: 'recovery_superseded' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
@@ -1593,7 +1593,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       return result;
     });
     expect(await continueSessionAfterUsageLimitReset({ ...input, isCurrent: () => current }))
-      .toEqual({ status: 'superseded' });
+      .toMatchObject({ status: 'superseded' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
@@ -1609,7 +1609,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     const read = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => url.includes(`/v2/sessions/${sessionId}`)
       ? { status: 200, data: { session: { ...input.rawSession, ...fresh } } } : read(url));
-    expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+    expect(await continueSessionAfterUsageLimitReset(input)).toMatchObject({ status: 'suppressed' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
@@ -1624,7 +1624,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
   it('honors Home suppression when the failed turn is cancelled during Pending admission', async () => {
     const input = fixture();
     http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
-    expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+    expect(await continueSessionAfterUsageLimitReset(input)).toMatchObject({ status: 'suppressed' });
   });
 
   describe('while helpers of the stopped turn still work', () => {
@@ -1695,7 +1695,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     http.get.mockImplementation(async (url: string) => url.includes(`/v2/sessions/${sessionId}`)
       ? { status: 200, data: { session: { ...input.rawSession, metadata: JSON.stringify(freshMetadata) } } } : read(url));
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: currentRecovery,
-      customResumePrompt: 'Continue from the authoritative custom mode' })).toEqual({ status: 'disabled' });
+      customResumePrompt: 'Continue from the authoritative custom mode' })).toMatchObject({ status: 'disabled' });
     expect(postedModes()).toEqual(['queued_user_input_only']);
   });
 
@@ -1726,21 +1726,21 @@ describe('continueSessionAfterUsageLimitReset', () => {
     await expect(continueSessionAfterUsageLimitReset(continuation)).rejects.toThrow('Home policy unavailable');
     expect(http.post).not.toHaveBeenCalled();
     policyAvailable = true;
-    expect(await continueSessionAfterUsageLimitReset(continuation)).toEqual({ status: 'disabled' });
+    expect(await continueSessionAfterUsageLimitReset(continuation)).toMatchObject({ status: 'disabled' });
     expect(postedModes()).toEqual(['queued_user_input_only']);
   });
 
   it('does not continue after the qualified Session account binding changes', async () => {
     const input = fixture();
     input.metadata.connectedServices.bindingsByServiceId[serviceId]!.profileId = 'replacement-account';
-    expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'superseded' });
+    expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'superseded', reason: 'usage_limit_reset_binding_changed' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
   it.each(['cancelled', 'exhausted', 'paused'] as const)('does not revive a terminal owned attempt: %s', async (status) => {
     const input = fixture();
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: { ...recovery, status } }))
-      .toEqual({ status: 'superseded' });
+      .toMatchObject({ status: 'superseded' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
@@ -1784,7 +1784,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     });
     const run = () => continueSessionAfterUsageLimitReset({ ...input, isCurrent: () => current });
     expect(await run()).toEqual({ status: 'continued' });
-    expect(await run()).toEqual({ status: 'superseded' });
+    expect(await run()).toMatchObject({ status: 'superseded' });
     expect(http.post).toHaveBeenCalledOnce();
   });
 
@@ -1795,14 +1795,14 @@ describe('continueSessionAfterUsageLimitReset', () => {
 
   it('does not resurrect an old issue after a completed turn', async () => {
     expect(await continueSessionAfterUsageLimitReset(fixture({ latestTurnStatus: 'completed' })))
-      .toEqual({ status: 'superseded' });
+      .toMatchObject({ status: 'superseded' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
   it.each([['archived', { archivedAt: 150 }], ['completed since', { latestTurnStatus: 'completed' }]] as const)(
     'does not ask the account about a Session that is %s', async (_name, session) => {
       const checkAccount = vi.fn(async () => 'waiting' as const);
-      expect(await continueSessionAfterUsageLimitReset({ ...fixture(session), nowMs: 150, checkAccount })).toEqual({ status: 'superseded' });
+      expect(await continueSessionAfterUsageLimitReset({ ...fixture(session), nowMs: 150, checkAccount })).toMatchObject({ status: 'superseded' });
       expect(checkAccount).not.toHaveBeenCalled();
     });
 
@@ -1832,20 +1832,20 @@ describe('continueSessionAfterUsageLimitReset', () => {
       .toEqual({ status: 'not_ready' });
     expect(http.post).not.toHaveBeenCalled();
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: { ...recovery, resumePromptMode: 'off' } }))
-      .toEqual({ status: 'disabled' });
+      .toMatchObject({ status: 'disabled' });
     const unownedRecovery = { ...recovery, issueFingerprint: 'usage-limit:claude:interrupted-turn:100:200', runtimeAuthRecoveryAttemptId: undefined };
     input.metadata.sessionUsageLimitRecoveryV1 = { ...input.metadata.sessionUsageLimitRecoveryV1, ...unownedRecovery, resumePromptMode: 'off' };
     input.rawSession.metadata = JSON.stringify(input.metadata);
     expect(await continueSessionAfterUsageLimitReset({ ...input, recovery: unownedRecovery }))
-      .toEqual({ status: 'disabled' });
+      .toMatchObject({ status: 'disabled' });
     expect(postedModes()).toEqual(['queued_user_input_only', 'queued_user_input_only']);
     // The Session went on or was archived meanwhile: nothing is asked.
     expect(await continueSessionAfterUsageLimitReset({ ...fixture({ latestTurnStatus: 'completed' }), recovery: unownedRecovery }))
-      .toEqual({ status: 'superseded' });
+      .toMatchObject({ status: 'superseded' });
     expect(http.post).toHaveBeenCalledTimes(2);
     // An older Home doesn't know the request; the message stays queued and nothing is tried again.
     http.post.mockRejectedValue(Object.assign(new Error('Bad request'), { isAxiosError: true, response: { status: 400, data: { error: 'invalid-params' } } }));
     expect(await continueSessionAfterUsageLimitReset({ ...fixture(), recovery: { ...recovery, resumePromptMode: 'off' } }))
-      .toEqual({ status: 'disabled' });
+      .toMatchObject({ status: 'disabled' });
   });
 });
