@@ -25375,6 +25375,7 @@ const ru: WorkflowEditorPageTranslations = {
         actionNotInCatalog: 'Действия нет в каталоге',
         actionUnavailable: ({ action }: { action: string }) => `${action} здесь недоступно.`,
         actionNeedsComputer: "Настройки этого действия появятся, когда будет выбран компьютер.",
+        actionComputerUnreachable: "Этот компьютер сейчас недоступен, поэтому настройки этого действия нельзя показать.",
         actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin}: плагин выключен.`,
         childInputs: ({ workflow }: { workflow: string }) => `Входные данные приходят из ${workflow}.`,
         retryLoading: "Повторить загрузку",

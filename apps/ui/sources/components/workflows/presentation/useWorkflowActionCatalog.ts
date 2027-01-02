@@ -11,6 +11,7 @@ import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { WORKFLOW_STEP_ACTION_CATALOG_SECTIONS, WORKFLOW_TRIGGER_ACTION_CATALOG_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { acquireDaemonMergedWorkflowActionCatalog, acquireWorkflowAccountActionCatalog } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { isMachineUnreachableProjectionFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -112,5 +113,7 @@ export function useProjectedWorkflowActionCatalog(
     const phase = !enabled ? 'idle' : !machineId && target === null
         ? accountResolution.kind === 'resolving' ? 'loading' : accountResolution.kind === 'unavailable' ? 'error' : 'unsupported'
         : !machineId || projection.phase === 'ready' ? currentDiscovery?.phase ?? 'loading' : projection.phase;
-    return { specs, phase, machineId, sessionId, serverId: serverId ?? null, retry };
+    const computerUnreachable = phase === 'error' && Boolean(machineId) && projection.phase === 'error'
+        && isMachineUnreachableProjectionFailure(projection.failureReason);
+    return { specs, phase, computerUnreachable, machineId, sessionId, serverId: serverId ?? null, retry };
 }

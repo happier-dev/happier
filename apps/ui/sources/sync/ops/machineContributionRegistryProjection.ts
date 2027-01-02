@@ -338,6 +338,13 @@ export function isMachineAvailabilityProjectionFailure(
     return MachineAvailabilityDiagnosticV1Schema._zod.def.options.some(option => option.shape.reason._zod.def.values[0] === reason);
 }
 
+/** True when a projection read never got an answer from the Machine, as opposed to an answer that refuses or fails. */
+export function isMachineUnreachableProjectionFailure(reason: MachineContributionRegistryProjectionFailureReason | undefined): boolean {
+    return reason === 'transport-unavailable' || reason === 'timeout' || reason === 'machine-unavailable'
+        || MachineAvailabilityDiagnosticV1Schema._zod.def.options.some(({ shape }) =>
+            shape.reason._zod.def.values[0] === reason && shape.requiredFact._zod.def.values[0] === 'machine_online');
+}
+
 /** The Machine recovery owner decodes returned and thrown daemon refusals alike. */
 function isAccountModeRecoveryRefusal(value: unknown): boolean {
     return readMachineDaemonRpcFailureEnvelope(value)?.errorCode === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED;

@@ -25351,6 +25351,7 @@ const ca: WorkflowEditorPageTranslations = {
         actionNotInCatalog: 'Acció absent del catàleg',
         actionUnavailable: ({ action }: { action: string }) => `${action} no està disponible aquí.`,
         actionNeedsComputer: "La configuració d’aquesta acció es mostra quan es tria un ordinador.",
+        actionComputerUnreachable: "Ara mateix no es pot accedir a aquest ordinador, així que no es pot mostrar la configuració d’aquesta acció.",
         actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin} està desactivat.`,
         childInputs: ({ workflow }: { workflow: string }) => `Les entrades vénen de ${workflow}.`,
         retryLoading: "Torna a carregar",

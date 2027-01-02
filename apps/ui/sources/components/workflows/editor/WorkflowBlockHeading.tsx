@@ -141,7 +141,7 @@ export function WorkflowBlockHeading(props: Readonly<{
     // identity keeps the mark; a container's mark is its ordinal.
     const nameMark = numbered && props.unnamed === 'card' ? kindMark : null;
     const source = props.sourceLabel === undefined ? null
-        : <Text testID={`${props.testID}-source`} numberOfLines={1}
+        : <Text testID={`${props.testID}-source`}
             style={[workflowEditorStyles.headingMeta, { marginLeft: besideNameMarginPx }]}>{HEADING_FACT_SEPARATOR}{props.sourceLabel}</Text>;
     return (
         <View>

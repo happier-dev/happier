@@ -1558,6 +1558,7 @@ function DoActionRows(props: Readonly<{
                 title={t('workflows.triggers.then.action')}
                 search
                 emptyLabel={catalog.phase === 'ready' ? t('workflows.triggers.card.noActions')
+                    : catalog.computerUnreachable ? t('workflows.page.blocks.actionComputerUnreachable')
                     : catalog.phase === 'error' ? t('common.requestFailed')
                     : catalog.phase === 'loading' ? t('workflows.triggers.card.actionsLoading')
                     : t('common.unavailable')}
@@ -1578,7 +1579,7 @@ function DoActionRows(props: Readonly<{
                     if (action) props.onChange(action);
                 }}
             />
-            <WorkflowActionMissingNotice action={authored} testID={`${props.testID}-action-missing`} />
+            <WorkflowActionMissingNotice action={authored} testID={`${props.testID}-action-missing`} onRetry={catalog.retry} />
             {digestChannels === undefined ? null : <>
                 <BoardDigestInputFields names={['boardId', 'widgets']} input={value.input} editable
                     onPatch={(patch) => props.onChange({ ...value, input: { ...value.input, ...patch } })}

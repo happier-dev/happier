@@ -191,6 +191,36 @@ describe('plugin-management Actions in the UI host', () => {
         expect(homes.requestsFor('/v1/actions/approval.request.create')).toHaveLength(0);
         expect(homes.requestsFor('/v1/actions/plugins.install')).toHaveLength(0);
     });
+    it.each(['no computer', 'a computer named'] as const)('turns a plugin on for the Account at its Home with %s', async named => {
+        const home = homes.findByServerUrl('https://plugin-actions.test');
+        if (!home?.token) throw new Error('Expected authenticated Home');
+        connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, serverIdentityId: 'srv_plugin_home', accountId: 'owner',
+            credentials: { token: home.token }, request: homes.request });
+        serverId = connection.home.id;
+        const { PluginAvailabilityActionHttpPathsV1: paths, PluginAvailabilityIntentSetActionInputV1Schema } =
+            await import('@happier-dev/protocol/plugins/availability');
+        const pluginId = 'acme.issues';
+        let intent = { pluginId, desiredVersion: null, enabled: false, offlineUiHosting: 'disabled' as const, writableCollections: [], revision: 'off-1' };
+        const response = () => ({ availabilityCursor: 1, hostingCapability: { enabled: false as const }, packageAssets: [], uiArtifacts: [], release: null, intent });
+        homes.answer(serverId, paths['account.plugins.availability.intents.list'], { select: () => ({ body: {
+            availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [], intentReads: [{ pluginId, response: response() }], nextCursor: null } }) });
+        homes.answer(serverId, paths['account.plugins.availability.intent.read'], { select: () => ({ body: response() }) });
+        homes.answer(serverId, paths['account.plugins.availability.intent.set'], { select: body => {
+            const edit = PluginAvailabilityIntentSetActionInputV1Schema.parse(body);
+            expect(edit).toEqual({ pluginId, enabled: true, desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: [], expectedRevision: 'off-1' });
+            intent = { ...intent, enabled: true, revision: 'on-2' };
+            return { body: { intent } };
+        } });
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], inventoryComplete: true,
+            intentReads: [{ pluginId, response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse(response()) }] } });
+        const result = await createDefaultActionExecutor().execute('plugins.enable', { pluginId, scope: 'account',
+            ...(named === 'no computer' ? {} : { machineId: 'admitted' }) }, {
+            serverId, expectedAccountId: 'owner', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, kind: 'plugins_enable', pluginId, scope: 'account', enabled: true } });
+        expect(homes.requestsFor(paths['account.plugins.availability.intent.set'])).toHaveLength(1);
+        expect(homes.requestsFor('/v1/actions/plugins.enable')).toHaveLength(0);
+    });
     it('allows a registry Agent plugin to reach target selection without installing in the Agent picker', async () => {
         const home = homes.findByServerUrl('https://plugin-actions.test');
         if (!home?.token) throw new Error('Expected authenticated Home');

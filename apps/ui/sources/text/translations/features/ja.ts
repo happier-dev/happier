@@ -25272,6 +25272,7 @@ const ja: WorkflowEditorPageTranslations = {
         actionNotInCatalog: 'カタログにないアクション',
         actionUnavailable: ({ action }: { action: string }) => `${action} はここでは利用できません。`,
         actionNeedsComputer: "コンピューターを選ぶと、このアクションの設定が表示されます。",
+        actionComputerUnreachable: "このコンピューターに現在接続できないため、このアクションの設定を表示できません。",
         actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin} はオフになっています。`,
         childInputs: ({ workflow }: { workflow: string }) => `入力は ${workflow} から受け取ります。`,
         retryLoading: "読み込みを再試行",

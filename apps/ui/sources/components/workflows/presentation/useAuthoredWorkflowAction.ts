@@ -3,7 +3,7 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { useDisabledAccountPluginIds } from '@/sync/domains/plugins/availability/projection';
+import { useDisabledAccountPluginIds, usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
 import { createPluginProjectedActionReviewResolver, resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { usePluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
@@ -23,7 +23,7 @@ const NO_PLUGINS: readonly string[] = Object.freeze([]);
  * computer nobody has looked at the plugins' Actions, and a plugin that is off offers none.
  */
 export type AuthoredWorkflowActionState =
-    | 'known' | 'loading' | 'failed' | 'unavailable' | 'needsComputer' | 'pluginOff' | 'notInCatalog';
+    | 'known' | 'loading' | 'failed' | 'unavailable' | 'needsComputer' | 'computerUnreachable' | 'pluginOff' | 'notInCatalog';
 
 export type AuthoredWorkflowAction = Readonly<{
     state: AuthoredWorkflowActionState;
@@ -59,7 +59,7 @@ function showsWholeInput(spec: WorkflowActionSpec | null, input: Readonly<Record
  * Action nobody offers here keeps the words the App carries for it and says what is missing.
  */
 export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }: Readonly<{
-    catalog: Pick<ReturnType<typeof useWorkflowActionCatalog>, 'phase' | 'machineId' | 'sessionId' | 'serverId'>;
+    catalog: Pick<ReturnType<typeof useWorkflowActionCatalog>, 'phase' | 'computerUnreachable' | 'machineId' | 'sessionId' | 'serverId'>;
     actionId: string | null;
     input: Readonly<Record<string, unknown>>;
     offered: WorkflowActionSpec | null;
@@ -72,11 +72,18 @@ export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }:
     const { binding } = useServerCredentialAccountScopeBinding(missing ? serverId : null);
     const scope = binding?.scope ?? null;
     const declarations = useAppShellPluginUiDeclarationSources();
-    const projection = missing && (!declarations.accountLifetime || areServerAccountScopesEqual(declarations.accountLifetime.scope, scope))
+    const shellProjection = missing && (!declarations.accountLifetime || areServerAccountScopesEqual(declarations.accountLifetime.scope, scope))
         ? declarations.projection : null;
+    // A computer's own copy of the plugin can come without its Actions' words; the Account's copy still has them.
+    const shellNamesIt = identity !== null && createPluginProjectedActionReviewResolver(shellProjection)(identity) !== undefined;
+    const accountProjection = usePluginAccountUiProjectionInputs(scope, { enabled: missing && !shellNamesIt, observeOnly: true })
+        ?.accountUiProjection ?? null;
+    const projection = shellNamesIt ? shellProjection : accountProjection ?? shellProjection;
     const localize = usePluginLocalizedTextResolver({ projection, enabled: missing });
     const pluginIds = React.useMemo(() => missing ? [pluginId] : NO_PLUGINS, [missing, pluginId]);
-    const settled = catalog.phase === 'ready' || !catalog.machineId;
+    // No computer answers for the plugin: none is chosen, or the chosen one can't be reached.
+    const noComputer = !catalog.machineId || catalog.computerUnreachable;
+    const settled = catalog.phase === 'ready' || noComputer;
     const off = useDisabledAccountPluginIds(scope, pluginIds, missing && settled).length > 0;
     return React.useMemo((): AuthoredWorkflowAction => {
         if (offered !== null || actionId === null || identity === null) {
@@ -89,10 +96,11 @@ export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }:
         const carried = readCarriedActionSpec(actionId, identity, projection, localize, name);
         const shared = { title: carried?.title ?? null, plugin: { id: identity.pluginId, name }, serverId };
         if (off) return { ...shared, spec: null, state: 'pluginOff' };
-        if (!catalog.machineId && showsWholeInput(carried, input)) return { ...shared, spec: carried, state: 'known' };
+        if (noComputer && showsWholeInput(carried, input)) return { ...shared, spec: carried, state: 'known' };
+        if (catalog.computerUnreachable) return { ...shared, spec: null, state: 'computerUnreachable' };
         if (catalog.phase === 'error') return { ...shared, spec: null, state: 'failed' };
         if (catalog.phase === 'loading') return { ...shared, spec: null, state: 'loading' };
         if (catalog.phase !== 'ready' || (!catalog.machineId && catalog.sessionId)) return { ...shared, spec: null, state: 'unavailable' };
         return { ...shared, spec: null, state: catalog.machineId ? 'notInCatalog' : 'needsComputer' };
-    }, [actionId, catalog.machineId, catalog.phase, catalog.sessionId, identity, input, localize, off, offered, projection, serverId]);
+    }, [actionId, catalog.computerUnreachable, catalog.machineId, catalog.phase, catalog.sessionId, identity, input, localize, noComputer, off, offered, projection, serverId]);
 }

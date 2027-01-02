@@ -576,6 +576,7 @@ function ActionTrackRows(
             searchPlaceholder={t('workflows.page.blocks.actionSearch')}
             onOpenChange={setActionSelectOpen}
             emptyLabel={catalog.phase === 'ready' ? t('workflows.triggers.card.noActions')
+              : catalog.computerUnreachable ? t('workflows.page.blocks.actionComputerUnreachable')
               : catalog.phase === 'error' ? t('common.requestFailed')
               : catalog.phase === 'loading' ? t('workflows.triggers.card.actionsLoading')
               : t('common.unavailable')}

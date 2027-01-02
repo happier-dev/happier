@@ -101,16 +101,18 @@ export function WorkflowKindCard(props: Readonly<{
     );
     // A card that only names what runs it (a resting step) is one line of text: no wrappers to lay out
     // per row in a long workflow (PERF-WF3B).
-    const title = <Text testID={`${props.testID}-title`} numberOfLines={1} style={workflowEditorStyles.headingName}>{props.title}</Text>;
+    // A long name wraps whole, and where it comes from follows its last word, so neither is cut on a phone.
+    const title = <Text testID={`${props.testID}-title`} style={[workflowEditorStyles.headingName, workflowEditorStyles.kindCardTitle]}>{props.title}</Text>;
     const titleBlock = props.titleControl !== undefined
         ? <View style={workflowEditorStyles.kindCardTitleControl}>{props.titleControl}</View>
         : props.source === undefined && props.summary === undefined ? title : (
         <View style={workflowEditorStyles.kindCardTitleBlock}>
-            <View style={workflowEditorStyles.kindCardTitleLine}>
-                {title}
-                {props.source === undefined ? null
-                    : <Text numberOfLines={1} style={workflowEditorStyles.kindCardSource}>{'· '}{props.source}</Text>}
-            </View>
+            {props.source === undefined ? title : (
+                <Text style={workflowEditorStyles.kindCardTitle}>
+                    <Text testID={`${props.testID}-title`} style={workflowEditorStyles.headingName}>{props.title}</Text>
+                    <Text testID={`${props.testID}-source`} style={workflowEditorStyles.kindCardSource}>{'\u00a0\u00a0· '}{props.source}</Text>
+                </Text>
+            )}
             {props.summary === undefined ? null : (
                 <Text testID={`${props.testID}-summary`} style={workflowEditorStyles.kindCardSummary}>{props.summary}</Text>
             )}

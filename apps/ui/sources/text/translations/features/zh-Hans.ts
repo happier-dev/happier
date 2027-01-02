@@ -25212,6 +25212,7 @@ const zhHans: WorkflowEditorPageTranslations = {
         actionNotInCatalog: '操作不在目录中',
         actionUnavailable: ({ action }: { action: string }) => `${action} 在此不可用。`,
         actionNeedsComputer: "选择电脑后，将显示此操作的设置。",
+        actionComputerUnreachable: "目前无法连接到这台电脑，因此无法显示此操作的设置。",
         actionPluginOff: ({ plugin }: { plugin: string }) => `${plugin} 已关闭。`,
         childInputs: ({ workflow }: { workflow: string }) => `输入来自 ${workflow}。`,
         retryLoading: "重试加载",

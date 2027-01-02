@@ -1196,12 +1196,40 @@ describe('useWorkflowActionCatalog', () => {
             expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNeedsComputer');
         });
 
-        it('keeps the words of a computer that does not answer', async () => {
+        it('says that the chosen computer cannot be reached and leads to another one', async () => {
+            transportUnavailable = true;
+            const openSettings = vi.fn();
+            const { screen, changed } = await renderStep({ machineId: 'machine-1', openSettings });
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionComputerUnreachable'));
+            const text = screen.getTextContent();
+            expect(text).toContain('Ship it');
+            expect(text).toContain('Deploy');
+            expect(text).not.toMatch(/raw ?stored ?key/i);
+            expect(text).not.toContain('common.requestFailed');
+            expect(text).not.toContain('workflows.page.blocks.actionNotInCatalog');
+            const choose = screen.findAll(node => node.props.testID === 'saved-action-ship-missing-action' && typeof node.props.onPress === 'function')[0];
+            await act(async () => choose!.props.onPress());
+            expect(openSettings).toHaveBeenCalledWith('defaults');
+            expect(changed).not.toHaveBeenCalled();
+        });
+
+        it('reads the Action once the computer answers again, where no other computer can be chosen', async () => {
             transportUnavailable = true;
             const { screen } = await renderStep({ machineId: 'machine-1' });
-            await settled(() => expect(screen.getTextContent()).toMatch(/common\.(unavailable|requestFailed)/));
-            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
-            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNeedsComputer');
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionComputerUnreachable'));
+            transportUnavailable = false;
+            const retry = screen.findAll(node => node.props.testID === 'saved-action-ship-missing-action' && typeof node.props.onPress === 'function')[0];
+            await act(async () => retry!.props.onPress());
+            await settled(() => expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionComputerUnreachable'));
+            expect(screen.getTextContent()).toContain('Ship it');
+        });
+
+        it('keeps the failure of a computer that answers', async () => {
+            // It answers, but with a catalog the App can't read.
+            deferred = { ...deferred, manifest: { ...deferred.manifest, projectionDigest: 'unreadable' } };
+            const { screen } = await renderStep({ machineId: 'machine-1' });
+            await settled(() => expect(screen.getTextContent()).toContain('common.requestFailed'));
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionComputerUnreachable');
         });
 
         it('offers to turn on a plugin that is off for the Account', async () => {

@@ -5,11 +5,77 @@ import { PluginAccountAdministrationActionInputSchemas as inputs } from '@happie
 import { createActivePluginAccountAvailabilityIntentSetter } from '@/sync/api/plugins/availability/setActivePluginAccountAvailabilityIntent';
 import { createPluginAccountReleaseAdministration } from '@/components/settings/plugins/pluginAccountReleaseSelectionController';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { ManagedResourceDispositionV1Schema, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { LazyActionAccountContext } from './actionAccountContext';
+
+type AccountPluginEnable = Readonly<{ pluginId: string; managedResourceDispositions?: ManagedResourceDispositionV1[] }>;
+
+/** The Account-wide enable among the plugin lifecycle Actions; null for every other one, which a computer carries out. */
+export function readAccountPluginEnable({ actionId, input }: Readonly<{ actionId: string; input: unknown }>): AccountPluginEnable | null {
+    if (actionId !== 'plugins.enable' || !input || typeof input !== 'object') return null;
+    const { scope, pluginId, managedResourceDispositions: dispositions } = input as Readonly<Record<string, unknown>>;
+    if (scope !== 'account' || typeof pluginId !== 'string') return null;
+    return { pluginId, ...(Array.isArray(dispositions)
+        ? { managedResourceDispositions: dispositions.map(value => ManagedResourceDispositionV1Schema.parse(value)) } : {}) };
+}
+
+/**
+ * Turns a plugin on for the whole Account at its Home, keeping every other choice of the Account as it is. The answer is
+ * the one a computer gives for the same Action, so each surface reads it alike.
+ */
+export async function enablePluginForAccount(
+    account: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'accountLifetime' | 'assertCurrent'>,
+    { pluginId, managedResourceDispositions }: AccountPluginEnable,
+    signal?: AbortSignal,
+): Promise<unknown> {
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    const active = getActiveServerAccountScope();
+    const isActive = active !== null && active.accountId === account.accountId
+        && areServerProfileIdentifiersEquivalent(active.serverId, account.serverId);
+    const scope = isActive ? active : account.accountLifetime.scope;
+    const lifetime = { ...account.accountLifetime, scope,
+        isCurrent: () => account.accountLifetime.isCurrent() && !signal?.aborted
+            && (!isActive || areServerAccountScopesEqual(scope, getActiveServerAccountScope())) };
+    const refused = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+    const readIntent = () => readPluginAccountAvailability(scope).readCurrentAccountIntent(pluginId);
+    // The choice already held is enough: the write names its revision, and the Home refuses an older one. Reading it again
+    // would also need every computer's plugin list, which this change doesn't depend on.
+    let intent = readIntent();
+    if (intent === undefined) {
+        try {
+            await ensureAddressedPluginAccountAvailability(lifetime, pluginId, { refresh: true, ...(signal ? { signal } : {}) });
+        } catch {
+            signal?.throwIfAborted();
+            return refused('transport_unavailable');
+        }
+        intent = readIntent();
+    }
+    if (intent === undefined) return refused('transport_unavailable');
+    const result = await createActivePluginAccountAvailabilityIntentSetter({
+        captureLifetime: () => lifetime,
+        // Another Home than the one on screen has its own availability read, and no active projection to retire.
+        ...(isActive ? {} : {
+            getServerSnapshot: () => ({ serverId: scope.serverId, generation: 0 }),
+            retirePluginAuthority: () => {},
+            refreshAvailability: id => ensureAddressedPluginAccountAvailability(lifetime, id, { refresh: true }),
+        }),
+    }).set({
+        pluginId, enabled: true,
+        desiredVersion: intent?.desiredVersion ?? null,
+        offlineUiHosting: intent?.offlineUiHosting ?? 'disabled',
+        writableCollections: intent?.writableCollections ?? [],
+        expectedRevision: intent?.revision ?? null,
+        ...(managedResourceDispositions ? { managedResourceDispositions } : {}),
+    });
+    if (result.kind === 'updated') return { ok: true, kind: 'plugins_enable', pluginId, scope: 'account',
+        enabled: result.intent.enabled, intent: result.intent };
+    return refused(result.kind === 'preparationRequired' ? 'plugin_intent_writable_collections_not_ready' : result.code);
+}
 
 /** Account lifetime and Availability remain authoritative. Action input never
  * supplies a reader, release facts, preparation callbacks or artifact bytes. */

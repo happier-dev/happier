@@ -947,7 +947,7 @@ function WorkflowEditorIdentity(props: Readonly<{
             />
         ) : null}
         {band?.outcome ? (
-            <View style={[styles.bandOutcome, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>{band.outcome}</View>
+            <View testID={`${props.testIDPrefix}-save-outcome`} style={[styles.bandOutcome, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>{band.outcome}</View>
         ) : null}
         {band?.reason ? (
             <Text testID={`${props.testIDPrefix}-save-reason`} accessibilityRole="alert"
@@ -2335,18 +2335,19 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 disabled={testRunPending === true} onPress={props.onTestRun} />
         </View>
     );
-    // A Workflow that was saved without its trigger says so in a sentence with its own answers, which the band's one
-    // facts line can't hold: the whole status stands under the band.
-    const savedPartly = saveStatusNode !== null && !props.saveConflict && props.saveStatus?.kind === 'failed'
-        && props.saveStatus.workflowSaved === true;
+    // A Workflow changed elsewhere, or saved without its trigger, says so in sentences with their own answers, which the
+    // band's one facts line can't hold: the whole status stands under the band.
+    const standsUnderBand = saveStatusNode !== null && (Boolean(props.saveConflict) || props.saveStatus?.kind === 'failed'
+        && (props.saveStatus.workflowSaved === true || props.saveStatus.recovery !== undefined));
     const band = !toolBand ? null : {
         facts: bandFacts,
-        status: savedPartly ? null : headerStatus,
-        outcome: savedPartly ? headerStatus : null,
+        status: standsUnderBand ? null : headerStatus,
+        outcome: standsUnderBand ? headerStatus : null,
         // The band has one facts line: a save that failed, that needs a name first or has one thing to fix, says why under
         // the band, never as a second line inside it.
         reason: props.saveConflict ? null : nameRequiredReason ?? (validityNode === null ? null : onlyIssueText)
-            ?? (saveStatusNode !== null && !savedPartly && props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null),
+            ?? (saveStatusNode !== null && props.saveStatus?.kind === 'failed' && props.saveStatus.workflowSaved !== true
+                ? props.saveStatus.reason : null),
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
         views: bandFolded ? null : (
             <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}

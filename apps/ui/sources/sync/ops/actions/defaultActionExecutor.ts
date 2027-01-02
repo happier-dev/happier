@@ -387,7 +387,7 @@ import { createUiRemoteHostActionExecuteV1 } from '@/sync/ops/remoteHosts/remote
 import { createUiHomeRuntimeActionExecute } from './homeRuntimeActionDeps';
 import { createUiAccountErasureReviewReader, createUiAccountLifecycleAction } from './accountLifecycleActionDeps';
 import { createUiNpmRegistryProfileAction } from './npmRegistryProfileActionDeps';
-import { createPluginAccountAdministrationActionDeps } from './pluginAccountAdministrationActionDeps';
+import { createPluginAccountAdministrationActionDeps, enablePluginForAccount, readAccountPluginEnable } from './pluginAccountAdministrationActionDeps';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { createWidgetCatalogActionDepsV1 } from './widgetCatalogActionDeps';
 import { publishHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -3481,7 +3481,11 @@ function deferActionPort<T>(create: () => T): () => T {
         runtimeAccountId: accountContext.accountId } } : {}) });
     } } : {}),
     ...(accountContext ? createUiNotificationActionDeps({ account: accountContext }) : {}),
-    pluginsDevLoopAction: executeMachineOwnedAction,
+    // Turning a plugin on for the Account is the Home's own fact: it needs no computer, whether or not the caller names one.
+    pluginsDevLoopAction: args => {
+      const enable = accountContext ? readAccountPluginEnable(args) : null;
+      return accountContext && enable ? enablePluginForAccount(accountContext, enable, args.context.signal) : executeMachineOwnedAction(args);
+    },
     pluginSessionHookManagementAction: opts?.pluginSessionHookManagementAction ?? (async ({ actionId, input, serverId, signal }) => {
       if (actionId !== 'plugins.sessionHooks.status.get') {
         return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

@@ -65,6 +65,27 @@ it("keeps a card with no number column on its host's edge on a phone grid", asyn
   expect(Math.abs(card.right - edge.right)).toBeLessThanOrEqual(0.5);
 });
 
+/** A plugin's Action has long words of its own: on a phone both its name and its plugin's are read whole. */
+it('wraps a long title and its source whole at 390 and keeps a short one on one line', async () => {
+  const { WorkflowKindCard } = await import('./WorkflowKindCard');
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      <View style={{ width: 390 }}>
+        <WorkflowKindCard testID="long" flat title="URL eines GitHub-Issues oder eines anderen Verweises lesen" source="PRs & Issues" />
+        <WorkflowKindCard testID="short" flat title="Notify me" source="Happier" />
+      </View>,
+    ),
+  );
+  const layout = await measureWebLayout(host, { viewport: { width: 390, height: 600 }, settle: (replay) => act(replay) });
+  expect(layout.rect('long-title').height).toBeGreaterThan(layout.rect('short-title').height * 1.5);
+  for (const id of ['long-title', 'long-source', 'short-title', 'short-source']) expect(layout.rect(id).right, id).toBeLessThanOrEqual(390);
+  expect(layout.rect('long').height).toBeGreaterThan(layout.rect('long-title').height);
+  expect(layout.rect('short-source').top).toBeLessThan(layout.rect('short-title').bottom);
+});
+
 /** The phone's first cards (lab wcv2 `canvas-authoring-390`): each takes the column's whole width, as its steps do. */
 it("gives a first card the phone column's whole width", async () => {
   const { WorkflowCardGutterRow, WorkflowKindCard } =

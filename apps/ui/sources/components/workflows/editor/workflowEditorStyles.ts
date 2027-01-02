@@ -812,11 +812,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         minWidth: 0,
         gap: theme.space.s2,
     },
-    kindCardTitleLine: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s8,
+    /** A title of several lines keeps clear of the header's edges; one line stays inside the header's own height. */
+    kindCardTitle: {
+        flexShrink: 1,
         minWidth: 0,
+        paddingVertical: theme.space.s4,
     },
     kindCardSummary: {
         ...Typography.variant('meta'),
@@ -834,7 +834,6 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     kindCardSource: {
         ...Typography.variant('meta'),
         color: theme.colors.text.tertiary,
-        flexShrink: 1,
     },
     /** A header whose identity is a control (an Agent step's engine chip): it takes the line, the actions follow. */
     kindCardTitleControl: {

@@ -2788,6 +2788,17 @@ describe('workflow editor body', () => {
         expect(keep).toHaveBeenCalledTimes(1);
     });
 
+    it('gives a Workflow that changed elsewhere its own row under the band, with its answers', async () => {
+        const harness = await loadHarness();
+        viewport.window = { width: 1440, height: 900 };
+        const screen = await renderBody(harness, { onSave: () => {}, onRunNow: () => {}, onSaveAsCopy: () => {},
+            saveConflict: { currentDraft: null, currentRevision: null } });
+        const copies = screen.findAllByTestId('workflow-editor-save-as-copy').filter(node => typeof node.type === 'string');
+        expect(copies).toHaveLength(1);
+        const row = screen.findByTestId('workflow-editor-save-outcome');
+        expect(row?.findAll(node => node.props.testID === 'workflow-editor-save-as-copy').length).toBeGreaterThan(0);
+    });
+
     it('says a missing prompt under the prompt and a missing Agent under the Agent picker', async () => {
         const harness = await loadHarness();
         viewport.window = { width: 390, height: 844 };

@@ -297,7 +297,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const authored = useAuthoredWorkflowAction({ catalog, actionId: block.actionId, input: block.input, offered: offeredSpec });
     const { spec, state: actionState } = authored;
     const openSettings = React.useContext(WorkflowSettingsOpenerContext);
-    const missesItsPlace = actionState === 'needsComputer' || actionState === 'pluginOff';
+    const missesItsPlace = actionState === 'needsComputer' || actionState === 'computerUnreachable' || actionState === 'pluginOff';
     // Its fields have no names yet, so the card says what it needs instead of the raw keys the step keeps.
     const namesNoFields = missesItsPlace || (spec === null && isPluginAction && !catalog.machineId);
     // An optional group is open for its fields before any has a value, and stays open while its last one is retyped.
@@ -472,7 +472,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 )}
             >
             <WorkflowPlanTaskPreview block={block} serverId={catalogScope.serverId} />
-            <WorkflowActionMissingNotice action={authored} testID={`${rowPrefix}-missing`}
+            <WorkflowActionMissingNotice action={authored} testID={`${rowPrefix}-missing`} onRetry={catalog.retry}
                 {...(editable && openSettings !== null ? { onChooseComputer: () => openSettings('defaults') } : {})} />
             {choosesSeriesView ? <WorkflowSeriesViewField testID={`${rowPrefix}-data-view`} input={block.input} editable={editable}
                 issue={WORKFLOW_SERIES_VIEW_FIELDS.map(key => props.fieldIssues?.[key]).find(issue => issue !== undefined)}

@@ -20,6 +20,7 @@ import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/m
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentSetActionInputV1Schema, type PluginAvailabilityIntentSetActionInputV1, type PluginAvailabilityIntentSetActionOutputV1 } from '@happier-dev/protocol/plugins/availability';
 import { createRegistryNpmPackageFixture, createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -176,6 +177,12 @@ async function renderRemovalOwner(
     let catalogInstalled = false;
     let nativeInstallCommits = 0;
     const nativeExecutions: unknown[] = [];
+    // The Home keeps the Account's own choice about the plugin.
+    let availabilityCursor = 1;
+    let accountIntent: PluginAvailabilityIntentSetActionOutputV1['intent'] | null = null;
+    const intentWrites: PluginAvailabilityIntentSetActionInputV1[] = [];
+    const accountIntentRead = () => PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor,
+        hostingCapability: { enabled: false }, release: null, uiArtifacts: [], packageAssets: [], intent: accountIntent });
     const nativeInvocations: Array<ExternalActionRequesterInvocationV1 | undefined> = [];
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-owner', encryptionMode: 'plain' });
     // This is the receiving daemon behind the HTTP boundary. Policy, approval
@@ -381,6 +388,18 @@ async function renderRemovalOwner(
                 const response = await native?.handle(new URL(String(rawUrl)), init);
                 if (response) return response;
             }
+            if (accountIntent && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                return Response.json({ availabilityCursor, pluginIds: [pluginId], failedPluginIds: [], nextCursor: null,
+                    intentReads: [{ pluginId, response: accountIntentRead() }] });
+            }
+            if (accountIntent && path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set']) {
+                const edit = PluginAvailabilityIntentSetActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+                if (edit.expectedRevision !== accountIntent.revision) return Response.json({ error: 'plugin_intent_revision_conflict' }, { status: 409 });
+                intentWrites.push(edit);
+                const { expectedRevision: _expected, managedResourceDispositions: _dispositions, projectScope: _projects, ...next } = edit;
+                accountIntent = { ...next, revision: String(++availabilityCursor) };
+                return Response.json({ intent: accountIntent });
+            }
             if (path.startsWith('/v1/actions/')) {
                 const actionId = path.slice('/v1/actions/'.length);
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
@@ -432,15 +451,11 @@ async function renderRemovalOwner(
     storage.setState({ isDataReady: true,
         machineListStatusByServerId: { [scope.serverId]: 'idle' },
     });
-    let availabilityCursor = 1;
     const publishAccountEnabled = (enabled: boolean) => {
-        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: ++availabilityCursor,
-            materializations: [], snapshots: [], intentReads: [{ pluginId,
-                response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor,
-                    hostingCapability: { enabled: false }, release: null, uiArtifacts: [], packageAssets: [],
-                    intent: { pluginId, enabled, desiredVersion: null, offlineUiHosting: 'disabled',
-                        writableCollections: [], revision: String(availabilityCursor) } }),
-            }] } });
+        accountIntent = { pluginId, enabled, desiredVersion: null, offlineUiHosting: 'disabled',
+            writableCollections: [], revision: String(++availabilityCursor) };
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor,
+            materializations: [], snapshots: [], intentReads: [{ pluginId, response: accountIntentRead() }] } });
     };
     if (options.bundled) publishAccountEnabled(options.bundledAccountEnabled ?? false);
     const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
@@ -476,7 +491,7 @@ async function renderRemovalOwner(
         publishHomeAccountChange(scope.serverId, [artifactId], { changeKinds: ['artifact'] });
         return result;
     };
-    return { hook, requests, actionRequests, storage, scope, machine, publishMachine, publishAccountEnabled, catalog, catalogRows, censusReads, artifacts, decideInstall, nativeExecutions, nativeInvocations,
+    return { hook, requests, actionRequests, intentWrites, storage, scope, machine, publishMachine, publishAccountEnabled, catalog, catalogRows, censusReads, artifacts, decideInstall, nativeExecutions, nativeInvocations,
         nativeApprovalProofs, nativeInstallCommitCount: () => nativeInstallCommits };
 }
 
@@ -1361,7 +1376,7 @@ const committed = { kind: 'committed', pluginId: 'example.compute', desiredGener
 
 describe('local plugin removal at the actual settings hook and machine RPC boundary', () => {
     it('updates the first Account switch change from Account push while the Machine catalog retains its initial snapshot', async () => {
-        const { hook, publishAccountEnabled, actionRequests, requests } = await renderRemovalOwner('disable', [committed], {
+        const { hook, publishAccountEnabled, intentWrites, requests } = await renderRemovalOwner('disable', [committed], {
             bundled: true, bundledAccountEnabled: true,
         });
         expect(hook.getCurrent().installedPlugins[0]).toMatchObject({ accountEnabled: true, machineEnabled: true });
@@ -1371,13 +1386,24 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
             .toMatchObject({ accountEnabled: false, machineEnabled: true }));
         expect(requests).toHaveLength(initialCatalogReads);
         await act(async () => { hook.getCurrent().runInstalledPluginAction('enable', 'example.compute', 'account'); });
-        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
-        expect(actionRequests[0]?.actionId).toBe('plugins.enable');
+        await vi.waitFor(() => expect(intentWrites).toMatchObject([{ pluginId: 'example.compute', enabled: true }]));
     });
 
-    it.each(['account', 'machine'] as const)('dispatches bundled %s enablement through its semantic Action', async scope => {
-        const { hook, requests, actionRequests } = await renderRemovalOwner('disable', [committed], { bundled: true });
-        const action = scope === 'account' ? 'enable' : 'disable';
+    // This Home can't list its computers' plugins (404): the Account's own switch doesn't depend on that list.
+    it('turns a plugin on for the Account at its Home, without asking the computer', async () => {
+        const { hook, requests, actionRequests, intentWrites } = await renderRemovalOwner('disable', [committed], { bundled: true });
+        await act(async () => { hook.getCurrent().runInstalledPluginAction('enable', 'example.compute', 'account'); });
+        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
+        expect(boundary.alert.mock.calls).toEqual([]);
+        expect(intentWrites).toMatchObject([{ pluginId: 'example.compute', enabled: true, desiredVersion: null, offlineUiHosting: 'disabled' }]);
+        expect(actionRequests).toEqual([]);
+        expect(requests).toEqual([]);
+        expect(boundary.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each(['account', 'machine'] as const)('dispatches bundled %s disablement through its semantic Action', async scope => {
+        const { hook, requests, actionRequests } = await renderRemovalOwner('disable', [committed], { bundled: true, bundledAccountEnabled: true });
+        const action = 'disable';
         await act(async () => { hook.getCurrent().runInstalledPluginAction(action, 'example.compute', scope); });
         await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
         expect(actionRequests.map(request => ({ actionId: request.actionId, input: request.envelope.input }))).toEqual([
