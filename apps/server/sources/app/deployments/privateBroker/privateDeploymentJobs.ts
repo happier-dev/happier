@@ -16,6 +16,7 @@ import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform
 import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, readBrokerSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createBrokerPersonPressSigningInputV1, type BrokerEventPermissionV1, type BrokerPersonJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
@@ -68,6 +69,20 @@ const pushDeploymentTarget = z.strictObject({
     repositoryId: DeploymentIdentifierV1Schema, claim: DeploymentTargetLinkProviderContentV1Schema,
     targetArtifactId: z.optional(DeploymentIdentifierV1Schema),
 });
+
+function hostedPushOccurrence(
+    reference: Parameters<typeof admitPrivateBrokerWebhookEvent>[1],
+    occurrenceId: string,
+    target: Pick<z.output<typeof pushDeploymentTarget>, 'environmentId' | 'targetLinkId'>,
+) {
+    // Verified occurrences belong to their webhook endpoint. A trigger re-save can replace the grant for the same target.
+    const source = [reference.endpoint.endpointId, occurrenceId, target.environmentId, target.targetLinkId];
+    return {
+        operationId: derivePrivateBrokerOccurrenceIdV1('happier:deployment:hosted-push:v1',
+            reference.homeId, reference.accountId, JSON.stringify(source), 0),
+        digest: computeCanonicalDomainSeparatedDigest('happier:deployment:hosted-push-body:v1', source),
+    };
+}
 
 const hostedPushEffectOutcome = z.union([brokerDeploymentEffectResultV1, ActionExecuteFailureSchema]);
 function isUncertainDeploymentFailure(failure: z.output<typeof ActionExecuteFailureSchema> | undefined): boolean {
@@ -169,8 +184,10 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (!authority) return;
         if ('occurrence' in authority || 'filterRejectedTrigger' in authority) return authority;
         if ('hostedPushRefusal' in authority) {
-            const previous = await store.readOutcome(authority.operationId);
-            if (previous?.digest === authority.digest) {
+            const target = pushDeploymentTarget.safeParse(authority.target).data;
+            const { operationId, digest } = target ? hostedPushOccurrence(reference, evidence.occurrenceId, target) : authority;
+            const previous = await store.readOutcome(operationId);
+            if (previous?.digest === digest) {
                 const admission = retainedHostedPushEffect.safeParse(previous.result).data?.admission;
                 if (admission) return { ...admission, trigger: authority.hostedPushRefusal.trigger };
                 return;
@@ -196,7 +213,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
                 repository: repository.nameWithOwner,
             }))
             || principal.kind !== 'account' || principal.target.kind !== 'hosted') return;
-        const { operationId, digest, digests, permissionResourceId, sharePermissionResourceId } = authority;
+        const { digests, permissionResourceId, sharePermissionResourceId } = authority;
         const credential = principal.target.hostedCredential;
         const deploymentDigests = digests.filter(entryDigest => entryDigest !== subject.verifierEntryDigest);
         if (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1) {
@@ -211,6 +228,8 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
                 targetArtifactId, branch: branch.data, commitSha, credential, credentialDigest,
             } satisfies BrokerHostedPushApprovalV1;
         }
+        const { trigger } = subject;
+        const { operationId, digest } = trigger ? hostedPushOccurrence(reference, evidence.occurrenceId, target.data) : authority;
         const sourceIntent = projectHostedDeploymentSourceIntentV1({
             source, target: target.data.target, branch: branch.data, commitSha,
         });
@@ -221,7 +240,6 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         });
         if (!effect.success || !await platformTargetSupportsRole(effect.data.target, 'deploy')) return;
         // The Home records a receipt before running the admitted hosted trigger.
-        const { trigger } = subject;
         if (trigger || subject.githubInstallationId !== undefined) {
             const [entryDigest] = deploymentDigests;
             const { targetLinkId, environmentId, claim } = target.data;

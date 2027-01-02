@@ -721,6 +721,9 @@ it.each([
     ['plain', 'github', 'team', 'manager left before Broker withdrawal'],
     ['plain', 'github', 'team', 'trigger edited before Home refusal'],
     ['plain', 'github', 'personal', 'environment deleted'],
+    ['plain', 'shared', 'personal', 'save push trigger again'],
+    ['plain', 'github', 'team', 'save push trigger again'],
+    ['plain', 'github', 'personal', 'save signed push trigger again'],
 ] as const)('runs offline Deploy on push with %s account credentials and %s webhook setup (%s) %s', async (accountMode, forge, ownership, change) => {
     const app = createGitHubApp(73, 'Acme');
     const deploymentRequests: unknown[] = [];
@@ -847,24 +850,28 @@ it.each([
             preparedNative: { projectName: 'fixture', gitSource: forgeKind === 'gitlab'
                 ? { type: 'gitlab', projectId: String(repo.id) } : { type: 'github', repoId: String(repo.id) } },
         });
-        const requestKey = randomUUID();
-        const targetLinkId = deriveDeploymentTargetLinkIdV1(env.environmentId, requestKey);
         const [{ captureLazyActionAccountContext }, { createUiDeploymentActionDeps }] = await Promise.all([
             import('../../../../../ui/sources/sync/ops/actions/actionAccountContext'),
             import('../../../../../ui/sources/sync/api/deployments/deploymentActions'),
         ]);
-        const account = await captureLazyActionAccountContext(journey.scope.serverId);
-        try {
-            const linked = await createUiDeploymentActionDeps(account).deploymentAction!(DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, {
-                serverId: journey.scope.serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey,
-                role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
-                source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
-                hostedProvider: { t: 'plain', v: provider },
-            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
-            expect(linked, JSON.stringify(linked)).toMatchObject({ ok: true, targetLinkId });
-        } finally {
-            account.dispose();
-        }
+        const linkEnvironment = async (environment: typeof env) => {
+            const requestKey = randomUUID();
+            const linkId = deriveDeploymentTargetLinkIdV1(environment.environmentId, requestKey);
+            const account = await captureLazyActionAccountContext(journey.scope.serverId);
+            try {
+                const linked = await createUiDeploymentActionDeps(account).deploymentAction!(DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, {
+                    serverId: journey.scope.serverId, environmentId: environment.environmentId, expectedRevision: environment.revision, requestKey,
+                    role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                    source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
+                    hostedProvider: { t: 'plain', v: provider },
+                }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+                expect(linked, JSON.stringify(linked)).toMatchObject({ ok: true, targetLinkId: linkId });
+                return linkId;
+            } finally {
+                account.dispose();
+            }
+        };
+        const targetLinkId = await linkEnvironment(env);
 
         if (team) await journey.switchAdministrator(other.id);
         const { listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('../../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
@@ -951,6 +958,9 @@ it.each([
                     await db.teamMembership.update({ where, data: { role: 'admin' } });
                 }
             }
+            const signedReplay = change === 'save signed push trigger again';
+            // Keep the original and replacement permissions in the push's signed second.
+            if (signedReplay) vi.useFakeTimers({ toFake: ['Date'] });
             const saveStart = journey.homeStatuses.length;
             const saved = await saveDeploymentPushTrigger(config, trigger, !team && accountMode === 'e2ee' ? 'ask' : 'automatic', 'main', { accountLifetime }).catch((cause: unknown) => {
                 throw new Error(`The App save failed after ${JSON.stringify(journey.homeStatuses.slice(saveStart))}`, { cause });
@@ -959,7 +969,7 @@ it.each([
                 observation: expect.objectContaining({ kind: 'durablePush', webhookEndpointId }),
             })]);
             const pushedAt = Math.floor(Date.now() / 1000);
-            const deliver = (id: string, sha: string, secret = shared ? app.keys.webhookSecret : journey.hook.secret, githubPushedAt = pushedAt, branch = 'main') => {
+            const deliver = (id: string, sha: string, secret = shared ? app.keys.webhookSecret : journey.hook.secret, githubPushedAt: number | null = pushedAt, branch = 'main') => {
                 if (!shared && forgeKind === 'gitlab') {
                     const time = String(pushedAt);
                     const body = JSON.stringify({ object_kind: 'push', project: { id: repo.id, path_with_namespace: repo.full_name,
@@ -976,7 +986,7 @@ it.each([
                         headers: { 'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': time, 'webhook-signature': 'v1,' + signature } });
                 }
                 const body = JSON.stringify({ ...(shared ? { installation: { id: app.installationId } } : {}),
-                    repository: shared ? repo : { ...repo, pushed_at: githubPushedAt, default_branch: 'main',
+                    repository: shared ? repo : { ...repo, ...(githubPushedAt === null ? {} : { pushed_at: githubPushedAt }), default_branch: 'main',
                         html_url: 'https://github.com/' + repo.full_name }, ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha });
                 return journey.inject(shared ? '/v1/plugins/webhooks/' + shared.route : new URL(journey.hook.url).pathname, {
                     method: 'POST', body, headers: { 'content-type': 'application/json', 'x-github-delivery': id,
@@ -1071,6 +1081,108 @@ it.each([
                         expect(removed).toMatchObject({ deleted: true });
                         expect(journey.hook.removed).toBe(true);
                     }
+                }
+                return;
+            }
+            if (change === 'save push trigger again' || signedReplay) {
+                const firstSha = 'b'.repeat(40);
+                const laterSha = 'c'.repeat(40);
+                const deliveryId = randomUUID();
+                const pushTime = signedReplay ? pushedAt : null;
+                const readDeployments = () => db.deployment.findMany({
+                    where: { environmentId: env.environmentId }, orderBy: { requestedAt: 'asc' },
+                    select: { id: true, state: true },
+                });
+                const first = await deliver(deliveryId, firstSha, undefined, pushTime);
+                expect(first.statusCode, first.body).toBe(202);
+                await expect.poll(readDeployments).toEqual([{ id: expect.any(String), state: 'succeeded' }]);
+                const firstResult = await readDeployments();
+                expect(deploymentRequests).toHaveLength(1);
+                const repeat = await deliver(deliveryId, firstSha, undefined, pushTime);
+                expect(repeat.statusCode, repeat.body).toBe(202);
+                await deploymentWorker?.settled();
+                expect(deploymentRequests).toHaveLength(1);
+
+                const savedTrigger = saved.set.triggers[0]!;
+                const enrollmentStart = journey.homeStatuses.length;
+                const edited = await updateWorkflowTrigger({
+                    automationId: saved.set.automationId, triggerId: savedTrigger.id, expectedRevision: saved.set.revision,
+                    patch: { deployment: { branch: 'main', brokerManaged: true } },
+                }, { accountLifetime });
+                expect(edited.set.triggers).toMatchObject([{ id: savedTrigger.id }]);
+                expect(journey.homeMessages.slice(enrollmentStart).filter(message =>
+                    message.startsWith(HOME_BROKER_PERMISSIONS_PATH_V1 + ' '))).toEqual([
+                    expect.stringContaining('"replaces":{"permissionId":'),
+                ]);
+                expect(journey.homeStatuses.slice(enrollmentStart)).toContainEqual({
+                    path: HOME_BROKER_PERMISSIONS_PATH_V1, status: 201,
+                });
+
+                const redelivery = await deliver(deliveryId, firstSha, undefined, pushTime);
+                expect(redelivery.statusCode, redelivery.body).toBe(202);
+                await deploymentWorker?.settled();
+                expect.soft(deploymentRequests, 'platform creates after the same delivery and permission replacement').toHaveLength(1);
+                expect.soft(await readDeployments()).toEqual(firstResult);
+
+                if (signedReplay) {
+                    const oldPush = await deliver(randomUUID(), 'd'.repeat(40), undefined, pushedAt - 1);
+                    expect(oldPush.statusCode, oldPush.body).toBe(202);
+                    await deploymentWorker?.settled();
+                    expect(deploymentRequests).toHaveLength(1);
+                    expect(await readDeployments()).toEqual(firstResult);
+                }
+                if (signedReplay) vi.setSystemTime(new Date((pushedAt + 1) * 1000));
+                const later = await deliver(randomUUID(), laterSha, undefined, signedReplay ? pushedAt + 1 : null);
+                expect(later.statusCode, later.body).toBe(202);
+                const expectDeployRequest = (sha: string) => expect.objectContaining({
+                    project: 'prj_exact', gitSource: expect.objectContaining({ sha }),
+                });
+                await expect.poll(readDeployments).toEqual([...firstResult, { id: expect.any(String), state: 'succeeded' }]);
+                expect(deploymentRequests).toEqual([expectDeployRequest(firstSha), expectDeployRequest(laterSha)]);
+
+                if (shared) {
+                    const disabled = await writeAccountTriggerEnabled(edited.set, savedTrigger.id, false, accountLifetime);
+                    expect(disabled.set.triggers).toMatchObject([{ id: savedTrigger.id, enabled: false }]);
+                    expect(disabled.postWriteFailure).toBeUndefined();
+                    const refusedId = randomUUID();
+                    const refusedSha = 'e'.repeat(40);
+                    const refused = await deliver(refusedId, refusedSha);
+                    expect(refused.statusCode, refused.body).toBe(202);
+                    await deploymentWorker?.settled();
+                    expect(deploymentRequests).toHaveLength(2);
+                    expect(await readDeployments()).toHaveLength(2);
+                    const restored = await writeAccountTriggerEnabled(disabled.set, savedTrigger.id, true, accountLifetime);
+                    expect(restored.set.triggers).toMatchObject([{ id: savedTrigger.id, enabled: true }]);
+                    const retried = await deliver(refusedId, refusedSha);
+                    expect(retried.statusCode, retried.body).toBe(202);
+                    await expect.poll(readDeployments).toHaveLength(3);
+                    await deploymentWorker?.settled();
+                    expect(deploymentRequests).toHaveLength(3);
+                    expect(deploymentRequests[2]).toEqual(expectDeployRequest(refusedSha));
+
+                    const second = await createEnvironment(journey.accountId, journey.token);
+                    const secondLink = await linkEnvironment(second.env);
+                    await saveDeploymentPushTrigger({
+                        ...config,
+                        environment: { ...config.environment, projectSourceId: second.source.id, environmentId: second.env.environmentId },
+                        targetLinkId: secondLink,
+                    }, trigger, 'automatic', 'main', { accountLifetime });
+                    const fanoutId = randomUUID();
+                    const fanoutSha = 'f'.repeat(40);
+                    const priorIds = (await readDeployments()).map(receipt => receipt.id);
+                    for (let delivery = 0; delivery < 2; delivery++) {
+                        const reply = await deliver(fanoutId, fanoutSha);
+                        expect(reply.statusCode, reply.body).toBe(202);
+                    }
+                    await expect.poll(() => db.deployment.findMany({
+                        where: { environmentId: { in: [env.environmentId, second.env.environmentId] }, id: { notIn: priorIds } },
+                        select: { environmentId: true, targetLinkId: true, state: true },
+                    })).toEqual(expect.arrayContaining([
+                        { environmentId: env.environmentId, targetLinkId, state: 'succeeded' },
+                        { environmentId: second.env.environmentId, targetLinkId: secondLink, state: 'succeeded' },
+                    ]));
+                    expect(deploymentRequests).toHaveLength(5);
+                    expect(deploymentRequests.slice(3)).toEqual([expectDeployRequest(fanoutSha), expectDeployRequest(fanoutSha)]);
                 }
                 return;
             }
@@ -1651,6 +1763,7 @@ it.each([
             disposeExecutorLoader();
         }
     } finally {
+        if (change === 'save signed push trigger again') vi.useRealTimers();
         await deploymentWorker?.stop();
         await journey.close();
     }

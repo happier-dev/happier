@@ -1336,9 +1336,12 @@ export async function admitPrivateBrokerWebhookEvent(
         const repository = event.facts.repository;
         if (!repository || typeof repository !== 'object' || !('repositoryId' in repository)
             || repository.repositoryId !== teamDeployment.repositoryId) return;
-        const refusal = (failure: ReturnType<typeof brokerFailure>) => ({ operationId, digest, hostedPushRefusal: {
-            trigger, accountId: reference.accountId, endpointId: reference.endpoint.endpointId, failure,
-        } });
+        const refusal = async (failure: ReturnType<typeof brokerFailure>) => {
+            const opened = await openEventTarget(permission, row.envelope, settings);
+            return { operationId, digest, target: opened?.target, hostedPushRefusal: {
+                trigger, accountId: reference.accountId, endpointId: reference.endpoint.endpointId, failure,
+            } };
+        };
         if (row.withdrawn) return refusal(heldBack(row));
         const grant = await readPersonGrant(store, teamDeployment.permission, {
             ...reference, teamId: teamDeployment.teamId, resourceId: teamDeployment.resourceId,
