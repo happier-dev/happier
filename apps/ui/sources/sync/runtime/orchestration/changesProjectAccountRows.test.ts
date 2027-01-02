@@ -187,6 +187,16 @@ describe('Project Account row durable changes', () => {
         expect(exactReads).toEqual([key, key, key]);
     });
 
+    it('follows a hint whose key carries a field added by a newer Home', async () => {
+        const planned = planSyncActionsFromChanges([hintChange({ projectAccountRow: true, key: { ...key, zzNewField: true }, revision: 1 })]);
+        expect(planned.projectAccountRowKeys).toEqual([physicalKey]);
+        const refreshed: unknown[] = [];
+        expect(await applyPlannedChangeActions({ ...applyBase(planned, []),
+            materializeProjectAccountRows: async keys => { refreshed.push(...keys); return new Set([physicalKey]); } }))
+            .toMatchObject({ status: 'complete', safeAdvanceCursor: '7' });
+        expect(refreshed).toEqual([physicalKey]);
+    });
+
     it('holds the durable cursor when the row materialization owner is unavailable', async () => {
         const planned = planSyncActionsFromChanges([hintChange()]);
         const refreshed: string[] = [];
@@ -198,7 +208,7 @@ describe('Project Account row durable changes', () => {
     it.each([
         hintChange({ projectAccountRow: true, key: { ...key, id: 'other' }, revision: 1 }),
         hintChange({ projectAccountRow: true, key, revision: 1, settingsVersion: 9 }),
-        hintChange({ projectAccountRow: true, key: { ...key, zzNewField: true }, revision: 1 }),
+        hintChange({ projectAccountRow: true, key: { ...key, id: 'other', zzNewField: true }, revision: 1 }),
         hintChange({ projectAccountRow: false, key, revision: 1 }),
         hintChange(undefined, 'self'),
         hintChange(null),

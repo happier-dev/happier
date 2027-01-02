@@ -240,7 +240,7 @@ export const ProjectAccountRowMutationResponseV1Schema = createAnswerReadSchema(
 ])));
 export type ProjectAccountRowMutationResponseV1 = z.infer<typeof ProjectAccountRowMutationResponseV1Schema>;
 export const ProjectAccountRowChangeHintV1Schema = lazyDefinition(() => z.strictObject({
-    projectAccountRow: z.literal(true), key: exactAnswerPart(ProjectAccountRowKeyV1Schema), revision: RevisionSchema,
+    projectAccountRow: z.literal(true), key: ProjectAccountRowKeyV1Schema, revision: RevisionSchema,
 }));
 
 const projectAccountRowChangeHintAnswer = answerReader(ProjectAccountRowChangeHintV1Schema);
