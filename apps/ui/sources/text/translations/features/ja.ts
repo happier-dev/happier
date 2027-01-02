@@ -20565,7 +20565,6 @@ const settingsOverviewTranslations = { ja: {
         startSessionLabel: 'セッションを開始',
         saveRecoveryKeyTitle: 'リカバリーキーを保存',
         saveRecoveryKeySubtitle: 'すべてのデバイスを失っても、アカウントに戻れます。',
-        saveRecoveryKeyReason: '新しいデバイスでサインインするときに必要です。',
         addMachineTitle: 'マシンを追加',
         addMachineSubtitle: 'エージェントを実行するマシンを接続します。',
         homeGreetingNamed: ({ name }) => `おかえりなさい、${name}さん。`,

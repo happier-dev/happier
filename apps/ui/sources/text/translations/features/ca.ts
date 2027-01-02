@@ -20620,7 +20620,6 @@ const settingsOverviewTranslations = { ca: {
         startSessionLabel: 'Inicia una sessió',
         saveRecoveryKeyTitle: 'Desa la teva clau de recuperació',
         saveRecoveryKeySubtitle: 'Et permet tornar al teu compte si perds tots els dispositius.',
-        saveRecoveryKeyReason: 'La necessites per iniciar sessió en un dispositiu nou.',
         addMachineTitle: 'Afegeix una màquina',
         addMachineSubtitle: 'Connecta una màquina on s’executin els teus agents.',
         homeGreetingNamed: ({ name }) => `Benvingut de nou, ${name}.`,

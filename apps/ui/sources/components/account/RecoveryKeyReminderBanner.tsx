@@ -56,7 +56,7 @@ export const RecoveryKeyReminderBanner = React.memo((props: Readonly<{
                 // The card is this message: a phone wraps it instead of cutting what to save and why.
                 title={t('settingsOverview.saveRecoveryKeyTitle')}
                 titleLines={0}
-                subtitle={t('settingsOverview.saveRecoveryKeyReason')}
+                subtitle={t('settingsOverview.saveRecoveryKeySubtitle')}
                 subtitleLines={0}
                 icon={icon}
                 onPress={() => { void reminder.save(); }}

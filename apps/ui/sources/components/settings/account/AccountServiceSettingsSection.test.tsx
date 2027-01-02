@@ -466,6 +466,8 @@ describe('Account Service settings continuation composition', () => {
         const reminder = () => screen!.findAll((node) => node.props?.testID === 'settings-account-service-recovery-key' && 'title' in node.props)[0];
         await vi.waitFor(() => expect(reminder()).toBeDefined());
         expect(reminder()!.props.title).toContain('Acme Accounts');
+        // True for every way of signing in, also without a password.
+        expect(reminder()!.props.subtitle).not.toMatch(/password/i);
 
         await act(async () => {
             await screen!.findByTestId('settings-account-service-recovery-key-dismiss')!.props.onPress();
@@ -473,6 +475,15 @@ describe('Account Service settings continuation composition', () => {
         await vi.waitFor(() => expect(reminder()).toBeUndefined());
         await expect(TokenStorage.getRecoveryKeyReminderPending(service)).resolves.toBe(false);
         await expect(TokenStorage.getRecoveryKeyReminderDismissed(home)).resolves.toBe(true);
+    });
+
+    it('titles the reminder "Recovery key" while the service has no name', async () => {
+        await setAccountServiceEndpoint({ url: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId, source: 'user' });
+        await TokenStorage.setRecoveryKeyReminderDismissed(false, { kind: 'account_service', serverIdentityId: fixture.service.serverIdentityId });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const reminder = () => screen!.findAll((node) => node.props?.testID === 'settings-account-service-recovery-key' && 'title' in node.props)[0];
+        await vi.waitFor(() => expect(reminder()).toBeDefined());
+        expect(reminder()!.props.title).toBe(t('settingsAccount.secretKey'));
     });
 
     it('shows an encrypted service account key only after its password unlocks it, from the account menu', async () => {

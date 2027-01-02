@@ -1070,7 +1070,9 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         testID="settings-account-service-recovery-key"
                         mode="info"
                         icon={<Icon name="key" size={20} color={theme.colors.state.warning.foreground} />}
-                        title={t('settingsAccount.accountServiceRecoveryKeyTitle', { accountService: serviceName })}
+                        title={namedService
+                            ? t('settingsAccount.accountServiceRecoveryKeyTitle', { accountService: namedService })
+                            : t('settingsAccount.secretKey')}
                         subtitle={t('settingsAccount.accountServiceRecoveryKeyBody')}
                         subtitleLines={0}
                         showChevron={false}
@@ -1134,7 +1136,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         mode="info"
                         icon={<Icon name="key" size={18} color={theme.colors.text.secondary} />}
                         title={t('settingsAccount.secretKey')}
-                        subtitle={t('settingsAccount.accountServiceRecoveryKeyKeyOnly', { accountService: serviceName })}
+                        subtitle={t('settingsAccount.accountServiceRecoveryKeyKeyOnly')}
                         subtitleLines={0}
                         showChevron={false}
                     />

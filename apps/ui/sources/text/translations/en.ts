@@ -19969,16 +19969,12 @@ const enSettingsAccount = {
     accountService,
   }: {
     accountService: string;
-  }) => `${accountService} recovery key`,
+  }) => `Recovery key for ${accountService}`,
   accountServiceRecoveryKeyBody:
-    'It was shown once, when you created this account, and this device does not keep it. If you forget your password, only that key restores your account.',
+    'It was shown once, when you created this Account, and this device doesn’t keep it. With it you get back to your encrypted Account on a new device.',
   accountServiceRecoveryKeySaved: 'I saved it',
-  accountServiceRecoveryKeyKeyOnly: ({
-    accountService,
-  }: {
-    accountService: string;
-  }) =>
-    `This ${accountService} account has no password, so its key can't be unlocked here. It is the key you sign in with; this device doesn't keep it.`,
+  accountServiceRecoveryKeyKeyOnly:
+    'This Account has no password, so its recovery key can’t be shown here, and this device doesn’t keep it. With the key you saved, you get back to your encrypted Account on a new device.',
   accountServiceCreateExplanation: ({
     accountService,
   }: {
