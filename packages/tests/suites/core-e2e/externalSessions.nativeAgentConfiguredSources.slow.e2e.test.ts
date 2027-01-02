@@ -412,6 +412,12 @@ async function writeFakePiExecutable(params: Readonly<{
   const agentSource = `
 const { writeFileSync } = require('node:fs');
 
+// The runtime can probe the version alongside session startup. A probe does
+// not open a session and must not overwrite the observed session launch.
+if (process.argv.length === 3 && process.argv[2] === '--version') {
+  process.stdout.write('0.81.0\\n');
+  process.exit(0);
+}
 const capturePath = ${JSON.stringify(params.capturePath)};
 let buffer = '';
 const commands = [];
