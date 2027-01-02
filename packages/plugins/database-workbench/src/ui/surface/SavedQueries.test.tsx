@@ -69,6 +69,7 @@ import { describeDatabaseConnection } from '../../connection.js';
 import databaseEnglish from '../../i18n/en.json';
 import { databaseConnections } from '../../databaseConnections.js';
 import {
+  SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
@@ -721,6 +722,133 @@ describe('saved queries in the Console', () => {
     await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, ownerVerified);
     expect(await openAsOwner(ownerVerified)).toHaveProperty('verifiedByAccountId', owner);
     expect(await page.getByText('Verified · revision 1')).toBeTruthy();
+  });
+
+  it.each(['Run', 'Next page'] as const)('refreshes the saved revision badge when %s returns a withdrawal', async (action) => {
+    const sql = 'SELECT i FROM items ORDER BY i';
+    const editor = { accountId: 'editor-account', access: 'edit' } as const;
+    const { remote, page, control, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true,
+      setupDatabase(database) {
+        database.exec(`CREATE TABLE items (i INTEGER NOT NULL);
+          WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i < ${CONSOLE_RESULT_PAGE_ROWS + 1})
+          INSERT INTO items SELECT i FROM numbers;`);
+      },
+      async seedSavedQueries(remote) {
+        const { ownerAccountId, rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(
+          await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label: 'Revenue', connectionRef, sql, parameters: [] }),
+        );
+        await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision }, editor);
+      },
+      peopleDirectory: ({ enabled }) => enabled
+        ? { status: 'ready', people: [{ accountId: editor.accountId, name: 'Ada Navarro' }], retry() {} }
+        : null,
+    });
+
+    await page.press(await page.getByRole('button', { name: 'RevenueVerified · revision 1' }));
+    await settle();
+    const console = instance.console(targetKey);
+    const { ownerAccountId, rowId, revision } = console.saved.get('saved')!;
+    const ref = { ownerAccountId, rowId, revision };
+    const readCount = () => remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1).length;
+    const openingReads = readCount();
+
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(console.execution.get('run').result).toMatchObject({ ok: true, provenance: { savedQuery: ref, status: 'verified' } });
+    expect(await page.getByText('Verified by Ada Navarro · revision 1')).toBeTruthy();
+
+    // The other client acts on the same saved revision without opening it in this Console again.
+    await expect(remote.invoke(SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, ref, editor))
+      .resolves.toMatchObject({ status: 'deprecated' });
+    expect(await page.getByText('Verified by Ada Navarro · revision 1')).toBeTruthy();
+    await act(async () => control.press(action));
+    await settle();
+
+    const expectedRow = action === 'Run' ? 1 : CONSOLE_RESULT_PAGE_ROWS + 1;
+    expect(console.execution.get('run').result).toMatchObject({
+      ok: true, provenance: { savedQuery: ref, status: 'deprecated' },
+      results: [{ rows: expect.arrayContaining([{ cells: [{ type: 'integer', value: String(expectedRow) }] }]) }],
+    });
+    const presented = document.querySelector('[data-testid="saved-query-console"]')!;
+    expect.soft(presented.textContent).toContain('Deprecated · revision 1');
+    expect.soft(presented.textContent).not.toContain('Verified by Ada Navarro');
+    expect.soft(console.saved.get('saved')).not.toHaveProperty('verifiedByAccountId');
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    expect.soft(control.presentation('Deprecate revision 1')).toBeUndefined();
+    expect(readCount()).toBe(openingReads);
+
+    if (action === 'Run') {
+      await act(async () => console.setEditorText('SELECT 42 AS i'));
+      await settle();
+      expect(await page.getByText('Edited, not saved')).toBeTruthy();
+      await act(async () => control.press('Run'));
+      await settle();
+      expect(console.execution.get('run').result).toMatchObject({
+        ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '42' }] }] }],
+      });
+      expect(console.execution.get('run').result).not.toHaveProperty('provenance');
+      expect(await page.getByText('Edited, not saved')).toBeTruthy();
+    }
+  });
+
+  it.each(['another query', 'a local deprecation'] as const)('keeps %s after an older saved query Run answers', async (next) => {
+    const sql = 'SELECT 42 AS i';
+    const { remote, page, control, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true,
+      async seedSavedQueries(remote) {
+        for (const label of ['Revenue', 'Expenses']) {
+          const { ownerAccountId, rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(
+            await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label, connectionRef, sql, parameters: [] }),
+          );
+          if (label === 'Revenue') await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision });
+        }
+      },
+    });
+    await page.press(await page.getByRole('button', { name: 'RevenueVerified · revision 1' }));
+    await settle();
+
+    const answered = createDeferred<void>();
+    const deliver = createDeferred<void>();
+    const runAction = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const { invoke } = remote;
+    vi.spyOn(remote, 'invoke').mockImplementation(async (action, input, shared) => {
+      const result = await invoke(action, input, shared);
+      if (action === runAction) {
+        answered.resolve();
+        await deliver.promise;
+      }
+      return result;
+    });
+
+    let run: Promise<void> | undefined;
+    try {
+      await act(async () => {
+        run = control.press('Run');
+        await answered.promise;
+      });
+      if (next === 'another query') {
+        await page.press(await page.getByRole('button', { name: 'ExpensesDraft · revision 1' }));
+      } else {
+        await page.press(await page.getByRole('button', { name: 'More' }));
+        await act(async () => control.press('Deprecate revision 1'));
+      }
+      await settle();
+    } finally {
+      await act(async () => {
+        deliver.resolve();
+        await run;
+      });
+    }
+
+    const console = instance.console(targetKey);
+    if (next === 'another query') {
+      expect(console.saved.get('saved')).toMatchObject({ label: 'Expenses', status: 'draft' });
+      expect(console.execution.get('run').result).toBeUndefined();
+    } else {
+      expect(console.saved.get('saved')).toMatchObject({ label: 'Revenue', status: 'deprecated' });
+      expect(console.execution.get('run').result).toMatchObject({ ok: true, provenance: { status: 'verified' } });
+    }
   });
 
   it('projects one saved-query badge per Console keystroke', async () => {

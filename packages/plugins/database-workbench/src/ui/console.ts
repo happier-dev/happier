@@ -396,6 +396,16 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 if (settled.status === 'success') {
                     const result = settled.result;
                     if (result.ok) {
+                        if (!estimateOnly && requestedOffset !== undefined && result.operation === 'statement.run' && result.provenance) {
+                            const query = saved.get('saved');
+                            const { savedQuery: ref, status } = result.provenance;
+                            // Trust on a revision only advances. A delayed result can predate a local Verify or Deprecate.
+                            if (query && query.ownerAccountId === ref.ownerAccountId && query.rowId === ref.rowId && query.revision === ref.revision
+                                && query.status !== status && query.status !== 'deprecated' && status !== 'draft') {
+                                const { verifiedByAccountId: _verifier, ...revision } = query;
+                                saved.set('saved', { ...revision, status });
+                            }
+                        }
                         finish({ result, ...(requestedOffset ? { rowOffset: requestedOffset } : {}) });
                         if (estimateOnly || page) return;
                         const finishedAt = Date.now();
