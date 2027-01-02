@@ -22,6 +22,9 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
   let onTerminal: (() => void) | undefined;
   let holdTerminalResponse: Promise<void> | undefined;
   let terminalRefused = false;
+  let pendingRefused = false;
+  let losePendingConfirmation = false;
+  let pendingConfirmationLost = false;
   const uploads: RecordedGithubRequest[] = [];
   let answerUpload: ((number: number) => StubHttpResponse | undefined) | undefined;
   let nextId = 1;
@@ -51,6 +54,10 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
       const sha = pathname.split('/').at(-2) ?? '';
       if (pathname === `${REPOSITORY_PATH}/commits/${sha}/statuses`) {
         const latest = statuses.get(sha);
+        if (pendingConfirmationLost) {
+          pendingConfirmationLost = false;
+          return json({ message: 'Status response unavailable' }, 502);
+        }
         return options.statusesUnavailable ? json({ message: 'No commit found' }, 404) : json(latest ? [latest] : []);
       }
       if (pathname.startsWith(`${REPOSITORY_PATH}/statuses/`)) {
@@ -63,7 +70,11 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
           await holdTerminalResponse;
           if (terminalRefused) return json({ message: 'Status publication forbidden' }, 403);
         }
-        if (pending) await holdPendingRequest;
+        if (pending) {
+          await holdPendingRequest;
+          if (pendingRefused) return json({ message: 'Status publication forbidden' }, 403);
+          pendingConfirmationLost = losePendingConfirmation;
+        }
         const latestStatus = { ...body, id: nextStatusId++ };
         statuses.set(pathname.split('/').at(-1)!, latestStatus);
         writes.push({ operation: 'status', id: String(latestStatus.id) });
@@ -111,6 +122,8 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
     observeTerminal: (onRequest: (() => void) | undefined) => { onTerminal = onRequest; },
     holdTerminal: (gate: Promise<void>) => { holdTerminalResponse = gate; },
     refuseTerminal: () => { terminalRefused = true; },
+    refusePending: () => { pendingRefused = true; },
+    losePendingConfirmation: () => { losePendingConfirmation = true; },
     loseResponse: () => { lostResponse = true; },
   };
 }

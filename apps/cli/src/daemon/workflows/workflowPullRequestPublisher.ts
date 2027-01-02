@@ -4,7 +4,7 @@ import type { ActionExecutorContext, createActionExecutor } from '@happier-dev/p
 import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowPullRequestPublicationDiagnosticV1Schema, type WorkflowPullRequestPublicationDiagnosticV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -138,22 +138,22 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       return { github, context, invoke, body };
     };
     const source = prepareSource().catch(() => { record('source', 'pull_request_publication_unavailable'); });
-    async function publish(finished?: FinishedWorkflowPullRequestPublication) {
+    async function publish(finished?: FinishedWorkflowPullRequestPublication, pendingMayExist = false): Promise<boolean> {
       const prepared = await source;
-      if (!prepared || (!finished && finishing)) return;
+      if (!prepared || (!finished && finishing)) return false;
       const { github, context, invoke, body } = prepared;
       const purpose = accepted.definition.purpose;
-      if (!purpose) return;
+      if (!purpose) return false;
       const policy = accepted.definition.pullRequests;
       const link = new URL(createWorkflowRunRoute(run.id, deps.serverId), deps.webappUrl).href;
       const name = accepted.metadata?.title.trim() || (purpose === 'suite' ? 'Tests' : 'Test');
       const reportInput = finished ? {
         ...finished.result, name, purpose, policy, link, changedFilesIncomplete: accepted.testSelection?.changedFilesIncomplete === true,
-        pendingPosted: canPublishPendingWorkflowPullRequestStatus(accepted),
+        pendingPosted: pendingMayExist,
       } : undefined;
       const report = reportInput ? projectWorkflowPullRequestReport({ ...reportInput, tests: [] }) : null;
       const status = finished ? report?.status : 'pending';
-      if (!status && !report?.comment) return;
+      if (!status && !report?.comment) return false;
       const note = (code: string) => {
         if (finished) deps.note(run.id, code);
         else record('pending', code);
@@ -173,25 +173,34 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
           if (!response.ok) {
             if (response.errorCode === 'workflow_pending_status_requires_approval') {
               // Another person's computer can't carry out the answer to an Ask after the Run.
-              if (!onOtherComputer) return;
-              if (finished) return note('pull_request_approval_replay_unavailable');
-              return record('source', 'pull_request_approval_replay_unavailable');
+              if (onOtherComputer) {
+                if (finished) note('pull_request_approval_replay_unavailable');
+                else record('source', 'pull_request_approval_replay_unavailable');
+              }
+              return false;
             }
-            return note(response.errorCode);
+            note(response.errorCode);
+            return response.effectAttempted === true || isActionOutcomeUnknownErrorCodeV1(response.errorCode);
           }
           // The ordinary Action owner can return an approval receipt while it owns the review.
           if (response.result && typeof response.result === 'object' && 'kind' in response.result
-            && response.result.kind === 'approval_request_created') return;
+            && response.result.kind === 'approval_request_created') return false;
           const result = schema.safeParse(response.result);
-          if (!result.success) return note('pull_request_publication_invalid');
+          if (!result.success) {
+            note('pull_request_publication_invalid');
+            return true;
+          }
           if (result.data.kind === 'combined') {
             noteOutcome(result.data.status);
             noteOutcome(result.data.comment);
           } else {
             noteOutcome(result.data);
           }
+          return result.data.kind === 'uncertain'
+            || (result.data.kind === 'applied' && 'publication' in result.data && result.data.publication.state === 'pending');
         } catch {
           note('pull_request_publication_unavailable');
+          return true;
         }
       };
       let detailed = report;
@@ -216,23 +225,29 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
         ...(pictures === undefined ? {} : { pictures }),
         ...(detailed.comment === 'update_only' ? { mode: detailed.comment } : {}) } : undefined;
       if (status) {
-        await call('status', { ...body, state: status, context: `Happier checks / ${mark}`,
+        return await call('status', { ...body, state: status, context: `Happier checks / ${mark}`,
           description: detailed?.description ?? 'Running', targetUrl: link,
+          ...(detailed?.outcome === 'no_matching_tests' ? { onlyIfPending: true } : {}),
           ...(comment ? { comment } : {}),
         }, github.GithubCheckStatusResultV1Schema);
       } else if (comment) {
         await call('comment', { ...body, ...comment }, github.GithubCheckCommentResultV1Schema);
       }
+      return false;
     }
-    const pending = sendPending && canPublishPendingWorkflowPullRequestStatus(accepted)
-      ? publish().catch(() => record('pending', 'pull_request_publication_unavailable')) : undefined;
+    const pendingEligible = canPublishPendingWorkflowPullRequestStatus(accepted);
+    const pending = sendPending && pendingEligible ? publish().catch(() => {
+      record('pending', 'pull_request_publication_unavailable');
+      return true;
+    }) : undefined;
     return {
       readDiagnostic: () => diagnostic,
       publishFinished: async finished => {
         finishing = true;
-        // GitHub keeps the status it receives last.
-        await pending;
-        await publish(finished);
+        // On recovery there is no local reply. The terminal Action checks the
+        // latest status for this head and Run before clearing a possible pending.
+        const pendingMayExist = pending ? await pending : !sendPending && pendingEligible;
+        await publish(finished, pendingMayExist);
       },
     };
   };

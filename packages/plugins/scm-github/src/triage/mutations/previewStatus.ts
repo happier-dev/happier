@@ -132,12 +132,12 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
 }
 
 /** One commit-status writer for all admitted publication contexts. */
-export async function publishGithubPullRequestStatus<IdentityRefusal extends string = never>(
+export async function publishGithubPullRequestStatus<IdentityRefusal extends string = never, MissingPending = never>(
   input: GithubPublicationTarget,
   fact: CommitStatusFact,
   dependencies: GithubGetDependenciesV1,
   headOptions?: GithubPublicationHeadOptions<IdentityRefusal>,
-  preserveTerminalRunStatus = false,
+  statusOptions?: Readonly<{ preserveTerminalRunStatus: boolean; missingPendingResult?: MissingPending }>,
 ) {
   const read = () => readLatestStatus({ ...input, context: fact.context }, dependencies);
   const before = await read();
@@ -151,10 +151,13 @@ export async function publishGithubPullRequestStatus<IdentityRefusal extends str
   const observed = before.status;
   if (observed !== null) {
     if (matchesStatus(observed, fact)) return applied(observed);
-    if (preserveTerminalRunStatus && fact.state === 'pending' && fact.targetUrl !== null && fact.targetUrl === observed.targetUrl
+    if (statusOptions?.preserveTerminalRunStatus && fact.state === 'pending' && fact.targetUrl !== null && fact.targetUrl === observed.targetUrl
       && (observed.state === 'success' || observed.state === 'failure' || observed.state === 'error')) {
       return applied(observed, { ...fact, state: observed.state, description: observed.description });
     }
+  }
+  if (statusOptions?.missingPendingResult !== undefined && (observed?.state !== 'pending' || observed.targetUrl !== fact.targetUrl)) {
+    return statusOptions.missingPendingResult;
   }
   const settlement = await settleAtMostOnceProviderWrite<StatusDispatch, Status, TriageSourceFailureV1>({
     dispatch: async () => {

@@ -1072,6 +1072,8 @@ const checkCommentFactShape = {
 };
 export const GithubCheckStatusInputV1Schema = defineProtocolObject({
   ...checkPublicationTargetShape, ...checkStatusFactShape,
+  /** A terminal report may only replace the pending status for the same Run URL. */
+  onlyIfPending: defineProtocolLiteral(true).optional(),
   comment: defineProtocolObject(checkCommentFactShape, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export type GithubCheckStatusInputV1 = ReturnType<typeof GithubCheckStatusInputV1Schema.parse>;
@@ -1094,6 +1096,7 @@ const GithubCheckStatusOutcomeV1Schema = defineProtocolUnion([
       ...checkStatusFactShape, expectedHeadSha: RevisionSchema, providerStatusId: NodeIdSchema,
     }, { policy: 'closed' }),
   }, { policy: 'closed' }),
+  defineProtocolObject({ kind: defineProtocolLiteral('absent') }, { policy: 'closed' }),
   CheckPublicationRefusedArmSchema, UncertainArmSchema, FailedArmSchema,
 ]);
 export type GithubCheckStatusOutcomeV1 = ReturnType<typeof GithubCheckStatusOutcomeV1Schema.parse>;

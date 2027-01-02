@@ -42,6 +42,28 @@ it('publishes the error status using the selected connection and skips an identi
   expect(fixture.stub.materializations.map(value => value.account)).toEqual([CONFIGURED_ACCOUNT, CONFIGURED_ACCOUNT]);
 });
 
+it('clears only this Run’s pending status and still publishes the comment', async () => {
+  const fixture = provider();
+  const settle = { ...status, onlyIfPending: true, comment: { mark: publication.mark, body: publication.body } };
+  await usingActions(fixture, async invoke => {
+    expect(await invoke(STATUS_ACTION, settle)).toMatchObject({
+      kind: 'combined', status: { kind: 'absent' }, comment: { kind: 'applied' },
+    });
+    const running = { ...status, state: 'pending', description: 'Running' };
+    const otherRun = { ...running, targetUrl: `${status.targetUrl}-2` };
+    await invoke(STATUS_ACTION, otherRun);
+    expect(await invoke(STATUS_ACTION, settle)).toMatchObject({ kind: 'combined', status: { kind: 'absent' } });
+    expect(fixture.statuses.get(OBSERVED_HEAD)).toMatchObject({ state: 'pending', target_url: otherRun.targetUrl });
+    await invoke(STATUS_ACTION, running);
+    for (let retry = 0; retry < 2; retry++) {
+      expect(await invoke(STATUS_ACTION, settle)).toMatchObject({ kind: 'combined',
+        status: { kind: 'applied', publication: { state: 'error', targetUrl: status.targetUrl } },
+      });
+    }
+  });
+  expect(fixture.writes.map(({ operation }) => operation)).toEqual(['create', 'status', 'status', 'status']);
+});
+
 it('updates an existing check comment on recovery and skips creation when none exists', async () => {
   const fixture = provider();
   await usingActions(fixture, async invoke => {

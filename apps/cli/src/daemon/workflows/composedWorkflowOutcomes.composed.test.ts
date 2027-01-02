@@ -101,6 +101,7 @@ async function pullRequestPublicationFixture(
   filmed?: Readonly<{ film: Uint8Array; pictures?: 'all' | 'failed' | 'none' }>,
   publicationPolicy: NonNullable<WorkflowDefinitionV1['pullRequests']> = { status: true },
   requesterActionsSettings?: ActionsSettingsV1,
+  noMatchingTests = false,
 ) {
   const { createFilmedBrowser, openFilmedPage } = await import('./workflowRunFilm.testkit');
   const directory = await projectDirectory();
@@ -136,7 +137,13 @@ async function pullRequestPublicationFixture(
   const definition: WorkflowDefinitionV1 = {
     version: 1, purpose: 'suite', pullRequests: { ...publicationPolicy, ...(filmed?.pictures ? { pictures: filmed.pictures } : {}) }, inputs: [],
     defaults: retainedConversationDefaults(), alwaysAtEnd: [step('cleanup')],
-    blocks: Object.entries(refs).filter(([id]) => filmed || id !== 'opens').map(([id, workflowRef]) => ({ id, kind: 'workflow', workflowRef, input: {}, onFailure: { then: 'continue' } })),
+    blocks: Object.entries(refs).filter(([id]) => filmed || id !== 'opens').map(([id, workflowRef]) => ({
+      id, kind: 'workflow', workflowRef, input: {}, onFailure: { then: 'continue' },
+      ...(noMatchingTests ? { onlyWhen: {
+        kind: 'compare' as const, operator: 'eq' as const, left: { kind: 'literal' as const, value: 1 },
+        right: { kind: 'literal' as const, value: 2 },
+      } } : {}),
+    })),
   };
   const definitionId = randomUUID();
   let artifact: ReturnType<typeof ArtifactCreateHttpResponseV1Schema.parse> | undefined;
@@ -177,7 +184,7 @@ async function pullRequestPublicationFixture(
 
   async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, otherComputer?: 'full' | 'restricted', locatorFailure = false,
     checksOrigin?: ChecksOrigin) {
-    const expectedState = passes ? 'succeeded' : 'failed';
+    const expectedState = noMatchingTests ? 'skipped' : passes ? 'succeeded' : 'failed';
     const token = `header.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: null };
     if (!artifact || artifactOwner !== owner || savedBy !== author) {
@@ -272,9 +279,9 @@ async function pullRequestPublicationFixture(
           return published ? { followUps: published } : undefined;
         }
         await (async () => {
-          expect(storage.run(), JSON.stringify(storage.run())).toMatchObject({ state: passes ? 'succeeded' : 'failed' });
+          expect(storage.run(), JSON.stringify(storage.run())).toMatchObject({ state: expectedState });
           expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(
-            locatorFailure ? ['readiness', 'green', 'cleanup']
+            noMatchingTests ? ['cleanup'] : locatorFailure ? ['readiness', 'green', 'cleanup']
               : passes ? ['check', 'readiness', 'ready', 'green', 'cleanup'] : ['check', 'readiness', 'green', 'cleanup'],
           );
           expect(kit.provider.statuses.get(headSha)?.state).not.toBe(passes ? 'success' : 'failure');
@@ -335,7 +342,8 @@ async function pullRequestPublicationFixture(
       expect(kit.provider.stub.materializations.slice(materializationsBeforeRecovery).map(value => value.account?.accountId))
         .toEqual(expect.arrayContaining([CONFIGURED_ACCOUNT.accountId]));
     } else {
-      await expect(coordinate(claim)).resolves.toMatchObject({ state: passes ? 'succeeded' : 'failed' });
+      await expect(coordinate(claim)).resolves.toMatchObject(noMatchingTests
+        ? { state: expectedState, reason: 'no_matching_tests' } : { state: expectedState });
     }
     if (checksOrigin !== undefined) expect(readGithubPullRequestForAdmission).toHaveBeenCalledTimes(1);
     expect(notificationSeen).toBe(true);
@@ -487,6 +495,47 @@ it('posts a member’s suite from another person’s computer through the member
   expect(kit.invocations.every(call => call.accountId !== accountId)).toBe(true);
   expect(new Set(kit.provider.stub.materializations.map(value => value.account?.accountId))).toEqual(new Set([CONFIGURED_ACCOUNT.accountId]));
 }, 120_000);
+
+it('does not request approval to clear a pending status that the no-match Run never posted', async () => {
+  const { commit, kit, requester, run } = await pullRequestPublicationFixture(
+    undefined, { status: true, comment: 'off' }, undefined, true);
+  const head = commit('No tests match');
+  kit.provider.setHead(head);
+  await run(head, requester, true, false, requester, true);
+  expect(kit.provider.writes).toEqual([]);
+  expect(kit.asks).toEqual([]);
+}, 120_000);
+
+it.each(['confirmed', 'rejected', 'response lost', 'restarted'] as const)(
+  'settles a no-match Run when its pending publication was %s', async pending => {
+    const { commit, diagnostics, kit, requester, run } = await pullRequestPublicationFixture(
+      undefined, { status: true, comment: 'always' }, undefined, true);
+    const head = commit('No tests match');
+    kit.provider.setHead(head);
+    if (pending === 'rejected') kit.provider.refusePending();
+    if (pending === 'response lost') kit.provider.losePendingConfirmation();
+    const result = await run(head, requester, true, pending === 'restarted');
+    const operations = pending === 'rejected' ? ['create'] : ['status', 'status', 'create'];
+    if (pending === 'rejected') {
+      await expect(result.readRun()).resolves.toMatchObject({
+        acceptedContext: { pullRequestPublication: { phase: 'pending', code: 'github_forbidden' } },
+      });
+      expect(kit.provider.statuses.has(head)).toBe(false);
+    } else {
+      expect(kit.provider.statuses.get(head)).toMatchObject({
+        state: 'error', target_url: expect.stringContaining(result.runId),
+      });
+    }
+    if (pending === 'response lost') {
+      await expect(result.readRun()).resolves.toMatchObject({
+        acceptedContext: { pullRequestPublication: { phase: 'pending', code: 'pull_request_publication_uncertain' } },
+      });
+    }
+    expect(kit.provider.writes.map(write => write.operation), JSON.stringify(diagnostics)).toEqual(operations);
+    expect(kit.provider.comments.get('comment-1')).toMatch(/no tests matched/i);
+    await result.replay();
+    expect(kit.provider.writes.map(write => write.operation)).toEqual(operations);
+  }, 120_000);
 
 it('posts nothing when the requester turned the GitHub posting Actions off, and keeps the reason on the Run', async () => {
   const { pluginId } = GITHUB_EVENT_SETUP_ACTIONS_V1;
