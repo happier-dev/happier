@@ -1530,7 +1530,7 @@ export const en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `No accounts in ${month}`,
         subscriptionsTitle: ({ month }: { month: string }) => `Subscriptions in ${month}`,
-        subscriptionsBody: ({ month }: { month: string }) => `Counted since ${month}; that month may be incomplete. Changing plans is neither a start nor an end. Each Team counts once.`,
+        subscriptionsBody: ({ month }: { month: string }) => `Counted since ${month}; that month may be incomplete. Changing plans is neither a start nor an end. Each Team counts once. An end after a Store restore can appear one month late.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `No paid plans in ${month}`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Subscriptions not recorded for ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Started and ended subscriptions are counted since ${month}.`,

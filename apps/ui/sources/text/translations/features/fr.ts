@@ -10888,7 +10888,7 @@ const fr: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `Aucun compte en ${month}`,
         subscriptionsTitle: ({ month }: { month: string }) => `Abonnements en ${month}`,
-        subscriptionsBody: ({ month }: { month: string }) => `Décompte depuis ${month} ; ce mois peut être incomplet. Changer d’offre n’est ni un début ni une fin. Chaque équipe compte une fois.`,
+        subscriptionsBody: ({ month }: { month: string }) => `Décompte depuis ${month} ; ce mois peut être incomplet. Changer d’offre n’est ni un début ni une fin. Chaque équipe compte une fois. Une fin après une restauration depuis le store peut apparaître avec un mois de retard.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Aucune offre payante en ${month}`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Abonnements non enregistrés pour ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Les abonnements commencés et terminés sont comptés depuis ${month}.`,

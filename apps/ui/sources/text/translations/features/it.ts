@@ -10863,7 +10863,7 @@ const it: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `Nessun account a ${month}`,
         subscriptionsTitle: ({ month }: { month: string }) => `Abbonamenti a ${month}`,
-        subscriptionsBody: ({ month }: { month: string }) => `Conteggio da ${month}; quel mese potrebbe essere incompleto. Cambiare piano non è né un inizio né una fine. Ogni team conta una volta.`,
+        subscriptionsBody: ({ month }: { month: string }) => `Conteggio da ${month}; quel mese potrebbe essere incompleto. Cambiare piano non è né un inizio né una fine. Ogni team conta una volta. Una fine dopo un ripristino dallo store può comparire con un mese di ritardo.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Nessun piano a pagamento a ${month}`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Abbonamenti non registrati per ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Gli abbonamenti iniziati e terminati si contano da ${month}.`,

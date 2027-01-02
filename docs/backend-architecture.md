@@ -627,7 +627,9 @@ and no provider id. Account and Team erasure end the open row and remove its sub
 Whoever already paid when the table was created is recorded with the next provider
 answer and the start it gives. The same plan paid again in the month it ended reopens
 its row, because a store can report a renewal late; a gap across a month boundary
-stays an end and a new start.
+stays an end and a new start. If the former Account is read again after a Store
+restore but before the Store reports the transfer, its end can appear one month late,
+because the row can't tell that purchase from a second one that really ended then.
 
 `OperatorCostRateVersion` is the persisted rate authority. Deployment configuration
 can seed version 1 once. An active Home owner can inspect rate history and append a

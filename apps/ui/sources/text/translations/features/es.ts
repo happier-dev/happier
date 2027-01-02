@@ -10725,7 +10725,7 @@ const es: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `Ninguna cuenta en ${month}`,
         subscriptionsTitle: ({ month }: { month: string }) => `Suscripciones en ${month}`,
-        subscriptionsBody: ({ month }: { month: string }) => `Se cuentan desde ${month}; ese mes puede estar incompleto. Cambiar de plan no es ni un inicio ni un final. Cada equipo cuenta una vez.`,
+        subscriptionsBody: ({ month }: { month: string }) => `Se cuentan desde ${month}; ese mes puede estar incompleto. Cambiar de plan no es ni un inicio ni un final. Cada equipo cuenta una vez. Un final tras restaurar una compra en la tienda puede aparecer un mes más tarde.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Ningún plan de pago en ${month}`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Suscripciones sin registro para ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Las suscripciones iniciadas y terminadas se cuentan desde ${month}.`,

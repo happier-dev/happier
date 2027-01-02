@@ -10812,7 +10812,7 @@ const ja: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `${month} にアカウントはありません`,
         subscriptionsTitle: ({ month }: { month: string }) => `${month} のサブスクリプション`,
-        subscriptionsBody: ({ month }: { month: string }) => `${month} から集計しています。その月は不完全な場合があります。プランの変更は開始にも終了にも数えません。各チームは 1 件と数えます。`,
+        subscriptionsBody: ({ month }: { month: string }) => `${month} から集計しています。その月は不完全な場合があります。プランの変更は開始にも終了にも数えません。各チームは 1 件と数えます。ストアで購入を復元した後の終了は、1 か月遅れて表示されることがあります。`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `${month} の有料プランはありません`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} のサブスクリプションの記録はありません`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `開始と終了は ${month} から集計しています。`,

@@ -10892,7 +10892,7 @@ const ru: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `Нет аккаунтов: ${month}`,
         subscriptionsTitle: ({ month }: { month: string }) => `Подписки: ${month}`,
-        subscriptionsBody: ({ month }: { month: string }) => `Учёт ведётся с: ${month}; этот месяц может быть неполным. Смена тарифа не считается ни началом, ни окончанием. Каждая команда считается один раз.`,
+        subscriptionsBody: ({ month }: { month: string }) => `Учёт ведётся с: ${month}; этот месяц может быть неполным. Смена тарифа не считается ни началом, ни окончанием. Каждая команда считается один раз. Окончание после восстановления покупки из магазина может появиться на месяц позже.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Нет платных тарифов: ${month}`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Нет данных о подписках: ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Начатые и завершённые подписки учитываются с: ${month}.`,

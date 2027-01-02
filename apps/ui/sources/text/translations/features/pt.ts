@@ -10849,7 +10849,7 @@ const pt: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `Nenhuma conta em ${month}`,
         subscriptionsTitle: ({ month }: { month: string }) => `Assinaturas em ${month}`,
-        subscriptionsBody: ({ month }: { month: string }) => `Contadas desde ${month}; esse mês pode estar incompleto. Mudar de plano não é um início nem um fim. Cada equipa conta uma vez.`,
+        subscriptionsBody: ({ month }: { month: string }) => `Contadas desde ${month}; esse mês pode estar incompleto. Mudar de plano não é um início nem um fim. Cada equipa conta uma vez. Um fim após uma restauração pela loja pode aparecer um mês depois.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Nenhum plano pago em ${month}`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Assinaturas sem registo para ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `As assinaturas iniciadas e terminadas são contadas desde ${month}.`,

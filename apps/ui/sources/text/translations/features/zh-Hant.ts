@@ -10748,7 +10748,7 @@ const zhHant: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `${month} 沒有帳號`,
         subscriptionsTitle: ({ month }: { month: string }) => `${month} 的訂閱`,
-        subscriptionsBody: ({ month }: { month: string }) => `自 ${month} 起統計；該月可能不完整。更換方案既不算開始也不算結束。每個團隊只計一次。`,
+        subscriptionsBody: ({ month }: { month: string }) => `自 ${month} 起統計；該月可能不完整。更換方案既不算開始也不算結束。每個團隊只計一次。透過商店恢復購買後的結束可能晚一個月顯示。`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `${month} 沒有付費方案`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} 沒有訂閱記錄`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `開始和結束的訂閱自 ${month} 起統計。`,

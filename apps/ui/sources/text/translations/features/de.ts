@@ -10864,7 +10864,7 @@ const de: typeof en = {
         colShare: '%',
         groupsEmptyTitle: ({ month }: { month: string }) => `Keine Konten im ${month}`,
         subscriptionsTitle: ({ month }: { month: string }) => `Abos im ${month}`,
-        subscriptionsBody: ({ month }: { month: string }) => `Gezählt seit ${month}; dieser Monat ist möglicherweise unvollständig. Ein Tarifwechsel zählt weder als Beginn noch als Ende. Jedes Team zählt einmal.`,
+        subscriptionsBody: ({ month }: { month: string }) => `Gezählt seit ${month}; dieser Monat ist möglicherweise unvollständig. Ein Tarifwechsel zählt weder als Beginn noch als Ende. Jedes Team zählt einmal. Ein Ende nach einer Wiederherstellung im Store kann einen Monat später erscheinen.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Keine bezahlten Tarife im ${month}`,
         subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Abos für ${month} nicht erfasst`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Begonnene und beendete Abos werden seit ${month} gezählt.`,
