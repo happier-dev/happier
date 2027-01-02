@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, projectUnexpectedActionFailureV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { LocalServiceNativePrerequisiteV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceNativePrerequisiteV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { bindServicesOpenInBrowser } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
 import { createBrowserWorkspaceOpeningFixture } from '@/dev/testkit/fixtures/browserWorkspaceOpening';
@@ -183,6 +184,29 @@ describe('readLocalServiceActionOutcome', () => {
             prerequisite: { ...prerequisite, stderr: 'private native output' } });
         expect(invalid).toMatchObject({ kind: 'failed', reasonCode: 'native_tool_unavailable' });
         expect(invalid).not.toHaveProperty('prerequisite');
+    });
+    it.each([
+        { reasonCode: 'native_tool_unavailable', prerequisite: { tool: 'docker', machineName: 'Fixture computer', cause: 'not_running' },
+            expectedText: 'Fixture computer' },
+        { reasonCode: 'plugin_managed_service_establishment_failed',
+            establishmentFailure: { cause: 'process_exited', exitCode: 23, lastStderrLine: 'Replacement startup refused' },
+            expectedText: '23' },
+    ])('presents the same Start and Restart sentence for $reasonCode', ({ expectedText, ...refusal }) => {
+        const start = DaemonLocalServiceLauncherStartResponseV1Schema.parse({
+            protocolVersion: 1, machineId: 'machine_1', targetId: 'target_1', status: 'denied', ...refusal,
+            snapshot: { v: 1, machineId: 'machine_1', updatedAt: 1, targets: [] },
+        });
+        const restart = LocalServiceActionResultV1Schema.parse({
+            v: 1, requestId: 'restart_1', action: 'restart_managed', status: 'denied', ...refusal,
+        });
+        const present = (result: unknown) => {
+            const outcome = readLocalServiceActionOutcome(result);
+            if (outcome.kind !== 'failed') throw new Error('Expected a local service refusal');
+            return describeLocalServiceActionFailure(outcome);
+        };
+        const startPresentation = present(start);
+        expect(startPresentation.body).toContain(expectedText);
+        expect(present(restart).body).toBe(startPresentation.body);
     });
     it('retains the local-services refusal detail instead of its generic Action wrapper', () => {
         expect(readLocalServiceActionOutcome({ ok: false, errorCode: 'runtime_action_disabled',

@@ -40,29 +40,18 @@ function deniedResult(input: Readonly<{
     request: LocalServiceActionRequestV1;
     reasonCode: string;
 }>): LocalServiceActionResultV1 {
-    return executionResult({
-        request: input.request,
-        status: 'denied',
-        reasonCode: input.reasonCode,
-    });
+    return executionResult(input.request, { status: 'denied', reasonCode: input.reasonCode });
 }
 
-function executionResult(input: Readonly<{
-    request: LocalServiceActionRequestV1;
-    status: LocalServiceActionResultV1['status'];
-    reasonCode?: string;
-    undoKey?: string;
-    review?: Extract<LocalServiceActionExecutionOutcome, { reasonCode: string }>;
-}>): LocalServiceActionResultV1 {
+function executionResult(
+    request: LocalServiceActionRequestV1,
+    outcome: LocalServiceActionExecutionOutcome,
+): LocalServiceActionResultV1 {
     return {
         v: 1,
-        requestId: input.request.requestId,
-        action: input.request.action,
-        status: input.status,
-        ...(input.undoKey ? { undoKey: input.undoKey } : {}),
-        ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
-        ...(input.review?.reviewedEffect !== undefined ? { reviewedEffect: input.review.reviewedEffect } : {}),
-        ...(input.review?.reviewedEffectDigest ? { reviewedEffectDigest: input.review.reviewedEffectDigest } : {}),
+        requestId: request.requestId,
+        action: request.action,
+        ...outcome,
     };
 }
 
@@ -169,11 +158,8 @@ export function createLocalServiceActionRoutes(input: Readonly<{
         }
         if (target.kind === 'undo_forget') {
             const restored = input.inventoryRegistry.undoForget(target.undoKey);
-            return { result: executionResult({
-                request,
-                status: restored.ok ? 'succeeded' : 'denied',
-                ...(!restored.ok ? { reasonCode: restored.reason } : {}),
-            }) };
+            return { result: executionResult(request, restored.ok ? { status: 'succeeded' }
+                : { status: 'denied', reasonCode: restored.reason }) };
         }
 
         const decision = resolveLocalServiceActionEligibility({
@@ -216,12 +202,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
             execution,
             now: requestedAt,
         });
-        const receipt = executionResult({
-            request,
-            status: outcome.status,
-            ...(outcome.status === 'succeeded' ? {} : { reasonCode: outcome.reasonCode, review: outcome }),
-            ...(outcome.status === 'succeeded' && outcome.undoKey ? { undoKey: outcome.undoKey } : {}),
-        });
+        const receipt = executionResult(request, outcome);
         if (request.action !== 'copy_url' || outcome.status !== 'succeeded' || !execution) {
             return receipt;
         }
@@ -262,8 +243,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
                 || admitted.target.handle.kind !== 'workspace' || !input.prepareRestartManagedService)
                 return settled(deniedResult({ request, reasonCode: 'managed_service_restart_admission_required' }));
             const prepared = await input.prepareRestartManagedService(request, admitted.target.handle, execution);
-            if ('status' in prepared) return settled(executionResult({ request, status: prepared.status,
-                ...(prepared.status === 'succeeded' ? {} : { reasonCode: prepared.reasonCode, review: prepared }) }));
+            if ('status' in prepared) return settled(executionResult(request, prepared));
             return { ...prepared, executeAdmittedAction: async ({ context }) => ({ ok: true,
                 result: await executeAdmitted(admitted, { ...execution, actionContext: context }) }) };
         },

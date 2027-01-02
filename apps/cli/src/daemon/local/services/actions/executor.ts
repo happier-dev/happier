@@ -2,7 +2,6 @@ import type { LocalServiceActionRequestV1, RuntimeActionExecuteArgs } from '@hap
 import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 
 import type { SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -11,6 +10,7 @@ import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner'
 import type { TerminateDetectedService } from './terminate';
 import type { ProjectManagedServiceHandle, WorkspaceProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { LocalServiceLauncherHistoryStore } from '../launch/leaves';
+import type { LocalServiceLauncherStartRefusal } from '../launch/start';
 
 export type ResolvedLocalServiceActionTarget =
     | Readonly<{ kind: 'inventory_entry'; entry: NormalizedLocalServiceInventoryEntry }>
@@ -25,7 +25,7 @@ export type StopSessionBackgroundProgramAction = (input: Readonly<{
 
 export type LocalServiceActionExecutionOutcome =
     | Readonly<{ status: 'succeeded'; undoKey?: string }>
-    | Readonly<{ status: 'denied' | 'failed'; reasonCode: string; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }>;
+    | LocalServiceLauncherStartRefusal;
 
 export type LocalServiceActionExecutionContext = Readonly<{
     ingress?: RpcHandlerContext;

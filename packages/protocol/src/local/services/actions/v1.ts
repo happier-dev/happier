@@ -1,6 +1,9 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { ProjectNativeRefV1Schema } from '../../../workspaces/projectSetup/projectManifestV1.js';
+import { ProjectNativeRefV1Schema, ProjectPackageManagerVersionV1Schema } from '../../../workspaces/projectSetup/projectManifestV1.js';
+import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
+import { ProjectEnvironmentRequirementNamesV1Schema } from '../../../actions/projectSetupConsentFailure.js';
+import { LocalServiceEstablishmentFailureV1Schema } from '../launcher/establishmentFailureV1.js';
 import { WorkspaceRefV1WriteSchema } from '../../../workspaces/workspaceRefV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
 import { BrowserHttpUrlV1Schema } from '../../../browser/url.js';
@@ -181,6 +184,26 @@ export function isLocalServiceActionConfirmationNonceV1(
   return request.confirmationNonce === createLocalServiceActionConfirmationNonceV1(request);
 }
 
+/** Content-free native prerequisite; private CLI output never travels with it. */
+export const LocalServiceNativePrerequisiteV1Schema = lazyZodSchema(() => z.strictObject({
+  tool: z.literal('docker'),
+  machineName: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+  cause: z.enum(['not_installed', 'not_running', 'permission_denied', 'unavailable']),
+}));
+export type LocalServiceNativePrerequisiteV1 = z.infer<typeof LocalServiceNativePrerequisiteV1Schema>;
+
+/** The Start facts carried in both a launcher answer and a managed Restart receipt. */
+export const LocalServiceStartResultDetailsV1Schema = lazyZodSchema(() => z.object({
+  failureCause: z.optional(ActionFailureCauseV1Schema),
+  prerequisite: z.optional(LocalServiceNativePrerequisiteV1Schema),
+  establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
+  packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
+  requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
+  reviewedEffect: z.optional(StrictJsonValueSchema),
+  reviewedEffectDigest: z.optional(z.string().check(z.minLength(1))),
+}));
+export type LocalServiceStartResultDetailsV1 = z.infer<typeof LocalServiceStartResultDetailsV1Schema>;
+
 export const LocalServiceActionResultV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     requestId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -188,8 +211,7 @@ export const LocalServiceActionResultV1Schema = lazyZodSchema(() => z.strictObje
     status: z.enum(['succeeded', 'denied', 'failed']),
     undoKey: z.optional(z.string().check(z.trim(), z.minLength(1))),
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-    reviewedEffect: z.optional(StrictJsonValueSchema),
-    reviewedEffectDigest: z.optional(z.string().check(z.minLength(1))),
+    ...LocalServiceStartResultDetailsV1Schema.shape,
   }).check(z.superRefine((result, ctx) => {
     if (result.status !== 'succeeded' && !result.reasonCode) {
       ctx.addIssue({

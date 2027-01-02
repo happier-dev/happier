@@ -46,7 +46,8 @@ import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocatio
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { MachineNativeEffectKey } from './machineNativeEffectAdmission';
 import { discoverLocalServiceRunTargets } from './runTargets';
-import type { LocalServiceLauncherStartExecutionOutcome, LocalServiceLauncherStartResolution } from './start';
+import { projectLocalServiceStartResultDetails, readLocalServiceStartActionFailure,
+    type LocalServiceLauncherStartExecutionOutcome, type LocalServiceLauncherStartResolution } from './start';
 import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceNativePrerequisiteV1Schema, LocalServiceEstablishmentFailureV1Schema, LocalServiceStartFailureDetailsV1Schema,
     LocalServiceStartApprovalReviewV1Schema, type LocalServiceStartApprovalReviewV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1272,14 +1273,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             return { status: 'succeeded', currentTarget, ...(handle.terminalView ? { terminalView: handle.terminalView } : {}) };
         } catch (error) { uncertain ||= isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError;
             if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError) throw error;
-            const denied = refusal(error, nativeCompose); return { status: 'denied', reasonCode: denied.reasonCode,
-            ...(denied.failureCause ? { failureCause: denied.failureCause } : {}),
-            ...(denied.establishmentFailure ? { establishmentFailure: denied.establishmentFailure } : {}),
-            ...(denied.packageManagerVersion ? { packageManagerVersion: denied.packageManagerVersion } : {}),
-            ...(denied.requirementNames ? { requirementNames: denied.requirementNames } : {}),
-            ...(denied.prerequisite ? { prerequisite: denied.prerequisite } : {}),
-            ...(denied.reviewedEffect !== undefined ? { reviewedEffect: denied.reviewedEffect } : {}),
-            ...(denied.reviewedEffectDigest ? { reviewedEffectDigest: denied.reviewedEffectDigest } : {}) }; }
+            const { ok, ...denied } = refusal(error, nativeCompose);
+            return { status: 'denied', ...denied };
+        }
         finally { if (!uncertain) await Promise.all([...nativeInvocations].map(production => production.release())); await lease?.release(); }
     }
     const prepareRestartManagedService: PrepareRestartProjectManagedService = async (request, handle, execution) => {
@@ -1293,13 +1289,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         };
         // Fresh source/effect/placement review precedes disruption. Stop never authorizes replacement.
         const preparedReview = await prepareStartApproval(start, execution.ingress, execution.actionContext);
-        if ('ok' in preparedReview) {
-            const details = preparedReview.details && typeof preparedReview.details === 'object' ? preparedReview.details : undefined;
-            return { status: 'denied', reasonCode: preparedReview.errorCode,
-                ...(details && 'reviewedEffect' in details ? { reviewedEffect: projectNativeJsonValueForTransport(details.reviewedEffect) } : {}),
-                ...(details && 'reviewedEffectDigest' in details && typeof details.reviewedEffectDigest === 'string'
-                    ? { reviewedEffectDigest: details.reviewedEffectDigest } : {}) };
-        }
+        if ('ok' in preparedReview) return readLocalServiceStartActionFailure(preparedReview);
         const review = approvedStart ?? { ...preparedReview,
             request: { ...start, expectedEffectDigest: preparedReview.reviewedEffectDigest } };
         return { children: [{ action: 'localServices.launcher.start', role: PROJECT_SERVICE_RESTART_START_ROLE,
@@ -1317,13 +1307,15 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         if (stopped.status !== 'succeeded') return stopped;
         const result = await child.invoke({ action: 'localServices.launcher.start', role: PROJECT_SERVICE_RESTART_START_ROLE,
             input: projectNativeJsonValueForTransport(review.request) });
-        if (!result.ok) return { status: 'denied', reasonCode: result.errorCode };
+        if (!result.ok) return readLocalServiceStartActionFailure(result);
         const parsed = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(result.result);
         if (!parsed.success) return { status: 'failed', reasonCode: 'managed_service_restart_result_unavailable' };
         if (parsed.data.status === 'succeeded') return { status: 'succeeded' };
-        return { status: parsed.data.status, reasonCode: parsed.data.reasonCode ?? 'managed_service_restart_failed',
-            ...(parsed.data.reviewedEffect !== undefined ? { reviewedEffect: parsed.data.reviewedEffect } : {}),
-            ...(parsed.data.reviewedEffectDigest ? { reviewedEffectDigest: parsed.data.reviewedEffectDigest } : {}) };
+        return {
+            status: parsed.data.status,
+            reasonCode: parsed.data.reasonCode ?? 'managed_service_restart_failed',
+            ...projectLocalServiceStartResultDetails(parsed.data),
+        };
     };
     async function stopRunDatabase(reference: DeploymentDataCreationReferenceV1, machineId: string,
         ingress: RpcHandlerContext | undefined, context: ActionContext) {

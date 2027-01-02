@@ -5000,8 +5000,33 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(approvals).toEqual(['localServices.actions.stopManaged']);
         expect(handle.snapshot().state).toBe('running');
     });
-    it.each(['rpc', 'ui'] as const)('reaches fresh replacement through the actual receiving Machine Restart Action handler on %s', async surface => {
-        const h = await fixture();
+    it.each([
+        { surface: 'rpc', scenario: 'successful replacement' },
+        { surface: 'ui', scenario: 'successful replacement' },
+        { surface: 'ui', scenario: 'refused preparation' },
+        { surface: 'ui', scenario: 'replacement exits before readiness' },
+    ] as const)('receives $scenario through the Machine Restart Action on $surface', async ({ surface, scenario }) => {
+        const replacementExits = scenario === 'replacement exits before readiness';
+        let readinessPort: number | undefined;
+        if (replacementExits) {
+            const reservation = createServer();
+            await new Promise<void>(resolve => reservation.listen(0, '127.0.0.1', resolve));
+            const address = reservation.address();
+            if (!address || typeof address === 'string') throw new Error('Expected a readiness port');
+            await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+            readinessPort = address.port;
+        }
+        const script = 'if (require("node:fs").existsSync("refuse-replacement")) { '
+            + 'console.error("Replacement startup refused"); process.exit(23); } '
+            + `require("node:net").createServer().listen(${readinessPort}, "127.0.0.1");`;
+        const h = await fixture(false, readinessPort === undefined
+            ? undefined
+            : { kind: 'command', command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}` });
+        if (readinessPort !== undefined) {
+            await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(ProjectManifestV1Schema.parse({
+                ...h.manifest, services: { worker: { ...h.manifest.services!.worker, port: readinessPort } },
+            })));
+        }
         let captureAvailable = false;
         // The plugin contribution is an external runtime boundary. Keep the
         // launch composition, process, feed and reviewed Restart path real.
@@ -5026,6 +5051,8 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context))
             .toMatchObject({ status: 'succeeded' });
         const old = h.owner.listProjectServices()[0]!;
+        const originalPid = h.owner.readResourceTargets()[0]?.root.pid;
+        if (originalPid === undefined) throw new Error('Expected the original Service process');
         const selectedRow = LocalServiceLauncherSnapshotV1Schema.parse(await h.routes.getSnapshot({ workspaceRoot: h.root }))
             .targets.find(target => target.sourceClass?.kind === 'managed_service' && target.sourceClass.managedServiceId === old.instanceId);
         if (selectedRow?.sourceClass?.kind !== 'managed_service') throw new Error('Expected the selected running service row');
@@ -5033,7 +5060,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             const selection = h.request.declaration?.selection;
             if (selection?.kind !== 'manifest') throw new Error('Expected a declared Project service');
             expect(capturedLaunches).toEqual([expect.objectContaining({ serviceName: selection.name })]);
-            expect(selectedRow).toMatchObject({ serviceState: 'running', actions: expect.arrayContaining(['manage']),
+            expect(selectedRow).toMatchObject({ serviceState: replacementExits ? 'healthy' : 'running', actions: expect.arrayContaining(['manage']),
                 diagnostics: [{ ...captureUnavailable.diagnostic, severity: 'warning' }] });
             expect(JSON.stringify(selectedRow)).not.toContain(captureUnavailable.reason);
             captureAvailable = true;
@@ -5060,8 +5087,12 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                 ExternalActionExecutionAuthorizationVerifyRequestV1Schema.parse(body);
                 return { status: 200, data: { ok: true } };
             }
+            if (scenario === 'refused preparation' && String(url).includes('/account/project-rows/')) {
+                return { status: 503, data: {} };
+            }
             return homePost(url, body, options);
         });
+        if (replacementExits) await writeFile(join(h.root, 'refuse-replacement'), '');
         const approvals: string[] = [];
         let artifact: ReturnType<typeof ApprovalRequestV2Schema.parse> | undefined;
         let receivingActionExecutor: Pick<ReturnType<typeof createActionExecutor>, 'execute'> | undefined;
@@ -5135,6 +5166,41 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                 throw new Error('Restart asked a second question');
             }) : await rpc.handleRequest({ method: 'machine:daemon.localServices.actions.restartManaged', params: input,
             requestId: request.requestId, callerAuthority: 'present_user', machineAdmission: h.ingress.machineAdmission });
+        if (scenario === 'refused preparation') {
+            const start = await h.starter.prepareStartApproval(h.request, h.ingress, h.context);
+            expect(start).toMatchObject({ ok: false, errorCode: 'project_account_rows_unavailable',
+                failureCause: { phase: 'project_rows.read' } });
+            if (!('ok' in start)) throw new Error('Expected Start preparation to refuse');
+            expect(old.snapshot().state).toBe('running');
+            expect(h.owner.readResourceTargets()[0]?.root.pid).toBe(originalPid);
+            expect(process.kill(originalPid, 0)).toBe(true);
+            expect(approvals).toEqual([]);
+            expect(result).toMatchObject({ ok: true, result: { status: 'denied', reasonCode: start.errorCode,
+                failureCause: start.failureCause } });
+            if (!result || typeof result !== 'object' || !('result' in result)) throw new Error('Expected a Restart answer');
+            assertActionOutputContract('localServices.actions.restartManaged', result.result);
+            return;
+        }
+        if (replacementExits) {
+            expect(old.snapshot().state).toBe('stopped');
+            expect(() => process.kill(originalPid, 0)).toThrow();
+            expect(h.owner.listProjectServices().some(handle => handle.snapshot().state === 'running')).toBe(false);
+            expect(approvals).toEqual([]);
+            const executeStart = await h.createRuntimeActionExecutor();
+            const start = DaemonLocalServiceLauncherStartResponseV1Schema.parse(await executeStart({
+                actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1,
+                input: { ...h.request, expectedEffectDigest: review.reviewedEffectDigest },
+                context: { ...h.context, actionRequestId: 'refused-standalone-start' },
+            }));
+            expect(start).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
+                establishmentFailure: { cause: 'process_exited', exitCode: 23, lastStderrLine: 'Replacement startup refused' } });
+            expect(result).toMatchObject({ ok: true, result: { status: start.status, reasonCode: start.reasonCode,
+                failureCause: start.failureCause, establishmentFailure: start.establishmentFailure } });
+            if (!result || typeof result !== 'object' || !('result' in result)) throw new Error('Expected a Restart answer');
+            assertActionOutputContract('localServices.actions.restartManaged', result.result);
+            expect(result.result).not.toHaveProperty('currentTarget');
+            return;
+        }
         if (surface === 'ui') {
             expect(result, JSON.stringify({ result, approvals })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
             expect(approvals).toEqual([]);

@@ -10,13 +10,13 @@ import { LocalServiceInventoryConfidenceV1Schema } from '../inventory/v1.js';
 import { LocalServiceEstablishmentFailureV1Schema } from './establishmentFailureV1.js';
 import { SecretReferenceOverlayV1Schema } from '../../../profiles/secretReferenceOverlayV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
-import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
+import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionTargetV1Schema, LocalServiceStartResultDetailsV1Schema } from '../actions/v1.js';
 import { WorkspaceRefV1WriteSchema, WorkspaceAddressV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { QualifiedProjectTrustProjectV1Schema } from '../../../workspaces/projectSetup/projectTrustRowV1.js';
-import { ProjectEnvironmentRequirementNamesV1Schema, ProjectSetupReviewV1Schema } from '../../../actions/projectSetupConsentFailure.js';
+import { ProjectSetupReviewV1Schema } from '../../../actions/projectSetupConsentFailure.js';
 import { ActionSurfaceSchema } from '../../../actions/metadata.js';
-import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
+import { ActionExecuteFailureSchema } from '../../../actions/actionExecutionResult.js';
 import { PluginDiagnosticDataV1Schema } from '../../../daemon/pluginContributionIntrospection.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../../plugins/contributionIdentity.js';
@@ -329,34 +329,22 @@ export const LocalServiceStartApprovalReviewV1Schema = lazyZodSchema(() => z.str
 })));
 export type LocalServiceStartApprovalReviewV1 = z.infer<typeof LocalServiceStartApprovalReviewV1Schema>;
 
-/** Content-free native prerequisite; private CLI output never travels with it. */
-export const LocalServiceNativePrerequisiteV1Schema = lazyZodSchema(() => z.strictObject({
-  tool: z.literal('docker'),
-  machineName: LocalServiceLauncherLabelV1Schema,
-  cause: z.enum(['not_installed', 'not_running', 'permission_denied', 'unavailable']),
-}));
-export type LocalServiceNativePrerequisiteV1 = z.infer<typeof LocalServiceNativePrerequisiteV1Schema>;
-
+export { LocalServiceNativePrerequisiteV1Schema, type LocalServiceNativePrerequisiteV1 } from '../actions/v1.js';
 export { LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmentFailureV1 } from './establishmentFailureV1.js';
 export const LocalServiceStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
-  packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
-  requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
+  establishmentFailure: LocalServiceStartResultDetailsV1Schema.shape.establishmentFailure,
+  packageManagerVersion: LocalServiceStartResultDetailsV1Schema.shape.packageManagerVersion,
+  requirementNames: LocalServiceStartResultDetailsV1Schema.shape.requirementNames,
 }).check(z.refine(details => details.establishmentFailure !== undefined || details.packageManagerVersion !== undefined
   || details.requirementNames !== undefined)));
 
 export const DaemonLocalServiceLauncherStartResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
-    failureCause: z.optional(ActionFailureCauseV1Schema),
+    ...LocalServiceStartResultDetailsV1Schema.shape,
     protocolVersion: z.literal(1),
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     targetId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     status: z.enum(['succeeded', 'denied', 'failed']),
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-    prerequisite: z.optional(LocalServiceNativePrerequisiteV1Schema),
-    establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
-    packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
-    requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
-    reviewedEffect: z.optional(StrictJsonValueSchema),
     reviewedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     correlation: z.optional(DeploymentDataCreationReferenceV1Schema),
     environmentBindings: z.optional(SecretReferenceOverlayV1Schema),

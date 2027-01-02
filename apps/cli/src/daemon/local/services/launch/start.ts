@@ -3,14 +3,13 @@ import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/pr
 import type { DaemonLocalServiceLauncherStartRequestV1, DaemonLocalServiceLauncherStartResponseV1, LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { LocalServiceManagedServiceActionTargetV1 } from '@happier-dev/protocol/local/services/actions/v1';
-import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LocalServiceStartResultDetailsV1Schema, type LocalServiceStartResultDetailsV1,
+    type LocalServiceManagedServiceActionTargetV1 } from '@happier-dev/protocol/local/services/actions/v1';
 
 import type { LocalServiceLauncherFeed } from './feed';
 import type { LocalServiceLauncherHistoryStore } from './leaves';
 import { logger } from '@/ui/logger';
-import { type ActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createLocalServiceLauncherSnapshotReader } from './snapshotReader';
 import type { RunDatabaseStartOutput } from './runDatabase';
 
@@ -23,13 +22,39 @@ export type LocalServiceLauncherStartTarget = (
 
 export type LocalServiceLauncherStartResolution<TDeclaration = unknown> = Readonly<
     | { ok: true; declaration: TDeclaration }
-    | { ok: false; reasonCode: string; requirementNames?: string[]; failureCause?: ActionFailureCauseV1; prerequisite?: LocalServiceNativePrerequisiteV1; establishmentFailure?: LocalServiceEstablishmentFailureV1; packageManagerVersion?: DaemonLocalServiceLauncherStartResponseV1['packageManagerVersion']; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }
+    | ({ ok: false; reasonCode: string } & LocalServiceStartResultDetailsV1)
 >;
 
-export type LocalServiceLauncherStartExecutionOutcome = Readonly<
-    | ({ status: 'succeeded'; currentTarget?: LocalServiceManagedServiceActionTargetV1; terminalView?: DaemonLocalServiceLauncherStartResponseV1['terminalView'] } & Partial<RunDatabaseStartOutput>)
-    | { status: 'denied' | 'failed'; reasonCode: string; requirementNames?: string[]; failureCause?: ActionFailureCauseV1; prerequisite?: LocalServiceNativePrerequisiteV1; establishmentFailure?: LocalServiceEstablishmentFailureV1; packageManagerVersion?: DaemonLocalServiceLauncherStartResponseV1['packageManagerVersion']; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }
->;
+export type LocalServiceLauncherStartRefusal = Readonly<{
+    status: 'denied' | 'failed';
+    reasonCode: string;
+} & LocalServiceStartResultDetailsV1>;
+
+export type LocalServiceLauncherStartExecutionOutcome =
+    | Readonly<{ status: 'succeeded'; currentTarget?: LocalServiceManagedServiceActionTargetV1;
+        terminalView?: DaemonLocalServiceLauncherStartResponseV1['terminalView'] } & Partial<RunDatabaseStartOutput>>
+    | LocalServiceLauncherStartRefusal;
+
+export function projectLocalServiceStartResultDetails(input: Readonly<LocalServiceStartResultDetailsV1>): LocalServiceStartResultDetailsV1 {
+    return {
+        ...(input.failureCause ? { failureCause: input.failureCause } : {}),
+        ...(input.prerequisite ? { prerequisite: input.prerequisite } : {}),
+        ...(input.establishmentFailure ? { establishmentFailure: input.establishmentFailure } : {}),
+        ...(input.packageManagerVersion ? { packageManagerVersion: input.packageManagerVersion } : {}),
+        ...(input.requirementNames ? { requirementNames: input.requirementNames } : {}),
+        ...(input.reviewedEffect !== undefined ? { reviewedEffect: input.reviewedEffect } : {}),
+        ...(input.reviewedEffectDigest ? { reviewedEffectDigest: input.reviewedEffectDigest } : {}),
+    };
+}
+
+export function readLocalServiceStartActionFailure(result: ActionExecuteFailure): LocalServiceLauncherStartRefusal {
+    const details = LocalServiceStartResultDetailsV1Schema.safeParse(result.details).data;
+    return {
+        status: 'denied',
+        reasonCode: result.errorCode,
+        ...projectLocalServiceStartResultDetails({ ...details, failureCause: result.failureCause }),
+    };
+}
 
 export type CreateLocalServiceLauncherStartTargetInput<TDeclaration = unknown> = Readonly<{
     feed: Pick<LocalServiceLauncherFeed, 'getSnapshot'>;
@@ -77,30 +102,17 @@ function response(input: Readonly<{
     request: DaemonLocalServiceLauncherStartRequestV1;
     status: DaemonLocalServiceLauncherStartResponseV1['status'];
     reasonCode?: string;
-    failureCause?: ActionFailureCauseV1;
-    prerequisite?: LocalServiceNativePrerequisiteV1;
-    establishmentFailure?: LocalServiceEstablishmentFailureV1;
-    packageManagerVersion?: DaemonLocalServiceLauncherStartResponseV1['packageManagerVersion'];
-    requirementNames?: DaemonLocalServiceLauncherStartResponseV1['requirementNames'];
-    reviewedEffect?: JsonValue;
-    reviewedEffectDigest?: string;
     currentTarget?: LocalServiceManagedServiceActionTargetV1;
     terminalView?: DaemonLocalServiceLauncherStartResponseV1['terminalView'];
     snapshot: LocalServiceLauncherSnapshotV1;
-}> & Partial<RunDatabaseStartOutput>): DaemonLocalServiceLauncherStartResponseV1 {
+}> & Readonly<LocalServiceStartResultDetailsV1> & Partial<RunDatabaseStartOutput>): DaemonLocalServiceLauncherStartResponseV1 {
     return DaemonLocalServiceLauncherStartResponseV1Schema.parse({
         protocolVersion: 1,
         machineId: input.request.machineId,
         targetId: input.request.targetId,
         status: input.status,
         ...(input.reasonCode ? { reasonCode: input.reasonCode } : {}),
-        ...(input.failureCause ? { failureCause: input.failureCause } : {}),
-        ...(input.prerequisite ? { prerequisite: input.prerequisite } : {}),
-        ...(input.establishmentFailure ? { establishmentFailure: input.establishmentFailure } : {}),
-        ...(input.packageManagerVersion ? { packageManagerVersion: input.packageManagerVersion } : {}),
-        ...(input.requirementNames ? { requirementNames: input.requirementNames } : {}),
-        ...(input.reviewedEffect !== undefined ? { reviewedEffect: input.reviewedEffect } : {}),
-        ...(input.reviewedEffectDigest ? { reviewedEffectDigest: input.reviewedEffectDigest } : {}),
+        ...projectLocalServiceStartResultDetails(input),
         ...(input.correlation ? { correlation: input.correlation } : {}),
         ...(input.environmentBindings ? { environmentBindings: input.environmentBindings } : {}),
         ...(input.currentTarget ? { currentTarget: input.currentTarget } : {}),
@@ -232,17 +244,11 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
         const target = snapshot.targets.find((candidate) => candidate.id === request.targetId);
         const resolution = await phase('declaration_review', () => input.resolveStartTarget?.(request, ingress, actionContext, executeCanonicalAction));
         if (resolution && !resolution.ok && resolution.reasonCode !== 'launcher_target_unknown') {
+            const { ok, ...refusal } = resolution;
             return respond({
+                ...refusal,
                 request,
                 status: 'denied',
-                reasonCode: resolution.reasonCode,
-                ...(resolution.failureCause ? { failureCause: resolution.failureCause } : {}),
-                ...(resolution.establishmentFailure ? { establishmentFailure: resolution.establishmentFailure } : {}),
-                ...(resolution.packageManagerVersion ? { packageManagerVersion: resolution.packageManagerVersion } : {}),
-                ...(resolution.requirementNames ? { requirementNames: resolution.requirementNames } : {}),
-                ...(resolution.prerequisite ? { prerequisite: resolution.prerequisite } : {}),
-                ...(resolution.reviewedEffect !== undefined ? { reviewedEffect: resolution.reviewedEffect } : {}),
-                ...(resolution.reviewedEffectDigest ? { reviewedEffectDigest: resolution.reviewedEffectDigest } : {}),
                 snapshot,
             });
         }
@@ -307,23 +313,12 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
             ? postStartSnapshot.snapshot
             : emptyRequestBoundSnapshot(request, now());
         return response({
+            ...outcome,
             request,
             // A denial above precedes Service establishment. Once the native
             // starter is invoked, failure may retain cleanup custody; preserve
             // that distinction for Move and other callers observing Start.
             status: outcome.status === 'denied' ? 'failed' : outcome.status,
-            ...(outcome.status === 'succeeded' ? {} : { reasonCode: outcome.reasonCode,
-                ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}) }),
-            ...(outcome.status !== 'succeeded' && outcome.prerequisite ? { prerequisite: outcome.prerequisite } : {}),
-            ...(outcome.status !== 'succeeded' && outcome.establishmentFailure ? { establishmentFailure: outcome.establishmentFailure } : {}),
-            ...(outcome.status !== 'succeeded' && outcome.packageManagerVersion ? { packageManagerVersion: outcome.packageManagerVersion } : {}),
-            ...(outcome.status !== 'succeeded' && outcome.requirementNames ? { requirementNames: outcome.requirementNames } : {}),
-            ...(outcome.status === 'succeeded' && outcome.correlation ? { correlation: outcome.correlation } : {}),
-            ...(outcome.status === 'succeeded' && outcome.environmentBindings ? { environmentBindings: outcome.environmentBindings } : {}),
-            ...(outcome.status === 'succeeded' && outcome.currentTarget ? { currentTarget: outcome.currentTarget } : {}),
-            ...(outcome.status === 'succeeded' && outcome.terminalView ? { terminalView: outcome.terminalView } : {}),
-            ...(outcome.status !== 'succeeded' && outcome.reviewedEffect !== undefined ? { reviewedEffect: outcome.reviewedEffect } : {}),
-            ...(outcome.status !== 'succeeded' && outcome.reviewedEffectDigest ? { reviewedEffectDigest: outcome.reviewedEffectDigest } : {}),
             snapshot: responseSnapshot,
         });
     };
