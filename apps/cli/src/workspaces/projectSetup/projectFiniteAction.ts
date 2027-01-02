@@ -468,7 +468,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         }
         // An isolated member's checkout is private to its member user: every checkout read of this
         // admission, and of the operation it starts, goes through the one member workspace source owner.
-        const memberCheckout = isProjectCheckoutReadAsMember({ requesterIdentity, agentIsolation: runtime.agentIsolation });
+        const memberCheckout = isProjectCheckoutReadAsMember({ ...runtime, requesterIdentity });
         const withCheckout = async <T>(checkoutSignal: AbortSignal, read: (scriptReport?: ProjectScriptReportAccess) => Promise<T>,
             native?: Parameters<typeof withProjectMemberWorkspaceSource>[0]['native'], observeScriptReport?: true): Promise<T | ActionExecuteFailure> => {
             if (!memberCheckout) return await read();

@@ -48,12 +48,19 @@ export function projectScopedSessionAccountRows({ project, authorization, reques
   project: StartProjectV1; authorization: ExternalActionExecutionAuthorizationV1;
   requester: ExternalActionRequesterHttpProjectionV1;
 }>): ExternalActionExecutionAuthorizationV1 {
-  return { ...authorization, requesterHttpProjection: requester, requesterAccountProjection: {
+  return { ...authorization, requesterHttpProjection: requester,
+    requesterAccountProjection: createScopedProjectAccountRowsProjection(project.rows, authorization, requester) };
+}
+
+export function createScopedProjectAccountRowsProjection(rows: StartProjectV1['rows'],
+  authorization: ExternalActionExecutionAuthorizationV1, requester: ExternalActionRequesterHttpProjectionV1
+): NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountProjection']> {
+  return {
     accountId: requester.accountId, serverId: requester.serverId, isCurrent: requester.isCurrent,
     accountEncryptionMode: requester.accountEncryptionMode ?? authorization.binding.accountEncryptionMode ?? 'e2ee',
-    projectRequestRows: { sent: project.rows, current: project.rows.workspaceRefs },
+    projectRequestRows: { sent: rows, current: rows.workspaceRefs },
     readArtifact: async () => null,
     projectAccountRowCipher: { open: () => { throw Object.assign(new Error('requester_account_material_unavailable'),
       { code: 'requester_account_material_unavailable' }); } },
-  } };
+  };
 }

@@ -1,3 +1,5 @@
+import { isRestrictedProjectScriptBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { createRpcCallError } from '@happier-dev/protocol/rpc/errors';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
@@ -57,7 +59,8 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
     return { accountSettings: snapshot.rawSettings ?? snapshot.settings, settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
       savedSecretMaterializer: materializer, ...(snapshot.savedSecretResources ? { savedSecretResources: snapshot.savedSecretResources } : {}) };
   };
-  const nativeRuntime = (runtimeCurrent: () => Promise<boolean>, accountId: string, observationServerIdentityId: string | null) => ({
+  const nativeRuntime = (runtimeCurrent: () => Promise<boolean>, accountId: string, observationServerIdentityId: string | null,
+    scopedScript = false) => ({
     ...(accountId === externalActionAccountId && params.publishSetupSettlement
       ? { publishSetupSettlement: params.publishSetupSettlement } : {}),
     ...(accountId === externalActionAccountId ? {
@@ -74,10 +77,10 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       },
     } : {}),
     workerAdmission: admission, isCurrent: runtimeCurrent,
-    readTestInboxCode: params.readTestInboxCode,
+    ...(!scopedScript ? { readTestInboxCode: params.readTestInboxCode } : {}),
     nativeIo: params.nativeIo.commandIo, environmentIo: params.nativeIo.environmentIo,
     agentIsolation: params.agentIsolation,
-    ...(params.plugins ? { plugins: params.plugins } : {}),
+    ...(!scopedScript && params.plugins ? { plugins: params.plugins } : {}),
     successHomeDir: params.successHomeDir,
   });
   // One owner for Project execution preferences: the acting Account reads its
@@ -216,6 +219,23 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         machineId: registeredMachineId, installationId, isInstalledCurrent: isCurrent }) : null;
     if (ingress.callerInputAuthorization && !requester) {
       throw createRpcCallError({ error: 'project_requester_credentials_unavailable', errorCode: 'project_requester_credentials_unavailable' });
+    }
+    if (requester && installationId && isRestrictedProjectScriptBindingV1(requester.accountAuthorization.binding)) {
+      const { accountAuthorization, accountId, isCurrent: runtimeCurrent } = requester;
+      const rows = accountAuthorization.requesterAccountProjection?.projectRequestRows?.sent;
+      const ref = rows?.workspaceRefs[0];
+      if (!rows || !ref) return refuse('project_requester_credentials_unavailable');
+      const requesterIdentity = selectHostRequesterExecutionIdentity({ rpcContext: ingress,
+        hostHomeServerIdentityId: accountAuthorization.binding.serverIdentityId, hostCustodianAccountId: externalActionAccountId,
+        hostExecutionTarget: { machineId: registeredMachineId, installationId } });
+      if (requesterIdentity.kind !== 'isolated' || !requesterIdentity.separationRequired) {
+        throw createRpcCallError({ error: 'agent_isolation_unavailable', errorCode: 'agent_isolation_unavailable' });
+      }
+      // This invocation selects its checkout on this installation. The finite runner
+      // uses its ordinary primary defaults without opening any Account preferences.
+      const preferenceRows = { ...rows, setups: [{ key: { kind: 'project-organization' as const, ...projectWorkspaceRefV1(ref) }, value: { executionSettings: { [ref.id]: null } } }] };
+      return { ...ports, ...requester, ...nativeRuntime(runtimeCurrent, accountId, null, true), requesterIdentity,
+        resolveWorkspaceExecutionConfig: async () => createSentWorkspaceExecutionConfigClientV1(preferenceRows, runtimeCurrent) };
     }
     const currentCredentials = requester ? null : await readStoredCredentialsForServerId(finiteServerId).catch(() => null);
     if (!requester && (!currentCredentials || !sameStartedSignIn(credentials, currentCredentials)) || !await isCurrent()) return refuse('installed_credentials_not_current');

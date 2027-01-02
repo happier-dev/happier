@@ -12,6 +12,7 @@ import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShar
 import { hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
 import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
+import { isRestrictedProjectScriptBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import type { HostEventAccountAudience } from '@/plugins/runtime/invocation/services/events';
@@ -1663,6 +1664,7 @@ export class ApiMachineClient {
         const accountMaterialWithheld = requesterOperationContext?.accountMaterialWithheld === true;
         // A guest's own command can use the computer's tools without implicit Account sign-ins.
         if (account?.invocation?.authority === 'present_user' && accountMaterialWithheld) return noop();
+        if (input.authorization && isRestrictedProjectScriptBindingV1(input.authorization.binding)) return noop();
         // A reviewed Setup step uses the computer's tools when the Run lends no Account material.
         if ((!account || accountMaterialWithheld) && input.authorization
             && (isPressedMachineSetupStepV1(input.authorization.binding)

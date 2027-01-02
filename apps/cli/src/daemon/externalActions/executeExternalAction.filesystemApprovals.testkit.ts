@@ -222,6 +222,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     captureLocalServiceInventory?: (inventory: LocalServiceInventoryRegistry) => void;
     deploymentRuntimeMachine?: true; waiveDeploymentChild?: true; additionalActionIds?: readonly ActionId[];
     acceptedProjectSetup?: true;
+    agentIsolation?: import('@/api/apiMachine').ApiMachineClientLifecycleDependencies['agentIsolation'];
     /** The guest's Account is encrypted: this computer has their sign-in without their key, and their App sends what the request needs. */
     encryptedGuest?: true;
     stopPolicy?: 'off' | 'ask' | 'before' | 'default';
@@ -967,6 +968,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     ? { host: target.machineId, platform: process.platform, happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory, happyLibDir: directory } : null,
     metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
       installedCredentials: credentials,
+      agentIsolation: cliPolicy?.agentIsolation,
       ...(returnFixture ? { openManagedProjectWorkspace: returnFixture.openTarget } : {}),
       get workspaceSync() { return workerWorkspaceSync?.workspaceSync; },
       get workspaceSyncHandoffAdapter() { return workerWorkspaceSync?.handoffAdapter; },
@@ -974,6 +976,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         setupTerminals = ports.terminalSessions;
         const runtime = await createInstalledProjectFiniteRuntime({ api, credentials, externalActionAccountId: cliPolicy?.machineCustodianAccountId ?? 'account',
           finiteServerId: 'srv_n2', finiteServerHttpBaseUrl: 'https://home.example.test', registeredMachineId: target.machineId,
+          agentIsolation: cliPolicy?.agentIsolation,
           admission: workerAdmission, nativeIo: { ...nativeIo,
             ...(setupTerminals ? { commandIo: { ...nativeIo.commandIo, resolveTool: async tool => ({ executablePath: `/managed/${tool}`, version: '1' }) } } : {}) },
           successHomeDir: join(directory, 'setup-success'), resolveCurrentMachineExecutionOriginContext: resolveOrigin,

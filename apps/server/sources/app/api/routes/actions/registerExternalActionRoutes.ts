@@ -133,7 +133,7 @@ import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocat
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readAccountResourceRecipientAdmissionsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isRestrictedProjectScriptBindingV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
     admitsManagedExecRoot, isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
@@ -589,6 +589,9 @@ async function readAdmittedRootRelay(request: RootRelayRequester, actionId: stri
     if (root.restrictedSessionSpawnCodec && !root.enrolledWorkflowRunStep
         && !authorization.requesterAccountContext) return refuseRootRelay('proof_shape');
     if (root.accountId !== request.userId || !isExternalActionHomeRelayAccountEligible(root)) return refuseRootRelay('principal');
+    if (isRestrictedProjectScriptBindingV1(root)
+        && (!('authentication' in root) || request.authTokenKind !== 'account'
+            || request.authTokenEpoch !== root.authentication.tokenEpoch)) return refuseRootRelay('principal');
     if (!httpRequest && (!('authentication' in root) || root.authentication.kind !== 'account'
         || root.authentication.tokenEpoch !== request.authTokenEpoch || root.custodianAccountId === root.accountId
         || root.telemetryCollectorCodec && !authorization.requesterAccountContext)) return refuseRootRelay('principal');

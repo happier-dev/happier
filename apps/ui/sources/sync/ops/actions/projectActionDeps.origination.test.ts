@@ -8,6 +8,11 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createProjectManifestActionClient } from '@/components/projects/projectSetup/projectManifestActionClient';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createUiProjectDefinitionAction } from './projectDefinitionActionDeps';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createUiProjectAction } from './projectActionDeps';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -37,6 +42,81 @@ installApprovalCommonModuleMocks();
 installDisconnectedServerSocketBoundary();
 
 describe('original Account finite Project admission', () => {
+    it('opens the Restricted Scripts card from an App profile the daemon has never seen', async () => {
+        const actionId = 'projects.inspect';
+        const serverUrl = 'https://guest-script-card.example.test';
+        const homeId = 'srv_guest_script_card_identity';
+        const accountId = 'restricted-guest';
+        const machineId = 'shared-machine';
+        const installationId = 'shared-installation';
+        const { id: profileId } = await upsertServerProfile({ serverUrl, name: 'Scripts Home' });
+        expect(profileId).not.toBe(homeId);
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        const authentication = { kind: 'account' as const, tokenEpoch: 1 };
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: authentication.tokenEpoch,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token })).toBe(true);
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: homeId,
+            accountId, machineId, installationId, actionId, tokenEpoch: 1, custodian: { accountId: 'owner', displayName: 'Owner' },
+            accessClass: 'restricted', requesterInvocation: 'none', execute: () => { throw new Error('Expected the sealed recipient'); } });
+        const ref = { id: 'guest-copy', serverId: homeId, machineId, rootPath: '/private/guest-copy', createdAtMs: 1 };
+        const workspace = { serverId: profileId, workspaceId: ref.id, machineId, rootPath: ref.rootPath };
+        const result = { definition: { basis: { kind: 'absent' }, document: null },
+            detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [] };
+        let opened: ReturnType<typeof openExternalActionRequestV2> | undefined;
+        setRuntimeFetch(async (url, init) => {
+            const parsedUrl = new URL(String(url));
+            expect(parsedUrl.origin).toBe(serverUrl);
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+            const path = parsedUrl.pathname;
+            const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(path);
+            if (currentness) return currentness;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/auth/ping') return Response.json({ ok: true });
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({
+                workspaceRefs: [ref, { ...ref, id: 'another-project', rootPath: '/private/unrelated' }],
+            }));
+            if (!path.startsWith('/v1/actions/')) {
+                const response = await boundary.handle(parsedUrl, init);
+                if (response) return response;
+            }
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const envelope = ExternalActionRequestEnvelopeV2Schema.parse(request.envelope);
+            expect(String(init?.body)).not.toContain(ref.rootPath);
+            const binding = { serverIdentityId: homeId, accountId, authentication, actionId, requestId: envelope.requestId,
+                target: { kind: 'machine' as const, machineId, project: { machineId, directory: '.', workspaceRefId: ref.id } } };
+            expect(envelope.target).toEqual(binding.target);
+            if (path === '/v1/actions/projects.inspect/execution-authorization') return Response.json(
+                ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
+                    ...binding, machineId, installationId, custodianAccountId: 'owner', accountEncryptionMode: 'plain',
+                    restrictedTarget: true, admittedMachineRole: 'use', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                }, installationRecipient: installationRecipientAnswerFixture({ secretKey: boundary.installationPrivateKey }, installationId) }));
+            expect(path).toBe('/v1/actions/projects.inspect');
+            const codec = openManagedControllerActionCodecV1({ authorization: request.executionAuthorization, machineId, installationId,
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(boundary.installationPrivateKey), includeInvocation: true });
+            if (!codec) throw new Error('Expected a credential-free installation codec');
+            expect(codec.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [ref] });
+            opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                envelope, binding, material: codec.material });
+            return Response.json(prepareExternalActionResponseV2({ binding, material: codec.material, request: envelope,
+                executedMachineId: machineId, execution: { ok: true, result }, randomBytes: size => new Uint8Array(size).fill(7) }).response);
+        });
+        onTestFinished(resetRuntimeFetch);
+        const account = await captureLazyActionAccountContext(profileId);
+        onTestFinished(() => account.dispose());
+        expect(account.serverId).toBe(homeId);
+        const executeDefinition = createUiProjectDefinitionAction(account);
+        const card = createProjectManifestActionClient({ workspace, expectedAccountId: accountId, execute: async (id, input, context) => {
+            if (id !== actionId) throw new Error('Expected the Scripts inspection');
+            const reply = await executeDefinition({ actionId: id, input, context: { ...context, surface: 'ui', authority: 'present_user',
+                actionRequestId: 'scripts-card', actionCaller: { kind: 'host' } } });
+            const failure = ActionExecuteFailureSchema.safeParse(reply);
+            return failure.success ? failure.data : { ok: true, result: reply };
+        } });
+        expect(await card.inspect()).toEqual(result);
+        expect(opened).toMatchObject({ input: { workspace: { ...workspace, serverId: homeId }, read: { kind: 'scripts' } } });
+    });
     it.each(['success', 'forbidden', 'database failure'] as const)('forwards the existing typed Session write scope and its disposition without Account HTTP admission (%s)', async outcome => {
         const homeId = 'srv_session_finite';
         const serverUrl = 'https://session-finite.example.test';

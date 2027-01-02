@@ -84,7 +84,7 @@ import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCiph
 import { projectTeamDirectMaterialReconnectDenialV1 } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { isDelegatedPresetStartV1, isPlainRestrictedReviewNewRoundBindingV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isDelegatedPresetStartV1, isPlainRestrictedReviewNewRoundBindingV1, isRestrictedProjectScriptBindingV1, readRestrictedProjectScriptWorkspaceV1, readRestrictedRequesterAccountRefusalV1, RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
 import { getActionSpec, isActionAboutSessionV1, readDirectMachineRunOrReviewKindV1, bringsPersonSignInToFullMachineV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -2119,7 +2119,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         && isReviewCountInvocation(binding.actionId, params.input);
     const prepareReviewDiscoveryCodec = foreignGuest && custody.accessClass === 'restricted'
         && binding.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1;
-    const prepareManagedControllerCodec = prepareSessionShellCodec || prepareReviewCountCodec || prepareReviewDiscoveryCodec || encryptedRestrictedSpawn || encryptedReviewStart || encryptedScopedRunCandidate
+    const restrictedScriptWorkspace = foreignGuest && custody?.accessClass === 'restricted'
+        && account.credentialAuthorityKind === 'account' && binding.target.kind === 'machine' && !binding.target.project?.sessionPlacement
+        && (params.invocation?.authority ?? params.authority ?? 'present_user') === 'present_user'
+        && !params.pluginInvocation && !params.reviewedChild && !params.managedContinuation && !params.workflowPlacement
+        && (!params.invocation || params.invocation.caller.kind === 'host' && params.invocation.surface === 'ui' && !params.invocation.reviewedParent)
+        ? readRestrictedProjectScriptWorkspaceV1(binding.actionId, requestedInput) : undefined;
+    const scopedScriptWorkspace = restrictedScriptWorkspace?.machineId === receivingMachineId ? restrictedScriptWorkspace : undefined;
+    const invocationBinding = scopedScriptWorkspace ? { ...binding, target: { kind: 'machine' as const,
+        machineId: scopedScriptWorkspace.machineId, project: { machineId: scopedScriptWorkspace.machineId, directory: RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1,
+            workspaceRefId: scopedScriptWorkspace.workspaceId } } } : binding;
+    const prepareManagedControllerCodec = Boolean(scopedScriptWorkspace) || prepareSessionShellCodec || prepareReviewCountCodec || prepareReviewDiscoveryCodec || encryptedRestrictedSpawn || encryptedReviewStart || encryptedScopedRunCandidate
         || restrictedWorkflowCandidate && custody.accountMode === 'e2ee' || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) })
         && !(scopedDetachedRunCandidate && custody.accountMode === 'plain');
@@ -2647,7 +2657,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // Captures this person's own Action settings for the receiving Machine to decide by.
     const attachRequesterPolicy = async (settingsWithheld = recipientTransport !== undefined, requireChoices = false): Promise<ActionExecuteResult | null> => {
         const decided = params.invocation?.requesterPolicy;
-        if (!('authentication' in binding) || decided && (!requireChoices || decided.actionChoices) && !pluginWork) return null;
+        if (!('authentication' in binding) || decided && (!requireChoices || decided.actionChoices) && !pluginWork && !scopedScriptWorkspace) return null;
         try {
             // The receiver takes this decision as sent, so read the Settings from the Home:
             // held Settings can be older, or carry a change the Home has not saved.
@@ -2665,13 +2675,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 authority: params.invocation?.authority ?? params.authority ?? 'present_user',
             };
             const target = binding.target;
-            const projectRowsScope = recipientTransport && foreignGuest && target.kind === 'machine'
-                ? readProjectRequestRowsScopeV1(runs.actionId, runs.input, target.machineId) : undefined;
+            const projectRowsScope = scopedScriptWorkspace
+                ? { kind: 'checkouts' as const, workspaceIds: [scopedScriptWorkspace.workspaceId] }
+                : recipientTransport && foreignGuest && target.kind === 'machine'
+                    ? readProjectRequestRowsScopeV1(runs.actionId, runs.input, target.machineId) : undefined;
             const projectRows = projectRowsScope && target.kind === 'machine'
                 ? await readProjectRequestRowsOnDevice(account, target.machineId, { ...runs, workspaceRefId: target.project?.workspaceRefId,
                     agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal,
                     projectRowsScope.kind === 'checkouts' ? projectRowsScope.workspaceIds : undefined) : undefined;
-            const presentUserConfirmation = context.presentUserConfirmation ?? params.invocation?.presentUserConfirmation;
+            const suppliedConfirmation = context.presentUserConfirmation ?? params.invocation?.presentUserConfirmation;
+            const scopedConfirmation = scopedScriptWorkspace && suppliedConfirmation?.actionId === binding.actionId
+                && suppliedConfirmation.requestId === binding.requestId && sameStrictJsonValue(suppliedConfirmation.target, binding.target)
+                ? { ...suppliedConfirmation, target: invocationBinding.target } : undefined;
+            const presentUserConfirmation = scopedConfirmation ?? suppliedConfirmation;
             const confirmedHttpRequestHeaders = httpHeaderRevisions && (params.approvedAction || (presentUserConfirmation
                 && (await import('@happier-dev/protocol/actions/executor/approvalReview')).hasMatchingPresentUserActionConfirmationV1(
                     ACTION_INVOKE_ACTION_ID_V1, runs.input, { ...context, actionRequestId: binding.requestId,
@@ -2696,17 +2712,22 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 pluginData.sent = data;
             }
             account.assertCurrent();
-            const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
-                authentication: binding.authentication, context,
+            const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: invocationBinding.target,
+                authentication: binding.authentication, context: scopedConfirmation ? { ...context, presentUserConfirmation } : context,
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
                     settingsWithheld,
                     ...(projectRows ? { projectRows } : {}), ...(pluginData?.sent.length ? { pluginData: pluginData.sent } : {}),
-                    invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
+                    invocation: scopedConfirmation && params.invocation?.presentUserConfirmation
+                        && sameStrictJsonValue(params.invocation.presentUserConfirmation, suppliedConfirmation)
+                        ? { ...params.invocation, presentUserConfirmation: { ...params.invocation.presentUserConfirmation,
+                            target: invocationBinding.target } } : params.invocation,
+                    ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
             });
             if (!invocation) return failure('admission_unavailable');
             if ('ok' in invocation) return invocation;
             params = { ...params, invocation: decided && invocation.requesterPolicy
                 ? { ...invocation, requesterPolicy: { ...decided, actionChoices: decided.actionChoices ?? invocation.requesterPolicy.actionChoices,
+                    ...(scopedScriptWorkspace && projectRows ? { projectRows } : {}),
                     ...(pluginData?.sent.length ? { pluginData: [...pluginData.sent] } : {}) } } : invocation };
         } catch (error) {
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
@@ -2783,7 +2804,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         && params.authority !== 'account_automation' && !params.pluginInvocation && !params.managedContinuation && !presetAcquisition
         ? projectPresentSessionSpawnFirstInputCreationTagV1(input, binding.requestId) : undefined;
     // Under the Account key only: a guest's or a controller's one-request key keeps the content in its own box.
-    const invocationContent = params.invocation && !codecMaterial && !transportMaterial
+    const invocationContent = params.invocation && !scopedScriptWorkspace && !codecMaterial && !transportMaterial
         ? splitExternalActionInvocationContentV1(params.invocation).content : undefined;
     let runManagedDefaults: Awaited<ReturnType<typeof import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').loadScopedRunManagedDefaultsV1>> | undefined;
     if (scopedDetachedRunCandidate && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
@@ -2887,7 +2908,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
             }
             sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                binding, material, ...(sessionStartCopy ? { sessionStartCopy: true as const } : {}), writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
+                binding: invocationBinding, material, ...(sessionStartCopy ? { sessionStartCopy: true as const } : {}), writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
                 ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
                 ...(invocationContent ? { invocationContent } : {}),
                 ...(sealedParticipantLaunch ? { reservedDiscussionParticipantLaunch: sealedParticipantLaunch } : {}),
@@ -3828,8 +3849,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             const recipient = await readRecipient();
             if (!recipient || wake) return failure('admission_unavailable');
-            if (isDelegatedPresetStartV1(root) || restrictedDeploymentCarrier && binding.actionId === ACTION_INVOKE_ACTION_ID_V1) {
-                const refused = await attachRequesterPolicy(true, restrictedDeploymentCarrier);
+            const scopedScript = scopedScriptWorkspace && isRestrictedProjectScriptBindingV1(root);
+            if (scopedScriptWorkspace && !scopedScript) return failure('admission_unavailable');
+            if (scopedScript || isDelegatedPresetStartV1(root) || restrictedDeploymentCarrier && binding.actionId === ACTION_INVOKE_ACTION_ID_V1) {
+                const refused = await attachRequesterPolicy(true, Boolean(scopedScript || restrictedDeploymentCarrier));
                 if (refused) return refused;
             }
             const startsScopedWork = scopedRunWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
@@ -3859,13 +3882,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
                     ...(startsScopedWork ? { guestWorkKey: scopedWorkKeys[0] } : { guestWorkProofKeys: scopedWorkKeys }),
-                    ...(!installedControllerSession && !readRestrictedDeploymentTeamPickerV1(root)
+                    ...(!scopedScript && !installedControllerSession && !readRestrictedDeploymentTeamPickerV1(root)
                         ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
                         : readOpenedExecutorKeyPin(account, root.machineId,
-                            encryptedReviewStart && !root.restrictedTarget && installationRecipient?.accessClass === 'full'),
+                            Boolean(scopedScript) || encryptedReviewStart && !root.restrictedTarget && installationRecipient?.accessClass === 'full'),
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),
                     ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
@@ -4498,7 +4521,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
 
     function readSuccessfulResponse(payload: unknown): ActionExecuteResult {
         const execution = envelope.v === 2 && material
-            ? openExternalActionResponseV2({ envelope: payload, binding, material, request: envelope,
+            ? openExternalActionResponseV2({ envelope: payload, binding: invocationBinding, material, request: envelope,
                 onPluginChanges: changes => { if (pluginData) pluginData.changes = changes; } }) ?? failure(invalid)
             : readPlainResponse(payload, binding.actionId, envelope.requestId, invalid);
         return params.resourceContinuation ? execution : readMachineActionAnswerV1(binding.actionId, execution, envelope.requestId);
@@ -4785,7 +4808,9 @@ async function executeOriginalAccountMachineActionWithAuthority(
     const reviewedWorkflow = pressedWorkflow ? params.workflowRequesterDisclosure : undefined;
     const directMachineRunOrReview = !scopedController && target.kind === 'machine' && target.machineId === params.machineId
         && readDirectMachineRunOrReviewKindV1({ actionId: params.actionId, input: params.input, target, caller, surface }) !== undefined;
-    const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow || teamPickerRead !== undefined
+    const projectScript = target.kind === 'machine' && target.machineId === params.machineId
+        && readRestrictedProjectScriptWorkspaceV1(params.actionId, params.input)?.machineId === params.machineId;
+    const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow || teamPickerRead !== undefined || projectScript
         || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
     const isDeploymentCarrierRead = backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope);
     let row = currentOwnRow ?? homeRead?.row ?? null;

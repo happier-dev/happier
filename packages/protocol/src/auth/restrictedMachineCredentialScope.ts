@@ -1,3 +1,7 @@
+import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '../actions/projectDefinitionActionIdsV1.js';
+import { ProjectDefinitionInspectInputSchema } from '../actions/projectDefinitionActionFamily.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { ProjectScriptRunInputV1Schema } from '../actions/projectScriptRunInputV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
@@ -100,7 +104,7 @@ type ScopedRunBindingFactsV1 = Parameters<typeof isDelegatedPresetStartV1>[0]
   & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'target' | 'machineId' | 'fullRequesterStart'
     | 'sessionActionOrigin' | 'sessionActionSource' | 'workflowActionOrigin' | 'enrolledWorkflowRunStep' | 'reviewNewRound'
     | 'managedContinuation' | 'handoffAdmission' | 'handoffContinuation' | 'handoffPreflight'>>
-  & Readonly<{ managedAdmission?: unknown; nativeCredentialSpawnChild?: unknown }>;
+  & Readonly<{ authentication?: Readonly<{ kind: string }>; managedAdmission?: unknown; nativeCredentialSpawnChild?: unknown }>;
 
 function isBoundMachineTargetV1(binding: Pick<ScopedRunBindingFactsV1, 'target' | 'machineId'>): boolean {
   return binding.target?.kind === 'machine' && binding.target.machineId === binding.machineId;
@@ -112,6 +116,36 @@ function isDirectRunRequesterV1(binding: ScopedRunBindingFactsV1): boolean {
     && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin && !binding.enrolledWorkflowRunStep
     && !binding.managedAdmission && !binding.managedContinuation && !binding.sessionPresetAcquisition
     && !binding.nativeCredentialSpawnChild && !binding.handoffAdmission && !binding.handoffContinuation && !binding.handoffPreflight;
+}
+
+/** Keep the checkout path in the invocation, outside the Home's target. */
+export const RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1 = '.';
+
+/** A person's own named Project on a Restricted installation, opened with an invocation key. */
+export function isRestrictedProjectScriptBindingV1(binding: ScopedRunBindingFactsV1): boolean {
+  const target = binding.target;
+  return binding.restrictedTarget === true && binding.authentication?.kind === 'account'
+    && binding.accountId !== binding.custodianAccountId && isDirectRunRequesterV1(binding)
+    && target?.kind === 'machine' && isBoundMachineTargetV1(binding)
+    && target.project?.machineId === target.machineId && target.project.directory === RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1
+    && Boolean(target.project.workspaceRefId) && !target.project.sessionPlacement
+    && (binding.actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID || binding.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1);
+}
+
+/** The Script card reads declarations and runs a name from those declarations on this checkout. */
+export function readRestrictedProjectScriptWorkspaceV1(actionId: string, input: unknown) {
+  if (actionId === PROJECT_DEFINITION_INSPECT_ACTION_ID) {
+    const { data } = ProjectDefinitionInspectInputSchema.safeParse(input);
+    if (!data || data.reviewSetupConsent || data.reviewSharedSetup) return;
+    const read = data.read;
+    if (read?.kind === 'scripts' || read?.kind === 'execution' && read.command?.usage === 'script') return data.workspace;
+  }
+  if (actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1) {
+    const { data } = ProjectScriptRunInputV1Schema.safeParse(input);
+    if (data?.selection.kind === 'named' && (!data.choice || data.choice.kind === 'primary')
+        && !data.environmentBindings && !data.scriptInput && !data.report && !data.expectedReading
+        && !data.memoryDemand && !data.successExitCodes) return data.workspace;
+  }
 }
 
 /** An exact machine-targeted Run invocation admitted without Account custody. */
@@ -214,7 +248,7 @@ export function readRestrictedRequesterAccountRefusalV1(
       || isManagedEnrollmentRecoveryChildV1(managedAdmission.actionId, 'machines.agentIsolation.preview'));
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
-    || delegatedAcquire || managedCodec || isScopedReviewEngineDiscoveryBindingV1(binding) || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
+    || delegatedAcquire || managedCodec || isRestrictedProjectScriptBindingV1(binding) || isScopedReviewEngineDiscoveryBindingV1(binding) || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
     || (binding.accountEncryptionMode === 'e2ee' && (binding.restrictedWorkflowStart || isScopedDetachedRunBindingV1(binding)));
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   const refusal = refuseActionOnSessionWithoutRequesterSignInV1();

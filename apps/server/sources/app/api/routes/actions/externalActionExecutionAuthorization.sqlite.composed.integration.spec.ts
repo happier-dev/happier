@@ -3183,6 +3183,224 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['plain', 'e2ee'] as const)('relays a credential-free Restricted Project scripts inspection for a %s guest', async mode => {
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const guest = await db.account.create({ data: { encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey) : {}) } });
+        const grant = await db.machineGrant.create({ data: { principalKind: 'account', machineId: fixture.machine.id,
+            accountId: guest.id, accessLevel: 'view', accessClass: 'restricted', createdByAccountId: fixture.account.id } });
+        const homeId = await getOrCreateServerIdentityId();
+        const actionId = 'projects.inspect';
+        const machineId = fixture.machine.id;
+        const workspace = { serverId: homeId, workspaceId: 'accepted', machineId, rootPath: '/workspace/project' };
+        const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+        const daemonTransport = vi.fn<ExternalActionDaemonDispatcher>(async ({ executionAuthorization, envelope }) => {
+            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the signed invocation');
+            const { openExternalActionRequestV2, projectExternalActionEncryptionBindingV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
+            const { installationXWingFixture } = await import('../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+            const { installationId } = executionAuthorization.binding;
+            if (!installationId) throw new Error('Expected the signed installation');
+            const key = openManagedControllerActionCodecV1({ authorization: executionAuthorization, machineId,
+                installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(fixture.keyPair.secretKey) });
+            if (!key) throw new Error('The receiving installation could not open the invocation key');
+            const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            const opened = openExternalActionRequestV2({ envelope, binding, material: key, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            expect(opened?.input).toEqual({ workspace, read: { kind: 'scripts' } });
+            return { kind: 'response', prepared: prepareExternalActionResponseV2({
+                binding, request: envelope, material: key, randomBytes,
+                executedMachineId: machineId,
+                execution: { ok: false, errorCode: 'action_not_admitted', error: 'action_not_admitted', effectAttempted: false },
+            }) };
+        });
+        const bearer = await auth.createToken(guest.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${bearer}` };
+        const { app } = await createApp(fixture.team.id, false, undefined, daemonTransport, false, undefined, true);
+        const binding = { serverIdentityId: homeId, accountId: guest.id,
+            authentication: { kind: 'account' as const, tokenEpoch: guest.tokenEpoch }, actionId,
+            requestId: crypto.randomUUID(), target: { kind: 'machine' as const, machineId,
+                project: { machineId, directory: '.', workspaceRefId: workspace.workspaceId } } };
+        const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', binding, material, randomBytes,
+            input: { workspace, read: { kind: 'scripts' } }, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+        const request = { v: 1, machineId, envelope };
+        const mint = () => app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+            headers, payload: request });
+        try {
+            const response = await mint();
+            expect(response.statusCode, response.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            expect(authorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: fixture.account.id,
+                accountEncryptionMode: mode, machineId, restrictedTarget: true, serverIdentityId: homeId });
+            const { installationKeyFingerprintsFixture } = await import('../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+            const executionAuthorization = sealManagedControllerActionCodecV1({
+                authorization, material, ...installationRecipientFixture(fixture.keyPair), randomBytes,
+                ...(mode === 'e2ee' ? { executorKeyPin: { machineId, ...installationKeyFingerprintsFixture(fixture.keyPair.publicKey) } } : {}),
+            });
+            const run = (payload = request, accountBearer = bearer) => app.inject({ method: 'POST',
+                url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId,
+                headers: { authorization: `Bearer ${accountBearer}` }, payload: { ...payload, executionAuthorization } });
+            const executed = await run();
+            expect(executed.statusCode, executed.body).toBe(200);
+            const ownerBearer = await auth.createToken(fixture.account.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            expect((await run(request, ownerBearer)).statusCode).not.toBe(200);
+            expect((await run({ ...request, machineId: 'other-machine' })).statusCode).not.toBe(200);
+            if (mode === 'plain') {
+                const apiToken = await auth.createApiToken({ accountId: guest.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(guest.id, 'Project inspection'),
+                    grant: API_TOKEN_FULL_GRANT_V1 });
+                expect((await run(request, apiToken.token)).statusCode).not.toBe(200);
+            }
+            const modified = sealExternalActionRequestV2({ writePolicy: 'invocation', binding, material, randomBytes,
+                input: { workspace: { ...workspace, rootPath: '/another/project' }, read: { kind: 'scripts' } },
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            expect((await run({ ...request, envelope: modified })).statusCode).not.toBe(200);
+            await db.machineGrant.delete({ where: { id: grant.id } });
+            expect((await mint()).statusCode).not.toBe(200);
+            expect((await run()).statusCode).not.toBe(200);
+            expect(daemonTransport).toHaveBeenCalledOnce();
+        } finally { await app.close(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('runs a Restricted Project Script through the installed daemon for a %s guest', async mode => {
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { executeRequesterActionOperationV1 } = await import('@happier-dev/protocol/actions/operations/requesterReadV1');
+        const { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        const { installationKeyFingerprintsFixture } = await import('../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+        const guest = await db.account.create({ data: { id: 'account', tokenEpoch: 1, encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey) : {}) } });
+        const owner = await db.account.create({ data: { id: 'owner', tokenEpoch: 1, encryptionMode: 'plain' } });
+        const token = await auth.createToken(guest.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}` };
+        const homeId = await getOrCreateServerIdentityId();
+        let isolation: import('../../../../../../../apps/cli/src/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchSnapshot = {
+            enabled: false, status: { kind: 'disabled' }, workspaceRoots: [],
+        };
+        let deliver: ((request: Parameters<ExternalActionDaemonDispatcher>[0]) => ReturnType<typeof executeExternalAction>) | undefined;
+        const dispatchRefusals: unknown[] = [];
+        const { app } = await createApp('unused-team', false, undefined, async request => {
+            const result = await deliver?.(request);
+            if (result?.kind !== 'response') {
+                dispatchRefusals.push({ actionId: request.actionId, result });
+                throw new Error('The installed daemon refused the test request');
+            }
+            return { kind: 'response', prepared: result.prepared };
+        }, false, undefined, true);
+        const h = await createInstalledProjectApprovalHarness('projects.script.run', 'allowed', false, homeId, {
+            token,
+            async mintAuthorization(actionId, envelope) {
+                const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers, payload: { v: 1, machineId: envelope.target?.kind === 'machine' ? envelope.target.machineId : 'machine', envelope } });
+                expect(issued.statusCode, issued.body).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            },
+            async request(input) {
+                if (!input.path.includes('/execution-authorization/verify')) return null;
+                const response = await app.inject({ method: input.method, url: input.path, headers: input.headers,
+                    ...(input.body === undefined ? {} : { payload: JSON.stringify(input.body) }) });
+                return { status: response.statusCode, data: response.json() };
+            },
+        }, false, false, { authentication: 'account', machineCustodianAccountId: owner.id, machineRole: 'use',
+            additionalActionIds: ['projects.inspect'], ...(mode === 'e2ee' ? { encryptedGuest: true } : {}),
+            agentIsolation: { read: () => isolation } });
+        deliver = request => h.deliverExternalAction({ ...request, surface: 'ui', machineAdmission: request.admittedMachine });
+        try {
+            const machineId = h.ref.machineId;
+            const publicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(h.installation.privateKey, 'base64url'));
+            await db.machine.create({ data: { id: machineId, accountId: owner.id, active: true, installationId: h.installation.installationId,
+                installationMlDsa65PublicKey: publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(publicKey),
+                metadata: encodePlainMachineStoredContent({ host: machineId, platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                dataEncryptionKey: Buffer.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+                lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: {
+                    externalActionExecutionAuthorization: { protocolVersions: [1] },
+                    requesterExecutionIsolation: { protocolVersions: [1] },
+                    projectFiniteExecution: { protocolVersions: [1] },
+                } } });
+            await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: guest.id,
+                accessLevel: 'view', accessClass: 'restricted', createdByAccountId: owner.id } });
+            const ref = h.ref;
+            const workspace = { serverId: homeId, workspaceId: ref.id, machineId, rootPath: ref.rootPath };
+            const target = { kind: 'machine' as const, machineId, project: { machineId, directory: '.', workspaceRefId: ref.id } };
+            const authentication = { kind: 'account' as const, tokenEpoch: guest.tokenEpoch };
+            const press = async (actionId: 'projects.inspect' | 'projects.script.run', input: object) => {
+                const requestId = crypto.randomUUID();
+                const binding = { serverIdentityId: homeId, accountId: guest.id, authentication, actionId, requestId, target };
+                const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+                const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', binding, material, randomBytes, input,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers, payload: { v: 1, machineId, envelope } });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId: guest.id, serverId: homeId },
+                    target, authentication, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+                    requesterPolicy: { requestId, input, settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'projects.script.run': ['ui'] } }),
+                        settingsWithheld: true, settingsVersion: 1, projectRows: { workspaceRefs: [ref] } } });
+                if (!invocation || 'ok' in invocation) throw new Error(`The requester could not prepare the invocation: ${JSON.stringify(invocation)}`);
+                const executionAuthorization = sealManagedControllerActionCodecV1({ authorization, invocation, material, randomBytes,
+                    ...installationRecipientFixture({ publicKey }),
+                    ...(mode === 'e2ee' ? { executorKeyPin: { machineId, ...installationKeyFingerprintsFixture(publicKey) } } : {}) });
+                const relay = await app.inject({ method: 'POST', url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId,
+                    headers, payload: { v: 1, machineId, envelope, executionAuthorization } });
+                expect(relay.statusCode, relay.body).toBe(200);
+                return openExternalActionResponseV2({ envelope: relay.json(), binding, material, request: envelope });
+            };
+            const manifest = join(h.rootPath, '.happier/project.json');
+            await writeFile(manifest, JSON.stringify({ version: 1 }));
+            expect(await press('projects.inspect', { workspace, read: { kind: 'scripts' } })).toMatchObject({ ok: true });
+            await writeFile(manifest, JSON.stringify({ version: 1,
+                scripts: { checked: { source: { kind: 'command', command: 'echo GUEST_SCRIPT' } } } }));
+            expect(await press('projects.inspect', { workspace, read: { kind: 'scripts' } })).toMatchObject({ ok: true,
+                result: { definition: { document: { status: 'valid', manifest: { scripts: { checked: expect.any(Object) } } } } } });
+            const execution = await press('projects.script.run', { workspace, selection: { kind: 'named', name: 'checked' } });
+            expect(execution, JSON.stringify({ execution, networkPaths: h.networkPaths, rpcOutcomes: h.rpcOutcomes })).toMatchObject({ ok: true });
+            if (!execution?.ok) throw new Error('Named Script refused');
+            const { operation } = ProjectCommandActionOutputV1Schema.parse(execution.result);
+            const operationAddress = { serverId: homeId, machineId, operationId: operation.operationId };
+            const operationTransport = {
+                accountId: guest.id, accountEncryptionMode: mode, serverIdentityId: homeId, tokenEpoch: guest.tokenEpoch, randomBytes,
+                context: { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } },
+                readExecutorKeyPin: async () => ({ machineId, ...installationKeyFingerprintsFixture(publicKey) }),
+                async request(path: string, body: unknown, onIssued?: () => void) {
+                    onIssued?.();
+                    const response = await app.inject({ method: 'POST', url: path,
+                        headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(body) });
+                    return { status: response.statusCode, value: response.json() };
+                },
+            };
+            const getOperation = (waitForTerminal = false) => executeRequesterActionOperationV1({ ...operationTransport,
+                requestId: crypto.randomUUID(), actionId: 'action.operations.get', input: { ...operationAddress, waitForTerminal } });
+            const first = await Promise.race([h.waitForSpawn(0).then(pty => ({ kind: 'spawned' as const, pty })), getOperation(true)]);
+            expect(first, JSON.stringify(dispatchRefusals)).toMatchObject({ kind: 'spawned', pty: { cwd: ref.rootPath } });
+            if (!first || !('pty' in first)) throw new Error('Named Script did not start');
+            const streamAddress = z.object({ result: z.object({ operation: z.object({
+                domainRef: z.object({ kind: z.literal('projectCommand'), terminalId: z.string() }),
+            }) }) }).parse(await getOperation());
+            const { terminalId } = streamAddress.result.operation.domainRef;
+            const bytes = Buffer.from('GUEST_SCRIPT\n');
+            first.pty.emitBytes(bytes);
+            expect(await h.readTerminalAs(terminalId, guest.id)).toMatchObject({
+                ok: true, frames: expect.arrayContaining([expect.objectContaining({ t: 'bytes', data: bytes.toString('base64') })]),
+            });
+            expect(await h.readTerminalAs(terminalId, owner.id)).toMatchObject({ ok: false, code: 'terminal_forbidden' });
+            expect(await executeRequesterActionOperationV1({ ...operationTransport, requestId: crypto.randomUUID(),
+                actionId: 'action.operations.cancel', input: operationAddress })).toMatchObject({ ok: true, result: { kind: 'requested' } });
+            expect(await getOperation(true)).toMatchObject({ ok: true, result: { kind: 'found', operation: { state: 'cancelled' } } });
+
+            for (const code of ['sudo_unavailable', 'metadata_unavailable'] as const) {
+                isolation = { enabled: true, status: { kind: 'unavailable', code }, workspaceRoots: [] };
+                expect(await press('projects.inspect', { workspace, read: { kind: 'scripts' } }))
+                    .toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+                expect(await press('projects.script.run', { workspace, selection: { kind: 'named', name: 'checked' } }))
+                    .toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+            }
+            expect(h.spawned).toHaveLength(1);
+        } finally { await h.close(); await app.close(); }
+    });
+
     it('seals the sign-in alone to a Machine reached by a direct grant, and nothing to a Restricted one', async () => {
         const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
         const fixture = await createFixture({ qualifiedPat: false });

@@ -10,7 +10,7 @@ import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
-import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isDelegatedPresetStartV1, isRestrictedProjectScriptBindingV1, readRestrictedProjectScriptWorkspaceV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { projectWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -527,6 +527,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (plainStartCodec && envelope.data.v !== 1) {
     return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
   }
+  const scopedScriptBinding = executionAuthorization?.success && isRestrictedProjectScriptBindingV1(executionAuthorization.data.binding)
+    ? executionAuthorization.data.binding : undefined;
   const managedControllerCodec = executionAuthorization?.success
     && (plainStartCodec || executionAuthorization.data.providerDescribeCodec
       || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
@@ -656,7 +658,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (restrictedPluginInvocation && !controllerInvocation?.requesterPolicy?.actionChoices) {
       return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
     }
-    if (authorization.providerDescribeCodec || restrictedPluginInvocation) {
+    if (scopedScriptBinding && (envelope.data.v !== 2 || controllerInvocation?.caller.kind !== 'host'
+      || controllerInvocation.surface !== 'ui' || controllerInvocation.authority !== 'present_user'
+      || controllerInvocation.reviewedParent || !controllerInvocation.requesterPolicy?.actionChoices)) {
+      return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
+    }
+    if (authorization.providerDescribeCodec || restrictedPluginInvocation || scopedScriptBinding) {
       const policy = await runExternalActionPhase('requester_prepare', input.currentMachineId, () => {
         assertRequesterActionPolicy(controllerInvocation?.requesterPolicy, authorization.binding);
         return true;
@@ -998,6 +1005,17 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     hasProtectedLogsOperands = envelope.data.resourceContinuation !== undefined || envelope.data.machineServiceLogsGeneration !== undefined;
   }
 
+  const scopedScriptRows = scopedScriptBinding ? controllerInvocation?.requesterPolicy?.projectRows : undefined;
+  if (scopedScriptBinding) {
+    const workspace = readRestrictedProjectScriptWorkspaceV1(actionId.data, decodedInput);
+    const target = scopedScriptBinding.target;
+    const ref = scopedScriptRows?.workspaceRefs[0];
+    if (!workspace || !scopedScriptRows || !ref || target.kind !== 'machine' || workspace.machineId !== target.machineId
+      || workspace.workspaceId !== target.project?.workspaceRefId || scopedScriptRows.workspaceRefs.length !== 1
+      || scopedScriptRows.setups || ref.id !== workspace.workspaceId || ref.machineId !== target.machineId) {
+      return refuseExternalActionEnvelope(envelope.data, 'opened_input_admission_mismatch');
+    }
+  }
   if (restrictedCopy && executionAuthorization?.success && !isWorkspaceSyncPreparationRoot(executionAuthorization.data, decodedInput)) {
     return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
   }
@@ -1556,6 +1574,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       : projection.value;
   }
 
+  if (scopedScriptRows && admittedAuthorization?.requesterHttpProjection) {
+    const requester = admittedAuthorization.requesterHttpProjection;
+    const { createScopedProjectAccountRowsProjection } = await import('../spawn/readScopedSessionStartProject');
+    admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
+    Object.defineProperty(admittedAuthorization, 'requesterAccountProjection', { enumerable: false,
+      value: createScopedProjectAccountRowsProjection(scopedScriptRows, admittedAuthorization, requester) });
+  }
+
   const tokenStopAddress = apiTokenPrincipal && admittedAuthorization && actionId.data === ACTION_OPERATION_CANCEL_ACTION_ID_V1
     ? ActionOperationAddressV1Schema.safeParse(decodedInput) : undefined;
   if (tokenStopAddress && admittedAuthorization) {
@@ -1904,7 +1930,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const guestDeploymentRead = actionId.data === ACTION_INVOKE_ACTION_ID_V1 && admittedBinding
     && admittedBinding.accountId !== admittedBinding.custodianAccountId
     && isDeploymentReadOnlyCarrierAdmissionV1(admittedBinding.deploymentReadAdmission);
-  const requesterPolicy = savedDescribeCodec || scopedDetachedRun || restrictedReviewBirth || delegatedPresetStart || restrictedDeploymentCarrier || requesterContext?.recipientTransport
+  const requesterPolicy = scopedScriptBinding ? controllerInvocation?.requesterPolicy
+    : savedDescribeCodec || scopedDetachedRun || restrictedReviewBirth || delegatedPresetStart || restrictedDeploymentCarrier || requesterContext?.recipientTransport
     ? invocation?.requesterPolicy
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
@@ -1925,7 +1952,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ? { pressedWorkflowApprovalProfiles: plainPressedStart.workflowRunApprovalProfiles } : {}),
     ...(admittedAuthorization && plainPressedStart?.workflowRunProviderSignIns ? { pressedWorkflowEnvelope: plainPressedStart } : {}),
     // The steps of a Team Preset's start follow the same person's choices, which came with it.
-    ...((delegatedPresetStart || guestDeploymentRead || restrictedDeploymentCarrier) && requesterPolicy?.actionChoices
+    ...((scopedScriptBinding || delegatedPresetStart || guestDeploymentRead || restrictedDeploymentCarrier) && requesterPolicy?.actionChoices
       ? { actionsSettings: requesterPolicy.actionChoices.settings } : {}),
     ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag,
       // An approved start goes on here. The executor matches it with the Home's record before it counts.

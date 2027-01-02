@@ -1,3 +1,4 @@
+import { isRestrictedProjectScriptBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { randomUUID } from 'node:crypto';
 import type { ProjectDefinitionWorkspace } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -8,7 +9,7 @@ import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '
 import { readProjectAsMember } from '@/workspaces/activation/memberProjectInspection';
 import { createProjectDotenvPreparation } from './projectDotenv';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
-import { resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isRequesterOwnWorkPlacedOnDaemonForHost, resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ProjectFiniteActionRuntime } from './projectFiniteAction';
@@ -18,10 +19,16 @@ import { resolveProjectSetupAcceptedWorkspace } from './projectSetupAcceptedWork
 /** A requester separated from the Machine's people keeps its Project checkout private to its
  * member user wherever the placement owner does not place its work on the daemon (owner ruling
  * 2026-11-23: isolation off). Such a checkout is read only through the member workspace source. */
-export function isProjectCheckoutReadAsMember(runtime: Pick<ProjectFiniteActionRuntime, 'requesterIdentity' | 'agentIsolation'>): boolean {
+export function isProjectCheckoutReadAsMember(
+    runtime: Pick<ProjectFiniteActionRuntime, 'requesterIdentity' | 'agentIsolation' | 'accountAuthorization'>,
+): boolean {
     const identity = runtime.requesterIdentity;
-    return identity?.kind === 'isolated' && identity.separationRequired
-        && resolveHostRequesterAgentPlacementForHost({ identity, snapshot: runtime.agentIsolation?.read() }) !== 'daemon';
+    if (identity?.kind !== 'isolated' || !identity.separationRequired) return false;
+    const binding = runtime.accountAuthorization?.binding;
+    if (binding && isRestrictedProjectScriptBindingV1(binding)) {
+        return !isRequesterOwnWorkPlacedOnDaemonForHost(identity, () => runtime.agentIsolation?.read());
+    }
+    return resolveHostRequesterAgentPlacementForHost({ identity, snapshot: runtime.agentIsolation?.read() }) !== 'daemon';
 }
 
 /** The requester Account supplies the accepted checkout: only a WorkspaceRef in the requester's
