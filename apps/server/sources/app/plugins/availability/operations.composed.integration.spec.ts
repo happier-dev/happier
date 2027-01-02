@@ -890,6 +890,38 @@ describe("plugin Availability operations", () => {
         } finally { observed.mockRestore(); decoding.mockRestore(); }
     });
 
+    it('orders SQLite materializations without sorting artifact bodies for row position', async () => {
+        await seedAccountAndMachine();
+        const service = operations();
+        // SQLite BINARY sorts these in the opposite order to JavaScript's UTF-16 comparison.
+        const installationIds = ['epoch-\u{10000}', 'epoch-\uE000'];
+        await expect(service.reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: MACHINE_ID,
+            input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+                materializations: installationIds.map(materializationId => ({
+                    serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID, materializationId, pluginId: PLUGIN_ID,
+                    version: RELEASE.version, sourceClass: 'bundledFirstParty', portableRelease: false,
+                    uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+                })),
+            } },
+        })).resolves.toMatchObject({ outcome: 'replaced' });
+
+        const statements: string[] = [];
+        const stop = observeSqliteRequests({ before: ({ rawSql }) => {
+            if (rawSql?.includes('"PluginMachineMaterialization"')) statements.push(rawSql);
+        } });
+        try {
+            const result = await service.readMaterializations({ accountId: ACCOUNT_ID, input: {} });
+            expect(result.snapshots[0]?.materializations.map(row => row.materializationId))
+                .toEqual([installationIds[1], installationIds[0]]);
+        } finally {
+            stop();
+        }
+        expect(statements).toHaveLength(1);
+        const plan = await db.$queryRawUnsafe<{ detail: string }[]>(`EXPLAIN QUERY PLAN ${statements[0]}`,
+            ACCOUNT_ID, JSON.stringify([MACHINE_ID]));
+        expect(plan.map(row => row.detail).filter(detail => /TEMP B-TREE.*ORDER BY/.test(detail))).toEqual([]);
+    });
+
     it('admits Machine reports once and serves repeated full and named reads without full-schema parses', async () => {
         await seedAccountAndMachine();
         const service = operations();

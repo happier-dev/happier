@@ -1368,26 +1368,33 @@ async function readPackedMaterializationRows(
     const plugins = pluginIds
         ? sql.sql`AND "pluginId" IN (${sqlTextSetSubquery(dialect, pluginIds, "binary")})`
         : sql.empty;
-    const source = sql.sql`
+    const table = sql.sql`"PluginMachineMaterialization"`;
+    const filter = sql.sql`WHERE "accountId" = ${accountId} AND ${machines} ${plugins}`;
+    const source = sqlite ? table : sql.sql`(
         SELECT ${sql.join(columns.map(field => identifier(field)))},
             row_number() OVER (ORDER BY "pluginId", "materializationId") AS ordinal
-        FROM "PluginMachineMaterialization"
-        WHERE "accountId" = ${accountId} AND ${machines} ${plugins}
-    `;
+        FROM ${table}
+        ${filter}
+    )`;
     const dateFact = sqlite ? sql.sql`m."observedAt"` : sql.sql`m."observedAt" AT TIME ZONE 'UTC'`;
     const factPairs = facts.map(field => sql.sql`${sql.raw("'" + field + "'")}, m.${identifier(field)}`);
-    const factArgs = sql.join([...factPairs, sql.sql`'ordinal', m.ordinal, 'observedAt', ${dateFact}`]);
+    const factArgs = sql.join([
+        ...factPairs,
+        ...(sqlite ? [] : [sql.sql`'ordinal', m.ordinal`]),
+        sql.sql`'observedAt', ${dateFact}`,
+    ]);
     const packedFacts = sqlite
         ? sql.sql`json_group_array(json_object(${factArgs}))`
         : sql.sql`json_agg(json_build_object(${factArgs}))::text`;
     const artifacts = sqlite ? sql.sql`CAST(m."uiArtifacts" AS TEXT)` : sql.sql`m."uiArtifacts"`;
     const statement = sql.sql`
         SELECT ${artifacts} AS "uiArtifacts", ${packedFacts} AS facts
-        FROM (${source}) AS m
+        FROM ${source} AS m
+        ${sqlite ? filter : sql.empty}
         GROUP BY m."uiArtifacts"
     `;
     type RowFacts = Omit<StoredMaterializationRow, "uiArtifacts" | "observedAt"> & {
-        ordinal: number; observedAt: string | number;
+        ordinal?: number; observedAt: string | number;
     };
     const groups = await readInventoryStatement("packed-installations",
         () => tx.$queryRaw<{ facts: string; uiArtifacts: unknown }[]>(statement), groups => groups.length);
@@ -1402,12 +1409,20 @@ async function readPackedMaterializationRows(
                 facts.portableRelease = Boolean(facts.portableRelease);
             }
             const date = sqlite && typeof observedAt === "string" ? normalizeSqliteDateTimeText(observedAt) : observedAt;
-            rows[ordinal - 1] = { ...facts, uiArtifacts, observedAt: new Date(date) };
+            const row = { ...facts, uiArtifacts, observedAt: new Date(date) };
+            if (ordinal === undefined) rows.push(row);
+            else rows[ordinal - 1] = row;
         }
     }
+    // Sort only decoded SQLite rows so the database does not also sort the wide
+    // slot values to compute an ordinal. BINARY collation compares UTF-8 bytes.
+    const orderedRows = sqlite ? rows.map(row => ({
+        row, pluginId: Buffer.from(row.pluginId), materializationId: Buffer.from(row.materializationId),
+    })).sort((left, right) => left.pluginId.compare(right.pluginId)
+        || left.materializationId.compare(right.materializationId)).map(({ row }) => row) : rows;
     if (unpackStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.unpack`,
-        performance.now() - unpackStarted, undefined, { rowCount: rows.length });
-    return rows;
+        performance.now() - unpackStarted, undefined, { rowCount: orderedRows.length });
+    return orderedRows;
 }
 
 /** Project the output of the authenticated report writer. Detect retained pre-slot rows by their old envelope. */
