@@ -175,13 +175,39 @@ type HostPluginActionExecutionRequest = Readonly<{
   sessionId?: string;
   rpcContext?: ActionOperationRpcContext & Pick<RpcActionExecutorContext, 'externalActionExecutionAuthorization'>;
   actionContext?: ActionExecutorContext;
+  requesterAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
   execute: (context: Readonly<{
     signal: AbortSignal;
     operationProgress: Readonly<{ update: (update: ActionOperationProgressUpdate) => void }>;
+    retainedRequesterAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
     operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
     operationOwnerUpdate?: import('@happier-dev/protocol').ActionExecutorContext['operationOwnerUpdate'];
   }>) => Promise<ActionExecuteResult>;
 }>;
+
+/** An admitted effect and its child calls spend the same requester custody until settlement. */
+async function withOperationRequester(
+  authorization: ActionExecutorContext['externalActionExecutionAuthorization'],
+  operation: Pick<Parameters<HostActionOperationExecute>[0], 'signal' | 'retainRequesterOperation'> | undefined,
+  execute: (retained: ActionExecutorContext['externalActionExecutionAuthorization']) => Promise<ActionExecuteResult>,
+): Promise<ActionExecuteResult> {
+  const requester = readRequesterAccountActionContext(authorization);
+  const retained = operation ? await requester?.retainForOperation?.(operation.signal) : undefined;
+  const release = retained ? () => retained.dispose() : requester?.retain() ?? retainRequesterTokenAccountProjection(authorization);
+  const retainedAuthorization = retained && authorization
+    ? rebindRequesterAccountActionContext(retained.authorization, authorization,
+      readRequesterAccountActionContext(retained.authorization) ?? undefined)
+    : undefined;
+  if (release && authorization && operation?.retainRequesterOperation) {
+    operation.retainRequesterOperation(retainedAuthorization ?? authorization, release);
+    return await execute(retainedAuthorization);
+  }
+  try { return await execute(retainedAuthorization); }
+  finally {
+    try { await release?.(); }
+    catch (error) { logger.warn('Action invocation requester cleanup failed', error); }
+  }
+}
 
 type HostActionOperationRequest = Parameters<NonNullable<ActionExecutorDeps['runActionOperation']>>[0]
   & Readonly<{ recoverPendingDeployment?: () => Promise<import('@happier-dev/protocol/deployments/deploymentActionsV1').DeploymentPendingAdmissionV1 | undefined> }>;
@@ -683,15 +709,14 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   const observePluginExecution = async (request: HostPluginActionExecutionRequest): Promise<ActionExecuteResult> => {
     const scope = await resolveObservedScope(request.rpcContext, request.sessionId);
     if (!scope) {
-      return await request.execute({
-        signal: new AbortController().signal,
-        operationProgress: { update: () => undefined },
-      });
+      const signal = new AbortController().signal;
+      return await withOperationRequester(request.requesterAuthorization, undefined, () =>
+        request.execute({ signal, operationProgress: { update: () => undefined } }));
     }
     const attribution = acceptedAttribution(scope, request.rpcContext);
     const operationContext = request.actionContext ?? buildActionExecutorContextForRpc({ ...request.rpcContext, actionId: 'action.invoke' });
     const originRunId = readActionWorkflowOriginRunIdV1(operationContext);
-    const authorization = operationContext.externalActionExecutionAuthorization;
+    const authorization = request.requesterAuthorization ?? operationContext.externalActionExecutionAuthorization;
     return await runner.observe({
       actionId: request.actionId,
       ...(authorization ? { requesterOperationAuthorization: authorization } : {}),
@@ -709,15 +734,17 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       ...(request.requestId ? { requestId: request.requestId } : {}),
       input: request.input,
       ...(request.failureResult ? { failureResult: request.failureResult } : {}),
-      execute: async ({ signal, updateProgress, operationAcceptance, publishOwnerUpdate }) => await request.execute({
-        signal,
-        operationProgress: { update: updateProgress },
-        operationAcceptance,
-        operationOwnerUpdate: { update: update => {
-          publishOwnerUpdate(update);
-          if (update.progress) operationContext.operationOwnerUpdate?.update({ progress: update.progress });
-        } },
-      }),
+      execute: async operation => await withOperationRequester(authorization, operation,
+        retainedRequesterAuthorization => request.execute({
+          signal: operation.signal,
+          retainedRequesterAuthorization,
+          operationProgress: { update: operation.updateProgress },
+          operationAcceptance: operation.operationAcceptance,
+          operationOwnerUpdate: { update: update => {
+            operation.publishOwnerUpdate(update);
+            if (update.progress) operationContext.operationOwnerUpdate?.update({ progress: update.progress });
+          } },
+        })),
     });
   };
 
@@ -862,32 +889,12 @@ export async function runHostActionOperation(
     ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
     ...(context.defaultSessionId ? { sessionId: context.defaultSessionId } : {}),
     execute: async operation => {
-      // The effect owns its lifetime after admission, including the private
-      // requester ports needed to publish its real terminal fact.
-      const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
-      const retained = await requester?.retainForOperation?.(operation.signal);
-      const release = retained ? () => retained.dispose()
-        : requester?.retain() ?? retainRequesterTokenAccountProjection(context.externalActionExecutionAuthorization);
-      // The retained ports were captured before ingress verified this request. Keep that proof on the same signed root.
-      const authorization = retained && context.externalActionExecutionAuthorization
-        ? rebindRequesterAccountActionContext(retained.authorization, context.externalActionExecutionAuthorization,
-          readRequesterAccountActionContext(retained.authorization) ?? undefined)
-        : context.externalActionExecutionAuthorization;
-      if (release && authorization && operation.retainRequesterOperation) {
-        operation.retainRequesterOperation(authorization, release);
-      }
       // Observation attributes every operation, including a person's click.
-      // That stored attribution is not new Agent provenance for the invocation.
       // Preserve only attribution already carried by its admitted Action context.
       const { requesterWorkAttributionV1: _observedAttribution, retainRequesterOperation: _retainedRequester, ...operationContext } = operation;
-      try { return await request.execute({ ...context, ...operationContext,
-        ...(retained ? { externalActionExecutionAuthorization: authorization } : {}) }); }
-      finally {
-        if (!operation.retainRequesterOperation) {
-          try { await release?.(); }
-          catch (error) { logger.warn('Action invocation requester cleanup failed', error); }
-        }
-      }
+      return await withOperationRequester(context.externalActionExecutionAuthorization, operation,
+        retained => request.execute({ ...context, ...operationContext,
+          ...(retained ? { externalActionExecutionAuthorization: retained } : {}) }));
     },
   });
 }

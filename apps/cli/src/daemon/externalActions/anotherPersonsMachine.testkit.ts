@@ -97,6 +97,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   }>;
   /** What else the Home serves. */
   homeRoutes?(app: FastifyInstance, artifacts: ReturnType<typeof registerAccountArtifactRoutes>): void;
+  isInstallationCurrent?: () => boolean;
   /** Other Actions the Home confirms as signed. */
   signedActionIds?: readonly ActionId[];
   /** The Machine's own Browser and desktop owner. */
@@ -120,7 +121,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
   sealDecision(decision?: Decision): Promise<SealedDecision>;
   /** Any other Action the requester's App signs, with the role the Home admitted. */
   sealAction(actionId: ActionId | QualifiedPluginActionId, input: unknown, role: MachineAccessRoleV1, extras?: SealExtras): Promise<SealedDecision>;
-  deliver(sealed: SealedDecision): Promise<unknown>;
+  deliver(sealed: SealedDecision, signal?: AbortSignal): Promise<unknown>;
+  operations?: ReturnType<typeof createHostActionOperationRuntime>;
 }>) => Promise<T>): Promise<T> {
   const { mode } = input;
   const encrypted = mode === 'e2ee';
@@ -172,6 +174,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() } } })
       : input.plugins && await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { resolveCurrentMachineId: () => machineId,
+        ...(input.mountInstalledExecutor ? { scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() } } : {}),
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }) },
       plugins: input.plugins });
     try {
@@ -300,8 +303,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         externalActionTranscriptFollowLeaseRegistry: null,
       });
       /** The signed request enters where the Home hands it to this daemon. */
-      const deliver = async ({ actionId, role, authorization, envelope, material }: SealedDecision): Promise<unknown> => {
-        const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
+      const deliver = async ({ actionId, role, authorization, envelope, material }: SealedDecision, signal?: AbortSignal): Promise<unknown> => {
+        const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization, signal,
           principal: { accountId: signerId, authority: 'present_user', authentication },
           currentMachineId: machineId, currentServerId: serverId, currentServerHttpBaseUrl: endpoint, currentAccountId: custodianId,
           ...(runtime ? { machineAdmission: { actorAccountId: signerId, custodianAccountId: custodianId, machineId,
@@ -309,10 +312,11 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
             resolvePluginExecutionOriginContext: resolveCurrentMachineExecutionOriginContext,
             acquirePluginRuntimeRegistryLease: () => acquireAuthoritativePluginRuntimeRegistryLease({
               happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController }) } : {}),
+          isInstallationCurrent: input.isInstallationCurrent,
           currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
           verifyExecutionAuthorization: async () => true, resolveTarget: async request => request.target ?? null, executor: signerId === custodianId || input.mountInstalledExecutor ? createExternal(installed) : unmounted('installedExecutor'),
           prepareRequesterAccountContext: request => runWithServerHttpBaseUrl(endpoint, () => prepareInstalledRequesterAccountActionContext({
-            ...request, purpose: request.purpose ?? { kind: 'external_action' }, isRetainedCustodyCurrent: async () => true,
+            ...request, purpose: request.purpose ?? { kind: 'external_action' }, isRetainedCustodyCurrent: async () => input.isInstallationCurrent?.() ?? true,
             machineId, serverId, serverHttpBaseUrl: endpoint, ownCredentials: installed,
             resolveAuthenticatedOwnAccountId: async () => custodianId, resolveCurrentMachineExecutionOriginContext,
             createExecutor: admitted => createExternal(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted),
@@ -323,7 +327,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         return envelope.v === 2 ? openExternalActionResponseV2({ envelope: received.response, binding: { ...signer, actionId }, material, request: envelope })
           : ExternalActionResponseEnvelopeV1Schema.parse(received.response).execution;
       };
-      return await run({ artifactId, requests, pluginHome: runtime?.happyHomeDir, runtimeRegistry: runtime?.registry, prepareGuestSession, row, readStored, sealDecision, sealAction, deliver });
+      return await run({ artifactId, requests, pluginHome: runtime?.happyHomeDir, runtimeRegistry: runtime?.registry, prepareGuestSession, row, readStored, sealDecision, sealAction, deliver, operations });
     } finally {
       await runtime?.dispose();
       await channel.close();

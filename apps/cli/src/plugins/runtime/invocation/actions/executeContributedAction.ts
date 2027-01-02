@@ -58,7 +58,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import type { ContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
 import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import { readTargetActionSecretInputs } from '@/plugins/runtime/invocation/targetActionSecretInputs';
-import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
+import { bindTargetActionRequester, type TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { isActionEnabledByActionsSettings, type ActionArtifactApprovalScopeV1, type ActionPluginTargetApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -71,8 +71,8 @@ import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInsta
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, readRequestPluginData, resolvePluginInvocationSecretCustody, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isOriginalOwnAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, readRequestPluginData, resolvePluginInvocationSecretCustody, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
@@ -1594,42 +1594,43 @@ export async function executeContributedAction(params: Readonly<{
           ? { response: 'terminal' as const }
           : admissionResponse ? { response: 'admission' as const } : {}),
         failureResult: contributedActionFailureResult,
+        requesterAuthorization,
         ...(params.context.operationRpcContext ?? params.approvalContext
           ? { rpcContext: params.context.operationRpcContext ?? params.approvalContext } : {}),
         ...(requestId ? { requestId } : {}),
         ...(params.context.defaultSessionId ? { sessionId: params.context.defaultSessionId } : {}),
-        execute: async ({ signal, operationProgress, operationAcceptance, operationOwnerUpdate }) => {
-          // As with native host operations, early acceptance must not retire
-          // the original requester's services while its actual handler runs.
-          const authorization = params.approvalContext?.externalActionExecutionAuthorization
-            ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
-            ?? params.context.operationRpcContext?.callerInputAuthorization;
-          const release = readRequesterAccountActionContext(authorization)?.retain()
-            ?? retainRequesterTokenAccountProjection(authorization);
-          try {
-            let prepared: Awaited<typeof preparing>;
-            if (admittedReady) prepared = admittedReady;
-            else {
-              // The person decides in the Inbox; cancelling the operation withdraws the Ask.
-              const withdraw = () => preparation?.abort(signal.reason);
-              signal.addEventListener('abort', withdraw, { once: true });
-              if (signal.aborted) withdraw();
-              if (heldArtifactId) operationOwnerUpdate?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
-                approval: { kind: 'approval_request_created', artifactId: heldArtifactId, actionId: 'action.invoke' } } });
-              try { prepared = await preparing; }
-              finally {
-                signal.removeEventListener('abort', withdraw);
-                operationOwnerUpdate?.update({ progress: { label: 'Continuing' } });
-              }
+        execute: async ({ signal, operationProgress, operationAcceptance, operationOwnerUpdate, retainedRequesterAuthorization }) => {
+          let prepared: Awaited<typeof preparing>;
+          if (admittedReady) prepared = admittedReady;
+          else {
+            // The person decides in the Inbox; cancelling the operation withdraws the Ask.
+            const withdraw = () => preparation?.abort(signal.reason);
+            signal.addEventListener('abort', withdraw, { once: true });
+            if (signal.aborted) withdraw();
+            if (heldArtifactId) operationOwnerUpdate?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
+              approval: { kind: 'approval_request_created', artifactId: heldArtifactId, actionId: 'action.invoke' } } });
+            try { prepared = await preparing; }
+            finally {
+              signal.removeEventListener('abort', withdraw);
+              operationOwnerUpdate?.update({ progress: { label: 'Continuing' } });
             }
-            if (prepared.kind === 'settled') return await projectTargetResult(prepared.result);
-            const operationContext = { signal, operationProgress, operationAcceptance, operationOwnerUpdate };
-            const ran = await prepared.run(operationContext);
-            if (!becomesAskForSavedData(ran)) return await projectTargetResult(ran);
-            const asked = await targetActionInvocations.prepare({ ...targetInvocation, askedForSavedData: true, signal });
-            return await projectTargetResult(asked.kind === 'settled' ? asked.result : await asked.run(operationContext));
           }
-          finally { await release?.(); }
+          if (prepared.kind === 'settled') return await projectTargetResult(prepared.result);
+          // A live Ask can attach its approved input after the operation takes custody.
+          const currentRequester = () => retainedRequesterAuthorization && requesterAuthorization
+            ? rebindRequesterAccountActionContext(retainedRequesterAuthorization, requesterAuthorization,
+              readRequesterAccountActionContext(retainedRequesterAuthorization) ?? undefined)
+            : retainedRequesterAuthorization;
+          const operationContext = { signal, operationProgress, operationAcceptance, operationOwnerUpdate,
+            retainedRequesterAuthorization: admittedReady ? retainedRequesterAuthorization : currentRequester() };
+          const ran = await prepared.run(operationContext);
+          if (!becomesAskForSavedData(ran)) return await projectTargetResult(ran);
+          const asked = await targetActionInvocations.prepare({
+            ...bindTargetActionRequester(targetInvocation, operationContext.retainedRequesterAuthorization), askedForSavedData: true, signal,
+          });
+          return await projectTargetResult(asked.kind === 'settled' ? asked.result : await asked.run({
+            ...operationContext, retainedRequesterAuthorization: currentRequester(),
+          }));
         },
       });
       // An operation that was never admitted cannot hold the Ask; withdraw it.

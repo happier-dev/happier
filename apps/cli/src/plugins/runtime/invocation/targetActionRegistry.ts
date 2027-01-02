@@ -19,6 +19,8 @@ import { REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1, ReviewedArtifactDesig
 import type { DesignBuildAudiencePreparation } from './designBuildAudience';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST, TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugins-triage/manifest';
 import { readWorkflowPaidWorkSourceUsage, retainAutomaticPaidActionResultAfterStop } from '@/daemon/workflows/paidWorkAction';
@@ -275,6 +277,7 @@ export type InvokeTargetActionParams = Readonly<{
     approvalContext?: import('@happier-dev/protocol').ActionExecutorContext & Readonly<{
         machineAdmission?: Pick<SocketRpcMachineAdmissionContextV1, 'actorAccountId' | 'machineId' | 'installationId'>;
         authenticatedLocalRootCustody?: import('@/api/rpc/types').RpcLocalActionContext['authenticatedLocalRootCustody'];
+        callerInputAuthorization?: RpcActionExecutorContext['callerInputAuthorization'];
     }>;
     /** Current daemon identity from the already matched approval replay placement. */
     approvalReplayMachine?: PluginInvocationContext['chosenMachine'];
@@ -359,18 +362,41 @@ export type InvokeTargetActionParams = Readonly<{
     managedNativeCredentials?: ManagedNativeCredentialInvocationBinding;
 }>;
 
+type TargetActionRunOptions = Readonly<{
+    signal?: AbortSignal;
+    operationProgress?: TargetActionOperationProgressPort;
+    operationAcceptance?: ActionExecutorContext['operationAcceptance'];
+    operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];
+    retainedRequesterAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
+}>;
+
 export type TargetActionInvocationPreparation = Readonly<
     | { kind: 'settled'; result: TargetActionInvocationResult }
-    | {
-        kind: 'ready';
-        run(options?: Readonly<{
-            signal?: AbortSignal;
-            operationProgress?: TargetActionOperationProgressPort;
-            operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
-            operationOwnerUpdate?: import('@happier-dev/protocol').ActionExecutorContext['operationOwnerUpdate'];
-        }>): Promise<TargetActionInvocationResult>;
-    }
+    | { kind: 'ready'; run(options?: TargetActionRunOptions): Promise<TargetActionInvocationResult> }
 >;
+
+/** Replace every view of the same signed root before its admitted handler creates services. */
+export function bindTargetActionRequester(
+    invocation: InvokeTargetActionParams,
+    retained: ActionExecutorContext['externalActionExecutionAuthorization'],
+): InvokeTargetActionParams {
+    if (!retained) return invocation;
+    const { approvalContext, externalActionContext, requesterAccount } = invocation;
+    return {
+        ...invocation,
+        ...(approvalContext ? { approvalContext: {
+            ...approvalContext,
+            ...(approvalContext.externalActionExecutionAuthorization?.token === retained.token
+                ? { externalActionExecutionAuthorization: retained } : {}),
+            ...(approvalContext.callerInputAuthorization?.token === retained.token ? { callerInputAuthorization: retained } : {}),
+        } } : {}),
+        ...(externalActionContext?.externalActionExecutionAuthorization.token === retained.token
+            ? { externalActionContext: { ...externalActionContext, externalActionExecutionAuthorization: retained } } : {}),
+        ...(requesterAccount ? {
+            requesterAccount: readRequesterAccountActionContext(retained)?.savedSecretOperationContext,
+        } : {}),
+    };
+}
 
 function projectPluginOperationProgress(
     update: PluginActionOperationProgressUpdateV1,
@@ -2084,13 +2110,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             let runPromise: Promise<TargetActionInvocationResult> | null = null;
             return Object.freeze({
                 kind: 'ready' as const,
-                run(options?: Readonly<{
-                    signal?: AbortSignal;
-                    operationProgress?: TargetActionOperationProgressPort;
-                    operationAcceptance?: import('@happier-dev/protocol').ActionExecutorContext['operationAcceptance'];
-                    operationOwnerUpdate?: import('@happier-dev/protocol').ActionExecutorContext['operationOwnerUpdate'];
-                }>): Promise<TargetActionInvocationResult> {
+                run(options?: TargetActionRunOptions): Promise<TargetActionInvocationResult> {
                     if (runPromise) return runPromise;
+                    invocation = bindTargetActionRequester(invocation, options?.retainedRequesterAuthorization);
                     operationProgress = options?.operationProgress ?? operationProgress;
                     operationAcceptance = options?.operationAcceptance ?? operationAcceptance;
                     operationOwnerUpdate = options?.operationOwnerUpdate ?? operationOwnerUpdate;
