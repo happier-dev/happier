@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { RunTeamConnectedAccountV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -10,7 +11,7 @@ type PendingRunProvider = RunHost & Readonly<{
   modelId: string;
   provider: SelectedProviderConnectionV1;
 }>;
-type ReviewSignIns = RunHost & Readonly<{ reviewId: string; signIns: WorkflowRunSignInsV1 | undefined }>;
+type ReviewSignIns = RunHost & Readonly<{ reviewId?: string; signIns: WorkflowRunSignInsV1 | undefined }>;
 type RunHandover = { teamAccount?: PendingRunTeamAccount; provider?: PendingRunProvider; reviewSignIns?: ReviewSignIns };
 
 /** The daemon admits starts and prepares their accounts across the Session host handoff. */
@@ -52,6 +53,31 @@ export async function withPendingRunProvider<T>({ requestId, ...pending }: Pendi
 /** Reading or preparing one Review's accounts leaves them available for that Run's next preparation and the Review's next round. */
 export async function withPendingRunReviewSignIns<T>({ requestId, ...pending }: ReviewSignIns & Readonly<{ requestId: string }>, start: () => Promise<T>): Promise<T> {
   return await withHandover(requestId, 'reviewSignIns', pending, start);
+}
+
+// Unlike a first Review start, a continuing press lends only to one Run while
+// the Session host opens its native runtime. It cannot supply any sibling Run.
+export async function withPendingRunReviewTurn<T>(
+  { runId, ...pending }: ReviewSignIns & Readonly<{ runId: string }>,
+  open: () => Promise<T>,
+): Promise<T> {
+  const entry = pendingByRunId.get(runId) ?? {};
+  const previous = entry.reviewSignIns;
+  const loan = { ...pending, reviewId: undefined };
+  if (previous && previous.reviewId === undefined) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'execution_run_busy',
+      error: 'The reviewer is processing another input' });
+  }
+  entry.reviewSignIns = loan;
+  pendingByRunId.set(runId, entry);
+  try {
+    return await open();
+  } finally {
+    if (pendingByRunId.get(runId) === entry && entry.reviewSignIns === loan) {
+      if (previous) entry.reviewSignIns = previous;
+      else removeHandover(runId, entry, 'reviewSignIns');
+    }
+  }
 }
 
 export function readPendingRunReviewSignIns(input: RunHost & Readonly<{ runId: string; reviewId: string | undefined }>): ReviewSignIns | undefined {

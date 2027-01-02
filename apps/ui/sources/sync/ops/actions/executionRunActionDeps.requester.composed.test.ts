@@ -54,6 +54,19 @@ installDisconnectedServerSocketBoundary(socket => {
                 content, refuseActionOnSessionWithoutRequesterSignInV1(), request.callId,
             ) };
         }
+        if (payload.method === `${guestStartSessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`) {
+            if (!guestStartCipher) throw new Error('Missing guest Session cipher');
+            const content = { mode: 'e2ee' as const, cipher: guestStartCipher };
+            const request = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+            expect(request.params).toMatchObject({ runId: 'finished-review' });
+            const run = ExecutionRunGetResponseSchema.parse({ run: {
+                runId: 'finished-review', callId: 'review-call', sidechainId: 'review-sidechain',
+                intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
+                ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+            } });
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, run, request.callId) };
+        }
         if (payload.method === `${guestStartSessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`) {
             if (!guestStartCipher) throw new Error('Missing guest Session cipher');
             const content = { mode: 'e2ee' as const, cipher: guestStartCipher };
@@ -292,7 +305,7 @@ it("asks about another person's stopped Session on the reader's own computer, wi
         serverIdentityId: 'srv_shared_question', accountId: 'requester', currentAccount: true });
     const { ownerMetadata: _private, ...shared } = createPlainSessionCurrentProjectionRecordFixture({ id: 'their-session', active: false,
         responsibleAccountId: 'owner',
-        responsibleAccount: { kind: 'account', accountId: 'owner', firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
+        responsibleAccount: { kind: 'account', accountId: 'owner', name: 'Owner', firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
         metadata: { machineId: 'their-computer', path: '/repo', host: 'their.test', homeDir: '/home/their' } });
     homes.answer(serverId, '/v2/sessions/their-session', { body: { session: { ...shared,
         share: { accessLevel: 'view', canApprovePermissions: false },
@@ -843,7 +856,7 @@ it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the s
     expect(machineMethods).not.toContain('machine:execution.run.action');
 });
 
-it.each(['review.new_round', 'review.follow_up'] as const)('asks for %s of an encrypted guest Review in the Session on a Restricted computer', async reviewActionId => {
+it.each(['review.new_round', 'review.follow_up'] as const)('refuses %s of an encrypted guest Review on a Restricted computer without the guest’s receipt', async reviewActionId => {
     await loadSyncSingletonForTests();
     const secret = new Uint8Array(32).fill(19);
     const serverId = await homes.addHome({
@@ -887,8 +900,8 @@ it.each(['review.new_round', 'review.follow_up'] as const)('asks for %s of an en
         sessionId, runId: 'finished-review', actionId: reviewActionId, input: { ...input, continuedReviewId: 'review' },
     }, { surface: 'ui', serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' } });
 
-    expect(sessionRunActions, JSON.stringify({ result, machineMethods }))
-        .toMatchObject([{ runId: 'finished-review', actionId: reviewActionId, input }]);
+    expect(result, JSON.stringify(machineMethods)).toMatchObject({ ok: false, errorCode: 'review_record_unavailable' });
+    expect(sessionRunActions).toEqual([]);
     expect(homes.requestsFor('/v1/actions/execution.run.action/execution-authorization')).toHaveLength(0);
 });
 

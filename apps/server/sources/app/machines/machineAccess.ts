@@ -23,7 +23,7 @@ import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, EXECUTION_RUN_ACTION_ACTION_ID_V1, isBackgroundRunRequestV1, isScopedDetachedRunActionIdV1, isScopedSessionStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
@@ -1419,7 +1419,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         && start.installationId === row.installationId ? start : undefined;
     const plainReviewNewRound = input.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
         && (start?.kind === 'background_run' && start.plainReviewNewRound === true
-            || signedStart?.placement === 'scoped');
+            || signedStart?.placement === 'scoped' && input.executionBinding?.restrictedReviewStartCodec !== true);
     const directRunAction = input.actionId !== undefined
         && (plainReviewNewRound || isScopedDetachedRunActionIdV1(input.actionId))
         && method === undefined && input.operationRpcMethod === undefined;
@@ -1427,7 +1427,12 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     // Only another person's comparison is placed; the owner's own stays an Action of theirs, also on a Restricted computer.
     const directReviewCompare = row.accountId !== input.actorAccountId
         && input.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 && method === undefined && input.operationRpcMethod === undefined;
-    const directReviewStartAction = directReviewStart || directReviewCompare;
+    // Home supplies Session start placement for this Action only after admitting the exact Review continuation.
+    const directReviewTurn = (input.actionId === EXECUTION_RUN_ACTION_ACTION_ID_V1 || input.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1)
+        && (start?.kind === 'session' && start.signIn === 'account' || signedStart?.placement === 'scoped'
+            && input.executionBinding?.restrictedReviewStartCodec === true)
+        && method === undefined && input.operationRpcMethod === undefined;
+    const directReviewStartAction = directReviewStart || directReviewCompare || directReviewTurn;
     const pressesRun = start?.kind === 'background_run' && directRunAction;
     const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
     const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;
@@ -1465,7 +1470,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             sessionActionSource: input.sessionActionSource ?? input.executionBinding?.sessionActionSource,
             workflowActionOrigin: input.executionBinding?.workflowActionOrigin,
         }))) return { kind: 'denied', code: 'custodian_only' };
-    const requesterActionIngress = requesterOwnWork && (!hostedPublication || !access.owned) || backgroundRun
+    const requesterActionIngress = requesterOwnWork && (!hostedPublication || !access.owned) || backgroundRun || directReviewTurn
         || !method && (declaredAdmission === 'requester_use' || declaredAdmission === 'requester_manage'
             || input.externalSessionCloud === true || input.retainedSessionTranscript === true || input.notificationChannelOptions === true);
     if (!method && declaredAdmission === 'requester_manage') requiredRole = 'manage';
@@ -1509,11 +1514,11 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         || [operationActionId, custodyMethodActionId].some(actionId => actionId !== undefined
             && readsAccountContentOnMachineV1(actionId))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
-    const directSessionStart = start?.kind === 'session' && (isScopedSessionStartActionIdV1(input.actionId) || directReviewCompare)
+    const directSessionStart = start?.kind === 'session' && (isScopedSessionStartActionIdV1(input.actionId) || directReviewCompare || directReviewTurn)
         && custodyMethod === undefined;
     const restrictedWorkflowStart = input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && row.accessClass === 'restricted';
     const ownRestrictedStart = access.owned && (scopedDetachedRun || row.accessClass === 'restricted' && directSessionStart);
-    const scopedReview = directReviewStart && selectedPlacement === 'scoped';
+    const scopedReview = (directReviewStart || directReviewTurn) && selectedPlacement === 'scoped';
     const madeForOneRun = (ownRestrictedStart || restrictedWorkflowStart || scopedDetachedRun || scopedReview)
         && (await readMachineIdsMadeForOneRunInTx(tx, [row.id])).has(row.id);
     // A direct press on a Machine that serves one Run is refused before any credential or spawn work.

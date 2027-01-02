@@ -7,6 +7,7 @@ import { ReviewNativeNewRoundInputV1Schema, resolveReviewRunContinuityV1 } from 
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, isReviewRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewTriageOverlaySchema } from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
@@ -184,7 +185,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         : requester;
       const { fresh, reviewer, scope, subject } = newRound.data;
       // The dialog repeats the same source round and choices with a fresh transport ID.
-      roundRequestId = deriveWorkflowReplacementId([REVIEW_NEW_ROUND_ACTION_ID_V1, run.runId,
+      const authorization = reviewCustody.requesterExecutionAuthorization;
+      const continued = authorization && readRestrictedReviewTurnBindingV1(authorization.binding);
+      roundRequestId = authorization && continued?.kind === 'new_round' ? authorization.binding.requestId : deriveWorkflowReplacementId([REVIEW_NEW_ROUND_ACTION_ID_V1, run.runId,
         projectNativeJsonValueForTransport({ caller, admittedAccountId: reviewCustody.admittedAccountId,
           requesterAccountId: reviewCustody.requesterWorkAttributionV1?.accountId,
           fresh: fresh === true, reviewer, scope, subject })]);

@@ -38,7 +38,8 @@ import { readWorkflowRunRequesterStartV1 } from '../workflows/workflowDefinition
 import { readWorkflowOperationProblemCopyV1 } from '../workflows/workflowCopyV1.js';
 import { SessionWorkCapacityLimitV1Schema } from '../sessions/work/workCapacityV1.js';
 import { deriveActionActorV1, isFromAnotherPersonV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1, readOwnerAppRefusalV1 } from './actionRequestAttributionV1.js';
-import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
+import { readExternalActionBindingAuthority, readRestrictedReviewTurnBindingV1 } from './externalActionBindingAuthority.js';
+import { readReviewRunRequestV1 } from '../reviews/reviewRoundBindingV1.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
 import { actionAutomationAdmissionUnavailableV1 } from './executor/actionAutomationAdmission.js';
@@ -6199,13 +6200,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // The verified host hop continues an effect already admitted before transport.
     // Session RPC also binds a declared nested Start to its exact method; the SDK
     // does not inherit this private marker when admitting a new nested Action.
-    const rootActionId = ctx.externalActionExecutionAuthorization?.binding.actionId;
+    const externalBinding = ctx.externalActionExecutionAuthorization?.binding;
+    const rootActionId = externalBinding?.actionId;
+    const reviewTurn = hostInternal && externalBinding && readRestrictedReviewTurnBindingV1(externalBinding);
+    // The local Run child carries the same admitted New round through a different Action id.
+    const isAdmittedReviewRoundContinuation = reviewTurn && reviewTurn.kind === 'new_round'
+      && readReviewRunRequestV1(actionId, admittedInput)?.kind === 'new_round'
+      && resolveExecutionRunScope(admittedInput, ctx) === reviewTurn.target.sessionId;
     const isAdmittedReviewWorkflowContinuation = (rootActionId === REVIEW_START_ACTION_ID_V1
       || rootActionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1)
       && actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && requesterPolicyRoot?.actionId === rootActionId;
     const isSameExternalActionContinuation = ctx.externalActionContinuation === true && rootActionId !== undefined
       && (rootActionId === actionId || isExecutionRunStartActionPurpose(rootActionId, actionId)
-        || isAdmittedReviewWorkflowContinuation);
+        || isAdmittedReviewWorkflowContinuation || isAdmittedReviewRoundContinuation);
     const hookableEffect = !estimatingBoardDigest && isActionEffectHookableV1(spec.sideEffectClass);
     const requiresExternalActionAutomationAdmission = !existingAdmission
       && !isSameExternalActionContinuation

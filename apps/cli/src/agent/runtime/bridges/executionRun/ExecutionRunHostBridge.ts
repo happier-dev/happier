@@ -175,6 +175,7 @@ import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, 
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
 import type { EphemeralExecutionRunTextPromptStartAction } from './runtime/textPrompt';
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasInstalledRuntimeAccountCustody, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
@@ -3353,14 +3354,20 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
     const launch = opts.projectLaunchContext;
     const resolveAccountSettingsSnapshot = opts.resolveAccountSettingsSnapshot;
+    const authorization = readRunRequesterAuthorization(launch?.ingress);
+    const continued = authorization && readRestrictedReviewTurnBindingV1(authorization.binding);
+    if (continued && run && continued.target.sessionId === run.sessionId && authorization
+      && authorization.binding.accountId === resolveExecutionRunRequesterAccountId(run, this.runtimeAccountId)
+      && readScopedRunSignIns(authorization)) {
+      return createRuntime(bindRetainedRunProjectLaunch(launch, authorization), resolveAccountSettingsSnapshot);
+    }
     const runAccountId = run?.sessionId === null ? resolveExecutionRunRequesterAccountId(run, this.runtimeAccountId) : undefined;
     if (!runAccountId || runAccountId === this.runtimeAccountId) return createRuntime(launch, resolveAccountSettingsSnapshot);
 
     // Cold detached recovery has the same requester custody requirement as Start.
     const capture = resolveAccountSettingsSnapshot?.captureForDetachedRun;
-    const authorization = readRunRequesterAuthorization(launch?.ingress);
-    if (authorization && (authorization.binding.plainRestrictedReviewFollowUp || authorization.binding.restrictedRunResume)
-      && authorization.binding.accountId === runAccountId && readScopedRunSignIns(authorization)) {
+    if (authorization && (authorization.binding.plainRestrictedReviewFollowUp || authorization.binding.restrictedRunResume) && authorization.binding.accountId === runAccountId
+      && readScopedRunSignIns(authorization)) {
       return createRuntime(bindRetainedRunProjectLaunch(launch, authorization), resolveAccountSettingsSnapshot);
     }
     const requester = readRequesterAccountActionContext(authorization);
@@ -5767,8 +5774,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           && (!inheritsSessionPreference || parentUsageLimitRecoveryPreference === undefined || params.launchProfileId !== undefined),
         ...(broughtContent ? { broughtStartContent: broughtContent } : {}),
         ...(startContentOmissions ? { startContentOmissions } : {}),
-        ...(!workflow && broughtEnvironment && Object.keys(broughtEnvironment.values).length > 0
-          ? { startEnvironment: { ...(selectedEnvironment?.receipt ? { receipt: selectedEnvironment.receipt } : {}),
+        ...(!workflow && broughtEnvironment && (broughtEnvironment.receipt || Object.keys(broughtEnvironment.values).length > 0)
+          ? { startEnvironment: { ...(broughtEnvironment.receipt ? { receipt: broughtEnvironment.receipt } : {}),
               names: Object.keys(broughtEnvironment.values) } } : {}),
         resolveSideQuestionNativeFork: (current, parent, callbacks) => {
           if (parent?.status !== 'applied' || !current.sessionId) return;
@@ -8028,13 +8035,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
           const continuedRequester = readRequesterAccountActionContext(readRunRequesterAuthorization(opts?.projectLaunchContext?.ingress));
           const authorization = startParams.requesterExecutionAuthorization;
+          const continued = authorization && readRestrictedReviewTurnBindingV1(authorization.binding);
+          const retainedParent = continued && !this.controllers.has(runId) ? this.runs.get(runId) : undefined;
           // A separate press lends its own runner inputs and never resumes the former sign-in or Role.
-          if (newRound && (startParams.resumeHandle === null || continuedRequester?.reviewRoles
+          if (newRound && (continued || startParams.resumeHandle === null || continuedRequester?.reviewRoles
             || authorization && isPlainRestrictedReviewNewRoundBindingV1(authorization.binding))) return await startFresh();
           const parentId = runId;
           // Establish the retained occurrence even for a finished reviewer. Its
           // controller is the one input authority while a child borrows the native conversation.
           const ensured = await this.ensure(parentId, { resume: true, inputFollowsResume: true,
+            ...(continued ? { executionAuthorization: authorization } : {}),
             resolveAccountSettingsSnapshot: accountSnapshotResolver,
             ...(requester ? { actionRequestAttributionV1: requester } : {}),
             ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
@@ -8068,13 +8078,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           controller.turnInFlight = true;
           this.runs.set(parentId, { ...parent, runClass: 'long_lived', ioMode: 'streaming' });
           this.emitPublicStateUpdated(parentId);
-          const release = () => {
+          const release = async () => {
             if (controller.delegatedTurn === custody) {
               controller.delegatedTurn = undefined;
               controller.turnInFlight = false;
               this.emitPublicStateUpdated(parentId);
             }
-            resolveSettlement();
+            try {
+              if (retainedParent) await this.settleIdleResumableRun(parentId, 'finish');
+            } finally { resolveSettlement(); }
           };
           const observeSettlement = (childId: string) => {
             resolveAdmission(childId);
@@ -8092,7 +8104,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             return started;
           } catch (error) {
             resolveAdmission(null);
-            release();
+            await release();
             throw error;
           }
         },

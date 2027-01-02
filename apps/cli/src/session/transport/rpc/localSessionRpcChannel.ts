@@ -1,3 +1,5 @@
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { RestrictedStartLaunchProfileV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
@@ -6,7 +8,7 @@ import type { FeaturesResponse } from '@happier-dev/protocol';
 import { SessionGuardNoticeRequestV1Schema, type SessionGuardNoticeRequestV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { isReviewNewRoundRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ACTION_ACTION_ID_V1, isReviewNewRoundRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -120,6 +122,12 @@ function isAdmittedReviewCall(method: string, request: unknown, sessionId: strin
   const binding = context?.admittedReview?.authorization?.binding;
   const starter = context?.admittedSessionRunStarter;
   if (!binding || starter?.sessionId !== sessionId || starter.accountId !== accountId || binding.accountId !== accountId) return false;
+  const turn = readRestrictedReviewTurnBindingV1(binding);
+  if (turn) {
+    const operand = readReviewRunRequestV1(EXECUTION_RUN_ACTION_ACTION_ID_V1, request);
+    return method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && turn.target.sessionId === sessionId
+      && operand?.kind === turn.kind && Boolean(operand.runId);
+  }
   return method === SESSION_RPC_METHODS.EXECUTION_RUN_START && readRecord(request).intent === 'review'
     && isAdmittedReviewStartBindingV1(binding);
 }
@@ -165,9 +173,15 @@ async function restoreAdmittedReview(
     authorization, machineId: binding.machineId, installationId: installation.installationId,
     serverIdentityId: binding.serverIdentityId, installationPrivateKey: privateKey,
   });
+  const { projectContinuedRequesterReviewKey, projectRequesterReviewKey, retainRequesterReviewKey } =
+    await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+  if (readRestrictedReviewTurnBindingV1(binding)) {
+    if (!opened?.reviewRunKey || !opened.runSignIns || !opened.reviewRoles) return null;
+    retainRequesterReviewKey(authorization, projectContinuedRequesterReviewKey(opened.reviewRunKey, opened.runSignIns, opened.reviewRoles));
+    return authorization;
+  }
   // Only a Restricted Session needs its reviewers' sign-ins brought along. A Full one holds the guest's own.
   if (!opened?.restrictedReviewBirth || binding.restrictedTarget && !opened.runSignIns) return null;
-  const { projectRequesterReviewKey, retainRequesterReviewKey } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
   retainRequesterReviewKey(authorization, { ...projectRequesterReviewKey(opened.restrictedReviewBirth),
     runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles });
   return authorization;
@@ -1190,7 +1204,7 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   if (descriptor.rpcCalls === false && !allowsAdmittedStart(descriptor, input.method, input.request, input.sessionId,
     input.localActionContext, admittedRunLaunch || admittedRunStartWait)) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
-    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission && !admittedRunStartWait
+    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedReview && !admittedAutomationPermission && !admittedRunStartWait
       && !(descriptor.admittedRunTurnContextVersion === 1 && isExecutionRunTurnSessionRpc(input.method))))) return null;
   const callerAuthority = resolveSocketRpcCallerAuthority({ credentialKind,
     otherComputer: readOtherComputerSignIn(decodeJwtPayload(input.token)), authorityCeiling: input.authorityCeiling });

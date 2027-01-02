@@ -930,8 +930,8 @@ export async function executeExecutionRunAction(
         ...params,
         methodSuffix: params.externalAction && isPromotion
             ? SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
-        // A transcript lookup cannot replace the Session host's decision to refuse promotion.
-        preserveReceiverRefusal: isPromotion,
+        // A transcript lookup cannot replace the admitted Session host's decision.
+        preserveReceiverRefusal: isPromotion || params.localActionContext?.admittedReview !== undefined,
         transportTimeoutMs: null,
     });
 }

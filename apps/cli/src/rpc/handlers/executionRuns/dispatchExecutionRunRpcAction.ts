@@ -19,6 +19,7 @@ import { projectRetainedExecutionRunResult, readRetainedExecutionRunRecord } fro
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isAdmittedReviewStartBindingV1, isPlainRestrictedReviewNewRoundBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { bindReviewRoundTaskReturnV1, readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
@@ -1903,6 +1904,18 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const bringsScopedReviewer = scopedRoundRequester?.reviewRoles !== undefined
         && (runState?.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')) === resolveExecutionRunImplicitRoleIdV1('review');
       const keptReview = readRunInvocation(opts?.runtimeAccountContext)?.keptReviewAdmission;
+      const continued = keptReview && readRestrictedReviewTurnBindingV1(keptReview.binding);
+      if (continued) {
+        const retained = ReviewRoundBindingV1Schema.safeParse(readRecord(runState?.intentInput).reviewRound);
+        if (runState?.intent !== 'review' || runState.requesterWorkAttributionV1?.accountId !== keptReview.binding.accountId
+          || continued.target.sessionId !== sessionId || !retained.success || retained.data.reviewId !== continued.reviewId) {
+          return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+        }
+        // The continuation uses the admitted Run's reviewer and engine.
+        if (newRound?.success && newRound.data.reviewer !== undefined) {
+          return { ok: false, errorCode: 'review_key_mismatch', error: 'review_key_mismatch' };
+        }
+      }
       const scopedAuthorization = (opts?.runtimeAccountContext as RpcActionExecutorContext | undefined)?.callerInputAuthorization
         ?? opts?.externalActionExecutionAuthorization;
       const scopedRound = scopedAuthorization && isPlainRestrictedReviewNewRoundBindingV1(scopedAuthorization.binding)
@@ -2531,9 +2544,26 @@ export function createExecutionRunRpcActionExecutor(
           callerInputAuthorization: callerContext.externalActionExecutionAuthorization,
         }) };
       }
-      const keptReview = await readKeptGuestReview(host, params.manager, actionId, input, callerContext);
+      const reviewAuthorization = callerContext?.externalActionExecutionAuthorization;
+      const continuedReview = reviewAuthorization && readRestrictedReviewTurnBindingV1(reviewAuthorization.binding);
+      const carriedReviewStarter = callerContext?.admittedSessionRunStarter;
+      const turn = continuedReview && readReviewRunRequestV1(actionId, request);
+      if (reviewAuthorization && continuedReview && (!turn || turn.kind !== continuedReview.kind || !turn.runId
+        || continuedReview.target.sessionId !== sessionId || carriedReviewStarter?.sessionId !== sessionId
+        || carriedReviewStarter?.accountId !== reviewAuthorization.binding.accountId
+        || reviewAuthorization.requesterHttpProjection?.admittedSessionId !== sessionId
+        || !readRequesterReviewKey(reviewAuthorization)?.runSignIns)) {
+        return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+      }
+      const freshReview = continuedReview ? reviewAuthorization : undefined;
+      if (freshReview) {
+        callerContext = { ...callerContext, requesterWorkAttributionV1: projectRpcRequesterWorkAttribution({
+          callerInputAuthorization: freshReview,
+        }) };
+      }
+      const keptReview = freshReview ? null : await readKeptGuestReview(host, params.manager, actionId, input, callerContext);
       if (keptReview && 'ok' in keptReview) return keptReview;
-      const keptReviewAdmission = keptReview?.authorization;
+      const keptReviewAdmission = freshReview ?? keptReview?.authorization;
       let protectedSettings: RunInvocation['protectedSettings'] = admittedScopedReview || keptReviewAdmission
         ? projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true })
         : undefined;

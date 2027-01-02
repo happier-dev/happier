@@ -1,3 +1,4 @@
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -163,7 +164,8 @@ export function bindAdmittedReviewRunPorts(authorization: ExternalActionExecutio
     accountContent: { accountId: binding.accountId, encryption: null },
     getAccountEncryptionMode: async () => binding.accountEncryptionMode ?? 'unknown',
     serverIdentityId: binding.serverIdentityId,
-    ...(key ? { reviewKey: { dataKey: key.dataKey, dataEncryptionKey: key.dataEncryptionKey, artifactId: workflowReviewId ?? deriveAdmittedDetachedReviewIdV1(binding) } } : {}),
+    ...(key ? { reviewKey: { dataKey: key.dataKey, dataEncryptionKey: key.dataEncryptionKey, artifactId: workflowReviewId
+      ?? readRestrictedReviewTurnBindingV1(binding)?.reviewId ?? deriveAdmittedDetachedReviewIdV1(binding) } } : {}),
   });
   const comments = createCliReviewCommentActionExecutorForReview({
     accountId: binding.accountId, store,

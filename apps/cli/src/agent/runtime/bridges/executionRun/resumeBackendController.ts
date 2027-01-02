@@ -1,6 +1,7 @@
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { randomUUID } from 'node:crypto';
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readAgentStartupFailureDetails, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV1, ExecutionRunConnectedServicesLaunchV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
@@ -434,8 +435,12 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return { ok: true };
   } catch (error: unknown) {
     const projected = projectResumeFailure(error);
+    // A follow-up opens an already settled Review to borrow its reviewer, so
+    // a refused open must preserve that round's result and report the refusal to the press.
+    const authorization = args.run.executionAuthorization;
     if (isMissingProviderState(projected) || projected.code === 'execution_run_protocol_unsupported'
-      || (projected.code === EXECUTION_RUN_ACCOUNTS_CHANGED && resumeCtrl.runtimeId === null)) {
+      || (projected.code === EXECUTION_RUN_ACCOUNTS_CHANGED && resumeCtrl.runtimeId === null)
+      || (authorization && readRestrictedReviewTurnBindingV1(authorization.binding)?.kind === 'follow_up')) {
       rollbackProvisionalResume();
       await retireResumeOccurrence();
       return resumeFailure(error, projected);

@@ -366,7 +366,7 @@ export async function checkRestrictedSpawnSessionRecipientV1({ binding, installa
   const scopedReview = binding.restrictedTarget === true && binding.restrictedReviewStartCodec === true;
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
     && !isBackgroundRunRequestV1(binding.actionId) && !fullGuestRunBirth
-    && !scopedRun)
+    && !scopedRun && !scopedReview)
     || binding.accountEncryptionMode !== 'e2ee'
     || step && (binding.actionId !== 'session.spawn_new' || !sameAccount && !step.pressed)) return { ok: false, reason: 'admission_unavailable' };
   const recipient = { binding, installation, ...(managedId ? { managedId } : {}) };

@@ -7,7 +7,7 @@ import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequest
 import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ExecutionRunGetResponseAnswerSchema, ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
-import { isOriginalSessionInputAccountActionCustody, projectRestrictedReviewEngineDiscoveryV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalSessionInputAccountActionCustody, projectRestrictedReviewEngineDiscoveryV1, readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
@@ -62,7 +62,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
+import { openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, projectRunStartSignInSelectionV1, readReviewRoundStartSelectionV1, readRunStartEnvironmentChoiceV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readDetachedExecutionRunResumeIdV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, readDirectMachineRunOrReviewKindV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -3595,6 +3595,8 @@ async function prepareOriginalAccountAction(
     if (encryptedForeignRun || preparesScopedRunStart || scopedRunResume) {
       if (!plainRestrictedStart && !startRecipient) return fail('admission_unavailable', 'dispatch.background_run_recipient');
       try {
+        let resumeReceipt = input.runResumeReceipt;
+        let resumedChoice: RunStartChoiceV1 | undefined;
         if (detachedReviewRound && installationRecipient?.accessClass === 'full'
           && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
           if (!roundStart) return fail('requester_account_material_unavailable');
@@ -3631,9 +3633,21 @@ async function prepareOriginalAccountAction(
               foreignTargetOnly: 'run_content',
             });
             if (kept && !kept.ok) return kept;
-            const run = kept?.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(kept.result).data?.run : undefined;
-            if (!run || run.runId !== resumeId) return fail('execution_run_not_found');
-            signInSelection = projectKeptRunSignInSelectionV1(run);
+            const read = kept?.ok ? ExecutionRunGetResponseAnswerSchema.safeParse(kept.result).data : undefined;
+            if (!read || read.run.runId !== resumeId) return fail('execution_run_not_found');
+            if (mode.mode === 'plain') {
+              signInSelection = projectKeptRunSignInSelectionV1(read.run);
+            } else {
+              signInSelection = { connectedServices: null };
+              resumeReceipt = read.startEnvironmentReceipt;
+              if (resumeReceipt) {
+                const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
+                const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material ? account.material.contentRoot : undefined;
+                resumedChoice = contentRoot ? readRunStartEnvironmentChoiceV1(contentRoot, { ...root, runId: resumeId }, resumeReceipt) : undefined;
+                if (!resumedChoice) return fail('requester_account_material_unavailable');
+                signInSelection = resumedChoice.signInSelection ?? signInSelection;
+              }
+            }
           }
           const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
           runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
@@ -3641,14 +3655,16 @@ async function prepareOriginalAccountAction(
             signInSelection, root.machineId, scopedRunResume ? undefined : borrowedRunModel));
           if (scopedRunResume) runSignIns ??= { defaultsByAgentTargetKey: {}, accounts: [] };
         }
-        if (encryptedForeignRun && resumesRun && input.runResumeReceipt) {
+        if (!scopedRunResume && encryptedForeignRun && resumesRun && resumeReceipt) {
           const { runId } = readRecord(input.input);
           const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
           const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material ? account.material.contentRoot : undefined;
-          const choices = contentRoot && typeof runId === 'string'
-            ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId }, input.runResumeReceipt) : null;
-          const choice = choices?.length === 1 ? choices[0] : undefined;
-          if (!choice || !('selector' in choice)) return fail('requester_account_material_unavailable');
+          resumedChoice = contentRoot && typeof runId === 'string'
+            ? readRunStartEnvironmentChoiceV1(contentRoot, { ...root, runId }, resumeReceipt) : undefined;
+          if (!resumedChoice) return fail('requester_account_material_unavailable');
+        }
+        if (resumeReceipt && resumedChoice && (!scopedRunResume || resumedChoice.selector.profileId || resumedChoice.selector.secretReferenceOverlay)) {
+          const choice = resumedChoice;
           const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
           const requesterReads = createRequesterAgentReads({ credentials: input.credentials, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal });
           const launch = await phase('run_start_environment', () => requesterReads.prepareRunStartEnvironment({
@@ -3656,8 +3672,8 @@ async function prepareOriginalAccountAction(
           }, choice.sources));
           if (!launch) return fail('requester_account_material_unavailable');
           if (!launch.ok) return launch;
-          runSignIns = { defaultsByAgentTargetKey: {}, accounts: [],
-            startEnvironments: [{ ...launch.environment, receipt: input.runResumeReceipt }] };
+          runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+            startEnvironments: [{ ...launch.environment, receipt: resumeReceipt }] };
         } else if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !root.workflowActionOrigin) {
           const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
           const launchInput = readRecord(startInput);
@@ -3674,18 +3690,21 @@ async function prepareOriginalAccountAction(
               ...(content ? { startContent: { kind: 'direct', content } } : {}),
               ...(omissions ? { startContentOmissions: omissions } : {}) };
           }
-          if (launch?.ok) {
+          const keepsSignInChoice = preparesScopedRunStart && encryptedScopedRun && foreign && launchInput.sessionId == null;
+          if (launch?.ok || keepsSignInChoice) {
+            const environment = launch?.ok ? launch.environment : { selection: {}, values: {} };
             let receipt: string | undefined;
-            if (encryptedForeignRun) {
+            if (encryptedForeignRun || keepsSignInChoice) {
               const account = await phase('account_write_currentness', () => readAccountStorage({ includeContentRoot: true }));
-              const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material
-                ? account.material.contentRoot : undefined;
+              const contentRoot = account.mode === 'e2ee' && 'contentRoot' in account.material ? account.material.contentRoot : undefined;
+              if (keepsSignInChoice && !contentRoot) return fail('requester_account_material_unavailable');
               if (contentRoot) receipt = sealRunStartChoicesReceiptV1(contentRoot,
                 { ...root, runId: deriveExecutionRunIdFromActionRequestId(root.requestId) },
-                [{ selector: launch.environment.selection, sources: launch.sources }], randomBytes);
+                [{ selector: environment.selection, sources: launch?.ok ? launch.sources : {},
+                  ...(keepsSignInChoice ? { signInSelection: projectRunStartSignInSelectionV1(startInput, runSignIns) } : {}) }], randomBytes);
             }
             runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
-              startEnvironments: [{ ...launch.environment, ...(receipt ? { receipt } : {}) }] };
+              startEnvironments: [{ ...environment, ...(receipt ? { receipt } : {}) }] };
           }
         }
         if (preparesScopedRunStart && runManagedDefaults) {
@@ -4761,13 +4780,16 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
     && incumbent?.admittedSessionId === input.target.sessionId
     && incumbent.accountId === authorization.binding.accountId
     && incumbent.serverId === input.serverId && incumbent.serverIdentityId === input.serverIdentityId;
+  const reviewTurn = readRestrictedReviewTurnBindingV1(authorization.binding);
   const requesterHttpProjection: ExternalActionRequesterHttpProjectionV1 = {
     accountId: authorization.binding.accountId,
     serverId: input.serverId,
     serverIdentityId: input.serverIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
-    ...(authorization.binding.target.kind === 'machine' && input.target.kind === 'session'
-      && !input.forwardedMove && (input.resolvedTargetAdmitted || targetAdmittedAtIngress || !admitted)
+    ...(input.target.kind === 'session' && !input.forwardedMove
+      && (reviewTurn?.target.sessionId === input.target.sessionId && input.rootAdmitted
+        || authorization.binding.target.kind === 'machine'
+          && (input.resolvedTargetAdmitted || targetAdmittedAtIngress || !admitted))
       ? { admittedSessionId: input.target.sessionId } : {}),
     ...(authorization.binding.accountEncryptionMode
       ? { accountEncryptionMode: authorization.binding.accountEncryptionMode } : {}),

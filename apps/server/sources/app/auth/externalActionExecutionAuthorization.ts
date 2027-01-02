@@ -1,3 +1,4 @@
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { REVIEW_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
@@ -6855,7 +6856,14 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         return write?.update.body !== undefined && decodeArtifactKindV1(write.update.kind).kindHint === REVIEW_ARTIFACT_KIND_V1
             && await isStoredReviewHttpPath(proof.path);
     }
-    if (isReviewRecordWriteActionIdV1(root) && verified.effectActionId === root) {
+    const attachedReviewTurn = readRestrictedReviewTurnBindingV1(verified.binding);
+    if (attachedReviewTurn && (!verified.boundMachineSigned || verified.effectActionId !== root)) return false;
+    if ((attachedReviewTurn || isReviewRecordWriteActionIdV1(root)) && verified.effectActionId === root) {
+        if (attachedReviewTurn && proof.method.toUpperCase() === 'GET' && proof.body === undefined
+            && (proof.path === `/v2/sessions/${encodeURIComponent(attachedReviewTurn.target.sessionId)}`
+                || proof.path === `/v2/sessions/${encodeURIComponent(attachedReviewTurn.target.sessionId)}?accessProjectionVersion=1`)) return true;
+        if (attachedReviewTurn?.kind === 'follow_up') return readArtifactGetHttpPurpose(proof) === attachedReviewTurn.reviewId
+            || isKeptReviewCommentHttpPurpose(verified.binding.accountId, attachedReviewTurn.reviewId, proof);
         const pressed = verified.binding.enrolledWorkflowRunStep;
         if (pressed && isPressedWorkflowReviewSettlement(root, pressed.pressed)) {
             const reviewId = verified.binding.workflowStartRuns?.reviewId;
@@ -6880,7 +6888,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
         }
         const scopedFirst = isScopedReviewStartTargetV1(verified.binding);
-        const signedNewRound = root === REVIEW_NEW_ROUND_ACTION_ID_V1 ? verified.binding.reviewNewRound : undefined;
+        const signedNewRound = root === REVIEW_NEW_ROUND_ACTION_ID_V1 || attachedReviewTurn?.kind === 'new_round'
+            ? verified.binding.reviewNewRound : undefined;
         const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
         if (proof.method.toUpperCase() === 'POST'
             && (preparingFindings || proof.path === '/v1/reviews/comments/mutations/commitBatch')
@@ -6902,7 +6911,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
                 keptFullStart && activeRound.currentRoundOrdinal > 1 ? activeRound.currentRoundOrdinal : undefined)) return false;
             return { machineId, installationId };
         }
-        if (signedNewRound && isPlainRestrictedReviewNewRoundBindingV1(verified.binding)) {
+        if (signedNewRound && (attachedReviewTurn || isPlainRestrictedReviewNewRoundBindingV1(verified.binding))) {
             if (!verified.boundMachineSigned) return false;
             const { reviewId, roundOrdinal } = signedNewRound;
             if (isKeptReviewCommentHttpPurpose(verified.binding.accountId, reviewId, proof)) return true;

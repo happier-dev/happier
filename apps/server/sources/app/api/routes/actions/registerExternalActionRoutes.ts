@@ -1336,11 +1336,21 @@ export function registerExternalActionRoutes(
             const sessionShellTarget = isSessionShellTargetV1(actionId.data, target) ? target : undefined;
             const reviewCountTarget = target.kind === 'session' && contributedAction
                 && isOwnSessionReviewCountActionV1(contributedAction) ? target : undefined;
-            const ownSessionTarget = sessionShellTarget ?? reviewCountTarget;
+            const attachedReviewAction = actionId.data === EXECUTION_RUN_ACTION_ACTION_ID_V1 || actionId.data === REVIEW_NEW_ROUND_ACTION_ID_V1;
+            const reviewTurnTarget = attachedReviewAction && target.kind === 'session'
+                && body.data.envelope.v === 2 && body.data.envelope.requestId
+                && discussionOperands.discussionId !== undefined
+                && (actionId.data === REVIEW_NEW_ROUND_ACTION_ID_V1
+                    ? body.data.reviewNewRoundId === discussionOperands.discussionId : body.data.reviewNewRoundId === undefined)
+                ? target : undefined;
+            if (attachedReviewAction && discussionOperands.discussionId && !reviewTurnTarget) {
+                return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+            }
+            const ownSessionTarget = sessionShellTarget ?? reviewCountTarget ?? reviewTurnTarget;
             const ownSessionPlacement = ownSessionTarget && principal.authority === 'present_user'
                 && 'authentication' in principal && principal.authentication.kind === 'account'
                 && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request)
-                && (!reviewCountTarget || !body.data.sessionActionOrigin && !body.data.sessionActionSource && !body.data.workflowActionOrigin)
+                && (!(reviewCountTarget || reviewTurnTarget) || !body.data.sessionActionOrigin && !body.data.sessionActionSource && !body.data.workflowActionOrigin)
                 && await readCurrentCommittedSessionInputMachineTargetInTx(db, ownSessionTarget.sessionId, { admittedWork: true });
             if (ownSessionTarget && (!ownSessionPlacement || ownSessionPlacement.accountId !== principal.accountId
                 || ownSessionPlacement.machineId !== body.data.machineId)) {
@@ -1455,6 +1465,13 @@ export function registerExternalActionRoutes(
                 && requesterMode?.mode === 'e2ee' && signIn === 'account' && requestPrincipal === principal
                 && isVerifiedPresentPersonRequest(request) && !isMachineCliSignIn(request) && !request.authOtherComputer
                 && !body.data.sessionActionSource && !body.data.startsWithoutSignIn;
+            const reviewTurnStart = reviewTurnTarget !== undefined && requesterMode?.mode === 'e2ee' && signIn === 'account'
+                && !isMachineCliSignIn(request) && !body.data.startsWithoutSignIn
+                && body.data.envelope.v === 2 && !body.data.envelope.pluginInvocation
+                && !continuation && !handoffAdmission && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
+            if (reviewTurnTarget && !reviewTurnStart) {
+                return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+            }
             const personRootStart = !enrolledWorkflowRunStep && (isScopedStartAction || appComparisonStart) && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
             const scopedSessionOriginStart = directMachineRoot && !enrolledWorkflowRunStep
@@ -1490,7 +1507,7 @@ export function registerExternalActionRoutes(
                 && (requesterMode?.mode === 'e2ee' || requesterMode?.mode === 'plain' && (continuesRun || runTeamSelection));
             const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = workflowSessionStart && signIn
                 ? { kind: 'session', signIn, startsWithoutSignIn: true }
-                : (personRootStart || scopedSessionOriginStart)
+                : (personRootStart || scopedSessionOriginStart || reviewTurnStart)
                 && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
                 ? { kind: 'session' as const, signIn: startSignIn,
                     ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}),
@@ -1564,7 +1581,7 @@ export function registerExternalActionRoutes(
                 || admission.custodianAccountId !== principal.accountId || admission.requesterStart?.placement === 'scoped')) {
                 return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             }
-            if (reviewCountTarget && ownSessionPlacement && ownSessionPlacement.installationId !== admission.installationId) {
+            if ((reviewCountTarget || reviewTurnTarget) && ownSessionPlacement && ownSessionPlacement.installationId !== admission.installationId) {
                 return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             }
             const selectedInstallation = 'selectedInstallationMlDsa65PublicKey' in admission;
@@ -1653,7 +1670,13 @@ export function registerExternalActionRoutes(
                     && requesterMode?.mode === 'plain' && signIn === 'terminal' && requestPrincipal === principal
                     && isVerifiedPresentPersonRequest(request) && !body.data.startsWithoutSignIn && !body.data.sessionActionSource
                     && withoutAccountKey && readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true;
-                const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
+                const attachedReviewTurn = reviewTurnStart && admission.requesterStart?.placement === 'scoped'
+                    && principal.accountId !== admission.custodianAccountId
+                    && readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true;
+                if (reviewTurnStart && !attachedReviewTurn) {
+                    return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+                }
+                const restrictedReviewStartCodec = attachedReviewTurn || actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && withoutAccountKey;
                 const scopedDetachedRun = requesterStart?.kind === 'background_run'
                     && admission.requesterStart?.placement === 'scoped'
@@ -1816,7 +1839,15 @@ export function registerExternalActionRoutes(
                         sessionActionOrigin: body.data.sessionActionOrigin, sessionActionSource: body.data.sessionActionSource,
                         workflowActionOrigin: body.data.workflowActionOrigin, nativeCredentialSpawnChild }) === 'present_user';
                 let reviewNewRound: { reviewId: string; roundOrdinal: number } | undefined;
-                if (body.data.reviewNewRoundId !== undefined) {
+                if (reviewTurnTarget) {
+                    const reviewId = discussionOperands.discussionId!;
+                    const review = await db.reviewMetadata.findFirst({ where: {
+                        artifactId: reviewId, artifact: { accountId: principal.accountId }, sourceKind: 'direct',
+                        sourceSessionId: reviewTurnTarget.sessionId,
+                    }, select: { currentRoundOrdinal: true } });
+                    if (!review) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+                    if (body.data.reviewNewRoundId) reviewNewRound = { reviewId, roundOrdinal: review.currentRoundOrdinal + 1 };
+                } else if (body.data.reviewNewRoundId !== undefined) {
                     if (actionId.data !== REVIEW_NEW_ROUND_ACTION_ID_V1 || !directMachineRoot
                         || !(plainRestrictedReviewNewRound || fullRequesterStart && requesterMode?.mode === 'e2ee')
                         || principal !== requestPrincipal || signIn !== 'account' || !isVerifiedPresentPersonRequest(request)

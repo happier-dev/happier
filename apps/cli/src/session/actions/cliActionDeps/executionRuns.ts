@@ -30,6 +30,7 @@ import { canUseLocalRuntimeAccount, hasOriginalRuntimeAccountAuthorities } from 
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRestrictedReviewTurnBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readReviewRunRequestV1, ReviewRoundBindingV1Schema, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -51,7 +52,7 @@ import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import type { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { describeExecutionRunTransportNextStep, isAttachedExecutionRunStartV1, startsRunOnAgentDefaultAccountV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { deriveExecutionRunIdFromActionRequestId, describeExecutionRunTransportNextStep, isAttachedExecutionRunStartV1, startsRunOnAgentDefaultAccountV1, startsSessionRunOnPersonsAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunStartRequest } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -270,7 +271,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (requesterHttpProjection?.admittedSessionId !== sessionId
       || binding.machineId !== params.machineActionDirectTargetTransport?.machineId
       || binding.installationId !== params.externalActionMachineInstallationId) return undefined;
-    if (isAdmittedReviewStartBindingV1(binding)) return { authorization, requesterHttpProjection };
+    if (isAdmittedReviewStartBindingV1(binding) || readRestrictedReviewTurnBindingV1(binding)?.target.sessionId === sessionId) {
+      return { authorization, requesterHttpProjection };
+    }
     const runtime = opts?.runtimeAccountContext;
     if (runtime && isHomeAdmittedPresentUserHostInvocation(runtime, REVIEW_START_ACTION_ID_V1)
       && isOriginalOwnAccountActionCustody(binding) && binding.accountId === readAccountIdFromToken(params.token)) {
@@ -281,11 +284,18 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   const readAdmittedAttachedReview = (sessionId: string, method: string, request: unknown,
     opts?: ExecutionRunActionTransportOptions): LocalSessionRpcActionContext | undefined => {
-    if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START || readRecord(request).intent !== 'review') return undefined;
     const admitted = readAdmittedAttachedReviewAuthorization(sessionId, opts);
     if (!admitted) return undefined;
     const { authorization } = admitted;
     const { binding } = authorization;
+    const continued = readRestrictedReviewTurnBindingV1(binding);
+    if (continued) {
+      const turn = method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION
+        ? readReviewRunRequestV1(EXECUTION_RUN_ACTION_ACTION_ID_V1, request) : null;
+      if (!turn || turn.kind !== continued.kind || !turn.runId) return undefined;
+    } else if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START || readRecord(request).intent !== 'review') {
+      return undefined;
+    }
     if (admitted.own) {
       // The signed initial round gives the Session's Run owner the same start key on replay.
       const round = ReviewRoundBindingV1Schema.safeParse(readRecord(readRecord(request).intentInput).reviewRound);
@@ -1564,6 +1574,25 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
           request,
         );
+      }
+      const binding = opts?.externalActionExecutionAuthorization?.binding;
+      const continued = binding && readRestrictedReviewTurnBindingV1(binding);
+      if (binding && continued) {
+        const ownProcess = await readOwnProcessContext('encryption_material_unavailable', sessionId,
+          SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts);
+        if (!ownProcess) return refuseWithoutTransport('encryption_material_unavailable', sessionId, opts,
+          readAdmittedAttachedReview(sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts));
+        const authorization = readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.authorization;
+        const signIns = readRequesterReviewKey(authorization)?.runSignIns;
+        if (!signIns) throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
+        const runId = continued.kind === 'follow_up' ? request.runId
+          : deriveExecutionRunIdFromActionRequestId(binding.requestId);
+        const [{ executeExecutionRunAction }, { withPendingRunReviewTurn }] = await Promise.all([
+          import('@/session/services/executionRuns'), import('@/daemon/connectedServices/runs/pendingRunTeamAccount'),
+        ]);
+        return await withPendingRunReviewTurn({
+          sessionId, hostPid: ownProcess.hostPid, requesterAccountId: binding.accountId, runId, signIns,
+        }, () => executeExecutionRunAction({ ...ownProcess, request: withoutNamedReview(request) }));
       }
       const admittedRound = readAdmittedGuestReviewRound(sessionId, request, opts);
       if (admittedRound) {

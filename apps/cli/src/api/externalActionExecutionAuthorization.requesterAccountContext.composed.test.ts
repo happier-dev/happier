@@ -6977,10 +6977,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     if (namesPreset) {
-      const environments = opened?.runSignIns?.startEnvironments;
+      if (!executionAuthorization) throw new Error('Expected the signed Run request');
+      const { RunStartEnvironmentV1Schema, selectRunStartEnvironmentV1 } =
+        await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+      const rawEnvironments = opened?.runSignIns?.startEnvironments;
+      if (!Array.isArray(rawEnvironments)) throw new Error('Expected the Run start environment');
+      const environments = rawEnvironments.map(environment => RunStartEnvironmentV1Schema.parse(environment));
       if (cliPreset) {
         const { ExecutionRunStartActionRequestSchema } = await import('@happier-dev/protocol/actions/specs/executionRuns');
-        const { selectRunStartEnvironmentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
         const material = openExternalActionInvocationTransportKeyV1({ ...address, installationXWing: receiver.opener });
         const delivered = envelope.v === 1 ? envelope.input : material && openExternalActionRequestV2({
           envelope, material, binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
@@ -7000,16 +7004,25 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       }
       expect(environments).toMatchObject([{ selection: { profileId: presetId },
         launchProfile: { id: presetId, extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }] } }]);
-      expect(Array.isArray(environments) && environments[0]?.values.RUN_TOKEN === 'fixture-preset-value').toBe(true);
+      expect(environments[0]?.values.RUN_TOKEN).toBe('fixture-preset-value');
       if (previousRunReceipt) {
         expect(environments?.[0]?.receipt).toBe(previousRunReceipt);
-      } else if (scoped) {
-        expect(environments?.[0]?.receipt).toBeUndefined();
       } else {
-        const { openRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
+        const { readRunStartEnvironmentChoiceV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
         const { deriveExecutionRunIdFromActionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
-        expect(openRunStartChoicesReceiptV1(contentRoot, { ...executionAuthorization.binding, runId: deriveExecutionRunIdFromActionRequestId('request-1') },
-          environments?.[0]?.receipt ?? '')).toEqual([{ selector: environments?.[0]?.selection, sources: { RUN_TOKEN: presetKey } }]);
+        const choice = readRunStartEnvironmentChoiceV1(contentRoot, {
+          ...executionAuthorization.binding, runId: deriveExecutionRunIdFromActionRequestId('request-1'),
+        }, environments?.[0]?.receipt ?? '');
+        expect(choice).toEqual({
+          selector: environments?.[0]?.selection,
+          sources: { RUN_TOKEN: presetKey },
+          ...(scoped ? { signInSelection: {
+            backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+            connectedServices: expect.objectContaining({
+              bindingsByServiceId: expect.objectContaining(selection.bindingsByServiceId),
+            }),
+          } } : {}),
+        });
       }
       expect(JSON.stringify(target.readReceived()).includes('fixture-preset-value')).toBe(false);
       return;

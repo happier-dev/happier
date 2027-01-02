@@ -109,15 +109,22 @@ export type RequesterAccountActionContext = Readonly<{
 export type RequesterReviewKey = Readonly<{
   dataKey: Uint8Array;
   dataEncryptionKey: string;
-  recipientFingerprint: string;
+  recipientFingerprint?: string;
   documentEdition?: RestrictedReviewBirthV1['documentEdition'];
-  /** Present only on the admitted, initial Review start. */
+  /** The loan sealed on the admitted Review request. */
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
 }>;
 export function projectRequesterReviewKey(birth: RestrictedReviewBirthV1): RequesterReviewKey {
   return { dataKey: decodeBase64(birth.reviewDataKey), dataEncryptionKey: birth.dataEncryptionKey,
     recipientFingerprint: birth.recipientFingerprint, documentEdition: birth.documentEdition };
+}
+export function projectContinuedRequesterReviewKey(
+  key: Pick<Parameters<typeof projectRequesterReviewKey>[0], 'reviewDataKey' | 'dataEncryptionKey'>,
+  runSignIns: WorkflowRunSignInsV1,
+  reviewRoles: RequesterRolesV1,
+): RequesterReviewKey {
+  return { dataKey: decodeBase64(key.reviewDataKey), dataEncryptionKey: key.dataEncryptionKey, runSignIns, reviewRoles };
 }
 type ScopedRunStartValues = Readonly<{ runSignIns: WorkflowRunSignInsV1 }>;
 const requesterRunStartValues = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey | ScopedRunStartValues>();

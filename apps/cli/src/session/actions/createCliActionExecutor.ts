@@ -1,7 +1,7 @@
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal, readScopedRunSignIns, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows, retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectContinuedRequesterReviewKey, projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal, readScopedRunSignIns, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows, retainScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
@@ -687,7 +687,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
       serverIdentityId: authorization.binding.serverIdentityId,
       installationPrivateKey: typeof privateKey === 'string' ? decodeBase64(privateKey, 'base64url') : privateKey });
     const birth = opened?.restrictedReviewBirth;
-    return birth ? projectRequesterReviewKey(birth) : undefined;
+    if (birth) return { ...projectRequesterReviewKey(birth), runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles };
+    return opened?.reviewRunKey && opened.runSignIns && opened.reviewRoles
+      ? projectContinuedRequesterReviewKey(opened.reviewRunKey, opened.runSignIns, opened.reviewRoles) : undefined;
   };
   const resolveContext = async (context: RpcActionExecutorContext | undefined, invocation?: Readonly<{ actionId: ActionId; input: unknown }>) => {
     const currentWorkspaceWrites = harness.deps.getCurrentWorkspaceWrites?.();

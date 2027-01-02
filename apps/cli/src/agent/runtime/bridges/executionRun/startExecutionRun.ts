@@ -503,9 +503,13 @@ type StartExecutionRunArgs = Readonly<{
 
 export function resolveExecutionRunStartIdentity(params: ExecutionRunManagerStartParams) {
   const requester = params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(params.projectLaunchContext?.ingress);
-  const reviewChoicesReceipt = params.intent === 'review' && params.sessionId === null
-    ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
-      ?? readRequesterAccountActionContext(requester)?.runSignIns?.reviewChoicesReceipt
+  const reviewChoicesReceipt = params.intent === 'review'
+    ? params.sessionId === null
+      ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
+        ?? readRequesterAccountActionContext(requester)?.runSignIns?.reviewChoicesReceipt
+      : requester?.binding.restrictedReviewStartCodec && requester.binding.restrictedTarget
+        ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
+        : undefined
     : undefined;
   const actionRequestId = reviewChoicesReceipt ? requester?.binding.requestId : params.actionRequestId?.trim();
   const requestBoundRunId = actionRequestId

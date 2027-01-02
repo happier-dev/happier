@@ -1,6 +1,6 @@
 import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXECUTION_RUN_ACTION_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
 import { isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
@@ -110,9 +110,22 @@ export function readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding: Exte
   return undefined;
 }
 
+/** The containing Review and Session are signed; the nested turn is checked against the opened request and retained Run. */
+export function readRestrictedReviewTurnBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  const round = binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+  if ((!round && binding.actionId !== EXECUTION_RUN_ACTION_ACTION_ID_V1) || binding.restrictedReviewStartCodec !== true
+    || binding.restrictedTarget !== true || binding.accountEncryptionMode !== 'e2ee' || binding.target.kind !== 'session'
+    || binding.accountId === binding.custodianAccountId || !binding.discussionId
+    || !('authentication' in binding) || binding.authentication.kind !== 'account'
+    || !isOriginalExternalActionCustody(binding) || binding.discussionTask || binding.nativeCredentialSpawnChild
+    || (round ? binding.reviewNewRound?.reviewId !== binding.discussionId : binding.reviewNewRound !== undefined)) return undefined;
+  return { target: binding.target, reviewId: binding.discussionId,
+    kind: round ? 'new_round' as const : 'follow_up' as const };
+}
+
 export function readSessionTargetForInstalledControllerCodecV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
   return readRestrictedSessionShellTargetV1(binding) ?? readForeignOwnSessionReviewCountTargetV1(binding)
-    ?? readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding);
+    ?? readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding) ?? readRestrictedReviewTurnBindingV1(binding)?.target;
 }
 
 /** An original input may reuse only the custody admitted for its exact Session. */

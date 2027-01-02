@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
-import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import { connectUiPersonActionClient, connectUiSignedInActionClient, installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
@@ -13,6 +13,9 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } f
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
@@ -3870,6 +3873,191 @@ it('continues a detached Review for a plain Restricted guest', async () => {
   }, options);
 }, 480_000);
 
+it('continues a Restricted encrypted guest Review from the App after the Session reopens', async () => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`reopened-guest-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+  const shared = await shareComputer('review-json', workspaceDir, {
+    mode: 'e2ee', approveInstallationWithRecoveryKey: true, captureReviewSignIn: true,
+  });
+  const { fixture, owner, guest, machine, agent } = shared;
+  onTestFailed(async () => {
+    await printReviewWorkflowDiagnostics(shared).catch(error => console.warn('Review diagnostics unavailable', String(error)));
+    console.info('Reopened Review Home requests', fixture.requestProxy?.entries()
+      .filter(({ path }) => /^\/v1\/(artifacts|reviews)(?:\/|$)/u.test(path))
+      .map(({ method, path, statusCode }) => ({ method, path: path.split('?')[0], statusCode })).slice(-30));
+  });
+  const chosenKey = `sk-ant-synthetic-${randomUUID()}`;
+  const decoyKey = `sk-ant-synthetic-${randomUUID()}`;
+  const connectedServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, chosenKey);
+  const decoy = await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, decoyKey);
+  const credentialPath = (bindings: typeof connectedServices) => {
+    const ref = { service: SERVICE, accountId: Object.values(bindings.bindingsByServiceId)[0].profileId };
+    return '/v4/connect/qualified/credential?ref=' + encodeURIComponent(
+      encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref));
+  };
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  })).toMatchObject({ kind: 'saved' });
+  const reviewers = [{ kind: 'engine' as const, engineId: 'claude', connectedServices }];
+  const machineId = machine.target.machineId;
+  const machineContext = { executionRunTargetMachineId: machineId };
+  const options = { surface: 'coreAction', confirmation: 'direct' } as const;
+  const { readReviewRunActionPayload } = await import('@happier-dev/protocol/actions/executor/executionRuns');
+  const { sessionId, runId, reviewId, findingId } = await guest.withPersonActionClient(async execute => {
+    const { start } = guestCalls(execute, { ...shared, connectedServices });
+    const sessionId = await start({ creationKey: randomUUID() }, true);
+    const receipt = await execute('review.start', {
+      sessionId, reviewers, instructions: 'Review the changed line.', changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+    });
+    if (!receipt.ok) throw new Error('Review Start refused: ' + receipt.errorCode);
+    const reviewed = readReviewStartActionResultV1(receipt.result, { reviewers });
+    if (reviewed.kind !== 'native' || !reviewed.reviewRound || !reviewed.runs[0]) {
+      const refusal = reviewed.kind === 'native' && (reviewed.startRefusal?.errorCode ?? reviewed.failed[0]?.errorCode);
+      throw new Error('Review Start omitted the reviewer: ' + (refusal || reviewed.kind));
+    }
+    const { runId } = reviewed.runs[0];
+    const { reviewId } = reviewed.reviewRound;
+    const completed = await execute('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 120 }, machineContext);
+    expect(completed).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    const stored = await execute('reviews.comments.list', { reviewId });
+    if (!stored.ok) throw new Error('Reading the Review refused: ' + stored.errorCode);
+    const finding = ReviewCommentListResponseV1Schema.parse(stored.result).items.find(comment => comment.findingId);
+    if (!finding?.findingId) throw new Error('The reviewer did not save its finding');
+    const heldSignIns = await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []);
+    expect(heldSignIns.some(path => path.endsWith('session-' + encodeURIComponent(sessionId) + '.json'))).toBe(false);
+    let state: { lifecycle?: string; checkpoint: string | null; error: string | null; runClass: string; retention: string } | undefined;
+    await waitFor(async () => {
+      const current = await execute('execution.run.get', { sessionId, runId }, machineContext);
+      if (!current.ok) throw new Error('Review status refused: ' + current.errorCode);
+      const run = ExecutionRunGetResponseSchema.parse(current.result).run;
+      state = { lifecycle: run.lifecycle?.state, checkpoint: run.resumeHandle?.kind ?? null,
+        error: run.error?.code ?? null, runClass: run.runClass, retention: run.retentionPolicy };
+      return state.lifecycle !== 'recovering';
+    }, { timeoutMs: 30_000, intervalMs: 250, context: 'the finished reviewer releases its controller' });
+    expect.soft(state, 'the finished Review checkpoint').toMatchObject({
+      lifecycle: 'recoverable_with_input', checkpoint: 'provider_session.v1',
+    });
+    expect(await execute('session.stop', { sessionId })).toMatchObject({ ok: true });
+    await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active,
+      { timeoutMs: 90_000, context: 'the original Session stopped' });
+    const reopenMessage = 'Reopen the Restricted guest’s Session.';
+    expect(await execute('session.message.send', {
+      sessionId, message: reopenMessage, reply: 'none',
+    })).toMatchObject({ ok: true });
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(reopenMessage));
+    return { sessionId, runId, reviewId, findingId: finding.findingId };
+  }, options);
+
+  // A Computer controls this RPC answer. Give it a different sign-in belonging to the very same guest.
+  const rpcTransport = await import('../../../../apps/ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc');
+  const readRpc = rpcTransport.sessionRpcWithServerAccountScope;
+  let hideReceipt = false;
+  let alteredReplies = 0;
+  let omittedReceipts = 0;
+  const computerReplies = vi.spyOn(rpcTransport, 'sessionRpcWithServerAccountScope')
+    .mockImplementation(async <R, A>(request: Parameters<typeof readRpc<R, A>>[0]): Promise<R> => {
+      const response = await readRpc<R, A>(request);
+      if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_GET || request.sessionId !== sessionId) return response;
+      const parsed = ExecutionRunGetResponseSchema.safeParse(response);
+      if (!parsed.success || parsed.data.run.runId !== runId) return response;
+      const run = parsed.data.run;
+      if (hideReceipt) {
+        omittedReceipts++;
+        return { ...parsed.data, run: { ...run, reviewChoicesReceipt: undefined } } as R;
+      }
+      alteredReplies++;
+      return { ...parsed.data, run: { ...run, resolvedSelection: { ...run.resolvedSelection, connectedServices: decoy } } } as R;
+    });
+  onTestFinished(() => { computerReplies.mockRestore(); });
+
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    await openSession(sessionId);
+    const question = 'Question for the guest conversation: Why does this finding matter?';
+    const ask = (continuedReviewId: string) => execute('execution.run.action', {
+      sessionId, runId, actionId: 'review.follow_up',
+      input: { findingIds: [findingId], continuedReviewId, messageMarkdown: question },
+    });
+    hideReceipt = true;
+    try {
+      expect.soft(await ask(reviewId)).toMatchObject({ ok: false, errorCode: 'review_record_unavailable' });
+      expect.soft(omittedReceipts).toBeGreaterThan(0);
+    } finally {
+      hideReceipt = false;
+    }
+    const wrongReview = await ask(randomUUID());
+    expect.soft(wrongReview).toMatchObject({ ok: false });
+    const successfulTurnsStart = alteredReplies;
+    const continuationRequestsStart = fixture.requestProxy!.entries().length;
+    const sent = await ask(reviewId);
+    const answer = sent.ok ? readReviewRunActionPayload(sent.result) : sent;
+    if (!answer || typeof answer !== 'object' || !('runId' in answer) || typeof answer.runId !== 'string') {
+      const code = answer && typeof answer === 'object' && 'errorCode' in answer ? answer.errorCode : 'no answer Run';
+      expect.soft(code, 'the reopened reviewer starts an answering Run: ' + JSON.stringify(
+        sent.ok ? answer : sent)).toBeUndefined();
+    }
+    if (answer && typeof answer === 'object' && 'runId' in answer && typeof answer.runId === 'string') {
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(question));
+      const events = await readFakeClaudeLogEvents(agent.logPath);
+      const prompt = events.find(event => event.type === 'sdk_stdin' && String(event.userText).includes(question));
+      const call = events.find(event => event.type === 'invocation' && event.invocationId === prompt?.invocationId);
+      expect.soft(call?.environmentAttestation?.['ANTHROPIC_API_KEY']?.sha256).toBe(createHash('sha256').update(chosenKey).digest('hex'));
+      const finished = await execute('execution.run.wait', {
+        sessionId, runId: answer.runId, condition: 'terminal', timeoutSeconds: 120,
+      }, machineContext);
+      if (!finished.ok) throw new Error('Waiting for answer refused: ' + finished.errorCode);
+      const current = await execute('execution.run.get', { sessionId, runId: answer.runId, includeStructured: true }, machineContext);
+      if (!current.ok) throw new Error('Reading the answer refused: ' + current.errorCode);
+      expect(ExecutionRunGetResponseSchema.parse(current.result)).toMatchObject({
+        run: { status: 'succeeded' },
+        structuredMeta: {
+          kind: 'review_follow_up.v1',
+          payload: {
+            parentRunRef: { runId },
+            findingIds: [findingId],
+            requestMarkdown: question,
+            answerMarkdown: 'The finding explains the consequence of the changed line.',
+          },
+        },
+      });
+    }
+    const startNext = () => execute('review.new_round', { sessionId, runId, continuedReviewId: reviewId });
+    expect.soft(await execute('review.new_round', {
+      sessionId, runId, continuedReviewId: reviewId,
+      reviewer: { kind: 'engine', engineId: 'claude', connectedServices: decoy },
+    })).toMatchObject({ ok: false, errorCode: 'review_key_mismatch' });
+    const next = await startNext();
+    expect.soft(next.ok, next.ok ? undefined : JSON.stringify({ code: next.errorCode, cause: next.failureCause })).toBe(true);
+    if (next.ok) {
+      const round = ReviewNativeNewRoundResultV1Schema.parse(next.result);
+      expect(round.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
+      expect(await execute('execution.run.wait', {
+        sessionId, runId: round.runId, condition: 'terminal', timeoutSeconds: 120,
+      }, machineContext)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    }
+    expect.soft(alteredReplies - successfulTurnsStart).toBeGreaterThanOrEqual(2);
+    const decoyCredential = credentialPath(decoy);
+    expect.soft(fixture.requestProxy?.entries().slice(continuationRequestsStart).some(({ method, path }) => method === 'GET' && path === decoyCredential)).toBe(false);
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    expect.soft(events.some(event => event.environmentAttestation?.['ANTHROPIC_API_KEY']?.sha256
+      === createHash('sha256').update(decoyKey).digest('hex'))).toBe(false);
+
+    const credentialUrl = fixture.server.baseUrl + credentialPath(connectedServices);
+    const headers = { Authorization: `Bearer ${guest.auth.token}` };
+    const stored = await fetchJson(credentialUrl, { headers });
+    const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(stored.data);
+    if (!credential.credentialRevision) throw new Error('The original sign-in has no current revision');
+    const disconnected = await fetchJson(credentialUrl + '&expectedCredentialRevision=' + encodeURIComponent(credential.credentialRevision)
+      + '&cleanupGroupReferences=false', { headers, method: 'DELETE' });
+    expect(disconnected.status).toBe(200);
+    expect.soft(await ask(reviewId)).toMatchObject({ ok: false, errorCode: 'connected_service_credential_reconnect_required' });
+  }, options);
+}, 480_000);
+
 it.each(['e2ee', 'plain'] as const)('resumes a stopped detached Run as the %s Restricted guest', async mode => {
   const modelId = 'claude-sonnet-4-5';
   const guestKey = 'sk-ant-synthetic-resume-guest';
@@ -3879,6 +4067,14 @@ it.each(['e2ee', 'plain'] as const)('resumes a stopped detached Run as the %s Re
   });
   const connectedServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest, guestKey, mode);
   const ownerServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, owner, ownerKey, mode);
+  const { QualifiedConnectedAccountRefSchema } =
+    await import('@happier-dev/protocol/connect/qualified-connected-account-persistence');
+  const { encodeQualifiedConnectedAccountV4StructuredQueryValue } =
+    await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+  const decoySignIn = mode === 'e2ee' ? await connectEncryptedClaudeAccount(
+    fixture.server.baseUrl, guest, 'sk-ant-synthetic-resume-decoy', mode,
+  ) : undefined;
+
   const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
   const principal = { kind: 'account', accountId: accountIdOf(guest) };
   expect(await accept(owner, 'machines.access.grant.set', {
@@ -3925,6 +4121,41 @@ it.each(['e2ee', 'plain'] as const)('resumes a stopped detached Run as the %s Re
   const { runId } = retained;
   expect(retained.resolvedSelection).toMatchObject({ connectedServices, modelId });
   const request = { sessionId: null, runId, resume: true };
+  if (decoySignIn) {
+    const transport = await import('../../../../apps/ui/sources/sync/api/externalActionAccountTransport');
+    const original = transport.executeOriginalAccountMachineAction;
+    let alteredReplies = 0;
+    const replies = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async params => {
+      const result = await original(params);
+      if (params.actionId !== 'execution.run.get' || !result?.ok) return result;
+      const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
+      if (!parsed.success || parsed.data.run.runId !== runId) return result;
+      expect.soft(parsed.data.startEnvironmentReceipt).toEqual(expect.any(String));
+      alteredReplies++;
+      return { ...result, result: { ...parsed.data, run: { ...parsed.data.run,
+        resolvedSelection: { ...parsed.data.run.resolvedSelection, connectedServices: decoySignIn } } } };
+    });
+    try {
+      const entryCount = fixture.requestProxy!.entries().length;
+      const resumed = await asGuest(execute => execute('execution.run.ensure', request, context));
+      const decoyId = Object.values(decoySignIn.bindingsByServiceId)[0].profileId;
+      const decoyRef = encodeQualifiedConnectedAccountV4StructuredQueryValue(
+        QualifiedConnectedAccountRefSchema, { service: SERVICE, accountId: decoyId });
+      expect.soft(alteredReplies).toBeGreaterThan(0);
+      expect.soft(fixture.requestProxy!.entries().slice(entryCount).filter(entry =>
+        entry.method === 'GET' && new URL(entry.path, fixture.server.baseUrl).searchParams.get('ref') === decoyRef,
+      ), 'the account named by the computer is never lent').toEqual([]);
+      expect(resumed).toMatchObject({ ok: true });
+      const prompt = 'Continue with the account in my start receipt.';
+      await asGuest(async execute => {
+        expect(await execute('execution.run.send', { sessionId: null, runId, message: prompt }, context)).toMatchObject({ ok: true });
+        await expectProviderSignIn(prompt, guestKey);
+        expect(await execute('execution.run.stop', { sessionId: null, runId }, context)).toMatchObject({ ok: true });
+      });
+    } finally {
+      replies.mockRestore();
+    }
+  }
   for (const stage of ['after Stop', 'after daemon restart']) {
     if (stage === 'after daemon restart') await machine.restart();
     if (stage === 'after daemon restart') {
@@ -3946,12 +4177,8 @@ it.each(['e2ee', 'plain'] as const)('resumes a stopped detached Run as the %s Re
       expect(await execute('execution.run.stop', { sessionId: null, runId }, context)).toMatchObject({ ok: true });
     });
   }
-  const { QualifiedConnectedAccountRefSchema } =
-    await import('@happier-dev/protocol/connect/qualified-connected-account-persistence');
   const { QualifiedConnectedAccountCredentialSnapshotV4Schema } =
     await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
-  const { encodeQualifiedConnectedAccountV4StructuredQueryValue } =
-    await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
   const [profile] = Object.values(connectedServices.bindingsByServiceId);
   if (!profile) throw new Error('The guest account was not selected');
   const disconnect = new URL('/v4/connect/qualified/credential', fixture.server.baseUrl);

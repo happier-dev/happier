@@ -45,7 +45,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewStartDefaultsReadEffectV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewStartDefaultsReadEffectV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 import { readLeveledSettingDeclarationV1, SettingsDeclarationGetInputV1Schema } from './settingsDeclarationGetInputV1.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
@@ -144,6 +144,8 @@ import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../feat
 import { readDeferredDeclarationDescriptor } from '../plugins/contributions/deferredDeclarationFields.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
+import { readReviewRunRequestV1 } from '../reviews/reviewRoundBindingV1.js';
+import { readRestrictedReviewTurnBindingV1 } from './externalActionBindingAuthority.js';
 import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import { ExternalActionInstallationRecipientV1Schema } from './externalActionInstallationRecipientV1.js';
 export { ExternalActionInstallationRecipientV1Schema };
@@ -1407,7 +1409,17 @@ export function readExternalActionSessionDirectTeamModelV1(actionId: string, env
 
 /** Only routing identities are visible to Home. Authored content stays sealed. */
 export function projectExternalActionDiscussionOperandsV1(actionId: string, input: unknown) {
-  if (!isDiscussionActionIdV1(actionId) || input === null || typeof input !== 'object' || Array.isArray(input)) return {};
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return {};
+  if (!isDiscussionActionIdV1(actionId)) {
+    const turn = readReviewRunRequestV1(actionId, input);
+    const id = DiscussionIdSchema.safeParse(Reflect.get(input, 'discussionId'));
+    const attachedTurn = turn?.kind === 'follow_up' && actionId === EXECUTION_RUN_ACTION_ACTION_ID_V1
+      || turn?.kind === 'new_round' && actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+      ? turn
+      : undefined;
+    return attachedTurn?.runId && typeof Reflect.get(input, 'sessionId') === 'string' && id.success
+      ? { discussionId: id.data } : {};
+  }
   const id = DiscussionIdSchema.safeParse(Reflect.get(input, 'discussionId'));
   const task = TriageEntryRefV1Schema.safeParse(Reflect.get(input, 'anchorTask'));
   if (id.success && task.success) throw new TypeError('Ambiguous Discussion operands');
@@ -1419,8 +1431,11 @@ export function projectExternalActionDiscussionEnvelopeOperandsV1(input: Readonl
 }>) {
   if (input.envelope.v === 1) return projectExternalActionDiscussionOperandsV1(input.actionId, input.envelope.input);
   const { discussionId, discussionTask } = input.envelope;
-  if ((discussionId !== undefined || discussionTask !== undefined) && !isDiscussionActionIdV1(input.actionId)
-    || (discussionId !== undefined && discussionTask !== undefined)) {
+  const reviewTurn = (input.actionId === EXECUTION_RUN_ACTION_ACTION_ID_V1 || input.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1)
+    && input.envelope.target?.kind === 'session'
+    && discussionId !== undefined && discussionTask === undefined;
+  if (!reviewTurn && ((discussionId !== undefined || discussionTask !== undefined) && !isDiscussionActionIdV1(input.actionId)
+    || discussionId !== undefined && discussionTask !== undefined)) {
     throw new TypeError('Unexpected Discussion admission');
   }
   return { ...(discussionId === undefined ? {} : { discussionId }), ...(discussionTask === undefined ? {} : { discussionTask }) };
@@ -2396,9 +2411,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['startProvider'], message: 'The Provider must be addressed to the admitted Machine.' });
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value)
-    || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
-    || value.accountId === value.custodianAccountId && !value.restrictedTarget || value.target.kind !== 'machine'
-    || value.target.machineId !== value.machineId || value.restrictedSessionSpawnCodec
+    || value.accountEncryptionMode !== 'e2ee'
+    || !(value.actionId === REVIEW_START_ACTION_ID_V1 && value.target.kind === 'machine'
+      && value.target.machineId === value.machineId && (value.accountId !== value.custodianAccountId || value.restrictedTarget)
+      || readRestrictedReviewTurnBindingV1(value))
+    || value.restrictedSessionSpawnCodec
     || value.workflowActionOrigin
     || value.managedAdmission || value.managedContinuation || value.sessionPresetAcquisition
     || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation

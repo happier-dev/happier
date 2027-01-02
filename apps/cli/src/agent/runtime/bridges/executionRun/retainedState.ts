@@ -123,8 +123,8 @@ const RetainedRunStateSchema = z.strictObject({
     reviewChoicesReceipt: z.optional(z.base64()),
     startEnvironment: z.optional(z.object({
       receipt: z.optional(z.base64()),
-      names: z.array(z.string()).check(z.minLength(1)),
-    })),
+      names: z.array(z.string()),
+    }).check(z.refine(({ receipt, names }) => receipt !== undefined || names.length > 0))),
   })),
   status: ExecutionRunStatusSchema, startedAtMs: z.number().check(z.int(), z.nonnegative()), finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   reviewWorkPreparedCwd: z.optional(z.string().check(z.minLength(1))),

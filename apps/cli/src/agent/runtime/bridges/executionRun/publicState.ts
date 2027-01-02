@@ -127,7 +127,7 @@ export function projectExecutionRunPublicState(
     permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy, runClass: run.runClass, ioMode: run.ioMode,
     approvalProfileId: run.approvalProfileId ?? null,
     status: run.status, lifecycle: resolveExecutionRunLifecycle(run, controller).projection,
-    ...(run.intent === 'review' && run.sessionId === null && run.launch?.reviewChoicesReceipt
+    ...(run.intent === 'review' && run.launch?.reviewChoicesReceipt
       ? { reviewChoicesReceipt: run.launch.reviewChoicesReceipt } : {}),
     ...(readRetryableSavedReviewWorkCwd(run) ? { reviewSavedWorkAvailable: true } : {}),
     ...(run.status === 'running' && controller?.kind === 'backend' && controller.reviewProgress

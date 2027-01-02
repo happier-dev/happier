@@ -7958,6 +7958,10 @@ function deferActionPort<T>(create: () => T): () => T {
       && actionId !== WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 && actionId !== WORKFLOW_DEFINITION_GET_ACTION_ID_V1) return null;
     if (isMachineOwnedAdmissionAction(actionId, input, context)) {
       if (isAnsweredByLiveSession(actionId, input, context)) return null;
+      if (actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+        const sessionId = readNonEmptyString(readRecord(input).sessionId);
+        if (sessionId && await executionRunActions.usesRestrictedReviewTurnOnRequesterDevice(sessionId, context)) return null;
+      }
       if (context.surface === 'ui' && isPresentUserHostInvocation(context)
         && readCrewRunRowSelectorV1(actionId, input) !== undefined) {
         const sessionId = resolveExecutionRunScope(input, context);

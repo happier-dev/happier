@@ -1,3 +1,4 @@
+import type { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import type { projectKeptRunSignInSelectionV1 } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
 import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -136,12 +137,13 @@ import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from 
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import { readHttpRequestHeaderRevisions, type RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowReplayStartRequestV1, readWorkflowStartLaunchChoicesV1, readWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readBackgroundRunAccountsV1, sealWorkflowStartEnvironmentsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { readWorkflowRunStartRecipientV1, openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
+import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1, readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { readWorkflowRunStartRecipientV1, openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, projectRunStartSignInSelectionV1, readRunStartEnvironmentChoiceV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
     type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -1188,11 +1190,14 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     /** The previous reviewer's choice, opened here with the requester's Account key. */
     reviewNewRoundChoicesReceipt?: string;
     runResumeReceipt?: string;
+    attachedReviewChoicesReceipt?: string;
     runResumeModelSelection?: PersonalSessionModelRef;
     /** A guest's retained sign-in selection for a new press on an admitted detached Run. */
     scopedRunContinuationSelection?: Readonly<{
-        backendTarget?: ReturnType<typeof projectKeptRunSignInSelectionV1>['backendTarget'];
-        modelSelection?: PersonalSessionModelRef;
+        startChoicesReceipt?: string;
+        backendTarget?: ReturnType<typeof projectKeptRunSignInSelectionV1>['backendTarget']
+            | NonNullable<ReturnType<typeof readReviewEngineRunSelectionV1>>['backendTarget'];
+        modelSelection?: PersonalSessionModelRef | null;
         teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
         connectedServices?: ConnectedServiceBindingsV2 | null;
     }>;
@@ -2120,6 +2125,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || scopedDetachedRunCandidate && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1);
     const encryptedReviewStart = custody?.accountMode === 'e2ee' && binding.actionId === REVIEW_START_ACTION_ID_V1
         && (foreignGuest || scopedReviewCandidate);
+    const attachedReviewTurn = params.attachedReviewChoicesReceipt !== undefined && foreignGuest
+        && custody.accountMode === 'e2ee' && custody.accessClass === 'restricted' && binding.target.kind === 'session'
+        ? readReviewRunRequestV1(binding.actionId, requestedInput) : null;
+    if (params.attachedReviewChoicesReceipt && (!attachedReviewTurn || attachedReviewTurn.kind === 'start'
+        || !attachedReviewTurn.runId || !params.reviewDiscussionId)) return failure('review_record_unavailable');
     const encryptedScopedRunCandidate = scopedDetachedRunCandidate && custody.accountMode === 'e2ee';
     const telemetryRead = params.telemetryCollector?.scope;
     const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
@@ -2147,7 +2157,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const invocationBinding = scopedScriptWorkspace ? { ...binding, target: { kind: 'machine' as const,
         machineId: scopedScriptWorkspace.machineId, project: { machineId: scopedScriptWorkspace.machineId, directory: RESTRICTED_PROJECT_SCRIPT_TARGET_DIRECTORY_V1,
             workspaceRefId: scopedScriptWorkspace.workspaceId } } } : binding;
-    const prepareManagedControllerCodec = Boolean(scopedScriptWorkspace) || prepareSessionShellCodec || prepareReviewCountCodec || prepareReviewDiscoveryCodec || encryptedRestrictedSpawn || encryptedReviewStart || encryptedScopedRunCandidate
+    const prepareManagedControllerCodec = Boolean(scopedScriptWorkspace) || prepareSessionShellCodec || prepareReviewCountCodec || prepareReviewDiscoveryCodec || encryptedRestrictedSpawn || encryptedReviewStart || attachedReviewTurn !== null || encryptedScopedRunCandidate
         || restrictedWorkflowCandidate && custody.accountMode === 'e2ee' || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) })
         && !(scopedDetachedRunCandidate && custody.accountMode === 'plain');
@@ -2357,6 +2367,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const reviewRun = reviewRequest?.kind === 'follow_up' && !params.reviewDiscussionId ? null : reviewRequest;
     const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : params.reviewDiscussionId;
     if (reviewRun && !reviewDiscussionId) return failure('review_record_unavailable');
+    if (attachedReviewTurn) input = { ...readRecord(input), discussionId: params.reviewDiscussionId! };
     const round = reviewRun?.kind === 'new_round' && binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
         ? ReviewNewRoundInputV1Schema.safeParse(input) : undefined;
     const detachedReviewRound = round?.success && 'target' in round.data && round.data.target.kind === 'detached' ? round.data : undefined;
@@ -3079,7 +3090,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         const mintRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
             machineId: receivingMachineId, envelope,
-            ...(plainRestrictedNewRound || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewRun?.kind === 'new_round'
+            ...(attachedReviewTurn?.kind === 'new_round' || plainRestrictedNewRound || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewRun?.kind === 'new_round'
                 && custody?.accessClass === 'full' && reviewDiscussionId && readRecord(readRecord(input).target).kind === 'detached'
                 ? { reviewNewRoundId: reviewDiscussionId } : {}),
             ...(confirmedInput && requesterDisclosure ? { workflowRequesterConfirmation: {
@@ -3185,14 +3196,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             return credentialRefusal || failure('admission_unavailable');
         }
         const runInput = readRecord(requestedInput);
-        const scopedRunResume = root.restrictedRunResume === true
-            && Boolean(readDetachedExecutionRunResumeIdV1(binding.actionId, runInput));
+        const scopedResumeId = root.restrictedRunResume === true ? readDetachedExecutionRunResumeIdV1(binding.actionId, runInput) : undefined;
+        const scopedRunResume = scopedResumeId !== undefined;
         if (params.scopedRunContinuationSelection && binding.actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1
             && !scopedRunResume) return failure('admission_unavailable');
         if (scopedRunResume && !params.scopedRunContinuationSelection) return failure('requester_account_material_unavailable');
         const resumeRunId = binding.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 && runInput.resume === true
             && typeof runInput.runId === 'string' ? runInput.runId : undefined;
-        const resumeReceipt = resumeRunId ? params.runResumeReceipt : undefined;
+        const resumeReceipt = scopedResumeId ? params.scopedRunContinuationSelection?.startChoicesReceipt
+            : resumeRunId ? params.runResumeReceipt : undefined;
         const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
         if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
@@ -3200,8 +3212,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || root.movesSession?.recapHandoff !== params.movesSession?.handoff?.authorization.binding.requestEnvelopeDigest
             || params.movesSession?.handoff && root.sealsRequesterSignIn
             || (plainRecapMove || plainScopedReview) && root.restrictedTarget !== true
-            || Boolean(root.restrictedReviewStartCodec) !== encryptedReviewStart
-            || (reviewRun !== null && reviewRun.kind !== 'follow_up' && !encryptedComparisonWorkflow || !scopedDetachedRun && (resumeReceipt
+            || Boolean(root.restrictedReviewStartCodec) !== (encryptedReviewStart || attachedReviewTurn !== null)
+            || (reviewRun !== null && reviewRun.kind !== 'follow_up' && !encryptedComparisonWorkflow && !attachedReviewTurn || !scopedDetachedRun && (resumeReceipt
                 || foreignGuest && custody.accountMode === 'e2ee' && isAttachedExecutionRunStartV1(binding.actionId, input)))
                 && !startsEncryptedForeignRunV1(root)
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
@@ -3294,7 +3306,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         // This device read its own Account mode; the signed start was already refused if the Home named another one.
         const encryptedForeignRun = foreignGuest && custody.accountMode === 'e2ee' && startsEncryptedForeignRunV1(root);
         const encryptedForeignWorkflow = foreignGuest && custody.accountMode === 'e2ee' && requiresWorkflowRunBirthV1(root);
-        if (encryptedReviewStart || encryptedForeignWorkflow || encryptedRestrictedWorkflow || encryptedForeignRun || encryptedScopedRun) {
+        if (attachedReviewTurn || encryptedReviewStart || encryptedForeignWorkflow || encryptedRestrictedWorkflow || encryptedForeignRun || encryptedScopedRun) {
             if (params.executorKeyPin) return failure('admission_unavailable');
             if (!installationRecipient || (encryptedReviewStart || reviewRun) && signedAuthorization.managedFiniteWake) {
                 return failure('admission_unavailable');
@@ -3308,8 +3320,40 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const settled = await attachRequesterPolicy(true);
                 if (settled) return settled;
             }
-            if (encryptedForeignRun || scopedRunStart || scopedRunResume) {
+            if (attachedReviewTurn && attachedReviewTurn.kind !== 'start') {
+                if (!attachedReviewTurn.runId || !reviewDiscussionId || (attachedReviewTurn.kind === 'new_round'
+                    ? root.reviewNewRound?.reviewId !== reviewDiscussionId : root.reviewNewRound !== undefined)) {
+                    return failure('admission_unavailable');
+                }
                 try {
+                    const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
+                    const choice = contentRoot && readReviewRoundStartSelectionV1(contentRoot,
+                        { ...root, runId: attachedReviewTurn.runId }, params.attachedReviewChoicesReceipt, undefined, reviewDiscussionId);
+                    if (!choice) return failure('review_record_unavailable');
+                    const key = await openReviewKey(reviewDiscussionId);
+                    if (!key) return failure('review_record_unavailable');
+                    reviewRunKey = key;
+                    const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                    const signIns = await readBackgroundRunSignInsInContext(account, choice.input, root, params.signal, startPools.readPoolMember, {});
+                    roundRoles = await readReviewerRoles();
+                    runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                        ...(attachedReviewTurn.kind === 'new_round' && contentRoot
+                            ? { reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, choice.reviewer, getRandomBytes, choice.start, reviewDiscussionId) }
+                            : {}) };
+                } catch (error) {
+                    if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                    return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+                }
+            } else if (encryptedForeignRun || scopedRunStart || scopedRunResume) {
+                try {
+                    const receiptRunId = scopedResumeId ?? resumeRunId;
+                    const resumedChoice = receiptRunId && resumeReceipt
+                        ? await readRunStartChoicesContentRoot(account, params.signal).then(contentRoot =>
+                            contentRoot ? readRunStartEnvironmentChoiceV1(contentRoot, { ...root, runId: receiptRunId }, resumeReceipt) : undefined)
+                        : undefined;
+                    if (scopedResumeId && resumeReceipt && !resumedChoice) {
+                        return { ...failure('requester_account_material_unavailable'), effectAttempted: false };
+                    }
                     if (reviewRun && reviewDiscussionId) {
                         const key = await openReviewKey(reviewDiscussionId);
                         if (!key) return failure('review_record_unavailable');
@@ -3337,7 +3381,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             && runInput.resume === true && runInput.sessionId === null
                             ? params.runResumeModelSelection : undefined;
                         runSignIns = await readBackgroundRunSignInsInContext(account,
-                            scopedRunResume ? params.scopedRunContinuationSelection : resumeModelSelection
+                            scopedRunResume ? resumedChoice?.signInSelection ?? { connectedServices: null } : resumeModelSelection
                                 ? { modelSelection: resumeModelSelection } : foreignRunStart ? input : params.input,
                             { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, startPools.readPoolMember, preparedRunDefaults);
                     }
@@ -3363,27 +3407,32 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }
                     const profileId = typeof runInput.launchProfileId === 'string' ? runInput.launchProfileId : undefined;
                     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(runInput.secretReferenceOverlay).data;
-                    if (resumeRunId && resumeReceipt) {
-                        const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
-                        const choices = contentRoot ? openRunStartChoicesReceiptV1(contentRoot, { ...root, runId: resumeRunId }, resumeReceipt) : null;
-                        const choice = choices?.length === 1 ? choices[0] : undefined;
-                        if (choice && 'selector' in choice) {
-                            const launch = await prepareForeignRunLaunch(account, choice.selector, params.signal, undefined, choice.sources);
+                    if (receiptRunId && resumeReceipt) {
+                        if (resumedChoice && (!scopedRunResume || resumedChoice.selector.profileId || resumedChoice.selector.secretReferenceOverlay)) {
+                            const launch = await prepareForeignRunLaunch(account, resumedChoice.selector, params.signal, undefined, resumedChoice.sources);
                             if (!launch.ok) return launch;
                             runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
                                 startEnvironments: [{ selection: launch.selection, values: launch.values, receipt: resumeReceipt,
                                     ...(launch.launchProfile ? { launchProfile: launch.launchProfile } : {}) }] };
                         }
-                    } else if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && (profileId || secretReferenceOverlay)) {
-                        const launch = await prepareForeignRunLaunch(account, { profileId, secretReferenceOverlay }, params.signal);
-                        if (!launch.ok) return launch;
-                        const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
-                        const receipt = contentRoot ? sealRunStartChoicesReceiptV1(contentRoot,
-                            { ...root, runId: deriveExecutionRunIdFromActionRequestId(root.requestId) },
-                            [{ selector: launch.selection, sources: launch.sources }], getRandomBytes) : undefined;
-                        runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
-                            startEnvironments: [{ selection: launch.selection, values: launch.values, ...(receipt ? { receipt } : {}),
-                                ...(launch.launchProfile ? { launchProfile: launch.launchProfile } : {}) }] };
+                    } else if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
+                        const keepsSignInChoice = scopedRunStart && foreignGuest && runInput.sessionId == null && !root.workflowActionOrigin;
+                        if (keepsSignInChoice || profileId || secretReferenceOverlay) {
+                            const launch = profileId || secretReferenceOverlay
+                                ? await prepareForeignRunLaunch(account, { profileId, secretReferenceOverlay }, params.signal)
+                                : { ok: true as const, selection: {}, values: {}, sources: {}, launchProfile: undefined };
+                            if (!launch.ok) return launch;
+                            const contentRoot = await readRunStartChoicesContentRoot(account, params.signal);
+                            if (keepsSignInChoice && !contentRoot) return failure('requester_account_material_unavailable');
+                            const receipt = contentRoot ? sealRunStartChoicesReceiptV1(contentRoot,
+                                { ...root, runId: deriveExecutionRunIdFromActionRequestId(root.requestId) },
+                                [{ selector: launch.selection, sources: launch.sources,
+                                    ...(keepsSignInChoice ? { signInSelection: projectRunStartSignInSelectionV1(input, runSignIns) } : {}) }],
+                                getRandomBytes) : undefined;
+                            runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+                                startEnvironments: [{ selection: launch.selection, values: launch.values, ...(receipt ? { receipt } : {}),
+                                    ...(launch.launchProfile ? { launchProfile: launch.launchProfile } : {}) }] };
+                        }
                     }
                     if (scopedRunResume) runSignIns ??= { defaultsByAgentTargetKey: {}, accounts: [] };
                     if (scopedRunStart && runManagedDefaults) {
@@ -3455,10 +3504,22 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         if (reviewSignIns) {
                             const { content, omissions } = await prepareRestrictedRunStartContentV1(reviewSignIns.selection, root.machineId,
                                 createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
+                            const attachedReviewId = root.restrictedTarget && typeof readRecord(input).sessionId === 'string'
+                                ? deriveAdmittedDetachedReviewIdV1(root) : undefined;
+                            const target = attachedReviewId ? readBackgroundRunAgentTargetV1(reviewSignIns.selection) : null;
+                            const receiptReviewer = target ? {
+                                ...reviewSignIns.reviewer,
+                                connectedServices: readBackgroundRunAccountsV1({
+                                    agentTargetKey: target.key,
+                                    connectedServices: reviewSignIns.selection.connectedServices,
+                                    connectedServicesDefaultServiceIds: reviewSignIns.selection.connectedServicesDefaultServiceIds,
+                                }, reviewSignIns.signIns) ?? null,
+                            } : reviewSignIns.reviewer;
                             reviewRunner = { runSignIns: { ...reviewSignIns.signIns,
                                 ...(content ? { startContent: { kind: 'direct', content } } : {}),
                                 ...(omissions ? { startContentOmissions: omissions } : {}),
-                                reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, reviewSignIns.reviewer, getRandomBytes, reviewSignIns.selection) },
+                                reviewChoicesReceipt: sealReviewRunnerChoiceV1(contentRoot, root, receiptReviewer, getRandomBytes,
+                                    reviewSignIns.selection, attachedReviewId) },
                                 reviewRoles: await readReviewerRoles() };
                         }
                     }
@@ -3940,7 +4001,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
                     ...(restrictedReviewBirth ? { restrictedReviewBirth, ...reviewRunner } : {}),
-                    ...(encryptedScopedRun && runSignIns ? { runSignIns } : {}),
+                    ...(attachedReviewTurn && reviewRunKey ? { reviewRunKey, reviewRoles: roundRoles } : {}),
+                    ...((attachedReviewTurn || encryptedScopedRun) && runSignIns ? { runSignIns } : {}),
                     ...(restrictedWorkflowBirth ? { restrictedWorkflowBirth } : {}),
                     ...(restrictedStartValues ? { startValues: restrictedStartValues } : {}),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
@@ -4646,9 +4708,10 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     /** The previous reviewer's choice, opened here with the requester's Account key. */
     reviewNewRoundChoicesReceipt?: string;
     runResumeReceipt?: string;
+    attachedReviewChoicesReceipt?: string;
     runResumeModelSelection?: PersonalSessionModelRef;
     /** The retained Run choice, read only after Home custody selects the scoped loan. */
-    readScopedRunContinuationSelection?: () => Promise<
+    readScopedRunContinuationSelection?: (mode: 'plain' | 'e2ee') => Promise<
         NonNullable<OriginalAccountActionTransportParams['scopedRunContinuationSelection']> | ActionExecuteFailure>;
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
@@ -4973,7 +5036,17 @@ async function executeOriginalAccountMachineActionWithAuthority(
         && params.invocation.caller.kind === 'host' && !params.invocation.reviewedParent
         && !params.invocation.actionRequestAttributionV1
         ? { kind: 'session' as const, sessionId: params.activeSessionId } : undefined;
-    const sessionTarget = shellTarget ?? sendSessionTarget;
+    const requestedReviewTurnSessionId = readRecord(params.input).sessionId;
+    const reviewTurnTarget = params.attachedReviewChoicesReceipt && typeof requestedReviewTurnSessionId === 'string'
+        && foreignCustody && custody.accessClass === 'restricted' && custody.sessionStart === 'scoped'
+        && await account.resolveAccountMode(params.signal) === 'e2ee'
+        && target.kind === 'machine' && params.reviewDiscussionId && !pluginInvocation
+        && params.invocation?.surface === 'ui' && params.invocation.authority === 'present_user'
+        && params.invocation.caller.kind === 'host' && !params.invocation.reviewedParent
+        && !params.invocation.actionRequestAttributionV1
+        ? { kind: 'session' as const, sessionId: requestedReviewTurnSessionId } : undefined;
+    if (params.attachedReviewChoicesReceipt && !reviewTurnTarget) return failure('admission_unavailable');
+    const sessionTarget = shellTarget ?? sendSessionTarget ?? reviewTurnTarget;
     if (sessionTarget) {
         const confirmation = params.invocation?.presentUserConfirmation;
         if (params.invocation && confirmation?.actionId === params.actionId && confirmation.requestId === params.requestId
@@ -4988,7 +5061,7 @@ async function executeOriginalAccountMachineActionWithAuthority(
         && requestsRestrictedAttachedReviewStartV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
             accountEncryptionMode: (workflowMode ??= await account.resolveAccountMode(params.signal)),
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface });
-    const restrictedRunOrReview = requestedRestrictedAttachedReview || directMachineRunOrReview && custody?.sessionStart === 'scoped'
+    const restrictedRunOrReview = reviewTurnTarget !== undefined || requestedRestrictedAttachedReview || directMachineRunOrReview && custody?.sessionStart === 'scoped'
         && (!foreignCustody || custody.accessClass !== 'full' || params.startsWithoutSignIn === true);
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
     if (actsOnSession && !reviewCountSession && !restrictedRunOrReview && foreignCustody && custody.sessionStart === 'scoped'
@@ -5082,7 +5155,7 @@ async function executeOriginalAccountMachineActionWithAuthority(
     const scopedRunContinuationSelection = foreignCustody && custody.accessClass === 'restricted'
         && custody.sessionStart === 'scoped' && (accountMode === 'plain' || params.actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1)
         && params.readScopedRunContinuationSelection
-        ? await params.readScopedRunContinuationSelection() : undefined;
+        ? await params.readScopedRunContinuationSelection(accountMode) : undefined;
     if (scopedRunContinuationSelection && 'ok' in scopedRunContinuationSelection) return scopedRunContinuationSelection;
     const foreignInput = foreignCustody && params.foreignCustodyInput ? await params.foreignCustodyInput(params.signal, custody.custodian.accountId) : null;
     if (foreignInput && 'ok' in foreignInput) return foreignInput;
@@ -5119,6 +5192,7 @@ async function executeOriginalAccountMachineActionWithAuthority(
         ...(params.reviewDiscussionId ? { reviewDiscussionId: params.reviewDiscussionId } : {}),
         ...(params.reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt: params.reviewNewRoundChoicesReceipt } : {}),
         ...(params.runResumeReceipt ? { runResumeReceipt: params.runResumeReceipt } : {}),
+        ...(reviewTurnTarget ? { attachedReviewChoicesReceipt: params.attachedReviewChoicesReceipt } : {}),
         ...(params.runResumeModelSelection ? { runResumeModelSelection: params.runResumeModelSelection } : {}),
         ...(scopedRunContinuationSelection ? { scopedRunContinuationSelection } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),

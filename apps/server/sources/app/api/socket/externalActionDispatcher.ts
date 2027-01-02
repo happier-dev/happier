@@ -1,4 +1,4 @@
-import { isExactApiTokenSessionSnapshotV1, readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isExactApiTokenSessionSnapshotV1, readForeignRetainedSessionTranscriptTargetV1, readRestrictedReviewTurnBindingV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { randomUUID } from "node:crypto";
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_RECIPIENT_KEY_UNAVAILABLE } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -846,10 +846,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let machineId: string;
         let sessionId: string | undefined;
         const signed = request.executionAuthorization?.binding;
-        const admittedSessionShell = signed && readRestrictedSessionShellTargetV1(signed);
+        const admittedSessionTarget = signed && (readRestrictedSessionShellTargetV1(signed) ?? readRestrictedReviewTurnBindingV1(signed)?.target);
         if (target.kind === "machine") {
             machineId = target.machineId;
-        } else if (signed && admittedSessionShell?.sessionId === target.sessionId) {
+        } else if (signed && admittedSessionTarget?.sessionId === target.sessionId) {
             sessionId = target.sessionId;
             machineId = signed.machineId;
         } else if (request.linkedSessionMachineId) {
