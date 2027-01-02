@@ -111,13 +111,20 @@ if(process.env.UV_FIXTURE_PYTHON==='1') { fs.mkdirSync(process.env.UV_PYTHON_INS
         env: { ...env, ...pythonLaunch.runtimeEnv },
       })).stdout.trim()).toBe('python-ready');
 
-      const release = createServer((_request, response) => response.writeHead(503).end());
+      let releaseRequests = 0;
+      const release = createServer((_request, response) => {
+        releaseRequests += 1;
+        response.writeHead(503).end();
+      });
       await new Promise<void>(resolve => release.listen(0, '127.0.0.1', resolve));
       try {
         const address = release.address();
         if (!address || typeof address === 'string') throw new Error('Missing fixture address');
         uvRelease.origin = `http://127.0.0.1:${address.port}`;
-        expect(await run('install')).toMatchObject({ outcome: { kind: 'failed', message: expect.stringContaining('failed to download asset (503)') } });
+        const failed = await run('install');
+        expect(failed).toMatchObject({ outcome: { kind: 'failed', code: 'install_failed', message: 'Agent installation failed.' } });
+        expect(releaseRequests).toBeGreaterThan(0);
+        expect(JSON.stringify(failed)).not.toContain('failed to download asset (503)');
         await expect(access(uv)).rejects.toMatchObject({ code: 'ENOENT' });
       } finally {
         uvRelease.origin = '';
