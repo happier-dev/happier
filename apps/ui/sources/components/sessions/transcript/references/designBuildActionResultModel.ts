@@ -1,6 +1,6 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
-import { DesignBuildAddressV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema,
+import { DESIGN_BUILD_SAVE_REQUIRES_PERSON, DesignBuildAddressV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema,
     type DesignBuildActionResultReference } from '@happier-dev/plugins-design/build-result';
 import { readContributedActionCall } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -22,19 +22,23 @@ export type WaitingDesignBuildSave = Readonly<{
 const requesterRefusal = refuseActionOnSessionWithoutRequesterSignInV1();
 
 export function readDesignBuildActionResultReference(tool: ToolCall): DesignBuildActionResultReference | WaitingDesignBuildSave | null {
-    if (tool.state !== 'completed') return null;
+    if (tool.state !== 'completed' && tool.state !== 'error') return null;
     const call = readContributedActionCall(tool.name, tool.input);
     if (!call || !isDesignBuildSaveAction(call.action)) return null;
     const input = call.input;
     const address = DesignBuildAddressV1Schema.safeParse(isRecord(input) ? { designArtifactRef: input.designArtifactRef } : null);
     if (!address.success) return null;
     for (const candidate of readHappierActionToolResultCandidates(tool.result, tool.input)) {
-        if (isRecord(candidate) && candidate.ok === false && candidate.errorCode === requesterRefusal.errorCode
-            && candidate.effectAttempted === false && isRecord(candidate.failureCause)
-            && candidate.failureCause.nativeErrorReason === requesterRefusal.failureCause.nativeErrorReason) {
+        if (isRecord(candidate) && candidate.effectAttempted === false
+            && (candidate.ok === false || (candidate.ok === undefined && typeof candidate.error === 'string'))
+            && (candidate.errorCode === DESIGN_BUILD_SAVE_REQUIRES_PERSON
+                || (candidate.errorCode === requesterRefusal.errorCode
+                    && isRecord(candidate.failureCause)
+                    && candidate.failureCause.nativeErrorReason === requesterRefusal.failureCause.nativeErrorReason))) {
             const save = DesignBuildSaveInputV1Schema.safeParse(input);
             if (save.success) return { kind: 'waiting', designArtifactRef: save.data.designArtifactRef, input: save.data };
         }
+        if (tool.state === 'error') continue;
         const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
         const result = DesignBuildSaveResultV1Schema.safeParse(output);
         if (result.success) return { ...address.data, ...result.data };

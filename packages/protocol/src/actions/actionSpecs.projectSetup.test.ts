@@ -273,7 +273,8 @@ describe('Project preparation Action contracts', () => {
     expect(check('/repo ', ' notes ')).toEqual({ ok: true, path: '/repo / notes ' });
     expect(check('/repo ', '/repo /notes ')).toEqual({ ok: true, path: '/repo /notes ' });
     expect(check('/repo ', '/repo/notes ')).toEqual({ ok: false, reason: 'outside_root' });
-    expect(check('/repo ', '..\\escape')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('/repo ', '..\\escape')).toEqual({ ok: true, path: '/repo /..\\escape' });
+    expect(check('/repo ', '../escape')).toEqual({ ok: false, reason: 'outside_root' });
     expect(check('C:\\repo', 'apps\\cli')).toEqual({ ok: true, path: 'C:\\repo\\apps\\cli' });
     expect(check('C:\\repo', '..\\outside')).toEqual({ ok: false, reason: 'outside_root' });
 

@@ -223,7 +223,7 @@ export function createPluginSurfaceDesignBuildsService(
         const sessionMachine = repo && readSessionTargetOwnerMetadataFromState(state, { ...scope, sessionId })?.machineId;
         let repositoryMessage: string | undefined;
         const repositoryFiles = new Set<string>();
-        if (repo && repo.machineId !== sessionMachine) {
+        if (repo) {
             const elsewhere = () => new PluginError({ code: 'artifact_design_build_reference_elsewhere', effectAttempted: false });
             if (!sessionMachine) throw elsewhere();
             // Home provides the checkout path for review. Screenshot owns checkout admission and revision matching.
@@ -282,7 +282,7 @@ export function createPluginSurfaceDesignBuildsService(
                 });
                 const outcome = local === undefined
                     ? await runDesignPreviewAction(scope, 'screenshot', input, () => !signal.aborted && account.accountLifetime.isCurrent(), signal,
-                        repo && repositoryMessage ? { machineId: repo.machineId } : undefined)
+                        repo ? { machineId: repo.machineId } : undefined)
                     : { ok: true as const, result: local };
                 if (!outcome.ok) throw new PluginError({ code: outcome.code === 'unavailable' ? outcome.reason : outcome.code });
                 originals.splice(reference.index, 0, reference.openScreenshot(outcome.result));

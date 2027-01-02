@@ -2,7 +2,7 @@ import type { ArtifactDesignBuildReviewV1Schema, ReviewedArtifactDesignBuildAudi
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { DesignBuildSaveInputV1Schema, hasDesignBuildPicturePair } from '@happier-dev/plugins-design/build-result';
+import { designActionJsonSchema, DesignBuildSaveInputV1Schema, hasDesignBuildPicturePair, invalidDesignBuildSchema } from '@happier-dev/plugins-design/build-result';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 
 import type { DesignBuildSaveImage } from '@/api/artifacts/accountArtifactStore';
@@ -24,7 +24,7 @@ export function readDesignBuildMediaPreparation(
     invocation: Pick<PluginInvocationContext, 'session' | 'services' | 'signal'>,
 ) {
     const parsed = DesignBuildSaveInputV1Schema.safeParse(input);
-    if (!parsed.success) throw new PluginError({ code: 'artifact_design_build_input_invalid', effectAttempted: false });
+    if (!parsed.success) return invalidDesignBuildSchema(parsed.error, designActionJsonSchema(DesignBuildSaveInputV1Schema));
     const { requestId, sessionId, views, designArtifactRef: { serverId, artifactId } } = parsed.data;
     if (!hasDesignBuildPicturePair(views)) return undefined;
     const unavailable = () => new PluginError({ code: 'plugin_session_media_unavailable', effectAttempted: false });

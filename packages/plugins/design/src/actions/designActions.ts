@@ -558,6 +558,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         /** What an Agent reads when it looks for the Action to use. */
         description?: string;
         invokingUi?: true;
+        invalidInput?: (error: z.core.$ZodError, schema: PluginJsonSchema) => never;
         settings?: boolean;
         hostAccess?: DesignAccountAction['hostAccess'];
         scopes?: DesignAccountAction['scopes'];
@@ -583,6 +584,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         confirmLabel,
         inputFields: [{ path: `${options.checkoutDestination}.path`, title: repoApprovalPath }],
     };
+    const inputSchema = designActionJsonSchema(input);
     return {
         title,
         ...(options.description ? { description: options.description } : {}),
@@ -610,10 +612,11 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
             ? { confirmationWhen: { presentUserUi: false } } : {}),
         ...(options.hostAccess || options.settings
             ? { hostAccess: [...(options.hostAccess ?? []), ...(options.settings ? [accountStorageId] : [])] } : {}),
-        inputSchema: designActionJsonSchema(input),
+        inputSchema,
         run(value: JsonValue, context: PluginAccountActionContext) {
             const parsed = z.safeParse(input, value);
             if (!parsed.success) {
+                if (options.invalidInput) options.invalidInput(parsed.error, inputSchema);
                 const issue = deepestIssue(parsed.error.issues);
                 fail('design_invalid_edit', issue?.path.length
                     ? `The Design Action input is invalid at ${issue.path.map(String).join('.')}: ${issue.message}`

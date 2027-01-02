@@ -73,7 +73,7 @@ export const ProjectCrewAttachmentV1Schema = lazyZodSchema(() => z.strictObject(
   purpose: z.literal('crew'), ref: ProjectCrewRefV1Schema,
 }));
 export const ProjectDesignBreakpointsV1Schema = lazyZodSchema(() => z.array(z.number().check(z.int(), z.positive()))
-  .check(z.minLength(1), z.refine(widths => new Set(widths).size === widths.length)));
+  .check(z.minLength(1), z.refine(widths => new Set(widths).size === widths.length, { message: 'Breakpoint widths must be unique.' })));
 export const SourceAttachmentV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
   z.strictObject({ purpose: z.literal('context'), entry: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PromptStackEntryV1Schema, { ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema) })) }),
   z.strictObject({ purpose: z.literal('dashboard'), ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema) }),

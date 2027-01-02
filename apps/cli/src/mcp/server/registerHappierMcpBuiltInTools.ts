@@ -13,17 +13,19 @@ import { projectAgentBrowserSnapshot } from '@happier-dev/protocol/browser/autom
 import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
-import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { z } from 'zod';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
-import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { formatHappierMcpToolFailure } from './formatHappierMcpToolFailure';
 import { logger } from '@/ui/logger';
 import { HappierMcpStructuredContentSchema, toMcpToolInputSchema } from './toolSchemas';
 import { SessionMediaUnavailableError } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { projectActionResultImages } from './projectActionResultImages';
 
 import { startMcpToolProgress } from './mcpToolProgress';
+
+export { formatHappierMcpToolFailure } from './formatHappierMcpToolFailure';
 
 type McpToolRegistrationMetadata = Pick<RegisteredTool, 'title' | 'description' | 'annotations' | '_meta'> & Readonly<{
     inputSchema: z.ZodType;
@@ -133,21 +135,6 @@ function augmentProjectExecutionOutputReadResult(requestedActionId: unknown, res
     return {
         ...record,
         text: Buffer.concat(chunks).toString('utf8'),
-    };
-}
-
-export function formatHappierMcpToolFailure(result: Extract<HappierBuiltInToolDispatchResult, { ok: false }>,
-    voice?: Readonly<{ actionId?: unknown }>): CallToolResult {
-    const refusal = projectActionExecuteFailure(result);
-    // An older computer still answers with the bare code.
-    const provider = readProviderRefusalV1(refusal);
-    const { ok: _ok, ...failure } = projectActionFailureForAgentV1(provider ? { ...refusal, error: describeProviderRefusalV1(provider) } : refusal, voice);
-    return {
-        content: [{ type: 'text', text: JSON.stringify({
-            ...failure,
-            ...(result.candidates === undefined ? {} : { candidates: result.candidates }),
-        }) }],
-        isError: true,
     };
 }
 

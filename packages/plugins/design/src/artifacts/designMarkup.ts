@@ -344,7 +344,8 @@ const LayerElementV1Schema = z.strictObject({
     ...CanvasLayerElementV1Schema.shape, styles: DesignStylesV1Schema,
 }).refine(node => (node.namespace === 'html' ? htmlTags : svgTags).has(node.tag)
     && Object.entries(node.attributes).every(([key, value]) => key === DESIGN_TARGET_ATTRIBUTE || allowedAttribute(node.namespace, key, value))
-    && (node.assetId === undefined || node.namespace === 'html' && node.tag === 'img'))
+    && (node.assetId === undefined || node.namespace === 'html' && node.tag === 'img'),
+    { message: 'Use supported HTML or SVG tags and attributes, and reference an asset only from an HTML image.' })
     .transform(node => {
         // The old generic data-attribute rule could already have stored this name with arbitrary text.
         const target = node.attributes[DESIGN_TARGET_ATTRIBUTE];
@@ -368,7 +369,8 @@ export function isDesignForest<T>(roots: readonly string[], nodes: Record<string
 }
 
 export const DesignLayerTreeV1Schema = z.strictObject({ ...CanvasLayerTreeV1Schema.shape, nodes: z.record(designId, DesignLayerV1Schema) })
-    .refine(tree => isDesignForest(tree.roots, tree.nodes, node => node.kind === 'element' ? node.children : []));
+    .refine(tree => isDesignForest(tree.roots, tree.nodes, node => node.kind === 'element' ? node.children : []),
+        { message: 'Each layer must be reachable exactly once from the roots.' });
 export type DesignLayerTreeV1 = z.infer<typeof DesignLayerTreeV1Schema>;
 export type DesignLayerV1 = z.infer<typeof DesignLayerV1Schema>;
 

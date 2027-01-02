@@ -6,6 +6,8 @@ import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { createSessionAccessFixture, createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { DESIGN_STUDIO_ID } from '@happier-dev/plugins-design/studio-paths';
 
@@ -263,6 +265,11 @@ it.each([
         return { ...machine, access: shared.access };
     });
     await publishMachineInventoryForTest(account.accountLifetime.scope, machines);
+    home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+        body: createPlainProjectAccountRowListFixture({ workspaceRefs: [{
+            id: 'repo', rootPath: '/work/storefront', machineId: 'machine-1', serverId, label: 'Storefront', createdAtMs: 1,
+        }] }),
+    });
     const path = `/v1/artifacts/${artifactId}/design-builds`;
     home.answer(serverId, `POST ${path}/admission`, { body: { readers: [] } });
     type Upload = ReturnType<typeof ArtifactDesignBuildUploadV1Schema.parse>;
@@ -292,7 +299,8 @@ it.each([
     onTestFinished(card.restore);
     const screen = await card.render();
     const { Modal } = await import('@/modal');
-    const confirm = vi.spyOn(Modal, 'confirm');
+    const answer = createDeferred<boolean>();
+    const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(answer.promise);
     await vi.waitFor(() => expect(screen.findByTestId(SAVE_BUTTON)).toBeTruthy());
     await act(async () => screen.pressByTestId(SAVE_BUTTON));
     if (!drawn) {
@@ -301,10 +309,16 @@ it.each([
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.designBuild.designElsewhere'));
         expect(screenshot).not.toHaveBeenCalled();
         expect(uploads).toHaveLength(0);
+        expect(confirm).not.toHaveBeenCalled();
         return;
     }
-    expect(await dispatch.mock.results[0]?.value).toMatchObject({ ok: true, result: { number: 1 } });
-    expect(confirm).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(screenshot).not.toHaveBeenCalled();
+    expect(uploads).toHaveLength(0);
+    await act(async () => {
+        answer.resolve(true);
+        expect(await dispatch.mock.results[0]?.value).toMatchObject({ ok: true, result: { number: 1 } });
+    });
     expect(screenshot).toHaveBeenCalledTimes(1);
     expect(screenshot).toHaveBeenCalledWith(expect.objectContaining({ ref: expect.objectContaining({ machineId: repoMachineId }), frameRevision: 7 }));
     expect(screenshot.mock.calls[0]?.[0]).not.toHaveProperty('destination');

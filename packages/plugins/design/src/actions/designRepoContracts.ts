@@ -26,17 +26,18 @@ const repoPath = z.string().refine(path => {
     if (!isPortableRelativePath(path) || !path.startsWith(`${DESIGN_REPO_DIRECTORY}/`)) return false;
     const [slug, manifest, ...suffix] = path.slice(DESIGN_REPO_DIRECTORY.length + 1).split('/');
     return !!slug && manifest === DESIGN_REPO_MANIFEST && suffix.length === 0;
-});
+}, { message: `Must be ${DESIGN_REPO_DIRECTORY}/<id>/${DESIGN_REPO_MANIFEST}` });
 export const DesignRepoRefSchema = z.strictObject({ kind: z.literal('repo'), ...workspaceAddress, path: repoPath });
 export type DesignRepoRef = z.infer<typeof DesignRepoRefSchema>;
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
-const operandPath = z.string().regex(/^(?:frames|assets)\/[^/]+$/u).refine(isPortableRelativePath);
-const checkoutPath = z.string().refine(isPortableRelativePath);
+const operandPath = z.string().refine(path => /^(?:frames|assets)\/[^/]+$/u.test(path) && isPortableRelativePath(path),
+    { message: 'Must be a portable relative path under frames/ or assets/' });
+const checkoutPath = z.string().refine(isPortableRelativePath, { message: 'Keys must be portable relative checkout paths' });
 export const DesignRepoSaveBasisSchema = z.strictObject({
     manifestHash: sha256, files: z.record(operandPath, sha256),
     systemFiles: z.record(checkoutPath, sha256.nullable()).optional(),
-    assetFiles: z.record(designId, operandPath.refine(path => path.startsWith('assets/'))).optional(),
+    assetFiles: z.record(designId, operandPath.refine(path => path.startsWith('assets/'), { message: 'Must be under assets/' })).optional(),
 });
 export type DesignRepoSaveBasis = z.infer<typeof DesignRepoSaveBasisSchema>;
 

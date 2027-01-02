@@ -8,6 +8,7 @@ import { decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonVal
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
 import { designSessionImageAccess } from './designSourceActions.js';
+import { DESIGN_BUILD_SAVE_REQUIRES_PERSON, invalidDesignBuildInput, invalidDesignBuildSchema } from '../artifacts/designBuildInputFailure.js';
 import { isRasterImage } from '../artifacts/designMediaImport.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { readBuildObservationDispositions, readBuildRepairs, readBuildRightSince, savedDesignBuildOrigin, setBuildFollowup, setBuildObservationDecision,
@@ -134,20 +135,38 @@ async function savePickedBuild(input: PickedSave, context: PluginAccountActionCo
 
 async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schema>, context: PluginAccountActionContext): Promise<z.output<typeof DesignBuildSaveResultV1Schema>> {
     const { requestId, designArtifactRef, sessionId, views, failedLook, selection, ...facts } = input;
-    const viewIds = new Set(views.map(view => view.id));
-    const observations = facts.observations ?? [];
-    if (viewIds.size !== views.length
-        || views.some(view => (!view.reference && !view.missing?.reference) || (!view.built && !view.missing?.built))
-        || observations.some(({ viewId, also }) => !viewIds.has(viewId) || also?.some(other => !viewIds.has(other.viewId)))
-        || new Set(observations.map(observation => observation.id)).size !== observations.length
-        || new Set(observations.map(observation => observation.number)).size !== observations.length) {
-        fail('artifact_design_build_input_invalid');
-    }
+    const viewIds = new Set<string>();
+    views.forEach((view, index) => {
+        const path = `views[${index}]`;
+        if (viewIds.has(view.id)) invalidDesignBuildInput(`${path}.id`, 'Each view must have a unique ID');
+        viewIds.add(view.id);
+        if (!view.reference && !view.missing?.reference) {
+            invalidDesignBuildInput(`${path}.reference`, 'Provide a reference picture or declare it missing');
+        }
+        if (!view.built && !view.missing?.built) {
+            invalidDesignBuildInput(`${path}.built`, 'Provide a built picture or declare it missing');
+        }
+    });
+    const observationIds = new Set<string>();
+    const observationNumbers = new Set<number>();
+    facts.observations?.forEach(({ id, number, viewId, also }, index) => {
+        const path = `observations[${index}]`;
+        if (!viewIds.has(viewId)) invalidDesignBuildInput(`${path}.viewId`, 'Identify a view in views');
+        also?.forEach((other, related) => {
+            if (!viewIds.has(other.viewId)) invalidDesignBuildInput(`${path}.also[${related}].viewId`, 'Identify a view in views');
+        });
+        if (observationIds.has(id)) invalidDesignBuildInput(`${path}.id`, 'Each observation must have a unique ID');
+        if (observationNumbers.has(number)) invalidDesignBuildInput(`${path}.number`, 'Each observation must have a unique number');
+        observationIds.add(id);
+        observationNumbers.add(number);
+    });
     const canRender = context.services.designBuilds?.renderMissingReferences;
     const recoverReferences = canRender?.(selection.kind === 'repo' ? selection.ref.machineId : undefined) === true;
     const needsRender = (view: typeof views[number]) => recoverReferences && !view.reference && !!view.built;
     if (!hasDesignBuildPicturePair(views) && !views.some(needsRender)) {
-        if (failedLook && failedLook.viewIds.every(id => viewIds.has(id))) {
+        if (failedLook) {
+            const unknownView = failedLook.viewIds.findIndex(id => !viewIds.has(id));
+            if (unknownView !== -1) invalidDesignBuildInput(`failedLook.viewIds[${unknownView}]`, 'Identify a view in views');
             const number = await readNewestBuildNumber(buildHost(context), designArtifactRef);
             if (number !== undefined) {
                 const failedIds = new Set(failedLook.viewIds);
@@ -165,9 +184,16 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
             }
             return { ...(number === undefined ? {} : { number }), failedLook };
         }
-        // A Built needs a pair. Only the admitted App Save can recover a missing reference.
-        fail(canRender && views.some(view => !!view.built)
-            ? 'artifact_design_build_reference_elsewhere' : 'artifact_design_build_input_invalid');
+        const renderedViews = views.filter(view => view.built);
+        if (renderedViews.length && canRender) fail('artifact_design_build_reference_elsewhere');
+        if (renderedViews.length && selection.kind === 'repo') {
+            if (renderedViews.some(({ frameId }) => !Object.hasOwn(selection.frameRevisions ?? {}, frameId))) {
+                invalidDesignBuildInput('selection.frameRevisions', 'Pin each frame whose reference picture is missing');
+            }
+            throw new PluginError({ code: DESIGN_BUILD_SAVE_REQUIRES_PERSON, effectAttempted: false, retryable: false,
+                message: 'A person must press Save in the Session. Do not retry this Action.' });
+        }
+        invalidDesignBuildInput('views', 'Provide a reference and built picture for the same view');
     }
     const { frameRevisions, ...originalSelection } = selection;
     const savedSelection = originalSelection.kind === 'mix'
@@ -391,16 +417,16 @@ export async function isOlderDesignBuild({ designArtifactRef, number }: z.output
 
 export const designBuildActions = {
     [ids.builtSave]: defineDesignAccountAction(ids.builtSave, 'Save Build', DesignBuildSaveInputV1Schema, true, saveDesignBuild,
-        { changesAccount: true, editsRefArtifact: 'designArtifactRef', scopes: ['global', 'session'], invokingUi: true,
+        { invalidInput: invalidDesignBuildSchema, changesAccount: true, editsRefArtifact: 'designArtifactRef', scopes: ['global', 'session'], invokingUi: true,
             surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
             sessionTarget: { field: 'sessionId', cardinality: 'one' }, hostAccess: [designSessionImageAccess.id] }),
     [ids.builtAddPicture]: {
         ...defineDesignAccountAction(ids.builtAddPicture, 'Add a picture', DesignBuildPickedSaveInputV1Schema, true, savePickedBuild,
-            { changesAccount: true, editsRefArtifact: 'designArtifactRef', personOnly: true, surfaces: ['ui', 'plugin'] }),
+            { invalidInput: invalidDesignBuildSchema, changesAccount: true, editsRefArtifact: 'designArtifactRef', personOnly: true, surfaces: ['ui', 'plugin'] }),
         confirmationWhen: { presentUserUi: false },
     },
     [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', listInput, false, listDesignBuilds,
-        { returnsContent: 'files' }),
+        { invalidInput: invalidDesignBuildSchema, returnsContent: 'files' }),
     [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false,
         async (input, context) => {
             const { picture, designArtifactRef, number } = input;
@@ -410,13 +436,14 @@ export const designBuildActions = {
                 return { number, picture: { data: encodeBase64(bytes), mime: 'image/png' as const } };
             }
             return readDesignBuild(input, context, input.projection === undefined);
-        }, { returnsContent: 'files' }),
+        }, { invalidInput: invalidDesignBuildSchema, returnsContent: 'files' }),
     [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, writeDesignBuildDecision,
-        { changesAccount: true, editsRefArtifact: 'designArtifactRef' }),
+        { invalidInput: invalidDesignBuildSchema, changesAccount: true, editsRefArtifact: 'designArtifactRef' }),
     [ids.builtDelete]: defineDesignAccountAction(ids.builtDelete, 'Delete Build', DesignBuildNumberAddressV1Schema, true,
         ({ designArtifactRef, number }, context) => buildHost(context).delete(designArtifactRef, number),
         {
             changesAccount: true,
+            invalidInput: invalidDesignBuildSchema,
             destructive: true,
             confirmation: {
                 title: 'Delete Built',

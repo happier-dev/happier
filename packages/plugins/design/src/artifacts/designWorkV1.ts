@@ -23,7 +23,8 @@ export const DesignViewportV1Schema = z.strictObject({
     minWidth: z.number().int().positive().optional(), maxWidth: z.number().int().positive().optional(),
     /** The size came with one frame: frames that follow the Work's sizes don't draw at it. */
     frameOnly: z.literal(true).optional(),
-}).refine(value => value.minWidth === undefined || value.maxWidth === undefined || value.minWidth <= value.maxWidth);
+}).refine(value => value.minWidth === undefined || value.maxWidth === undefined || value.minWidth <= value.maxWidth,
+    { message: 'The minimum viewport width must be at most the maximum width.' });
 
 export const DesignFrameV1Schema = z.strictObject({
     frameId: designId, frameRevision: z.number().int().positive(), layerTree: DesignLayerTreeV1Schema,

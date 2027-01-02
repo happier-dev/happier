@@ -26,7 +26,13 @@ it('refuses duplicate view IDs, observation IDs, and observation numbers before 
     const action = designBuildActions[DESIGN_ACTION_IDS.builtSave];
     await expect(action.run(input, context)).resolves.toEqual({ number: 1 });
     save.mockClear();
-    const refusal = { code: 'artifact_design_build_input_invalid' };
+    const refusal = { code: 'artifact_design_build_input_invalid', data: { effectAttempted: false } };
+    await expect.soft(async () => action.run({ ...input, views: [{ ...view, built: { ...picture, width: 'private-value' } }] }, context))
+        .rejects.toMatchObject({ ...refusal, message: 'views[0].built.width: Expected number' });
+    await expect.soft(action.run({ ...input, views: [{ ...view, reference: undefined }], observations: [] }, context))
+        .rejects.toMatchObject({ ...refusal, message: 'views[0].reference: Provide a reference picture or declare it missing' });
+    await expect.soft(async () => designBuildActions[DESIGN_ACTION_IDS.builtRead].run({ designArtifactRef: input.designArtifactRef, number: 'private-value' }, context))
+        .rejects.toMatchObject({ ...refusal, message: 'number: Expected number' });
     await expect.soft(action.run({ ...input, views: [view, { ...mobile, id: view.id }], observations: [observation] }, context))
         .rejects.toMatchObject(refusal);
     await expect.soft(action.run({ ...input, observations: [observation, { ...next, id: observation.id }] }, context))

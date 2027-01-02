@@ -53,8 +53,8 @@ export function isDesignColorValue(value: string): boolean {
     return false;
 }
 
-const colorParameterValue = z.string().trim().min(1).refine(isDesignColorValue);
-const parameterToken = z.string().refine(token => token.startsWith('--') && isDesignCssProperty(token)).optional();
+const colorParameterValue = z.string().trim().min(1).refine(isDesignColorValue, { message: 'Use a supported CSS color or color token.' });
+const parameterToken = z.string().refine(token => token.startsWith('--') && isDesignCssProperty(token), { message: 'Use a CSS custom property name.' }).optional();
 
 export function isDesignParameterRangeValue(range: { min: number; max: number; step?: number }, value: number): boolean {
     if (!Number.isFinite(value) || value < range.min || value > range.max) return false;
@@ -70,11 +70,13 @@ export const DesignParameterV1Schema = z.discriminatedUnion('kind', [
         defaultValue: colorParameterValue.optional() }),
     z.strictObject({ ...parameterField, kind: z.literal('range'), token: parameterToken, min: z.number(), max: z.number(),
         step: z.number().positive().optional(), unit: z.string().regex(/^(?:[a-zA-Z]+|%)$/u).optional(), defaultValue: z.number().optional() })
-        .refine(range => range.min <= range.max && (range.defaultValue === undefined || isDesignParameterRangeValue(range, range.defaultValue))),
+        .refine(range => range.min <= range.max && (range.defaultValue === undefined || isDesignParameterRangeValue(range, range.defaultValue)),
+            { message: 'The minimum must be at most the maximum, and the default must fit the range and step.' }),
     z.strictObject({ ...parameterField, kind: z.literal('enum'), options: z.array(z.string().min(1)).min(1), token: parameterToken,
         defaultValue: z.string().optional() })
         .refine(parameter => new Set(parameter.options).size === parameter.options.length
-            && (parameter.defaultValue === undefined || parameter.options.includes(parameter.defaultValue))),
+            && (parameter.defaultValue === undefined || parameter.options.includes(parameter.defaultValue)),
+        { message: 'Options must be unique and include the default when one is given.' }),
     z.strictObject({ ...parameterLabel, kind: z.literal('boolean'), defaultValue: z.boolean().optional() }),
     z.strictObject({ ...parameterField, kind: z.literal('mode'), defaultModeId: z.optional(designId) }),
 ]);

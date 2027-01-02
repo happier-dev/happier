@@ -46,12 +46,12 @@ export function projectDesignBreakpoints(input: Readonly<{
     };
 }
 
-export const DesignTokensV1Schema = z.record(z.string().regex(designCssCustomPropertyPattern), z.string().refine(isDesignCssValue));
+export const DesignTokensV1Schema = z.record(z.string().regex(designCssCustomPropertyPattern), z.string().refine(isDesignCssValue, { message: 'Use a supported CSS value.' }));
 export const DesignTokenModeV1Schema = z.strictObject({
     id: designId, name: z.string().min(1), kind: z.enum(['light', 'dark', 'custom']), tokens: DesignTokensV1Schema,
 });
 export const DesignTokenModesV1Schema = z.array(DesignTokenModeV1Schema)
-    .refine(modes => new Set(modes.map(mode => mode.id)).size === modes.length);
+    .refine(modes => new Set(modes.map(mode => mode.id)).size === modes.length, { message: 'Theme mode IDs must be unique.' });
 export type DesignTokenModeV1 = z.infer<typeof DesignTokenModeV1Schema>;
 
 export const DesignBlockV1Schema = z.strictObject({

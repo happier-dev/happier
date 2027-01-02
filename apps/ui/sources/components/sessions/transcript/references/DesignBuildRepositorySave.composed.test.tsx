@@ -1,6 +1,7 @@
 import { act } from 'react-test-renderer';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { ArtifactDesignBuildUploadV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -13,7 +14,9 @@ import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { decodeBinaryUploadMetadataV1 } from '@happier-dev/transfers';
-import { createDeferred, makeToolCall, renderScreen } from '@/dev/testkit';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createMachineMetadataFixture, createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -28,16 +31,55 @@ const repoMachineId = 'studio-machine';
 const saveButton = 'transcript-design-build-save';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=', 'base64');
 const firstCheckout = { id: 'repository', rootPath: '/work/storefront' };
+const literalRootName = ['store', 'front', ''].join(String.fromCharCode(92));
+const literalCheckout = { id: 'literal-checkout', rootPath: `/work/${literalRootName}` };
 const secondCheckout = { id: 'other-repository', rootPath: String.raw`D:\work\storefront` };
 const basis = { manifestHash: 'a'.repeat(64), files: {} };
 
-it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied', 'refused', 'offline', 'agent', 'home-503', 'home-429'] as const)(
+async function reduceMcpFailure(
+    provider: 'claude' | 'codex',
+    input: unknown,
+    failure: ActionExecuteFailure,
+) {
+    const formatterModule = '../../../../../../cli/src/mcp/server/formatHappierMcpToolFailure';
+    const { formatHappierMcpToolFailure } = await vi.importActual<{
+        formatHappierMcpToolFailure: (failure: ActionExecuteFailure) => { isError: boolean; content: readonly unknown[] };
+    }>(formatterModule);
+    const formatted = formatHappierMcpToolFailure(failure);
+    const name = 'mcp__happier__action_execute';
+    const callId = 'repository-build-call';
+    const call = provider === 'claude' ? {
+        type: 'output', data: { type: 'assistant', uuid: 'call', message: {
+            role: 'assistant', content: [{ type: 'tool_use', id: callId, name, input }],
+        } },
+    } : { type: 'codex', data: { type: 'tool-call', callId, name, input, id: 'call' } };
+    const result = provider === 'claude' ? {
+        type: 'output', data: { type: 'user', uuid: 'result', message: {
+            role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, is_error: formatted.isError, content: formatted.content }],
+        } },
+    } : { type: 'codex', data: { type: 'tool-result', callId, id: 'result', output: formatted, isError: formatted.isError } };
+    const normalized = [call, result].map((content, index) => normalizeRawMessage(
+        index === 0 ? 'call' : 'result', null, index + 1, { role: 'agent', content }, { seq: index + 1 },
+    ));
+    const [calling, failed] = normalized;
+    if (!calling || !failed) throw new Error('Expected the provider tool call and result to normalize');
+    const message = reducer(createReducer(), [calling, failed]).messages.find(item => item.kind === 'tool-call');
+    if (!message) throw new Error('Expected a transcript tool call');
+    expect(message.tool.state).toBe('error');
+    return message.tool;
+}
+
+it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied', 'refused', 'offline', 'agent', 'agent-codex', 'restricted-codex', 'unexpected-claude',
+    'unexpected-codex', 'session-checkout', 'session-checkout-widened', 'posix-backslash', 'home-503', 'home-429'] as const)(
     'handles a repository Build press for %s', async mode => {
-    const checkout = mode === 'other-checkout' ? secondCheckout : firstCheckout;
+    const ownCheckout = mode === 'session-checkout' || mode === 'session-checkout-widened';
+    const widened = mode === 'widened' || mode === 'session-checkout-widened';
+    const checkout = mode === 'other-checkout' ? secondCheckout : mode === 'posix-backslash' ? literalCheckout : firstCheckout;
     const repo = { kind: 'repo', workspaceId: checkout.id, machineId: repoMachineId,
         path: mode === 'other-design' ? '.happier/designs/other/work.json' : '.happier/designs/checkout/work.json' };
     const displayedPath = mode === 'other-checkout' ? String.raw`D:\work\storefront\.happier\designs\checkout\work.json`
-        : mode === 'other-design' ? '/work/storefront/.happier/designs/other/work.json'
+        : mode === 'posix-backslash' ? `${literalCheckout.rootPath}/.happier/designs/checkout/work.json`
+            : mode === 'other-design' ? '/work/storefront/.happier/designs/other/work.json'
             : '/work/storefront/.happier/designs/checkout/work.json';
     const transfer = await createWorkspaceFileDownloadHarness({ host: 'desktop', bytes: png, name: 'built.png' });
     onTestFinished(async () => { vi.restoreAllMocks(); await transfer.reset(); });
@@ -78,7 +120,7 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     const savePath = `/v1/artifacts/${artifactId}/design-builds`;
     const session = createSessionFixture({
         id: sessionId, serverId, ownerAccountId: accountId, access: createSessionAccessFixture('owner'),
-        metadata: { path: transfer.scope.rootPath, machineId: transfer.scope.machineId, homeDir: '/home/person', host: 'session-computer' },
+        metadata: { path: transfer.scope.rootPath, machineId: ownCheckout ? repoMachineId : transfer.scope.machineId, homeDir: '/home/person', host: 'session-computer' },
     });
     const store = getStorage();
     store.setState({ sessions: { ...store.getState().sessions, [sessionId]: session } });
@@ -91,13 +133,13 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     const serverIdentityId = account.serverIdentityId;
     if (!serverIdentityId) throw new Error('Missing Home identity');
     const rowsRoute = `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
-    const rows = { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [firstCheckout, secondCheckout].map(entry => ({
+    const rows = { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [firstCheckout, secondCheckout, literalCheckout].map(entry => ({
         ...entry, machineId: repoMachineId, serverId, label: 'Storefront', createdAtMs: 1,
     })) }) };
     const status = mode === 'home-503' ? 503 : mode === 'home-429' ? 429 : undefined;
     home.answer(serverId, rowsRoute, status ? { status, body: { error: 'temporarily_unavailable' } } : rows);
     const reader = { principal: { kind: 'account', accountId: 'new-reader' }, display: { kind: 'person', name: 'New Reader' } };
-    home.answer(serverId, `POST ${savePath}/admission`, mode === 'widened'
+    home.answer(serverId, `POST ${savePath}/admission`, widened
         ? { status: 409, body: { error: 'artifact_design_build_audience_widened', buildNumber: 1, readers: [reader] } }
         : { body: { readers: [] } });
     const uploads: ReturnType<typeof ArtifactDesignBuildUploadV1Schema.parse>[] = [];
@@ -186,17 +228,21 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     const dispatch = vi.spyOn(action, 'runDesignPreviewAction');
     const answer = createDeferred<boolean>();
     const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(answer.promise);
-    const refusal = refuseAgentActionWithoutRequesterSignInV1();
+    const restricted = refuseAgentActionWithoutRequesterSignInV1();
+    const unexpected = mode === 'unexpected-claude' || mode === 'unexpected-codex';
+    let refusal: Parameters<typeof reduceMcpFailure>[2] = unexpected
+        ? { ok: false, errorCode: 'plugin_action_unavailable', error: 'Unexpected tool failure', effectAttempted: false }
+        : restricted;
     const folder = buildSessionMediaSessionDirectory(buildSessionMediaCategoryDirectory('artifacts'), sessionId);
     const input = { designArtifactRef: { serverId, artifactId }, requestId: 'ee129ad7-a36a-4bf0-8073-e855f4eb9d22', sessionId,
         selection: { kind: 'repo', ref: repo, revision: basis, frameRevisions: { checkout: 7 } },
         views: [{ id: 'phone', frameId: 'checkout', viewportId: 'narrow', modeId: 'light',
             built: { mediaId: 'built', mediaKind: 'image', width: 1, height: 1, sizeBytes: png.length,
                 file: { sessionId, storage: 'session', path: `${folder}/built.png`, sha256: hashBinaryContent(png), mimeType: 'image/png' } },
-            missing: { reference: refusal.error },
+            missing: { reference: "The reference was not captured." },
         }],
     };
-    if (mode === 'agent') {
+    if (mode === 'agent' || mode === 'agent-codex') {
         const { launchPluginSurfaceAction } = await import('@/components/plugins/surfaces/launchPluginSurfaceAction');
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         await home.setActionPolicy(serverId, ACTION_INVOKE_ACTION_ID_V1, 'agent', 'allowed');
@@ -206,18 +252,26 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
             hostAction: { execute: createFrontDoorActionExecute(), context: { surface: 'agent', authority: 'account_automation',
                 serverId, expectedAccountId: accountId, defaultSessionId: sessionId } },
         });
-        expect(outcome).toMatchObject({ ok: false, code: 'artifact_design_build_input_invalid' });
+        expect(outcome).toMatchObject({
+            ok: false, code: 'artifact_design_build_save_requires_person', effectAttempted: false,
+        });
         expect(confirm).not.toHaveBeenCalled();
         expect(readRepositoryComputer).not.toHaveBeenCalled();
         expect(screenshot).not.toHaveBeenCalled();
         expect(home.requestsFor(savePath)).toHaveLength(0);
+        if (outcome.ok) throw new Error('Expected the Agent to hand off to a person');
+        refusal = { ok: false, errorCode: outcome.code, effectAttempted: outcome.effectAttempted,
+            error: outcome.message ?? outcome.code };
+    }
+    const tool = await reduceMcpFailure(mode.endsWith('-codex') ? 'codex' : 'claude', {
+        actionId: formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }), input,
+    }, refusal);
+    const screen = await renderScreen(<WaitingCard tool={tool} sessionId={sessionId} serverId={serverId} contentDemand />);
+    if (unexpected) {
+        expect(screen.findByTestId(saveButton)).toBeNull();
+        expect(dispatch).not.toHaveBeenCalled();
         return;
     }
-    const tool = makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
-        input: { actionId: formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }), input },
-        result: { isError: true, content: [{ type: 'text', text: JSON.stringify(refusal) }], structuredContent: refusal },
-    });
-    const screen = await renderScreen(<WaitingCard tool={tool} sessionId={sessionId} serverId={serverId} contentDemand />);
     await vi.waitFor(() => expect(screen.findByTestId(saveButton)).toBeTruthy());
     await act(async () => screen.pressByTestId(saveButton));
     if (status) {
@@ -234,8 +288,8 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     }
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     expect(confirm).toHaveBeenCalledWith(
-        mode === 'widened' ? t('approvals.designBuildPictures.title', { title: 'Checkout' }) : 'Draw the design from its repository?',
-        expect.stringContaining('The picture comes from storefront on Studio. Everyone who can open this design will see it.'),
+        widened ? t('approvals.designBuildPictures.title', { title: 'Checkout' }) : 'Draw the design from its repository?',
+        expect.stringContaining(`The picture comes from ${mode === 'posix-backslash' ? literalRootName : 'storefront'} on Studio. Everyone who can open this design will see it.`),
         expect.objectContaining({ confirmText: t('common.save'), cancelText: t('common.cancel') }),
     );
     const facts = confirm.mock.calls[0]?.[2]?.facts;
@@ -243,7 +297,7 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
         expect(facts?.at(-1)).toEqual({ label: 'File', value: displayedPath });
         expect(facts?.filter(fact => fact.label === 'File')).toHaveLength(1);
     }
-    if (mode === 'widened') {
+    if (widened) {
         expect(facts?.slice(0, -1)).toEqual(expect.arrayContaining([expect.objectContaining({ value: expect.stringContaining('New Reader') })]));
     }
     expect(readRepositoryComputer).not.toHaveBeenCalled();
@@ -251,11 +305,11 @@ it.each(['save', 'widened', 'other-checkout', 'other-design', 'cancel', 'denied'
     expect(home.requestsFor(savePath)).toHaveLength(0);
     let outcome: Awaited<ReturnType<typeof action.runDesignPreviewAction>> | undefined;
     await act(async () => {
-        answer.resolve(mode !== 'cancel');
+        answer.resolve(mode !== 'cancel' && !ownCheckout);
         outcome = await dispatch.mock.results[0]?.value;
     });
     const nested = await dispatch.mock.results[dispatch.mock.calls.findIndex(call => call[1] === 'screenshot')]?.value;
-    if (mode === 'cancel') {
+    if (mode === 'cancel' || ownCheckout) {
         await vi.waitFor(() => expect(screen.findByTestId(saveButton)?.props.disabled).toBe(false));
         expect(readRepositoryComputer).not.toHaveBeenCalled();
         expect(screenshot).not.toHaveBeenCalled();

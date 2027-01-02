@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isAbsoluteWorkspaceRootPathV1, isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1 } from './workspaceRefResolutionV1.js';
+import { isAbsoluteWorkspaceRootPathV1, isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1, resolveWorkspacePathBasenameV1, resolveWorkspaceSubpathV1 } from './workspaceRefResolutionV1.js';
 
 describe('workspace path comparisons', () => {
   it('uses the supplied platform rather than the path spelling for case sensitivity', () => {
@@ -41,6 +41,31 @@ describe('workspace path comparisons', () => {
     expect(isWorkspacePathWithinRootV1('/Repo2', '/Repo', 'posix')).toBe(false);
     expect(isWorkspacePathWithinRootV1('/Repo', '/', 'posix')).toBe(true);
     expect(isWorkspacePathWithinRootV1('/Repo', '', 'posix')).toBe(false);
+  });
+
+  it('preserves POSIX backslashes in a checkout, its basename and its files', () => {
+    const root = '/work/store' + '\\front\\';
+    const file = 'folder' + '\\name' + '/work.json';
+    const path = `${root}/${file}`;
+    expect.soft(resolveWorkspacePathBasenameV1(root)).toBe('store' + '\\front\\');
+    expect.soft(resolveWorkspaceSubpathV1(root, file)).toEqual({ ok: true, path });
+    expect.soft(resolveWorkspaceSubpathV1(root, path)).toEqual({ ok: true, path });
+    expect.soft(resolveWorkspaceSubpathV1(root, '..\\/work.json')).toEqual({ ok: true, path: `${root}/..\\/work.json` });
+    for (const outside of ['../work.json', `${root}/../work.json`, '/work/storefront/work.json']) {
+      expect.soft(resolveWorkspaceSubpathV1(root, outside)).toEqual({ ok: false, reason: 'outside_root' });
+    }
+  });
+
+  it.each([
+    ['/work/storefront/', 'nested/../work.json', '/work/storefront/work.json'],
+    ['D:\\work\\storefront\\', 'nested/../work.json', 'D:\\work\\storefront\\work.json'],
+    ['\\\\studio\\share\\storefront\\', 'nested/../work.json', '\\\\studio\\share\\storefront\\work.json'],
+    ['//studio/share/storefront/', 'nested/../work.json', '//studio/share/storefront/work.json'],
+  ])('normalizes and contains %s on its original platform', (root, candidate, path) => {
+    expect(resolveWorkspacePathBasenameV1(root)).toBe('storefront');
+    expect(resolveWorkspaceSubpathV1(root, candidate)).toEqual({ ok: true, path });
+    expect(resolveWorkspaceSubpathV1(root, path)).toEqual({ ok: true, path });
+    expect(resolveWorkspaceSubpathV1(root, '../work.json')).toEqual({ ok: false, reason: 'outside_root' });
   });
 
   it('compares UNC and extended Windows paths through the same owner', () => {
