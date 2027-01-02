@@ -770,6 +770,7 @@ function facetLoopback(
     Parameters<typeof createRunnerAgentDaemonFacets>[0]['dispatch']
 > {
     return async (input) => {
+        if (!input.createRequest) throw new Error('The facet must build its own daemon request');
         const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(
             JSON.parse(JSON.stringify(
                 input.createRequest('A'.repeat(43)),

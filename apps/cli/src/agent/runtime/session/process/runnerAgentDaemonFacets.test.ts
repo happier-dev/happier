@@ -712,6 +712,7 @@ describe('runner Agent daemon facet adapters', () => {
     const facets = await createRunnerAgentDaemonFacets({
       authority,
       dispatch: async (input) => {
+        if (!input.createRequest) throw new Error('The facet must build its own daemon request');
         const request = input.createRequest('A'.repeat(43));
         if (request.operation.kind !== 'voice.authority.snapshot') {
           throw new Error(`unexpected ${request.operation.kind}`);
@@ -2059,7 +2060,7 @@ describe('runner Agent daemon facet adapters', () => {
       const facets = await createRunnerAgentDaemonFacets({
         authority,
         dispatch: async input => {
-          const { operation } = input.createRequest(daemonCapability, daemonPort);
+          const operation = input.operation ?? input.createRequest(daemonCapability, daemonPort).operation;
           if (operation.kind === 'voice.authority.snapshot') return {
             ok: true, result: { kind: 'voice.authority.snapshot', agentSourceCustody: runnerFixture.binding.sourceCustody, providers: [] },
           };
