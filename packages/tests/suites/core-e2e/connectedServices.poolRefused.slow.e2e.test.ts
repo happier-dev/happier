@@ -8,6 +8,9 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { offersUiProviderDeliverAndResume, showsUiProviderUsageLimitCard } from '@happier-tests/ui-provider-failure-presentation';
+
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readEncryptedAccountWritePolicy, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createQualifiedConnectedAccountGroup, fetchQualifiedConnectedAccountGroup, readRuntimeAuthRecoveryIntent } from '../../src/testkit/connectedServicesRecovery';
@@ -17,11 +20,12 @@ import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { createRunDirs } from '../../src/testkit/runDir';
 import {
   SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1,
-  SESSION_OPEN_ACTION_ID_V1,
   SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
   SESSION_STOP_ACTION_ID_V1,
+  SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
@@ -164,7 +168,7 @@ it.each([
   { backend: 'pi', role: 'guest', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
   { backend: 'pi', role: 'owner', pool: 'exhausted', queueFollower: false, stop: 'without Stop' },
   { backend: 'copilot', role: 'owner', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
-  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Ask and Resume', preference: 'ask', recovery: 'resume' },
+  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Ask and Deliver and resume', preference: 'ask', recovery: 'resume' },
   { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Ask and Send again', preference: 'ask', recovery: 'send_again' },
   { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Ask and Send again on another account', preference: 'ask', recovery: 'switch' },
   { backend: 'pi', role: 'guest', pool: 'direct', queueFollower: true, stop: 'with saved Ask', preference: 'ask' },
@@ -189,6 +193,7 @@ it.each([
     testDir: dir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
     ...(plainAccount ? { daemonAuthentication: 'existing-terminal' } : {}),
     serverEnv: { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_API_RATE_LIMITS_ENABLED: '0',
+      ...(recovery === 'resume' ? { HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1' } : {}),
       ...(plainAccount ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
     },
@@ -268,7 +273,7 @@ it.each([
     });
     expect(grant.status, JSON.stringify(grant.data)).toBe(200);
   }
-  await requester.withPersonActionClient(async execute => {
+  await requester.withPersonActionClient(async (execute, _compose, openSession) => {
     const query = { baseUrl: fixture.server.baseUrl, token: requester.auth.token, sessionId: started.sessionId };
     const prompts = async (): Promise<Array<{ account: string; text: string; model: string; pid: number; atMs?: number }>> => {
       const raw = await readFile(log, 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -307,7 +312,7 @@ it.each([
       return;
     }
     const follower = { localId: randomUUID(), text: 'queued after it' };
-    const resetAtMs = preference ? Date.now() + (preference === 'wait' ? 30_000 : 120_000) : null;
+    const resetAtMs = preference ? Date.now() + (recovery === 'resume' || preference === 'wait' ? 30_000 : 120_000) : null;
     if (queueFollower) {
       expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: follower.text,
         localId: follower.localId, requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
@@ -361,10 +366,50 @@ it.each([
       }
 
       if (recovery === 'resume') {
-        expect(await execute(SESSION_STOP_ACTION_ID_V1, { sessionId: started.sessionId })).toMatchObject({ ok: true });
+        if (resetAtMs === null) throw new Error('Expected the provider to report a reset time');
+        const blocked = (await pending()).find(row => row.localId === localId)?.deliveryStatus;
+        const issue = blocked?.status === 'blocked' ? blocked.runtimeIssueV1 : undefined;
+        if (!issue) throw new Error('Expected a quota refusal on the original input');
+        const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
+        const inspectQuotaCard = async (active: boolean) => {
+          const { sessionBefore, metadata } = await readDecryptedSessionMetadataV2({ ...query, accountEncryptionMode: 'plain' });
+          expect(sessionBefore.active).toBe(active);
+          for (const nowMs of [resetAtMs - 1, resetAtMs + 1]) {
+            expect(showsUiProviderUsageLimitCard({ session: sessionBefore, metadata, nowMs })).toBe(false);
+          }
+          // The queued input's fingerprint lets us probe the Action even though no card offers it.
+          const probe = await execute(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable, {
+            sessionId: started.sessionId,
+            issueFingerprint,
+            resumePromptMode: 'standard',
+          });
+          expect(probe, JSON.stringify(probe)).toMatchObject({ ok: false });
+        };
+
+        await inspectQuotaCard(true);
+        const stopped = await execute(SESSION_STOP_ACTION_ID_V1, {
+          sessionId: started.sessionId, stopIntent: 'explicit_stop',
+        });
+        expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
         await waitFor(async () => !(await fetchSessionV2(query.baseUrl, query.token, query.sessionId)).active,
           { timeoutMs: 40_000, context: 'the Session is stopped with its original message still pending' });
-        await writeFile(refusalGate, String(Date.now()));
+        expect(Date.now()).toBeLessThan(resetAtMs);
+        await inspectQuotaCard(false);
+        await waitFor(() => Date.now() >= resetAtMs, { timeoutMs: 45_000, context: 'the provider limit has reset' });
+        expect(await prompts()).toHaveLength(1);
+        expect((await pending()).map(row => row.localId)).toEqual([localId, follower.localId]);
+
+        const page = await openSession(started.sessionId);
+        try {
+          await page.readPending();
+          expect(offersUiProviderDeliverAndResume(started.sessionId, localId)).toBe(true);
+          const sent = await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
+            sessionId: started.sessionId, localId, deliveryIntent: 'deliver_and_resume',
+          });
+          expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+        } finally {
+          page.close();
+        }
       } else if (recovery === 'send_again') {
         await writeFile(refusalGate, String(Date.now()));
       } else if (recovery === 'switch') {
@@ -379,12 +424,7 @@ it.each([
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true } });
         expect((await pending()).map(row => row.localId)).toEqual([localId, follower.localId]);
       }
-      if (recovery === 'resume') {
-        await settle(execute('session.pending.action.set', {
-          sessionId: started.sessionId, localId, requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false,
-        }));
-        await settle(execute(SESSION_OPEN_ACTION_ID_V1, { sessionId: started.sessionId, intent: 'resume' }));
-      } else if (recovery) {
+      if (recovery && recovery !== 'resume') {
         const sent = await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
           sessionId: started.sessionId, localId, deliveryIntent: 'interrupt_and_send',
         });
@@ -396,7 +436,7 @@ it.each([
         { timeoutMs: 75_000, context: 'the runner sends the refused message once before the next one' });
       const deliveredAccount = recovery === 'switch' ? 'owner-b' : 'owner-a';
       const attempts = await prompts();
-      if (preference === 'wait') {
+      if (preference === 'wait' || recovery === 'resume') {
         expect(attempts[1]?.atMs).toBeGreaterThanOrEqual(resetAtMs!);
       }
       expect(attempts.map(row => [row.account, row.text])).toEqual([
@@ -427,8 +467,9 @@ it.each([
     const original = transcript.filter(row => row.localId === localId);
     expect(original).toMatchObject([{ accountActor: { accountId: requesterId } }]);
     if (queueFollower) {
-      const queued = transcript.find(row => row.localId === follower.localId);
-      expect(queued?.seq).toBeGreaterThan(original[0]!.seq);
+      const queued = transcript.filter(row => row.localId === follower.localId);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]?.seq).toBeGreaterThan(original[0]!.seq);
     }
     expect(transcript.filter(row => row.localId?.startsWith('connected-service-continuation:'))).toHaveLength(0);
   });
