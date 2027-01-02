@@ -5669,7 +5669,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fromDevice": "С этого устройства",
   "plugins.documentPreviews.officePage.fromDeviceWindow": "Откроется отдельное окно для изображений",
   "plugins.documentPreviews.officePage.fromFiles": "Из «Файлов»",
-  "plugins.documentPreviews.officePage.isChanged": "С тех пор этот файл кто-то изменил. Отсюда отменить изменение нельзя.",
+  "plugins.documentPreviews.officePage.isChanged": "С тех пор этот файл кто-то изменил. Проверьте, есть ли в нём изменение.",
   "plugins.documentPreviews.officePage.isOriginal": "Файл такой же, как был. Изменения в нём нет.",
   "plugins.documentPreviews.officePage.isPrepared": "Изменение есть в файле.",
   "plugins.documentPreviews.officePage.keep": "Оставить",

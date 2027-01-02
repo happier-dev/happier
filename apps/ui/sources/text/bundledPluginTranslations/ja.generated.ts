@@ -5669,7 +5669,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fromDevice": "このデバイスから",
   "plugins.documentPreviews.officePage.fromDeviceWindow": "画像用のウィンドウが開きます",
   "plugins.documentPreviews.officePage.fromFiles": "「ファイル」から",
-  "plugins.documentPreviews.officePage.isChanged": "その後、だれかがこのファイルを変更しました。ここからは元に戻せません。",
+  "plugins.documentPreviews.officePage.isChanged": "その後、だれかがこのファイルを変更しました。変更が入っているか確認してください。",
   "plugins.documentPreviews.officePage.isOriginal": "ファイルは元のままです。変更は入っていません。",
   "plugins.documentPreviews.officePage.isPrepared": "変更はファイルに入っています。",
   "plugins.documentPreviews.officePage.keep": "残す",
