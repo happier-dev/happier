@@ -1,3 +1,6 @@
+import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
+import { serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
+import { editWorkflowYamlLocatorsV1 } from '../../workflows/workflowDocumentYaml.js';
 import { ASSIGNED_ISSUE_INPUT_V1 } from '../../workflows/builtins/examples.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../../workflows/workflowStarterOriginV1.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
@@ -70,6 +73,9 @@ import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowResultRecipie
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
 import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowReplayStartV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
+import type { ActionExecuteResult } from '../actionExecutionResult.js';
+import { projectExternalActionRequesterInvocationContextV1, type ExternalActionRequesterInvocationV1 } from '../../sessions/creation/sessionRequesterBootstrapV1.js';
+import { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
 import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '../actionExecutionResult.js';
@@ -691,10 +697,28 @@ it('refuses locator repair search by another person', async () => {
   }, { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
 });
 
+let receiveLocatorRepairStart: ((input: unknown, invocation: ExternalActionRequesterInvocationV1,
+  context: Pick<ActionExecutorContext, 'actionRequestId' | 'externalActionTarget'>,
+  start: (input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>) => Promise<ActionExecuteResult>) | undefined;
+
+export function useLocatorRepairStartReceiver(receiver: NonNullable<typeof receiveLocatorRepairStart>) {
+  receiveLocatorRepairStart = receiver;
+}
+
 it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }, { mode: 'plain', scenario: 'suite_engine' }, { mode: 'plain', scenario: 'input_engine' }, { mode: 'plain', scenario: 'child_engine' }, { mode: 'plain', scenario: 'agent_unavailable' },
   { mode: 'plain', scenario: 'suite_loop' }, { mode: 'plain', scenario: 'suite_loop_reordered' }, { mode: 'plain', scenario: 'suite_branch' }, { mode: 'plain', scenario: 'token_suite' }, { mode: 'e2ee', scenario: 'token_suite' }, { mode: 'plain', scenario: 'suite_shared_setup' },
   { mode: 'plain', scenario: 'unreadable_child' }, { mode: 'plain', scenario: 'second_saved_control' },
-  { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'plain', scenario: 'token_repository' }, { mode: 'e2ee', scenario: 'token_repository' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' },
+  { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'plain', scenario: 'repository_input_consent' },
+  { mode: 'plain', scenario: 'repository_unapproved_before_accept' }, { mode: 'plain', scenario: 'repository_grant_unavailable' },
+  { mode: 'plain', scenario: 'repository_repair_of_repeat' },
+  { mode: 'plain', scenario: 'repository_repair_of_repair' },
+  { mode: 'plain', scenario: 'repository_relay_unrelated_yaml_edit' },
+  { mode: 'plain', scenario: 'repository_relay_changed_value' },
+  { mode: 'plain', scenario: 'repository_relay_agent' }, { mode: 'plain', scenario: 'repository_relay_plugin' },
+  { mode: 'plain', scenario: 'repository_relay_trigger' }, { mode: 'plain', scenario: 'repository_relay_assistant' },
+  { mode: 'plain', scenario: 'repository_relay_other_account' },
+  { mode: 'plain', scenario: 'repository_edited_before_accept' }, { mode: 'plain', scenario: 'repository_edited_after_write' },
+  { mode: 'plain', scenario: 'repository_other_requester' }, { mode: 'plain', scenario: 'repository_agent_accept' }, { mode: 'plain', scenario: 'token_repository' }, { mode: 'e2ee', scenario: 'token_repository' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' },
   { mode: 'e2ee', scenario: 'project_with_owed_team_key' }, { mode: 'plain', scenario: 'suite_loop_rebound' },
   { mode: 'plain', scenario: 'suite_loop_rebound_shared_setup' }, { mode: 'plain', scenario: 'superseded_search' }, { mode: 'plain', scenario: 'superseded_accept' }] as const)(
   'reopens the $mode search for repair $scenario', async ({ mode, scenario: requestedScenario }) => {
@@ -711,11 +735,21 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const childId = '66666666-6666-4666-8666-666666666666';
   const captureBrowserOpen = scenario === 'captured_browser_open' || scenario === 'captured_browser_profile_only';
   const secondControl = scenario === 'second_saved_control' || scenario === 'second_repository_control';
-  const repository = scenario === 'repository_accept' || scenario === 'token_repository' || scenario === 'second_repository_control';
+  const alternateCaller = scenario.startsWith('repository_relay_');
+  const secondRepair = scenario === 'repository_repair_of_repair';
+  const repositoryInputConsent = alternateCaller || secondRepair || scenario === 'repository_repair_of_repeat' || scenario === 'repository_input_consent' || scenario === 'repository_edited_before_accept'
+    || scenario === 'repository_edited_after_write' || scenario === 'repository_other_requester' || scenario === 'repository_agent_accept'
+    || scenario === 'repository_unapproved_before_accept' || scenario === 'repository_grant_unavailable';
+  const repository = repositoryInputConsent || scenario === 'repository_accept' || scenario === 'token_repository' || scenario === 'second_repository_control';
   const repoPath = '.happier/workflows/ledger.yaml';
   const repoRef = `repo:${repoPath}`;
   let repairedDigest = 'a'.repeat(64);
-  let digest = 'a'.repeat(64);
+  let originalDigest = 'a'.repeat(64);
+  let repositoryYaml = '';
+  let digest = originalDigest;
+  let trustedDigest = scenario === 'repository_unapproved_before_accept' ? undefined : originalDigest;
+  const repositoryConsent = () => digest === trustedDigest ? 'trusted' as const
+    : trustedDigest === undefined ? 'review_required' as const : 'changed_since_approved' as const;
   const duplicateLeaf = scenario === 'duplicate_leaf';
   // A Full token started this suite. Home lets its settled Run start the search, but read no Workflow.
   const byToken = scenario === 'token_suite' || scenario === 'token_repository';
@@ -768,9 +802,13 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const childChoice = scenario === 'suite_engine'
     ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }
     : scenario === 'child_engine' || scenario === 'agent_unavailable' ? codexChoice : undefined;
+  const selectInput = { ...failedInput, actionKind: 'select', automationRequestId: 'select',
+    payload: { locator: '#invoice-status', value: 'paid' } };
   const childAuthored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: childChoice,
-    ...(suite ? { purpose: 'test' } : {}),
+    ...(suite || repositoryInputConsent ? { purpose: 'test' } : {}),
     ...(captureBrowserOpen ? { purpose: 'test', inputs: [{ name: 'app_url', valueType: 'string', required: true }] } : {}),
+    ...(repositoryInputConsent ? { inputs: [{ name: 'app_url', valueType: 'string', required: true },
+      { name: 'step_2_operand', valueType: 'string', required: false, default: 'paid' }] } : {}),
     blocks: [
     ...(captureBrowserOpen ? [
       { kind: 'action', id: 'open-page', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { ...literalBindings(openInput),
@@ -784,6 +822,16 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     { kind: 'action', id: 'verify-filter', actionId: secondControl ? 'browser.automation.click' : 'browser.automation.check',
       input: secondControl ? { ...browserInput('click'), payload: { kind: 'literal', value: { locator: oldLocator, button: 'left' } } }
         : { ...browserInput('check'), payload: { kind: 'literal', value: { locator: oldLocator, expect: { kind: 'visible' } } } } },
+    ...(repositoryInputConsent ? [
+      { kind: 'action', id: 'open-page', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { ...literalBindings(openInput),
+        target: { kind: 'object', fields: { ...literalBindings(openTarget), url: { kind: 'input', name: 'app_url' } } } } },
+          { kind: 'action', id: 'select-status', actionId: 'browser.automation.select', input: { ...literalBindings(selectInput),
+        payload: { kind: 'object', fields: { locator: { kind: 'literal', value: '#invoice-status' },
+          value: { kind: 'input', name: 'step_2_operand' } } } } },
+      { kind: 'action', id: 'open-from-result', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { ...literalBindings(openInput),
+        target: { kind: 'object', fields: { ...literalBindings(openTarget),
+          url: { kind: 'result', producer: { blockId: 'verify-filter' }, path: ['url'] } } } } },
+    ] : []),
   ] });
   const testCall = { kind: 'workflow', id: 'child-test', workflowRef: childId, input: {} };
   const siblingTest = { ...testCall, id: 'other-test' };
@@ -801,12 +849,18 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       body: childAuthored.blocks }] })
     : hasChild ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, defaults: scenario === 'suite_engine' ? legacySuiteChoice : {},
     blocks: [...childAuthored.blocks, { kind: 'workflow', id: 'child-test', workflowRef: childId, input: {} }] }) : childAuthored;
-  const authored = repository ? WorkflowDefinitionV1Schema.parse({ ...root,
+  const authored = repository && !repositoryInputConsent ? WorkflowDefinitionV1Schema.parse({ ...root,
     inputs: [{ name: 'app_url', valueType: 'string', required: true }] })
     : scenario === 'input_engine' ? WorkflowDefinitionV1Schema.parse({ ...root,
     inputs: [{ name: 'engine', valueType: 'json', required: true }],
     blocks: [{ kind: 'step', id: 'choose-agent', execution: { engine: { kind: 'input', name: 'engine' } },
       document: { text: 'Prepare the test.', references: [], attachments: [] } }, ...root.blocks] }) : root;
+  if (repositoryInputConsent) {
+    repositoryYaml = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, definition: authored });
+    originalDigest = computeSha256HexDigest(repositoryYaml);
+    digest = originalDigest;
+    if (trustedDigest !== undefined) trustedDigest = digest;
+  }
   const workspaceTarget = { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } };
   const initialRevision = { headerVersion: 1, bodyVersion: 1 };
   let saved = { definitionId, revision: initialRevision, definition: authored, metadata: { title: 'Ledger' }, access: 'owner' as const };
@@ -922,6 +976,12 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     ...(childProgress ? [childProgress] : []), ...(replaced ? replacementProgress : [])];
   const observed: { searchStep?: ReturnType<typeof readWorkflowLocatorRepairSearchStepV1> } = {};
   let searchProgress: ReturnType<typeof recordProgress>;
+  let secondFailedRunId: string | undefined;
+  let secondSearchId: string | undefined;
+  let secondRows: ReturnType<typeof recordProgress>[] = [];
+  let secondSearchStep: ReturnType<typeof readWorkflowLocatorRepairSearchStepV1>;
+  let secondSearchProgress: ReturnType<typeof recordProgress> | undefined;
+  const rowsFor = (id: string) => id === runId ? originalRows() : secondRows;
   let rerunId: string | undefined;
   let admittedRerun = false;
   let racedChild = false;
@@ -935,32 +995,46 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       const listed = operation.request.runId ? snapshots.get(operation.request.runId) : undefined;
       return { runs: listed ? [listed.run] : [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
     }
-    if (operation.operation === 'invocations.get' && operation.runId === runId) {
-      const invocation = originalRows().find(row => row.index.id === operation.invocationId);
+    if (operation.operation === 'invocations.get' && (operation.runId === runId || operation.runId === secondFailedRunId)) {
+      const invocation = rowsFor(operation.runId).find(row => row.index.id === operation.invocationId);
       if (!invocation) throw Object.assign(new Error('invocation_not_found'), { code: 'invocation_not_found' });
       return { invocation };
     }
-    if (operation.operation === 'invocations.list' && operation.runId === runId) {
-      const current = originalRows().filter(({ index }) =>
+    if (operation.operation === 'invocations.list' && (operation.runId === runId || operation.runId === secondFailedRunId)) {
+      const current = rowsFor(operation.runId).filter(({ index }) =>
         (!Object.hasOwn(operation, 'parentRecordId') || index.parentRecordId === operation.parentRecordId)
         && (operation.memberOrdinal === undefined || index.memberOrdinal === operation.memberOrdinal));
-      return { parentRevision: 0, keyCensus: snapshots.get(runId)?.keyCensus, invocations: current.map(row => row.index),
+      return { parentRevision: 0, keyCensus: snapshots.get(operation.runId)?.keyCensus, invocations: current.map(row => row.index),
         progressEnvelopesByInvocationId: Object.fromEntries(current.map(row => [row.index.id, row.contentEnvelope])) };
     }
     if (operation.operation === 'invocations.list' && operation.runId === searchId) {
       return { parentRevision: 0, invocations: [searchProgress.index], progressEnvelopesByInvocationId: { [stepId]: searchProgress.contentEnvelope } };
     }
-    if (loopSuite && operation.operation === 'admit') {
+    if (operation.operation === 'invocations.list' && operation.runId === secondSearchId && secondSearchProgress) {
+      return { parentRevision: 0, invocations: [secondSearchProgress.index],
+        progressEnvelopesByInvocationId: { [stepId]: secondSearchProgress.contentEnvelope } };
+    }
+    if ((loopSuite || repositoryInputConsent) && operation.operation === 'admit') {
       admittedRerun = true;
       const id = String(operation.runId);
-      const run = { ...base.run, id };
+      const run = id === runId ? { ...base.run, id, state: 'failed' as const, workflowCustodyState: 'settled' as const } : { ...base.run, id };
       snapshots.set(id, { ...base, run, keyCensus: { ...census, runId: id }, acceptedEnvelope: String(operation.acceptedEnvelope) });
       return { run, kind: 'created' };
     }
     // The Home refuses run-key.commit here too: a search only reads.
     throw new Error(`unexpected_storage_operation:${operation.operation}`);
   } }), resolveEncryption: async () => encryption,
-    ...(loopSuite ? {
+    ...(repositoryInputConsent ? {
+      resolveLocalAuthenticatedStarter: async context => ({ requestRef: 'original-press',
+        requester: { accountId: context.runtimeAccountId ?? 'account-1', serverId: 'home' } }),
+      admitProjectWorkspace: async () => ({
+        ok: true as const, checkoutRootPath: '/repo',
+        prepareWorkspace: async () => ({ ok: true as const, workspaceTarget }),
+        openRepository: async () => ({ get: async () => ({ workflow: repoRef, path: repoPath, digest, consent: repositoryConsent(), yaml: repositoryYaml,
+          document: { kind: 'happier.workflow' as const, version: 1 as const, definition: saved.definition } }) }),
+      }),
+    } : {}),
+    ...(loopSuite || repositoryInputConsent ? {
       definitions: { get: async ({ definitionId: id }) => id === childId ? savedChild : id === replacementChildId ? replacementChild : saved },
       prepareWorkspace: async () => ({ ok: true as const, workspaceTarget }),
       resolveMaterializationContext: async () => ({ effects: {
@@ -974,7 +1048,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     ...(scenario === 'project_with_owed_team_key' ? { resolveSubjectServerId: async () => runFixtureHomeId, randomBytes } : {}),
   });
   const workflowAction = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: locatorRepairDefinitions, runs: owner });
-  const startAction = createActionExecutor({ workflowAction });
+  const startAction = createActionExecutor({ workflowAction, actionAutomations: createEmptyActionAutomationPortV1() });
   const executor = createActionExecutor({
     workflowAction,
     ...(byToken ? { actionAutomations: createEmptyActionAutomationPortV1() } : {}),
@@ -984,8 +1058,8 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       ExternalActionTargetV1Schema.parse(context.externalActionTarget);
       if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) {
         if (byToken && context.authority !== 'present_user') return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
-        if (repository) return { ok: true, result: { workflow: repoRef, path: repoPath, digest, consent: 'trusted',
-          document: { kind: 'happier.workflow', version: 1, definition: saved.definition }, yaml: '' } };
+        if (repository) return { ok: true, result: { workflow: repoRef, path: repoPath, digest, consent: repositoryConsent(),
+          document: { kind: 'happier.workflow', version: 1, definition: saved.definition }, yaml: repositoryYaml } };
         if (unreadableChild && 'definitionId' in input && input.definitionId === childId) {
           return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         }
@@ -1004,10 +1078,21 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
           if (approval?.decidingAccountId !== 'account-1') return {
             ok: false, errorCode: 'approval_required', error: 'approval_required',
           };
-          saved = { ...saved, definition: WorkflowDefinitionV1Schema.parse(request.definition) };
-          repairedDigest = digest === 'a'.repeat(64) ? 'b'.repeat(64) : 'c'.repeat(64);
+          const updated = WorkflowDefinitionV1Schema.parse(request.definition);
+          if (repositoryInputConsent) {
+            const edited = await editWorkflowYamlLocatorsV1(repositoryYaml, saved.definition, updated, request.locatorEdits ?? []);
+            if (edited === null) throw new Error('locator edit did not match the YAML');
+            repositoryYaml = edited;
+            repairedDigest = computeSha256HexDigest(edited);
+          } else {
+            repairedDigest = digest === 'a'.repeat(64) ? 'b'.repeat(64) : 'c'.repeat(64);
+          }
+          saved = { ...saved, definition: updated };
           digest = repairedDigest;
-          return { ok: true, result: { workflow: repoRef, path: repoPath, digest, consent: 'trusted' } };
+          if (scenario !== 'repository_grant_unavailable') trustedDigest = digest;
+          const written = { workflow: repoRef, path: repoPath, digest, consent: repositoryConsent() };
+          if (scenario === 'repository_edited_after_write') digest = 'd'.repeat(64);
+          return { ok: true, result: written };
         }
         const request = WorkflowDefinitionUpdateRequestV1Schema.parse(input);
         if (scenario === 'group_conflict' && request.definitionId === childId && !racedChild) {
@@ -1030,20 +1115,78 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       if (request.source.kind === 'inline') {
         const step = readWorkflowLocatorRepairSearchStepV1(request.source.definition);
         const previousSearchRunId = step?.marker.previousSearchRunId;
-        expect(request.inputs).toEqual({ repair: { runId, occurrences, ...(previousSearchRunId ? { previousSearchRunId } : {}) } });
+        expect(request.inputs).toEqual({ repair: { runId: step?.marker.runId, occurrences,
+          ...(previousSearchRunId ? { previousSearchRunId } : {}) } });
         if (request.runId === searchId) observed.searchStep = step;
+        if (request.runId === secondSearchId) secondSearchStep = step;
         await recordRun(request.runId, request, 'succeeded');
       } else {
-        if (rerunId && !secondControl) return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
+        if (rerunId && !secondControl && !secondRepair) return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
         if (repository) {
           expect(request.source).toMatchObject({ kind: 'repo', workflow: repoRef, locatorRepairDigests: { [repoRef]: repairedDigest } });
-          expect(request.inputs).toEqual({ app_url: startingAddress });
+          expect(request.inputs).toEqual({ app_url: startingAddress,
+            ...(repositoryInputConsent ? { step_2_operand: 'paid' } : {}) });
         } else if (request.source.kind !== 'saved' || request.source.definitionId !== definitionId
           || request.source.revision?.headerVersion !== saved.revision.headerVersion
           || request.source.revision.bodyVersion !== saved.revision.bodyVersion) {
           return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
         }
         rerunId = request.runId;
+        if (alternateCaller) {
+          expect(request.source).toMatchObject({ locatorRepair: { failedRunId: runId, searchRunId: searchId, occurrence } });
+          const base: ActionExecutorContext = { ...freshContext, actionRequestId: 'other-start' };
+          const callers: Record<string, ActionExecutorContext> = {
+            repository_relay_agent: { ...base, surface: 'agent', authority: 'account_automation',
+              actionCaller: { kind: 'session', sessionId: 'a-session' } },
+            repository_relay_plugin: { ...base, surface: 'plugin',
+              actionCaller: { kind: 'plugin', pluginId: 'example.plugin', startedBy: 'user' } },
+            repository_relay_trigger: { ...base, workflowTriggerAsk: true },
+            repository_relay_assistant: { ...base, surface: 'api', authority: 'account_automation',
+              externalActionCredential: { accountId: 'account-1', principalId: 'assistant', credentialId: 'assistant-token',
+                parentTokenId: null, grant: API_TOKEN_FULL_GRANT_V1 } },
+            repository_relay_other_account: { ...base, runtimeAccountId: 'account-2' },
+          };
+          if (scenario === 'repository_relay_changed_value') {
+            const attempted = await startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+              ...request, inputs: { ...request.inputs, app_url: 'https://other.example.test/' },
+            }, base);
+            expect(attempted).toMatchObject({ ok: true, result: { admission: 'created' } });
+            const actual = acceptedRun(request.runId);
+            expect(actual.source).toMatchObject({ versionApproval: { inputNames: ['step_2_operand'] } });
+            expect(openConsent(actual, 'select-status')).toMatchObject([{ actionId: 'browser.automation.select' }]);
+            return attempted;
+          }
+          let attempted;
+          if (scenario === 'repository_relay_unrelated_yaml_edit') {
+            repositoryYaml += '# another approved change\n';
+            digest = computeSha256HexDigest(repositoryYaml);
+            trustedDigest = digest;
+            attempted = await startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+              ...request, source: { ...request.source, locatorRepairDigests: { [repoRef]: digest } },
+            }, base);
+            expect(attempted).toMatchObject({ ok: true, result: { admission: 'created' } });
+            expect(snapshots.has(request.runId)).toBe(true);
+          } else {
+            attempted = await startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, request, callers[scenario]!);
+          }
+          if (attempted.ok && snapshots.has(request.runId)) {
+            const actual = acceptedRun(request.runId);
+            expect(openConsent(actual)).toEqual([]);
+            expect(openConsent(actual, 'select-status')).toEqual([]);
+          } else {
+            expect(snapshots.has(request.runId)).toBe(false);
+          }
+          return attempted;
+        }
+        if (repositoryInputConsent && receiveLocatorRepairStart) {
+          const invocation = projectExternalActionRequesterInvocationContextV1({ ...context, surface: 'ui',
+            actionCaller: context.actionCaller ?? { kind: 'host' } });
+          if (!invocation) throw new Error('locator repair requester did not project');
+          return receiveLocatorRepairStart(request, invocation, context, (input, computerContext) =>
+            startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, input, computerContext));
+        }
+        if (repositoryInputConsent) return startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, request,
+          { ...freshContext, actionRequestId: context.actionRequestId });
         if (loopSuite) return startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, request, context);
         const testSelection = await recordRun(request.runId, request, 'succeeded');
         if (scenario === 'start_throws') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
@@ -1054,6 +1197,76 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     },
   });
   const context = { surface: 'cli' as const, authority: 'present_user' as const, actionRequestId: requestId };
+  const freshContext = { ...context, actionCaller: { kind: 'host' as const }, runtimeAccountId: 'account-1', serverId: 'home',
+    callerPermissionMode: 'default' as const, externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a',
+      project: { machineId: 'machine-a', directory: '/repo' } } };
+  const acceptedRun = (id: string) => {
+    const stored = snapshots.get(id);
+    if (!stored?.acceptedEnvelope) throw new Error('expected_accepted_run');
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id },
+      envelope: parseWorkflowStoredContentEnvelopeV1(stored.acceptedEnvelope) });
+    if (opened.kind !== 'available') throw new Error('expected_available_run');
+    return opened.content;
+  };
+  const openConsent = (run: WorkflowAcceptedSnapshotV1, blockId = 'open-page') => {
+    const approval = run.source.kind === 'repo' ? run.source.versionApproval : undefined;
+    if (approval?.kind !== 'start') return [];
+    const select = blockId === 'select-status';
+    return projectWorkflowTriggerConsentSteps({
+      definition: run.authoredDefinition, children: run.frozenChildren, deployment: false, unreviewedValues: true,
+      materializedLeaves: run.materializedLeaves.filter(leaf => leaf.blockId === blockId),
+      repository: { execution: { kind: 'action', actionId: select ? 'browser.automation.select' : BROWSER_VIEW_OPEN_ACTION_ID_V1,
+        actionRequestId: 'browser-action', localInputId: 'browser-action', input: select ? selectInput : openInput },
+        inputs: run.inputs, approvedInputs: new Set(approval.inputNames) },
+    });
+  };
+  if (repositoryInputConsent) {
+    // The failed occurrence is supplied by the storage boundary. The fresh Start produces its own approval.
+    snapshots.delete(runId);
+    const freshInput = WorkflowRunStartRequestV1Schema.parse({
+      runId, source: { kind: 'repo', workflow: repoRef }, inputs: { app_url: startingAddress },
+    });
+    if (scenario === 'repository_repair_of_repeat') {
+      const firstRunId = 'adaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, { ...freshInput, runId: firstRunId }, freshContext))
+        .resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId, source: { kind: 'inline', definition: acceptedRun(firstRunId).authoredDefinition, replay: { runId: firstRunId } },
+      }, freshContext)).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+    } else if (scenario === 'repository_unapproved_before_accept') {
+      // The Project grant store is unavailable. The exact reviewed Start itself can still be admitted.
+      const request = { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: freshInput, context: freshContext };
+      const proposal = await owner.prepareStartApproval(request, {});
+      const preview = proposal.approvalPreview;
+      const review = preview && typeof preview === 'object' && !Array.isArray(preview) ? preview.repositoryWorkflowReview : undefined;
+      expect(review).toBeDefined();
+      const approved = { ...request, context: { ...freshContext,
+        approvedActionReplay: { artifactId: 'original-approval', repositoryWorkflowReview: review },
+        presentUserApproval: { actionId: request.actionId, requestId, artifactId: 'original-approval', decidingAccountId: 'account-1',
+          inputDigest: computeActionInputApprovalDigestV1(request.actionId, freshInput) },
+      } };
+      const admission = await owner.prepareStartApproval(approved, {});
+      await expect(admission.executeAdmittedAction!({ ...approved,
+        execute: async () => { throw new Error('unexpected_generic_execution'); } })).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(trustedDigest).toBeUndefined();
+    } else {
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, freshInput, freshContext))
+        .resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+    }
+    expect(openConsent(acceptedRun(runId))).toMatchObject([{ actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { target: openTarget } }]);
+    expect(openConsent(acceptedRun(runId), 'select-status')).toMatchObject([
+      { actionId: 'browser.automation.select', input: { payload: selectInput.payload } },
+    ]);
+    expect(openConsent(acceptedRun(runId), 'open-from-result')).toEqual([]);
+    if (scenario === 'repository_input_consent') {
+      const repeatedRunId = 'adaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId: repeatedRunId, source: { kind: 'inline', definition: acceptedRun(runId).authoredDefinition, replay: { runId } },
+      }, freshContext)).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(openConsent(acceptedRun(repeatedRunId))).toMatchObject([{ actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { target: openTarget } }]);
+    }
+  }
   if (changedChild) {
     savedChild = { ...savedChild, definition: WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [
       { ...childAuthored.blocks[0], ...(scenario === 'changed_child' ? { onFailure: { then: 'continue' } } : { execution: undefined }) }, childAuthored.blocks[1],
@@ -1181,8 +1394,8 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
         payload: { kind: 'literal', value: { locator: newLocator, button: 'left' } } } }, childAuthored.blocks[1],
     ] }) };
   }
-  const accept = (selected = occurrences) => {
-    const input = { runId: searchId, occurrences: selected };
+  const accept = (selected = occurrences, completedSearchId = searchId) => {
+    const input = { runId: completedSearchId, occurrences: selected };
     const acceptedContext = repository
       ? bindPresentUserActionConfirmationV1(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, input, {
         ...context, surface: 'ui', actionCaller: { kind: 'host' }, runtimeAccountId: 'account-1', serverId: 'home',
@@ -1204,7 +1417,47 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     return;
   }
   if (scenario === 'superseded_accept') replaced = true;
+  if (scenario === 'repository_edited_before_accept') {
+    saved = { ...saved, definition: WorkflowDefinitionV1Schema.parse({ ...saved.definition,
+      blocks: [...saved.definition.blocks, { kind: 'wait', id: 'outside-edit', document: { text: 'Edited by another person.' } }] }) };
+    digest = 'e'.repeat(64);
+  }
+  if (scenario === 'repository_other_requester') {
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, { runId: searchId, occurrences },
+      { ...context, runtimeAccountId: 'account-2' })).resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+    expect(saved.definition).toEqual(authored);
+    expect(rerunId).toBeUndefined();
+    return;
+  }
+  if (scenario === 'repository_agent_accept') {
+    const result = await executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, { runId: searchId, occurrences }, {
+      ...context, surface: 'agent', actionCaller: { kind: 'session', sessionId: 'agent-session' },
+      runtimeAccountId: 'account-1', callerPermissionMode: 'default', authority: 'account_automation',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+    expect(saved.definition).toEqual(authored);
+    expect(rerunId).toBeUndefined();
+    return;
+  }
   const result = await accept();
+  if (alternateCaller) {
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }] } });
+    return;
+  }
+  if (scenario === 'repository_edited_after_write' || scenario === 'repository_grant_unavailable') {
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }],
+      rerun: { errorCode: scenario === 'repository_edited_after_write' ? 'currentness_conflict' : 'approval_required' },
+    } });
+    expect(snapshots.has(rerunId!)).toBe(false);
+    return;
+  }
+  if (scenario === 'repository_edited_before_accept') {
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }], rerun: { admission: 'created' } } });
+    expect(acceptedRun(rerunId!).source).toMatchObject({ digest: repairedDigest });
+    expect(openConsent(acceptedRun(rerunId!))).toEqual([]);
+    expect(saved.definition.blocks.some(block => block.id === 'outside-edit')).toBe(true);
+    return;
+  }
   if (superseded || reboundChild || reorderedSizes) {
     expect(result).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
     expect(savedChild.definition).toEqual(childAuthored);
@@ -1276,10 +1529,94 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }], rerun: { admission: 'created' } } });
     expect(saved.definition.blocks).toMatchObject([
       { input: { payload: { value: { locator: newLocator, button: 'left' } } } },
-      authored.blocks[1],
+      ...authored.blocks.slice(1),
     ]);
     expect(rerunId).toEqual(expect.any(String));
     expect(rerunId).not.toBe(runId);
+    if (repositoryInputConsent) {
+      const repaired = acceptedRun(rerunId!);
+      expect(trustedDigest).toBe(repairedDigest);
+      const laterRunId = 'abaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId: laterRunId, source: { kind: 'repo', workflow: repoRef }, inputs: { app_url: startingAddress },
+      }, freshContext)).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(openConsent(acceptedRun(laterRunId))).toMatchObject([{ actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
+        input: { target: openTarget } }]);
+      const laterRepeatId = 'acaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId: laterRepeatId, source: { kind: 'inline', definition: acceptedRun(laterRunId).authoredDefinition,
+          replay: { runId: laterRunId } },
+      }, freshContext)).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(openConsent(acceptedRun(laterRepeatId))).toMatchObject([{ actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
+        input: { target: openTarget } }]);
+      // An outside edit creates a digest that neither Accept nor the subsequent Start reviewed.
+      digest = 'f'.repeat(64);
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId: 'afaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', source: { kind: 'repo', workflow: repoRef },
+        inputs: { app_url: startingAddress },
+      }, freshContext)).resolves.toMatchObject({ ok: false, errorCode: 'approval_required' });
+      digest = repairedDigest;
+      expect(repaired.source).toMatchObject({
+        digest: repairedDigest, versionApproval: { accountId: 'account-1', inputNames: ['app_url', 'step_2_operand'] },
+      });
+      expect(openConsent(repaired)).toMatchObject([{ actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { target: openTarget } }]);
+      expect(openConsent(repaired, 'select-status')).toMatchObject([
+        { actionId: 'browser.automation.select', input: { payload: selectInput.payload } },
+      ]);
+      expect(repaired.origin?.authenticatedStarterV1?.requester.accountId).toBe('account-1');
+      expect(openConsent(repaired, 'open-from-result')).toEqual([]);
+      const repairRepeatId = 'aeaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      await expect(startAction.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId: repairRepeatId, source: { kind: 'inline', definition: repaired.authoredDefinition, replay: { runId: rerunId! } },
+      }, freshContext)).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(openConsent(acceptedRun(repairRepeatId))).toMatchObject([
+        { actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { target: openTarget } },
+      ]);
+      expect(openConsent(acceptedRun(repairRepeatId), 'select-status')).toMatchObject([
+        { actionId: 'browser.automation.select', input: { payload: selectInput.payload } },
+      ]);
+      if (secondRepair) {
+        const failedAgain = rerunId!;
+        const stored = snapshots.get(failedAgain)!;
+        snapshots.set(failedAgain, { ...stored, run: { ...stored.run, state: 'failed', workflowCustodyState: 'settled' } });
+        secondFailedRunId = failedAgain;
+        secondSearchId = workflowLocatorRepairSearchRunIdV1(failedAgain);
+        keys.set(failedAgain, await prepareWorkflowRunDataKeyV1({
+          accountId: 'account-1', encryption, census: { ...census, runId: failedAgain }, randomBytes,
+        }));
+        secondRows = [
+          recordProgress(failedAgain, rootRecordId, { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] } }, 'failed',
+            { parentRecordId: null, sequence: '0', memberOrdinal: '0' }),
+          recordProgress(failedAgain, occurrence, { blockKind: 'action', invocationPath: { blockId: 'save-filter', scope: [] },
+            reason: { code: 'selector_not_found' } }, 'failed', placement(1)),
+        ];
+        await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, { runId: failedAgain, occurrences }, context))
+          .resolves.toMatchObject({ ok: true, result: { run: { id: secondSearchId } } });
+        const search = secondSearchStep!;
+        secondSearchProgress = recordProgress(secondSearchId, stepId, {
+          blockKind: 'step', invocationPath: { blockId: search.step.id, scope: [] },
+          execution: { kind: 'session', sessionId: 'next-search-session', localInputId: 'next-search-input' },
+          result: storeWorkflowStepResult(search.step, { kind: 'locator_repair.v1',
+            repairs: search.marker.targets.map(source => ({
+              kind: 'verified', occurrence: source.occurrence, source, locator: '#second-fix', reason: 'Button renamed again.',
+            })) }),
+        }, 'completed');
+        await expect(accept(occurrences, secondSearchId)).resolves.toMatchObject({ ok: true, result: {
+          writes: [{ outcome: { kind: 'updated' } }], rerun: { admission: 'created' },
+        } });
+        expect(rerunId).not.toBe(failedAgain);
+        const repairedAgain = acceptedRun(rerunId!);
+        expect(repairedAgain.origin?.authenticatedStarterV1?.requester.accountId).toBe('account-1');
+        expect(openConsent(repairedAgain)).toMatchObject([{ actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: { target: openTarget } }]);
+        expect(openConsent(repairedAgain, 'select-status')).toMatchObject([
+          { actionId: 'browser.automation.select', input: { payload: selectInput.payload } },
+        ]);
+        await expect(accept()).resolves.toMatchObject({ ok: true, result: {
+          writes: [{ outcome: { ok: false, errorCode: 'currentness_conflict' } }],
+        } });
+        return;
+      }
+    }
     await expect(accept()).resolves.toMatchObject({ ok: true, result: {
       writes: [{ outcome: { kind: 'already_updated' } }], rerun: { run: { id: rerunId }, admission: 'existing' },
     } });

@@ -224,7 +224,7 @@ describe('repository Workflow save', () => {
   });
 
   it.each(['scalar locator', 'block locator'] as const)('updates a repository %s without touching surrounding YAML bytes', async style => {
-    const { action, rootPath } = await fixture();
+    const { action, rootPath, rows } = await fixture();
     const execute = action('author', person);
     const locatorLines = style === 'scalar locator' ? ["            locator: '#old' # selector"]
       : ['            locator: # selector', '              kind: css', '              selector: "#old"'];
@@ -246,8 +246,14 @@ describe('repository Workflow save', () => {
     ].join('\r\n');
     const file = join(rootPath, path);
     await writeFile(file, yaml);
+    const previouslyApproved = style === 'scalar locator';
+    const otherPath = '.happier/workflows/another.yaml';
+    const otherDigest = digest(initial);
+    rows.set('Bearer author', { t: 'plain', v: { project, digestsByPath: {
+      [otherPath]: otherDigest, ...(previouslyApproved ? { [path]: digest(yaml) } : {}),
+    } } });
     const current = await execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person });
-    expect(current).toMatchObject({ workflow });
+    expect(current).toMatchObject({ workflow, consent: previouslyApproved ? 'trusted' : 'review_required' });
     const opened = WorkflowRepositoryDefinitionGetResultV1Schema.parse(current);
     const [leaf] = opened.document.definition.blocks;
     if (leaf.kind !== 'action') throw new Error('expected_browser_action');
@@ -262,7 +268,7 @@ describe('repository Workflow save', () => {
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
     expect(await readFile(file, 'utf8')).toBe(yaml);
     await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
-      .resolves.toMatchObject({ workflow });
+      .resolves.toMatchObject({ workflow, consent: 'trusted' });
     const output = await readFile(file, 'utf8');
     const expectedLocator = style === 'scalar locator' ? '            locator: "#new" # selector'
       : '            locator: # selector\r\n              "#new"';
@@ -270,6 +276,15 @@ describe('repository Workflow save', () => {
     await expect(execute({ actionId: 'workflow.definition.update', input, context: person }))
       .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
     expect(await readFile(file, 'utf8')).toBe(output);
+    expect(rows.get('Bearer author')).toMatchObject({ t: 'plain', v: { project, digestsByPath: {
+      [otherPath]: otherDigest, [path]: digest(output),
+    } } });
+    const reopen = action('author', person);
+    await expect(reopen({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
+      .resolves.toMatchObject({ workflow, digest: digest(output), consent: 'trusted' });
+    await writeFile(file, output + '# external edit');
+    await expect(action('author', person)({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
+      .resolves.toMatchObject({ workflow, consent: 'changed_since_approved' });
   });
 
   it.each(['yaml', 'definition'] as const)('opens a saved stale comparison and refuses an uncorrected %s save', async format => {

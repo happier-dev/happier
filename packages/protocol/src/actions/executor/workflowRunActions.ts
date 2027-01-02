@@ -153,6 +153,8 @@ import { isSessionTurnEndNoticeIssueCode } from '../../sessions/turns/sessionTur
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '../externalActionLimits.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '../permissionPrivilege.js';
 import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
+import { editWorkflowYamlLocatorsV1, readWorkflowYamlLocatorTokenV1 } from '../../workflows/workflowDocumentYaml.js';
 import { StrictJsonValueSchema, isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { createRecoveredWorkflowInvocationProgress, normalizeWorkflowInvocationRecoveryInput } from './workflowInvocationRecoveryProgress.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
@@ -2992,7 +2994,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     let missingAgents: WorkflowMissingAgentsV1 | undefined;
     type StartMaterialization =
-      | ({ kind: 'prepared'; repositoryVersionTrusted?: true } & Omit<PreparedStart, 'execute'>)
+      | ({ kind: 'prepared'; repositoryVersionTrusted?: true;
+        locatorRepairPrior?: Awaited<ReturnType<typeof readLocatorRepairInputApproval>> } & Omit<PreparedStart, 'execute'>)
       | { kind: 'existing'; prepared: PreparedStart }
       | { kind: 'cloud'; approval: CloudApproval }
       | { kind: 'refused'; failure: ActionExecuteFailure };
@@ -3533,7 +3536,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             source: { ...snapshot.source, versionApproval: { kind: 'start', accountId, inputNames } } };
         }
       }
+      const locatorRepairPrior = rawSource.kind === 'repo' && rawSource.locatorRepair && reviewedFiles.length === 1
+        && reviewedFiles[0]?.workflow === rawSource.workflow && repositoryVersionTrusted
+        && !openedSeed && !combined && !triggerAsks && !args.context.sessionInputSource && !args.context.causalPermissionAuthority
+        && !args.context.approvedActionReplay && (isPresentUserHostInvocation(args.context)
+          || isHomeAdmittedPresentUserHostInvocation(args.context, args.actionId))
+        ? await readLocatorRepairInputApproval(input.runId, rawSource, snapshot, reviewedFiles[0].yaml, accountId, args.context) : undefined;
       const preparedRun = { kind: 'prepared' as const, snapshot,
+        ...(locatorRepairPrior ? { locatorRepairPrior } : {}),
         ...(repositoryVersionTrusted ? { repositoryVersionTrusted: true as const } : {}),
         ...(materialized.hasSuppliedShellCommand && !personAdmittedShellCommand ? { suppliedShellCommandNeedsApproval: true as const } : {}) };
       if (noMatchingTests || !reviewedFiles.some(file => file.consent !== 'trusted')) return preparedRun;
@@ -3552,7 +3562,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (approvalOnly) return preparedStart.failure;
       throw createActionExecuteFailureError(preparedStart.failure);
     }
-    const { snapshot, repositoryReview, repositoryVersionTrusted, suppliedShellCommandNeedsApproval } = preparedStart;
+    const { snapshot, repositoryReview, repositoryVersionTrusted, suppliedShellCommandNeedsApproval, locatorRepairPrior } = preparedStart;
     const admittedCallerMode = readController().effectivePermissionMode;
     return { snapshot, ...(repositoryReview ? { repositoryReview } : {}),
       ...(suppliedShellCommandNeedsApproval ? { suppliedShellCommandNeedsApproval } : {}), execute: async context => {
@@ -3584,7 +3594,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const authenticatedInputSource = accepted.startedBy !== 'agent'
             && origin.authenticatedStarterV1?.requester.accountId === accountId;
           const inputNames = accepted.authoredDefinition.inputs.filter(({ name, default: authoredDefault, defaultFrom }) => {
-            if (isRepair || openedSeed) return false;
+            if (isRepair) return locatorRepairPrior !== undefined && authenticatedInputSource
+              && wasRepositoryInputApproved(locatorRepairPrior, accountId, name, accepted.inputs[name]);
+            if (openedSeed) return false;
             if (replaySource) return authenticatedInputSource
               && wasRepositoryInputApproved(replaySource, accountId, name, accepted.inputs[name]);
             if (input.inputs && Object.hasOwn(input.inputs, name)) {
@@ -6044,6 +6056,110 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return capture;
   }
 
+  async function readCompletedLocatorRepairSearch(
+    search: Awaited<ReturnType<typeof readAccepted>>,
+    searchStep: NonNullable<ReturnType<typeof readWorkflowLocatorRepairSearchStepV1>>,
+    opened: Awaited<ReturnType<typeof readAccepted>>,
+    originalRequester: string,
+    repairInput: Pick<typeof searchStep.marker, 'runId' | 'previousSearchRunId' | 'occurrences'>,
+    signal?: AbortSignal,
+  ) {
+    const searchId = search.snapshot.run.id;
+    const project = opened.accepted.workspaceTarget.project;
+    const searchOrigin = search.accepted.origin?.actionRequestAttributionV1 ?? search.accepted.origin?.authenticatedStarterV1;
+    if (search.accountId !== opened.accountId || (searchOrigin?.requester?.accountId ?? search.accountId) !== originalRequester
+      || search.accepted.source.kind !== 'inline' || search.accepted.source.sourceArtifactId !== undefined
+      || ('executionSeed' in search.accepted && search.accepted.executionSeed !== undefined)
+      || search.snapshot.run.id !== workflowLocatorRepairSearchRunIdV1(repairInput.runId, searchStep.marker.previousSearchRunId)
+      || search.snapshot.run.state !== 'succeeded' || search.snapshot.run.workflowCustodyState !== 'settled'
+      || !sameStrictJsonValue(search.accepted.inputs.repair, { ...repairInput, occurrences: searchStep.marker.occurrences })
+      || !sameStrictJsonValue(search.accepted.workspaceTarget.project, project)) throw workflowError('content_unavailable');
+
+    // Confirm the physical child is the fresh Session's result for this exact step.
+    const graph = await readInvocationGraph(searchId, search, signal);
+    const rows = [...graph.values()].filter(row => row.progress.invocationPath.blockId === WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1
+      && row.progress.invocationPath.scope.length === 0);
+    const step = rows[0];
+    if (rows.length !== 1 || step?.index.lifecycle !== 'completed' || step.progress.execution?.kind !== 'session'
+      || step.progress.review !== undefined || step.progress.result === undefined) throw workflowError('content_unavailable');
+    const result = WorkflowLocatorRepairResultV1Schema.safeParse(readWorkflowStepResult(searchStep.step, step.progress.result).value);
+    if (!result.success) throw workflowError('content_unavailable');
+
+    return result.data;
+  }
+
+  function readVerifiedLocatorRepair(
+    result: zodMiniCore0.infer<typeof WorkflowLocatorRepairResultV1Schema>,
+    marker: NonNullable<ReturnType<typeof readWorkflowLocatorRepairSearchStepV1>>['marker'],
+    occurrence: string,
+    definitionRef: string,
+    target: NonNullable<ReturnType<typeof readWorkflowLocatorRepairTargetV1>>,
+  ) {
+    const matches = result.repairs.filter(repair => repair.occurrence === occurrence);
+    const repair = matches.length === 1 ? matches[0] : undefined;
+    const capture = marker.targets.find(entry => entry.occurrence === occurrence);
+    return repair?.kind === 'verified' && capture?.definitionRef === definitionRef && capture.leafId === target.leafId
+      && sameStrictJsonValue(capture.oldLocator, target.locator)
+      && sameStrictJsonValue(repair.source, projectWorkflowLocatorRepairSourceV1(capture)) ? repair : undefined;
+  }
+
+  async function readLocatorRepairInputApproval(
+    runId: string,
+    source: Extract<WorkflowRunStartRequestV1['source'], { kind: 'repo' }>,
+    next: WorkflowAcceptedSnapshotV1,
+    yaml: string,
+    accountId: string,
+    context: ActionExecutorContext,
+  ) {
+    const reference = source.locatorRepair;
+    if (!reference || !source.locatorRepairDigests || Object.keys(source.locatorRepairDigests).length !== 1
+      || next.source.kind !== 'repo' || source.locatorRepairDigests[source.workflow] !== next.source.digest
+      || next.authoredDefinition.purpose !== 'test' || Object.keys(next.frozenChildren).length !== 0
+      || runId !== workflowLocatorRepairAcceptedRunIdV1(reference.searchRunId, [reference.occurrence])) return;
+    try {
+      const [prior, search] = await Promise.all([readAccepted(reference.failedRunId, context.signal),
+        readAccepted(reference.searchRunId, context.signal)]);
+      const { accepted, snapshot } = prior;
+      if (prior.accountId !== accountId || accepted.origin?.authenticatedStarterV1?.requester.accountId !== accountId
+        || accepted.origin.authenticatedStarterV1.requester.serverId !== next.origin?.authenticatedStarterV1?.requester.serverId
+        || accepted.startedBy !== 'user' || accepted.origin.triggerAsks
+        || (accepted.origin.actionPolicy?.surface !== 'ui' && accepted.origin.actionPolicy?.surface !== 'cli')
+        || snapshot.run.state !== 'failed' || snapshot.run.workflowCustodyState !== 'settled'
+        || accepted.source.kind !== 'repo' || accepted.source.workflow !== source.workflow
+        || accepted.source.digest === next.source.digest || accepted.source.versionApproval?.kind !== 'start'
+        || accepted.source.versionApproval.accountId !== accountId
+        || accepted.repositoryDigests?.[source.workflow] !== accepted.source.digest
+        || !sameStrictJsonValue(accepted.workspaceTarget.project, next.workspaceTarget.project)
+        || accepted.authoredDefinition.purpose !== 'test' || Object.keys(accepted.frozenChildren).length !== 0) return;
+      const searchStep = readWorkflowLocatorRepairSearchStepV1(search.accepted.authoredDefinition);
+      const marker = searchStep?.marker;
+      if (!searchStep || !marker || marker.runId !== reference.failedRunId || !marker.occurrences.includes(reference.occurrence)) return;
+      const capture = marker.targets.find(entry => entry.occurrence === reference.occurrence);
+      if (!capture || !('digest' in capture) || capture.digest !== accepted.source.digest) return;
+      const result = await readCompletedLocatorRepairSearch(search, searchStep, prior, accountId,
+        { runId: marker.runId, occurrences: marker.occurrences,
+          ...(marker.previousSearchRunId ? { previousSearchRunId: marker.previousSearchRunId } : {}) }, context.signal);
+      const lineage = createInvocationLineageReader(reference.failedRunId, prior, context.signal);
+      const row = await lineage.readRowById(reference.occurrence);
+      if (row?.index.lifecycle !== 'failed' || !await lineage.readCurrentAncestry(row)) return;
+      const target = readWorkflowLocatorRepairTargetV1(accepted.authoredDefinition, accepted.frozenChildren,
+        row.progress.invocationPath, row.progress.reason?.code);
+      if (!target || target.definitionRef !== null) return;
+      const repair = readVerifiedLocatorRepair(result, marker, reference.occurrence, source.workflow, target);
+      const definition = repair && replaceWorkflowLocatorV1(target, repair.locator);
+      if (!definition || !sameStrictJsonValue(definition, next.authoredDefinition, { omitUndefinedObjectMembers: true })
+        || computeSha256HexDigest(yaml) !== next.source.digest) return;
+      const previousYaml = await readWorkflowYamlLocatorTokenV1(yaml, definition, target.leafId, reference.previousLocatorYaml);
+      if (previousYaml !== null && computeSha256HexDigest(previousYaml) === accepted.source.digest
+        && await editWorkflowYamlLocatorsV1(previousYaml, accepted.authoredDefinition, definition, [target.leafId]) === yaml) return prior;
+    } catch (error) {
+      // Unavailable proof leaves Start's ordinary repair consent in place.
+      context.signal?.throwIfAborted();
+      if (!isNotFound(error) && !['content_unavailable', 'run_access_denied', 'invalid_input'].includes(
+        projectActionFailureCauseV1(error, WORKFLOW_RUN_START_ACTION_ID_V1, { allowUnknownErrorCode: true }).errorCode ?? '')) throw error;
+    }
+  }
+
   async function repairLocator(
     args: Extract<RunArgs, { actionId: typeof WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 | typeof WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 }>,
     selected: Awaited<ReturnType<typeof readAccepted>>,
@@ -6273,23 +6389,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
 
     if (!search || !searchStep) throw workflowError('content_unavailable');
-    const searchOrigin = search.accepted.origin?.actionRequestAttributionV1 ?? search.accepted.origin?.authenticatedStarterV1;
-    if (search.accountId !== opened.accountId || (searchOrigin?.requester?.accountId ?? search.accountId) !== originalRequester
-      || search.accepted.source.kind !== 'inline' || search.accepted.source.sourceArtifactId !== undefined
-      || ('executionSeed' in search.accepted && search.accepted.executionSeed !== undefined)
-      || search.snapshot.run.state !== 'succeeded' || search.snapshot.run.workflowCustodyState !== 'settled'
-      || !sameStrictJsonValue(search.accepted.inputs.repair, { ...repairInput, occurrences: searchStep.marker.occurrences })
-      || !sameStrictJsonValue(search.accepted.workspaceTarget.project, project)) throw workflowError('content_unavailable');
-
-    // Confirm the physical child is the fresh Session's result for this exact step.
-    const graph = await readInvocationGraph(searchId, search, context.signal);
-    const rows = [...graph.values()].filter(row => row.progress.invocationPath.blockId === WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1
-      && row.progress.invocationPath.scope.length === 0);
-    const step = rows[0];
-    if (rows.length !== 1 || step?.index.lifecycle !== 'completed' || step.progress.execution?.kind !== 'session'
-      || step.progress.review !== undefined || step.progress.result === undefined) throw workflowError('content_unavailable');
-    const result = WorkflowLocatorRepairResultV1Schema.safeParse(readWorkflowStepResult(searchStep.step, step.progress.result).value);
-    if (!result.success) throw workflowError('content_unavailable');
+    const result = await readCompletedLocatorRepairSearch(search, searchStep, opened, originalRequester, repairInput, context.signal);
 
     type Target = typeof targets[number];
     type ChangeGroup = { first: Target; operations: {
@@ -6299,12 +6399,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const changes = new Map<string, ChangeGroup>();
     for (const item of targets) {
       const { target, occurrence, definitionRef } = item;
-      const matches = result.data.repairs.filter(repair => repair.occurrence === occurrence);
-      const repair = matches.length === 1 ? matches[0] : undefined;
-      const capture = searchStep.marker.targets.find(entry => entry.occurrence === occurrence);
-      if (repair?.kind !== 'verified' || !capture || capture.definitionRef !== definitionRef || capture.leafId !== target.leafId
-        || !sameStrictJsonValue(capture.oldLocator, target.locator)
-        || !sameStrictJsonValue(repair.source, projectWorkflowLocatorRepairSourceV1(capture))) throw workflowError('invalid_input');
+      const repair = readVerifiedLocatorRepair(result, searchStep.marker, occurrence, definitionRef, target);
+      if (!repair) throw workflowError('invalid_input');
       const group = changes.get(definitionRef) ?? { first: item, operations: [] };
       const previous = group.operations.find(operation => operation.target.leafId === target.leafId);
       if (previous && !sameStrictJsonValue(previous.locator, repair.locator)) {
@@ -6348,6 +6444,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const output = WorkflowActionOutputSchemasV1[WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1];
     type Receipt = Extract<zodMiniCore0.infer<typeof output>['writes'][number]['outcome'], { kind: 'updated' | 'already_updated' }>;
     const writes: zodMiniCore0.infer<typeof output>['writes'] = [];
+    const approval = context.presentUserApproval;
+    const personAccepted = (isPresentUserHostInvocation(context)
+      || isHomeAdmittedPresentUserHostInvocation(context, args.actionId))
+      && approval?.actionId === args.actionId && approval.requestId === context.actionRequestId
+      && approval.decidingAccountId === currentRequester && currentRequester === opened.accountId;
+    let previousLocatorYaml: string | null = null;
     const write = async (group: ChangeGroup) => {
       const current = pinnedRoot && group.first.definitionRef === root ? pinnedRoot : await readDefinition(group.first.request);
       const authored = 'document' in current ? current.document.definition : current.definition;
@@ -6374,6 +6476,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!outcome.ok) throw createActionExecuteFailureError(outcome);
       const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result);
       if (approval.success) return approval.data;
+      if (personAccepted && source.kind === 'repo' && 'digest' in current && current.digest === source.digest
+        && group.first.definitionRef === root && locatorEdits.length === 1 && accepted.authoredDefinition.purpose === 'test'
+        && changes.size === 1 && occurrences.length === 1) {
+        previousLocatorYaml = await readWorkflowYamlLocatorTokenV1(current.yaml, authored, group.first.target.leafId);
+      }
       return receipt('updated', WorkflowDefinitionUpdateActionResultV1Schema.parse(outcome.result));
     };
 
@@ -6413,8 +6520,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!('revision' in current)) throw workflowError('content_unavailable');
         rootRevision = current.revision;
       }
+      const locatorRepair = previousLocatorYaml !== null && occurrences[0] !== undefined
+        ? { failedRunId: runId, searchRunId: searchId, occurrence: occurrences[0], previousLocatorYaml } : undefined;
       const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow,
-        locatorRepairDigests }
+        locatorRepairDigests, ...(locatorRepair ? { locatorRepair } : {}) }
         : { kind: 'saved', definitionId: root, revision: rootRevision };
       const rerun = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: retryId,

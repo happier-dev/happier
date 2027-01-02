@@ -298,7 +298,10 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
   z.strictObject({ kind: z.literal('catalog'), workflow: WorkflowCatalogRefV1Schema, pluginVersion: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('repo'), workflow: WorkflowRepositoryRefV1Schema,
     /** Exact conditional write results. The rerun retains inputs from its predecessor. */
-    locatorRepairDigests: z.optional(z.record(WorkflowRepositoryRefV1Schema, WorkflowRepositoryDigestV1Schema)) }),
+    locatorRepairDigests: z.optional(z.record(WorkflowRepositoryRefV1Schema, WorkflowRepositoryDigestV1Schema)),
+    /** A reference for the receiving computer to verify against its accepted Runs. */
+    locatorRepair: z.optional(z.strictObject({ failedRunId: WorkflowRunIdV1Schema, searchRunId: WorkflowRunIdV1Schema,
+      occurrence: WorkflowInvocationRecordIdSchema, previousLocatorYaml: z.string() })) }),
 ]));
 export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
