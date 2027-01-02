@@ -240,10 +240,11 @@ it.each([
     const target = { kind: 'machine' as const, machineId: receiver.id };
     const requestId = copyProjectFiles ? readWorkflowStepSessionCreationKey(runId, invocationId) : randomUUID();
     const origin = { runId, requestId, sessionStartLeaf: { invocationId } };
-    const envelopeFor = (machineId: string, sourceId: string): ExternalActionRequestEnvelopeV1 => {
-        const input = { directory: copyProjectFiles ? { kind: 'managed' } : { kind: 'path', path: '/repo/away' }, agentTarget,
-            ...(copyProjectFiles ? { creationKey: requestId, executionTarget,
-                sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles, projectFilesSource: { ...source, target: { ...source.target, machineId: sourceId } } } } : {}) };
+    const envelopeFor = (machineId: string, sourceId = publisher.id): ExternalActionRequestEnvelopeV1 => {
+        const input: ExternalActionRequestEnvelopeV1['input'] = copyProjectFiles
+            ? { directory: { kind: 'managed' }, agentTarget, creationKey: requestId, executionTarget,
+                sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles, projectFilesSource: { ...source, target: { ...source.target, machineId: sourceId } } } }
+            : { directory: { kind: 'path', path: '/repo/away' }, agentTarget };
         const copyAdmission = copyProjectFiles ? projectSessionStartCopyAdmissionInputV1(actionId, input, requestId) : undefined;
         if (copyProjectFiles && !copyAdmission) throw new Error('Expected the signed Session copy operand');
         return { v: 1, requestId, target: { kind: 'machine', machineId }, input,
