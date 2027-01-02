@@ -229,6 +229,7 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
         activeTurnIdWitness?: string | null;
     }>) => void | Promise<void>;
     recordForegroundStop: (sessionId: string) => void;
+    subscribeForegroundStop: (sessionId: string, listener: () => void) => () => void;
     clearForegroundStop: (sessionId: string) => void;
     hasForegroundStop: (sessionId: string) => boolean;
     isTurnInFlight: (sessionId: string) => boolean;
@@ -243,6 +244,7 @@ export function createConnectedServiceSwitchDeferralQueue(
     params: ConnectedServiceSwitchDeferralQueueParams,
 ): ConnectedServiceSwitchDeferralQueue {
     const turnStateBySessionId = new Map<string, SessionTurnState>();
+    const foregroundStopListeners = new Map<string, Set<() => void>>();
     const pendingAccounts = new Map<string, PendingSwitch>();
     const pendingModels = new Map<string, PendingSwitch>();
     const runnerProbes = new Map<string, Readonly<{
@@ -777,7 +779,19 @@ export function createConnectedServiceSwitchDeferralQueue(
         requestSwitch,
         hasRunnerHeldSwitch: (sessionId: string) => pendingAccounts.get(sessionId)?.runnerHold !== undefined,
         recordTurnLifecycleEvent,
-        recordForegroundStop: (sessionId) => { readTurnState(sessionId).lastEvent = 'foreground_stop_requested'; },
+        recordForegroundStop: (sessionId) => {
+            readTurnState(sessionId).lastEvent = 'foreground_stop_requested';
+            for (const listener of foregroundStopListeners.get(sessionId) ?? []) listener();
+        },
+        subscribeForegroundStop: (sessionId, listener) => {
+            const listeners = foregroundStopListeners.get(sessionId) ?? new Set<() => void>();
+            listeners.add(listener);
+            foregroundStopListeners.set(sessionId, listeners);
+            return () => {
+                listeners.delete(listener);
+                if (listeners.size === 0) foregroundStopListeners.delete(sessionId);
+            };
+        },
         clearForegroundStop: (sessionId) => {
             const state = turnStateBySessionId.get(sessionId);
             if (state?.lastEvent === 'foreground_stop_requested') state.lastEvent = null;

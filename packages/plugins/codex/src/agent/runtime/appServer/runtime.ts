@@ -2236,6 +2236,7 @@ export function createCodexAppServerRuntime(
 
   const ownsStdioAppServer = !params.appServerTransport && !params.appServerEndpoint;
   const waitsForSharedAppServerExit = params.host.waitForOwnedAppServerExit;
+  const canReportNativeChildActivity = ownsStdioAppServer || Boolean(waitsForSharedAppServerExit);
   const nativeChildren = createCodexNativeChildObserver({
     parentThreadId: () => threadId,
     bindRootApproval: (providerTurnId) => {
@@ -2250,7 +2251,7 @@ export function createCodexAppServerRuntime(
       ? { ...event, turnId: pendingTurn.sessionTurnId }
       : event),
     // A disconnected external endpoint can keep running with no terminal receipt.
-    ...(ownsStdioAppServer || waitsForSharedAppServerExit ? {
+    ...(canReportNativeChildActivity ? {
       publishActivity(activeCount: number) {
         if (activeCount > 0 && (disposed || unexpectedExitObserved)) return;
         publishRuntimeEvent({ kind: 'runtime-activity-snapshot', state: activeCount > 0 ? 'active' : 'idle', activeCount });
@@ -4604,14 +4605,18 @@ export function createCodexAppServerRuntime(
     });
   };
 
+  const interruptNativeChildren = (appServerClient: DisposableCodexAppServerClient): void => {
+    // Helpers have independent turns and can outlive the parent turn that launched them.
+    for (const { threadId, turnId } of nativeChildren.readRunningChildren()) {
+      void requestCodexTurnInterrupt({ client: appServerClient, logger: params.host.logger, threadId, turnId }).catch(error => {
+        params.host.logger.warn('Codex child turn interrupt failed', buildCodexAppServerSafeErrorIdentity(error));
+      });
+    }
+  };
+
   const interruptPendingTurn = async (activeTurn: PendingTurn): Promise<void> => {
     if (client) {
-      // Helpers have independent turns and can outlive the parent turn that launched them.
-      for (const { threadId, turnId } of nativeChildren.readRunningChildren()) {
-        void requestCodexTurnInterrupt({ client, logger: params.host.logger, threadId, turnId }).catch(error => {
-          params.host.logger.warn('Codex child turn interrupt failed', buildCodexAppServerSafeErrorIdentity(error));
-        });
-      }
+      interruptNativeChildren(client);
       for (const threadId of nativeChildren.readBackgroundCommandThreads()) {
         void requestCodexBackgroundTerminalCleanup({ client, logger: params.host.logger, threadId });
       }
@@ -4922,6 +4927,10 @@ export function createCodexAppServerRuntime(
       client: {
         request: (method, requestParams) => {
           const attempt = pendingTurn?.loginInterruption ? undefined : pendingTurn?.agentTurnIdObservation;
+          if (method === 'account/login/start' && request.stoppedWhileWaiting && !pendingTurn) {
+            // Foreground cancellation already interrupts children when there is a lead turn.
+            interruptNativeChildren(appServerClient);
+          }
           const reply = appServerClient.request(method, requestParams);
           if (method === 'account/login/start' && attempt?.dispatched) {
             const accepted = reply.then(() => true, () => false);
@@ -4935,7 +4944,11 @@ export function createCodexAppServerRuntime(
       forcedWorkspaceId: request.forcedWorkspaceId,
       forcedLoginMethod: request.forcedLoginMethod,
       refreshSelection: request.selection,
-      updateRefreshSelection: async (selection) => {
+      ...(appliedChatGptAccessTokens ? { activeProviderAccountId: appliedChatGptAccessTokens.accountId } : {}),
+      ...(canReportNativeChildActivity && !request.stoppedWhileWaiting
+        ? { hasWorkingNativeHelpers: nativeChildren.hasWorkingChildren }
+        : {}),
+      updateRefreshSelection: (selection) => {
         const previousSelection = activeChatGptAuthTokensRefreshSelection;
         activeChatGptAuthTokensRefreshSelection = selection;
         return () => {

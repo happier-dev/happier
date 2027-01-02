@@ -31,7 +31,7 @@ describe('Codex connected-service runtime auth application', () => {
                 return { ok: true };
             }),
         };
-        const updateRefreshSelection = vi.fn(async () => {
+        const updateRefreshSelection = vi.fn(() => {
             order.push('refresh-selection');
             return async () => {
                 order.push('rollback');
@@ -97,7 +97,7 @@ describe('Codex connected-service runtime auth application', () => {
                 throw new Error('forced_chatgpt_workspace_id rejected supplied chatgptAccountId');
             }),
         };
-        const updateRefreshSelection = vi.fn(async () => {
+        const updateRefreshSelection = vi.fn(() => {
             order.push('refresh-selection');
             return async () => {
                 order.push('rollback');
@@ -144,7 +144,7 @@ describe('Codex connected-service runtime auth application', () => {
             },
         });
         const client = { request: vi.fn(async () => ({ ok: true })) };
-        const updateRefreshSelection = vi.fn(async () => undefined);
+        const updateRefreshSelection = vi.fn(() => undefined);
 
         await expect(applyCodexConnectedServiceAuthGeneration({
             client,

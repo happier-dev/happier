@@ -6855,6 +6855,23 @@ export async function startDaemonSessionControlRuntime(
       isTrackedCurrent: () => isCurrentTrackedSession(params.trackedSessionsByKey, tracked), signal,
     }, read => withSessionProcessContext(sessionId || null, requester => read(requester?.bootstrap), undefined, signal));
   };
+  const observeNativeHelpersForAuthSwitch = (sessionId: string, tracked: TrackedSession | null) => tracked ? {
+    signal: shutdownCancellationDomains.daemonWorkSignal,
+    read: async (signal: AbortSignal) => (await readSessionRunnerLiveWork(tracked, signal)).nativeRuntimeActivity,
+    subscribe: (listener: () => void) => sessionLiveWorkProducer.subscribe(listener, sessionId),
+    isCurrent: () => tracked.reportMarkerCustody?.retiring !== true
+      && isCurrentTrackedSession(params.trackedSessionsByKey, tracked),
+    subscribeForegroundStop: (listener: () => void) => connectedServiceTurnDeferralQueue.subscribeForegroundStop(sessionId, listener),
+    announce: async (event: Parameters<NonNullable<Parameters<typeof materializeSessionConnectedServiceRuntimeAuthSelection>[0]['observeNativeHelpers']>['announce']>[0]) => {
+      try {
+        await commitConnectedServiceAccountSwitchSessionEventWithNotification({
+          sessionId, event, logContext: 'connected-service switch waiting for native helpers',
+        });
+      } catch {
+        logger.warn('[DAEMON RUN] Could not publish connected-service switch deferral', { sessionId });
+      }
+    },
+  } : undefined;
   const readSessionRunnerNativeRuntimeActivity = async (sessionId: string): Promise<'active' | 'settled' | 'unknown'> => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
     if (!tracked) return 'unknown';
@@ -7678,6 +7695,7 @@ export async function startDaemonSessionControlRuntime(
                     activatePurposeBindings: accountContext?.activatePurposeBindings ?? params.activatePurposeBindings,
                     validateGroupMutationCurrentness: group => validateConnectedServiceGroupMutationCurrentness(group, materializerInput.sessionId),
                     input: materializerInput,
+                    observeNativeHelpers: observeNativeHelpersForAuthSwitch(materializerInput.sessionId, materializerInput.tracked),
                     accountSettings: readSessionSettings(),
                     savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                     processEnv: params.processEnv,
@@ -19438,6 +19456,7 @@ export async function startDaemonSessionControlRuntime(
                     activatePurposeBindings: accountContext?.activatePurposeBindings ?? params.activatePurposeBindings,
                     validateGroupMutationCurrentness: group => validateConnectedServiceGroupMutationCurrentness(group, materializerInput.sessionId),
                     input: materializerInput,
+                    observeNativeHelpers: observeNativeHelpersForAuthSwitch(materializerInput.sessionId, materializerInput.tracked),
                     accountSettings: readSessionSettings(),
                     savedSecretOperationContext: accountContext?.bootstrap.savedSecretOperationContext,
                     processEnv: params.processEnv,

@@ -3872,9 +3872,13 @@ auth before accepting application. Claude re-reads those credentials between
 requests, so the current request finishes on the old account and the next request
 uses the selected account (maintainer live evidence, 2026-07-08).
 
-Codex applies automatic account changes in turn and retries the interrupted native answer
-or compaction once in the same conversation when its own sign-in caused the interruption. Other
-Agents retain their declared restart or turn-boundary behavior; predictive
+Codex can apply an automatic account change during the lead turn. When Happier
+can observe native helper activity, a move to a different ChatGPT account waits
+for working helpers to finish. Pressing Stop during the wait interrupts the
+helpers and applies the account change. Renewing credentials for the active
+account applies immediately. When its own sign-in interrupts the lead answer or
+compaction, Codex retries it once in the same conversation. Other Agents retain
+their declared restart or turn-boundary behavior; predictive
 switching cannot fall back to a restart. The pool threshold measures percentage
 remaining on its most constrained tracked allowance, including any configured
 usage-limit selection, rather than percentage used.

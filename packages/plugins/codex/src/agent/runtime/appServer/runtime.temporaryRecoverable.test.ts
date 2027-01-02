@@ -447,6 +447,7 @@ vi.mock('./client.js', async () => {
   return {
   createCodexAppServerClient: vi.fn(async () => {
     const nativeReceipts = createCodexNativeEventFixture();
+    clientState.registerNotificationHandler('thread/started', params => nativeReceipts.publish('thread/started', params));
     return {
     onNativeEvent: nativeReceipts.onNativeEvent,
     launchFeatures: {
@@ -591,6 +592,7 @@ function createRuntime(overrides: Readonly<{
   observeGoal?: (payload: unknown) => void | Promise<void>;
   observePlan?: Parameters<typeof createCodexAppServerRuntime>[0]['observePlan'];
   host?: CodexAppServerRuntimeHost;
+  appServerEndpoint?: string;
   executionRunId?: string;
   mcpServers?: Parameters<typeof createCodexAppServerRuntime>[0]['mcpServers'];
 }> = {}) {
@@ -603,6 +605,7 @@ function createRuntime(overrides: Readonly<{
   const codexHome = overrides.processEnv?.CODEX_HOME;
   return createCodexAppServerRuntime({
     ...(overrides.mcpServers ? { mcpServers: overrides.mcpServers } : {}),
+    appServerEndpoint: overrides.appServerEndpoint,
     host: overrides.host ?? {
       baseProcessEnv: ctx.env.list(),
       ...overrides.catalogHost,
@@ -4005,15 +4008,6 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         kind: 'tool-call', toolName: 'SubAgent', toolInput: expect.objectContaining({ threadId: 'helper-thread' }),
       }));
 
-      await switchTo('chat3', changes + 1, 12);
-      emitNotification('turn/completed', completedTurn('turn-1'));
-      await waitForCodexAppServerRuntimeTurnCompletion(runtime);
-      await runtime.send({ v: 1, text: 'Lead now answers with chat3' }, { turnId: 'lead-after-change' });
-
-      emitNotification('account/rateLimits/updated', quota(97)); // Late response to the helper's pre-switch request.
-      await waitForUsageRecordMatching(records, record => (
-        (record as AgentAccountUsageRecordSnapshotInput).snapshot.meters[0]?.utilizationPct === 97
-      ));
       await clientState.handlers.get('turn/completed')?.({
         threadId: 'helper-thread', turn: { id: 'helper-turn', status: 'failed', error: { message: 'Usage limit reached' } },
       });
@@ -4021,6 +4015,15 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         kind: 'tool-result', output: expect.objectContaining({ threadId: 'helper-thread', status: 'failed' }),
       }));
 
+      await switchTo('chat3', changes + 1, 12);
+      emitNotification('turn/completed', completedTurn('turn-1'));
+      await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      await runtime.send({ v: 1, text: 'Lead now answers with chat3' }, { turnId: 'lead-after-change' });
+
+      emitNotification('account/rateLimits/updated', quota(97)); // Late quota update from the finished helper.
+      await waitForUsageRecordMatching(records, record => (
+        (record as AgentAccountUsageRecordSnapshotInput).snapshot.meters[0]?.utilizationPct === 97
+      ));
       clientState.setRateLimitsSnapshot(quota(100));
       emitNotification('account/rateLimits/updated', quota(100)); // Codex emits this just before chat3's refusal.
       emitNotification('turn/completed', failedUsageLimitTurn('turn-2'));
@@ -5673,6 +5676,79 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         options: { timeoutMs: null },
       });
     } finally {
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['different account', 'same-account renewal', 'external app-server', 'foreground Stop'] as const)(
+    'applies auth at the native helper boundary for %s', async (scenario) => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-helper-auth-boundary-'));
+    const runtime = asConnectedServiceAuthRuntime(createRuntime({
+      processEnv: { CODEX_HOME: codexHome },
+      ...(scenario === 'external app-server' ? { appServerEndpoint: 'ws+unix:///fixture' } : {}),
+    }));
+    try {
+      await startCodexAppServerRuntime(runtime);
+      const target = buildConnectedCodexCredential();
+      if (target.kind !== 'oauth') throw new Error('Expected OAuth fixture');
+      const currentAccountId = scenario === 'same-account renewal' ? 'acct_target' : 'acct_original';
+      await expect(runtime.runtimeAuth.apply({
+        serviceId: 'openai-codex',
+        authGeneration: { credential: { ...target, profileId: 'original', oauth: {
+          ...target.oauth, providerAccountId: currentAccountId, accessToken: 'original-access',
+        } } },
+      })).resolves.toMatchObject({ ok: true });
+      const requestsBeforeHelpers = clientState.requests.length;
+      await runtime.send({ v: 1, text: 'Start helpers' });
+      const notify = async (method: string, value: unknown) => {
+        const handle = clientState.handlers.get(method);
+        if (!handle) throw new Error(`Missing notification handler for ${method}`);
+        await handle(value);
+      };
+      for (const [id, parentThreadId] of [['one', 'thread-1'], ['two', 'thread-1'], ['foreign', 'other']]) {
+        await notify('thread/started', { thread: { id, parentThreadId } });
+        await notify('turn/started', { threadId: id, turn: { id: 'work' } });
+      }
+      if (scenario === 'foreground Stop') {
+        const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
+        await notify('turn/completed', completedTurn('turn-1'));
+        await completion;
+      }
+      const changeAccount = () => runtime.runtimeAuth.apply({
+        serviceId: 'openai-codex',
+        authGeneration: {
+          credential: target,
+          forcedWorkspaceId: 'acct_target',
+          selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'target' },
+          ...(scenario === 'foreground Stop' ? { nativeHelperBoundary: 'foreground_stop_requested' } : {}),
+        },
+      });
+      const loginRequests = () => clientState.requests.slice(requestsBeforeHelpers)
+        .filter(({ method }) => method === 'account/login/start');
+      if (scenario !== 'different account') {
+        await expect(changeAccount()).resolves.toMatchObject({ ok: true });
+        expect(loginRequests()).toEqual([expect.objectContaining({
+          params: expect.objectContaining({ chatgptAccountId: 'acct_target', accessToken: 'target-access' }),
+        })]);
+        if (scenario === 'foreground Stop') {
+          const loginIndex = clientState.requests.indexOf(loginRequests()[0]!);
+          expect(clientState.requests.slice(requestsBeforeHelpers, loginIndex)
+            .filter(({ method }) => method === 'turn/interrupt').map(({ params }) => params)).toEqual([
+            { threadId: 'one', turnId: 'work' },
+            { threadId: 'two', turnId: 'work' },
+          ]);
+        }
+        return;
+      }
+      await expect(changeAccount()).resolves.toMatchObject({ ok: false, errorCode: 'codex_native_helpers_working' });
+      await notify('turn/completed', { threadId: 'one', turn: { id: 'work', status: 'completed' } });
+      await expect(changeAccount()).resolves.toMatchObject({ ok: false, errorCode: 'codex_native_helpers_working' });
+      expect(loginRequests()).toHaveLength(0);
+      await notify('turn/completed', { threadId: 'two', turn: { id: 'work', status: 'interrupted' } });
+      await expect(changeAccount()).resolves.toMatchObject({ ok: true });
+      expect(loginRequests()).toHaveLength(1);
+    } finally {
+      await runtime.dispose();
       await rm(codexHome, { recursive: true, force: true });
     }
   });

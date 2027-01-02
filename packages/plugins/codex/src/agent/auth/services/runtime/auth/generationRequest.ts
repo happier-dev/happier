@@ -27,6 +27,7 @@ export type CodexConnectedServiceAuthGenerationRequest = Readonly<{
   forcedWorkspaceId: string | null;
   forcedLoginMethod: string | null;
   selection: CodexConnectedServiceRefreshSelection | null;
+  stoppedWhileWaiting: boolean;
   expected: Readonly<{
     profileId: string | null;
     groupId: string | null;
@@ -118,6 +119,7 @@ export function normalizeCodexConnectedServiceAuthGenerationRequest(
     forcedWorkspaceId: readString(generation.forcedWorkspaceId),
     forcedLoginMethod: readString(generation.forcedLoginMethod),
     selection: readCodexConnectedServiceRefreshSelection(generation.selection),
+    stoppedWhileWaiting: generation.nativeHelperBoundary === 'foreground_stop_requested',
     expected: readCodexConnectedServiceExpected(record.expected),
   };
 }

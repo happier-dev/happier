@@ -285,6 +285,15 @@ export function createCodexNativeChildObserver(params: Readonly<{
     }
   }
 
+  const hasWorkingChildren = (): boolean => {
+    if (!readRunningChildren().next().done) return true;
+    // Provider receipt can get ahead of the ordered transcript projection.
+    for (const [threadId, child] of nativeChildren) {
+      if (child.turnId && !nativeChildTurns.get(threadId)?.has(child.turnId)) return true;
+    }
+    return false;
+  };
+
   function* readBackgroundCommandThreads(): IterableIterator<string> {
     for (const [threadId, turns] of nativeChildTurns) {
       if (Array.from(turns.values()).every(child => child.terminal)
@@ -318,6 +327,6 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return undefined;
   };
 
-  return { registerProvenance, observe, readApproval, stopApproval, stopApprovals, readRunningChild, readRunningChildren, readBackgroundCommandThreads, endRunningChildren,
+  return { registerProvenance, observe, readApproval, stopApproval, stopApprovals, readRunningChild, readRunningChildren, hasWorkingChildren, readBackgroundCommandThreads, endRunningChildren,
     isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
 }

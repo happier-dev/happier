@@ -1,5 +1,6 @@
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { randomUUID } from 'node:crypto';
+import type { SessionConnectedServiceAuthApplyGenerationResponseV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 
 import type { ApiClient } from '@/api/api';
@@ -35,10 +36,92 @@ import type { ConnectedServicesMaterializationDiagnostic } from '../materializat
 import { readQualifiedConnectedAccountCredentialMaterial, readQualifiedConnectedAccountCredentialIdentity } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey, resolveQualifiedConnectedAccountServiceForIngressServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 
+import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import { readSessionBrokerCredentialDelivery } from '../readSessionBrokerCredentialDelivery';
 import type { SessionConnectedServiceRuntimeAuthSelectionMaterializerInput } from './switchSessionConnectedServiceAuth';
 import { resolveTrackedConnectedServiceSwitchContinuityContext } from './resolveTrackedConnectedServiceSwitchContinuityContext';
 import { readConnectedServiceCredentialProviderAccountId } from '../shared/connectedServiceCredentialRecord';
+
+type NativeHelperDeferralNotice = Readonly<{
+  occurrenceId: string;
+  policy: 'defer_until_idle';
+}> & (Readonly<{ type: 'connected_service_account_switch_deferred'; awaitingBoundary: false }>
+  | Readonly<{ type: 'connected_service_account_switch_deferral_completed'; reason: 'completed_at_boundary' | 'switch_cancelled' }>);
+
+type NativeHelperActivityObserver = Readonly<{
+  signal: AbortSignal;
+  read: (signal: AbortSignal) => Promise<'active' | 'settled' | 'unknown' | undefined>;
+  isCurrent: () => boolean;
+  subscribeForegroundStop: (listener: () => void) => () => void;
+  subscribe: (listener: () => void) => () => void;
+  announce: (event: NativeHelperDeferralNotice) => Promise<void>;
+}>;
+
+async function applyAuthAfterNativeHelpers(input: Readonly<{
+  observe: NativeHelperActivityObserver;
+  apply: (signal: AbortSignal, stoppedWhileWaiting: boolean) => Promise<SessionConnectedServiceAuthApplyGenerationResponseV1>;
+  assertSelectionCurrent: () => Promise<unknown>;
+}>): Promise<SessionConnectedServiceAuthApplyGenerationResponseV1> {
+  const { observe, apply, assertSelectionCurrent } = input;
+  const { signal } = observe;
+  let change = Promise.withResolvers<void>();
+  const unsubscribe = observe.subscribe(() => change.resolve());
+  const foregroundStop = new AbortController();
+  const activitySignal = AbortSignal.any([signal, foregroundStop.signal]);
+  let unsubscribeForegroundStop: (() => void) | undefined;
+  let notice: Readonly<{ occurrenceId: string; published: Promise<void> }> | undefined;
+  let applied = false;
+  const mayApply = () => !signal.aborted && observe.isCurrent();
+  try {
+    while (mayApply()) {
+      change = Promise.withResolvers<void>();
+      const activity = notice && !foregroundStop.signal.aborted
+        ? await observe.read(activitySignal).catch(error => {
+          if (!activitySignal.aborted) throw error;
+          return undefined;
+        })
+        : undefined;
+      if (!notice || foregroundStop.signal.aborted || activity === 'settled') {
+        if (notice) await assertSelectionCurrent();
+        if (!mayApply()) break;
+        const stoppedWhileWaiting = foregroundStop.signal.aborted;
+        const result = await apply(signal, stoppedWhileWaiting);
+        if (result.ok || result.errorCode !== 'codex_native_helpers_working' || stoppedWhileWaiting) {
+          applied = result.ok;
+          return result;
+        }
+        if (!notice) {
+          unsubscribeForegroundStop = observe.subscribeForegroundStop(() => {
+            foregroundStop.abort();
+            change.resolve();
+          });
+          const occurrenceId = randomUUID();
+          notice = { occurrenceId, published: observe.announce({
+            type: 'connected_service_account_switch_deferred', policy: 'defer_until_idle',
+            occurrenceId, awaitingBoundary: false,
+          }) };
+          // Read once after the refusal as the terminal report can cross its reply.
+          continue;
+        }
+      }
+      if (!mayApply()) break;
+      const changed = change.promise;
+      if (await waitForChangeOrDeadline({ signal, waitForChange: () => changed }) === 'aborted') break;
+    }
+    const errorCode = signal.aborted ? 'switch_cancelled' : 'runtime_replaced_during_auth_apply';
+    return { ok: false, errorCode, error: errorCode };
+  } finally {
+    unsubscribeForegroundStop?.();
+    unsubscribe();
+    if (notice) {
+      const { occurrenceId, published } = notice;
+      void published.then(() => observe.announce({
+        type: 'connected_service_account_switch_deferral_completed', policy: 'defer_until_idle', occurrenceId,
+        reason: applied ? 'completed_at_boundary' : 'switch_cancelled',
+      }));
+    }
+  }
+}
 
 function readNonEmptyString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -58,6 +141,7 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   processEnv?: NodeJS.ProcessEnv;
   allowNativeAccountState?: boolean;
+  observeNativeHelpers?: NativeHelperActivityObserver;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   /** The running Session's runner (local Session channel); defaults to the real channel. */
   registerSessionTranscriptSecrets?: (input: Readonly<{ sessionId: string; values: readonly string[] }>) => Promise<void>;
@@ -313,10 +397,18 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
     applyConnectedServiceAuthGeneration: async (
       request: Parameters<typeof runtimeAuthTransport.applyConnectedServiceAuthGeneration>[0],
     ) => {
-      const result = await runtimeAuthTransport.applyConnectedServiceAuthGeneration(request);
-      return result.ok
-        ? result.value
-        : { ok: false as const, error: result.error, errorCode: result.code };
+      const apply = async (signal?: AbortSignal, stoppedWhileWaiting = false): Promise<SessionConnectedServiceAuthApplyGenerationResponseV1> => {
+        const result = await runtimeAuthTransport.applyConnectedServiceAuthGeneration(stoppedWhileWaiting ? {
+          ...request,
+          authGeneration: { ...request.authGeneration, nativeHelperBoundary: 'foreground_stop_requested' },
+        } : request, { signal });
+        return result.ok
+          ? result.value
+          : { ok: false, error: result.error, errorCode: result.code };
+      };
+      return params.observeNativeHelpers
+        ? await applyAuthAfterNativeHelpers({ observe: params.observeNativeHelpers, apply, assertSelectionCurrent: isMaterializationCurrent })
+        : await apply();
     },
     ...(targetMaterializedRoot ? { targetMaterializedRoot } : {}),
     ...(targetMaterializedEnv ? { targetMaterializedEnv } : {}),

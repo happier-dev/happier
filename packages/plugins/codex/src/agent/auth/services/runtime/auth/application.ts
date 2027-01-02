@@ -38,7 +38,8 @@ export type CodexDirectLiveAuthApplyFailureReason =
   | 'provider_account_identity_unavailable'
   | 'refresh_bridge_selection_update_failed'
   | 'experimental_api_unavailable'
-  | 'live_hot_auth_failed';
+  | 'live_hot_auth_failed'
+  | 'codex_native_helpers_working';
 
 export type CodexDirectLiveAuthApplyResult =
   | Readonly<{
@@ -167,9 +168,11 @@ export async function applyCodexConnectedServiceAuthGeneration(params: Readonly<
   forcedWorkspaceId: string | null;
   forcedLoginMethod?: string | null;
   refreshSelection?: CodexConnectedServiceRefreshSelection | null;
+  activeProviderAccountId?: string;
+  hasWorkingNativeHelpers?: () => boolean;
   updateRefreshSelection?: ((
     selection: CodexConnectedServiceRefreshSelection,
-  ) => Promise<CodexConnectedServiceRefreshSelectionRollback | void> | CodexConnectedServiceRefreshSelectionRollback | void) | null;
+  ) => CodexConnectedServiceRefreshSelectionRollback | void) | null;
 }>): Promise<CodexDirectLiveAuthApplyResult> {
   const eligibility = evaluateCodexConnectedServiceHotApplyEligibility({
     candidate: params.candidate,
@@ -187,17 +190,21 @@ export async function applyCodexConnectedServiceAuthGeneration(params: Readonly<
     return { applied: false, reason: 'refresh_bridge_selection_update_failed' };
   }
 
+  const record = requireConnectedServiceOauthCredentialRecord(params.candidate);
+  if (params.activeProviderAccountId && accountId !== params.activeProviderAccountId && params.hasWorkingNativeHelpers?.()) {
+    return { applied: false, reason: 'codex_native_helpers_working' };
+  }
+
   let rollbackRefreshSelection: CodexConnectedServiceRefreshSelectionRollback | null = null;
   if (params.refreshSelection) {
     try {
-      const rollback = await params.updateRefreshSelection?.(params.refreshSelection);
+      const rollback = params.updateRefreshSelection?.(params.refreshSelection);
       rollbackRefreshSelection = typeof rollback === 'function' ? rollback : null;
     } catch {
       return { applied: false, reason: 'refresh_bridge_selection_update_failed' };
     }
   }
 
-  const record = requireConnectedServiceOauthCredentialRecord(params.candidate);
   const result = await applyCodexExternalAuthTokens({
     client: params.client,
     accessToken: record.oauth.accessToken,

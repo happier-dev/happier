@@ -42,6 +42,7 @@ import { requestExecutionRunConnectedServicesMaterialization } from '@/daemon/co
 import { isValidConnectedServiceRunMaterializeToken } from '../runs/capabilityToken';
 import * as persistence from '@/persistence';
 import { switchSessionConnectedServiceAuth } from './switchSessionConnectedServiceAuth';
+import { createConnectedServiceSwitchDeferralQueue } from './connectedServiceSwitchDeferralQueue';
 import { createSessionConnectedServiceAuthHotApply } from './sessionConnectedServiceAuthHotApply';
 import { createSessionConnectedServiceAccountAdoptionVerifier } from './sessionConnectedServiceAccountAdoptionVerification';
 import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
@@ -238,7 +239,8 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it.each(['accepted', 'refused', 'invalid', 'unverified'] as const)('preserves the runner adoption result through an exhausted-account switch (%s)', async (outcome) => {
+  it.each(['accepted', 'refused', 'invalid', 'unverified', 'Stop during the wait', 'old Stop before the choice'] as const)(
+    'preserves the runner adoption result through an exhausted-account switch (%s)', async (outcome) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-account-switch-transport-'));
     const sessionId = 'c1234567890123456789012345';
     try {
@@ -269,6 +271,31 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
         connectedServices: bindings('exhausted'),
       } };
       let activeProviderAccount = 'provider-exhausted';
+      const waitsForHelper = outcome === 'Stop during the wait' || outcome === 'old Stop before the choice';
+      let helperWorking = waitsForHelper;
+      const activityListeners = new Set<() => void>();
+      const turnDeferral = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+      if (outcome === 'old Stop before the choice') turnDeferral.recordForegroundStop(sessionId);
+      const waiting = Promise.withResolvers<void>();
+      const readActivity = Promise.withResolvers<void>();
+      const completedNotice = Promise.withResolvers<string | undefined>();
+      const observeNativeHelpers = waitsForHelper ? {
+        signal: new AbortController().signal,
+        read: async () => {
+          readActivity.resolve();
+          return helperWorking ? 'active' as const : 'settled' as const;
+        },
+        isCurrent: () => true,
+        subscribe: (listener: () => void) => {
+          activityListeners.add(listener);
+          return () => { activityListeners.delete(listener); };
+        },
+        subscribeForegroundStop: (listener: () => void) => turnDeferral.subscribeForegroundStop(sessionId, listener),
+        announce: async (event: { type: string; reason?: string }) => {
+          if (event.type === 'connected_service_account_switch_deferred') waiting.resolve();
+          else completedNotice.resolve(event.reason);
+        },
+      } : undefined;
       // The runner process boundary receives the real projected RPC request and
       // returns its published apply result. No switch, adapter, codec or verifier is mocked.
       bindApiSessionSocketMock(io, createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
@@ -281,16 +308,26 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
           return { ok: true, result: { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } };
         }
         expect(request.data.reason).toBe('manual');
+        if (helperWorking && request.data.authGeneration.nativeHelperBoundary !== 'foreground_stop_requested') {
+          return { ok: true, result: { ok: false, errorCode: 'codex_native_helpers_working', error: 'codex_native_helpers_working' } };
+        }
+        if (waitsForHelper) {
+          expect(request.data.authGeneration.nativeHelperBoundary).toBe(
+            outcome === 'Stop during the wait' ? 'foreground_stop_requested' : undefined,
+          );
+        }
         if (outcome === 'invalid') return { ok: true, result: { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } };
         if (outcome === 'refused') return { ok: true, result: { ok: false, errorCode: 'credential_revision_superseded', error: 'credential_revision_superseded' } };
         activeProviderAccount = 'provider-healthy';
         return { ok: true, result: { ok: true, appliedVia: 'direct_live_hot_auth', activeAccountId: activeProviderAccount,
-          ...(outcome === 'accepted' ? { verification: { providerAccountId: activeProviderAccount, activeAccountId: activeProviderAccount,
+          ...(outcome === 'accepted' || waitsForHelper ? { verification: { providerAccountId: activeProviderAccount, activeAccountId: activeProviderAccount,
             proofStrength: 'exact', source: 'applied_credential' } } : {}) } };
       } }));
       const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
       runtimeRegistry.registerTarget({ pid: tracked.pid, sessionId, agentId: 'codex', connectedServicesBindingsRaw: bindings('exhausted') });
-      const result = await switchSessionConnectedServiceAuth({
+      const persistSessionBindings = vi.fn(async () => {});
+      const emitSessionEvent = vi.fn();
+      const pending = switchSessionConnectedServiceAuth({
         core: createConnectedServiceSessionAuthSwitchCore(), getChildren: () => [tracked], api,
         qualifiedConnectedAccountApi: { readGroup: async () => null, listAccounts: async () => ({ service, accounts: [{
           ref: { service, accountId: 'healthy' }, status: 'connected', authenticationModeId: 'oauth',
@@ -302,6 +339,7 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
           registerSessionTranscriptSecrets: createSessionRunnerStandIn().registerSessionTranscriptSecrets,
           activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'),
           connectedAccountsOwner: purposeOwner, activatePurposeBindings: purposeOwner.activatePurposeBindings, processEnv: {}, input,
+          observeNativeHelpers,
         }),
         resolveContinuity: input => resolveSessionConnectedServiceSwitchContinuity({ sessionId, agentId: input.agentId,
           serviceId: input.serviceId, previousBinding: input.previous, nextBinding: input.next, tracked,
@@ -310,10 +348,31 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
         hotApply: createSessionConnectedServiceAuthHotApply({ runtimeRegistry }),
         verifyProviderAccountAdoption: createSessionConnectedServiceAccountAdoptionVerifier(),
         restartSession: async () => { throw new Error('Hot account switch must retain the runner'); },
-        persistSessionBindings: async () => {}, emitSessionEvent: () => {}, registerHotApplyTargets: () => {},
+        persistSessionBindings, emitSessionEvent, registerHotApplyTargets: () => {},
         request: { sessionId, agentId: 'codex', bindings: bindings('healthy') },
       });
-      if (outcome === 'accepted') {
+      if (waitsForHelper) {
+        expect(await Promise.race([waiting.promise.then(() => 'waiting'), pending])).toBe('waiting');
+        expect(activeProviderAccount).toBe('provider-exhausted');
+        if (outcome === 'Stop during the wait') {
+          turnDeferral.recordForegroundStop(sessionId);
+        } else {
+          expect(await Promise.race([readActivity.promise.then(() => 'read'), pending])).toBe('read');
+          helperWorking = false;
+          for (const listener of activityListeners) listener();
+        }
+      }
+      const result = await pending;
+      if (waitsForHelper) {
+        expect(result).toMatchObject({ ok: true, action: 'hot_applied' });
+        expect(persistSessionBindings).toHaveBeenLastCalledWith(expect.objectContaining({ normalizedBindings: bindings('healthy') }));
+        expect(emitSessionEvent.mock.calls.map(([, event]) => event)).not.toContainEqual(
+          expect.objectContaining({ type: 'connected_service_account_switch_attempt', ok: false }),
+        );
+        await expect(completedNotice.promise).resolves.toBe('completed_at_boundary');
+        expect(activityListeners.size).toBe(0);
+      }
+      if (outcome === 'accepted' || waitsForHelper) {
         expect(result).toMatchObject({ ok: true, action: 'hot_applied', verificationByServiceId: {
           [CODEX_SERVICE_KEY]: { status: 'verified', proofStrength: 'exact', providerAccountId: 'provider-healthy' },
         } });
@@ -590,7 +649,8 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       expect(kept).not.toContain('dummy-unregistered-access');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
-  it('preserves a newer pool projection through materializer, projector, and delayed native apply', async () => {
+  it.each(['directly', 'after the native helpers finish'] as const)(
+    'preserves a newer pool projection through delayed native apply %s', async mode => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runtime-selection-group-proof-'));
     const sessionId = 'c1234567890123456789012345';
     try {
@@ -624,11 +684,29 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       const bindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
         [CODEX_SERVICE_KEY]: { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'backup' },
       } };
+      const helperWaitAnnounced = Promise.withResolvers<void>();
+      const helperChanges = new Set<() => void>();
+      let nativeActivity: 'active' | 'settled' = 'active';
+      const settledNotice = Promise.withResolvers<string | undefined>();
+      const observeNativeHelpers = mode !== 'directly' ? {
+        signal: new AbortController().signal,
+        read: async () => nativeActivity,
+        isCurrent: () => true,
+        subscribeForegroundStop: () => () => {},
+        subscribe: (listener: () => void) => {
+          helperChanges.add(listener);
+          return () => { helperChanges.delete(listener); };
+        },
+        announce: async (event: { type: string; reason?: string }) => {
+          if (event.type === 'connected_service_account_switch_deferred') helperWaitAnnounced.resolve();
+          else settledNotice.resolve(event.reason);
+        },
+      } : undefined;
       const selected = await materializeSessionConnectedServiceRuntimeAuthSelection({
         credentials, api: api as unknown as ApiClient, activeServerDir: join(root, 'server'),
         baseDir: join(root, 'materialized'), connectedAccountsOwner: purposeOwner,
         activatePurposeBindings: purposeOwner.activatePurposeBindings,
-        validateGroupMutationCurrentness: validateCurrent, processEnv: {},
+        validateGroupMutationCurrentness: validateCurrent, processEnv: {}, observeNativeHelpers,
         registerSessionTranscriptSecrets: createSessionRunnerStandIn().registerSessionTranscriptSecrets,
         input: { mode: 'apply', tracked: { trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', happySessionId: sessionId, pid: 123 },
           sessionId, agentId: 'codex', serviceId: CODEX_SERVICE_KEY, previous: null,
@@ -654,9 +732,14 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       const settle = new Promise<void>(resolve => { finishNativeApply = resolve; });
       // Only HTTP and Socket.IO are substituted; materialization, projection,
       // authorization, native codec, transport normalization, and files are real.
+      let applyAttempts = 0;
       bindApiSessionSocketMock(io, createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
         expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
         expect(payload).toMatchObject({ method: `${sessionId}:session.connectedServiceAuth.applyGeneration` });
+        applyAttempts += 1;
+        if (observeNativeHelpers && nativeActivity === 'active') {
+          return { ok: true, result: { ok: false, error: 'codex_native_helpers_working', errorCode: 'codex_native_helpers_working' } };
+        }
         nativeApplyEntered();
         await settle;
         return { ok: true, result: { ok: true, appliedVia: 'direct_live_hot_auth', activeAccountId: 'provider-b' } };
@@ -664,13 +747,26 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       const entry = await runtimeFixture.registry.acquireAgentCatalogEntry!('codex');
       const adapter = await entry!.getConnectedServiceRuntimeAuthAdapter!();
       const pending = adapter!.hotApply(request);
+      if (observeNativeHelpers) {
+        const first = await Promise.race([
+          helperWaitAnnounced.promise.then(() => 'deferred'),
+          pending.then(result => result),
+        ]);
+        expect(first).toBe('deferred');
+        expect(applyAttempts).toBe(1);
+        nativeActivity = 'settled';
+        for (const listener of helperChanges) listener();
+      }
       await entered;
+      expect(applyAttempts).toBe(observeNativeHelpers ? 2 : 1);
       const newerAuth = JSON.stringify({ auth_mode: 'chatgptAuthTokens', tokens: {
         access_token: 'newer-c-access', refresh_token: '', id_token: 'newer-c-id', account_id: 'provider-c',
       }, last_refresh: '2026-06-06T13:15:00.000Z' });
       await writeFile(authPath, newerAuth);
       finishNativeApply();
       const result = await pending;
+      expect(helperChanges.size).toBe(0);
+      if (observeNativeHelpers) expect(await settledNotice.promise).toBe('completed_at_boundary');
       expect(await readFile(authPath, 'utf8')).toBe(newerAuth);
       expect(result).toMatchObject({ applied: true, status: 'failed', reason: 'provider_account_auth_store_mismatch' });
     } finally { await rm(root, { recursive: true, force: true }); }
