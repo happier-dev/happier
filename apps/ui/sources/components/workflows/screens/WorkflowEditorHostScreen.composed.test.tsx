@@ -9879,7 +9879,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(editorAutomations.rows.get(TRIGGER_SET_ID)).toMatchObject({
                 templateVersion: 9, workflowDefinitionId: null, triggers: [{ id: 'trigger-2', schedule: competingSchedule }],
             });
-            expect(readBodyProps()?.saveStatus).toEqual({ kind: 'failed', reason: 'workflows.triggers.editor.retargetFailed' });
+            expect(readBodyProps()?.saveStatus).toEqual({ kind: 'failed', workflowSaved: true, reason: 'workflows.triggers.editor.retargetFailed' });
 
             await saveDirectlyFromUi();
             expect(editorAutomations.rows.get(TRIGGER_SET_ID)).toMatchObject({
@@ -9937,7 +9937,7 @@ describe('WorkflowEditorHostScreen composition', () => {
                 lostAnswer?.mockRestore();
             }
             await competing;
-            expect(readBodyProps()?.saveStatus).toEqual({ kind: 'failed', reason: 'workflows.triggers.editor.retargetFailed' });
+            expect(readBodyProps()?.saveStatus).toEqual({ kind: 'failed', workflowSaved: true, reason: 'workflows.triggers.editor.retargetFailed' });
             expect(editorAutomations.rows.get(TRIGGER_SET_ID)?.templateVersion).toBe(9);
             const saved = { kind: 'workflow', ref: createdDefinitionId() };
 
@@ -9950,7 +9950,7 @@ describe('WorkflowEditorHostScreen composition', () => {
                 // Saving once more asks again, it never answers for the person.
                 await saveDirectlyFromUi();
                 expect(await readTarget()).toEqual(other);
-                expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed', reason: 'workflows.triggers.editor.retargetChanged' });
+                expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed', workflowSaved: true, reason: 'workflows.triggers.editor.retargetChanged' });
                 expect(screen.findByTestId('workflow-editor-save-retry')).toBeNull();
                 // A trigger that runs a Workflow can't be moved to another one, so that isn't offered.
                 expect(screen.findByTestId('workflow-editor-trigger-use') === null).toBe(now === 'another Workflow');

@@ -2734,6 +2734,21 @@ describe('workflow editor body', () => {
         expect(screen.findHostByTestId('workflow-editor-validity')?.props.accessibilityLabel).not.toContain('Review changes');
     });
 
+    it.each([390, 1440])('says once that the Workflow was saved and its trigger was not, at %s px', async (width) => {
+        const harness = await loadHarness();
+        viewport.window = { width, height: 900 };
+        const reason = 'Workflow saved · The trigger now runs something else';
+        const keep = vi.fn();
+        const screen = await renderBody(harness, { onSave: () => {}, onRunNow: () => {}, saveStatus: { kind: 'failed', workflowSaved: true, reason,
+            choices: [{ id: 'trigger-keep', label: 'Keep as is', onPress: keep }] } });
+        const text = screen.getTextContent();
+        expect(text).not.toContain('workflows.page.saveStatus.failed');
+        expect(text.split(reason)).toHaveLength(2);
+        expect(text.indexOf('Keep as is')).toBeGreaterThan(text.indexOf(reason));
+        await screen.pressByTestIdAsync('workflow-editor-trigger-keep');
+        expect(keep).toHaveBeenCalledTimes(1);
+    });
+
     it('says a missing prompt under the prompt and a missing Agent under the Agent picker', async () => {
         const harness = await loadHarness();
         viewport.window = { width: 390, height: 844 };

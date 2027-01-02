@@ -59,7 +59,7 @@ import { WorkflowManualStartClause } from '../sentence/WorkflowSentenceView';
 import { describeWorkflowTriggerUnavailableSource } from '@/components/workflows/triggers/sessionTriggerGroups';
 import { RepositoryScheduleConsentNotice } from '../triggers/RepositoryScheduleConsentNotice';
 import { describeWaitingRepositoryFiles, useRepositoryWorkflowApproval, type RepositoryWorkflowFile } from '../triggers/useRepositoryWorkflowApproval';
-import { useWorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
+import { useWorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { removeWorkflowTriggerRow, type WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
 import { projectWorkflowTriggerRows, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
@@ -204,7 +204,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
     const readTriggerInputs = React.useCallback(() => readInputs.current?.() ?? [], []);
     const triggers = useWorkflowTriggerEditing({ definitionId: creating || seed.project.workspaceRefId === undefined ? null : seed.workflow,
         sourceKey: opened.workflow, projectTarget: seed.project, accountLifetime: lifetime, readInputs: readTriggerInputs });
-    const [triggerFailure, setTriggerFailure] = React.useState<string | null>(null);
+    const [triggerFailure, setTriggerFailure] = React.useState<Pick<WorkflowTriggerSaveFailure, 'message' | 'workflowSaved'> | null>(null);
     const yamlDirty = baseline !== null && yaml !== baseline.yaml;
     // A file deleted under this editor exists only here until it is saved again.
     const fileGone = !creating && baseline?.digest === null;
@@ -331,7 +331,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
     const save = async (options: SaveOptions = {}) => {
         if (!baseline || saving.current || !isCurrent()) return { file: false, done: false };
         if (triggers.dirty && (triggers.hasInvalidInputText() || triggers.hasExpiredOnceTime() || !triggers.complete)) {
-            setTriggerFailure(t('workflows.triggers.card.incomplete'));
+            setTriggerFailure({ message: t('workflows.triggers.card.incomplete') });
             return { file: false, done: false };
         }
         saving.current = true;
@@ -342,7 +342,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
             if (written === null || !triggers.dirty) return { file, done: file };
             setPending(true);
             const outcome = await triggers.save(written.workflow, isCurrent);
-            if (outcome !== 'saved' && outcome !== 'stale' && isCurrent()) setTriggerFailure(outcome.message);
+            if (outcome !== 'saved' && outcome !== 'stale' && isCurrent()) setTriggerFailure(outcome);
             return { file, done: outcome === 'saved' };
         } finally {
             saving.current = false;
@@ -628,7 +628,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     authorized: boolean;
     triggers: ReturnType<typeof useWorkflowTriggerEditing>;
     startContext: React.ComponentProps<typeof WorkflowTriggerSection>['startContext'];
-    triggerFailure: string | null;
+    triggerFailure: Pick<WorkflowTriggerSaveFailure, 'message' | 'workflowSaved'> | null;
     readInputs: React.RefObject<(() => WorkflowEditorDraft['inputs']) | null>;
     /** Replaces the steps with the file's as one change that Undo takes back. */
     discardSteps: React.RefObject<((file: WorkflowDocumentV1) => void) | null>;
@@ -879,7 +879,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         onTestStep={editable ? request => { void startDraftTest(request); } : undefined}
         testStepPending={startTest.composerProps?.privateTestStep} testStepSource={testRun?.stepSource}
         testRunAnchorRef={testRunAnchorRef} testRunId={testRun?.runId} testRunDefinition={testRun?.definition}
-        saveStatus={props.pending ? { kind: 'saving' } : props.dirty && props.triggerFailure !== null ? { kind: 'failed', reason: props.triggerFailure } : props.dirty ? { kind: 'unsaved' } : creating ? { kind: 'notSaved' } : { kind: 'saved', savedAtMs: null }}
+        saveStatus={props.pending ? { kind: 'saving' } : props.dirty && props.triggerFailure !== null ? { kind: 'failed', reason: props.triggerFailure.message, ...(props.triggerFailure.workflowSaved ? { workflowSaved: true } : {}) } : props.dirty ? { kind: 'unsaved' } : creating ? { kind: 'notSaved' } : { kind: 'saved', savedAtMs: null }}
         savePending={props.pending} menuActions={menuActions} reviewNotice={debugRun !== undefined && (debugBlockId === null || debugBlockRemoved) ? <>
             {props.notice}
             <SurfaceStateCard size="line" kind="warning" testID={debugBlockRemoved ? 'workflow-repository-editor-debug-removed' : 'workflow-repository-editor-debug-child-step'}

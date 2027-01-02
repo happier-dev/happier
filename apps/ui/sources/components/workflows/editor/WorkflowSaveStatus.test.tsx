@@ -231,6 +231,29 @@ describe('WorkflowSaveStatus', () => {
         expect(onSave).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ['two answers', { choices: [{ id: 'trigger-use', label: 'Use it' }, { id: 'trigger-keep', label: 'Keep as is' }] }],
+        ['another try', {}],
+    ] as const)('says only what was not done once the Workflow itself was saved, then offers %s', async (_way, { choices }: { choices?: readonly { id: string; label: string }[] }) => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        const reason = 'Workflow saved · The trigger now runs something else';
+        const onSave = vi.fn();
+        const answers = choices?.map(choice => ({ ...choice, onPress: vi.fn() }));
+        const screen = await renderScreen(React.createElement(WorkflowSaveStatus, { localDraft: draft, onSave, onSaveAsCopy: vi.fn(),
+            testIDPrefix: 'workflow-editor', state: { kind: 'failed', workflowSaved: true, reason, ...(answers === undefined ? {} : { choices: answers }) } }));
+        const text = screen.getTextContent();
+        // "Could not save" beside "Workflow saved" can't both be true.
+        expect(text).not.toContain('workflows.page.saveStatus.failed');
+        expect(text.split(reason)).toHaveLength(2);
+        for (const answer of answers ?? [{ id: 'save-retry', label: 'workflows.retry', onPress: onSave }]) {
+            expect(text.indexOf(answer.label)).toBeGreaterThan(text.indexOf(reason));
+            await screen.pressByTestIdAsync(`workflow-editor-${answer.id}`);
+            expect(answer.onPress).toHaveBeenCalledTimes(1);
+        }
+        expect(screen.findByTestId('workflow-editor-save-retry') === null).toBe(answers !== undefined);
+        await screen.unmount();
+    });
+
     it('keeps a one-line band to its line when the host says the reason elsewhere', async () => {
         const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
         const reason = 'Workflow saved · Triggers not updated: the computer must be online.';

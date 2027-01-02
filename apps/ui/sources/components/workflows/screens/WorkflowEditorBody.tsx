@@ -255,6 +255,10 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: HEADER_BAND_HORIZONTAL_PADDING_PX,
         paddingBottom: theme.space.s8,
     },
+    bandOutcome: {
+        paddingRight: HEADER_BAND_HORIZONTAL_PADDING_PX,
+        paddingBottom: theme.space.s8,
+    },
     bandActions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -878,7 +882,7 @@ function WorkflowEditorIdentity(props: Readonly<{
      * mark, the name over its facts line (project · Machine · the save line), then the view switch and the
      * actions. The canvas, list and sentence keep the rest of the height. Absent, the page header.
      */
-    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; reason: string | null; views: React.ReactNode; actions: React.ReactNode }> | null;
+    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; outcome: React.ReactNode; reason: string | null; views: React.ReactNode; actions: React.ReactNode }> | null;
     /** Navigation chrome only: a phone held sideways gives its height to the Canvas. */
     chromeOnly: boolean;
     /** A suite's own page says how many tests it has, not how its steps follow each other. */
@@ -919,6 +923,9 @@ function WorkflowEditorIdentity(props: Readonly<{
                 toolbar={band.views}
                 actions={band.actions}
             />
+        ) : null}
+        {band?.outcome ? (
+            <View style={[styles.bandOutcome, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>{band.outcome}</View>
         ) : null}
         {band?.reason ? (
             <Text testID={`${props.testIDPrefix}-save-reason`} accessibilityRole="alert"
@@ -2109,6 +2116,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             onSaveAsCopy={props.onSaveAsCopy ?? (() => {})}
             testIDPrefix={testIDPrefix}
             hideReason={toolBand}
+            alignStart={phoneNavigation || toolBand}
         />
     );
 
@@ -2252,13 +2260,18 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 disabled={testRunPending === true} onPress={props.onTestRun} />
         </View>
     );
+    // A Workflow that was saved without its trigger says so in a sentence with its own answers, which the band's one
+    // facts line can't hold: the whole status stands under the band.
+    const savedPartly = saveStatusNode !== null && !props.saveConflict && props.saveStatus?.kind === 'failed'
+        && props.saveStatus.workflowSaved === true;
     const band = !toolBand ? null : {
         facts: bandFacts,
-        status: headerStatus,
+        status: savedPartly ? null : headerStatus,
+        outcome: savedPartly ? headerStatus : null,
         // The band has one facts line: a save that failed, that needs a name first or has one thing to fix, says why under
         // the band, never as a second line inside it.
         reason: props.saveConflict ? null : nameRequiredReason ?? (validityNode === null ? null : onlyIssueText)
-            ?? (saveStatusNode !== null && props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null),
+            ?? (saveStatusNode !== null && !savedPartly && props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null),
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
         views: bandFolded ? null : (
             <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}

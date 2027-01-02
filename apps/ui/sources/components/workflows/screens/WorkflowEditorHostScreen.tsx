@@ -822,7 +822,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         /** Save as workflow: somebody changed what the trigger runs, so the person decides. */
         kind: 'trigger_runs_other';
         target: TriggerTargetV1;
-    }> | null | undefined>(undefined);
+    }> | Readonly<{ kind: 'trigger_retarget_failed' }> | null | undefined>(undefined);
     // Every host-carried intent goes through the page's own command gate, so
     // it can never bypass the reason the page shows beside the visible action.
     const editorCommandsRef = React.useRef<WorkflowEditorCommands | null>(null);
@@ -2155,7 +2155,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
                         if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
                         setRetargetFailed(true);
-                        setSaveFailure(t('workflows.triggers.editor.retargetFailed'));
+                        setSaveFailure({ kind: 'trigger_retarget_failed' });
                         return { status: 'refused', reason: 'trigger_retarget_failed' };
                     }
                 }
@@ -2745,6 +2745,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 kind: 'failed',
                 reason: `${formatWorkflowSaveFieldIssues(activeSaveFailure.issues)}\n${t('workflows.save.failedBody')}`,
             };
+            if (activeSaveFailure.kind === 'trigger_retarget_failed') return {
+                kind: 'failed', workflowSaved: true, reason: t('workflows.triggers.editor.retargetFailed'),
+            };
             if (activeSaveFailure.kind === 'trigger_runs_other') {
                 const { target } = activeSaveFailure;
                 // Both answers finish through Save. The one that replaces names exactly what the person was told about.
@@ -2754,7 +2757,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     if (!use) setRetargetFailed(false);
                     saveFromUi();
                 };
-                return { kind: 'failed', reason: t('workflows.triggers.editor.retargetChanged'), choices: [
+                return { kind: 'failed', workflowSaved: true, reason: t('workflows.triggers.editor.retargetChanged'), choices: [
                     // The Home lets a trigger go from its own steps to a Workflow, not from one Workflow to another.
                     ...(target.kind === 'inline' ? [{ id: 'trigger-use', label: t('workflows.triggers.editor.retargetUse'), onPress: () => settle(true) }] : []),
                     { id: 'trigger-keep', label: t('workflows.triggers.editor.retargetKeep'), onPress: () => settle(false) },
@@ -2765,13 +2768,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     : t('workflows.triggers.editor.partialSaveBecause', { cause: missingMachineReason }) };
             }
             const recovery = activeSaveFailure.recovery;
-            return { kind: 'failed', reason: activeSaveFailure.message, ...(recovery === undefined ? {} : {
+            return { kind: 'failed', reason: activeSaveFailure.message, ...(activeSaveFailure.workflowSaved ? { workflowSaved: true } : {}), ...(recovery === undefined ? {} : {
                 recovery: {
                     label: recovery.label,
                     onPress: () => {
                         const next = recovery.readDraftWithCurrentTurn();
                         if (!next) {
-                            setSaveFailure({ ...activeSaveFailure, message: t('automations.exactTurn.unavailable') });
+                            setSaveFailure({ ...activeSaveFailure, message: t('workflows.triggers.editor.partialSaveBecause',
+                                { cause: t('automations.exactTurn.unavailable') }) });
                             return;
                         }
                         if (onChangeTriggerDraft(next).status === 'applied') {

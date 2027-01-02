@@ -372,6 +372,22 @@ describe('page header status without actions', () => {
   });
 });
 
+describe('page header status on a narrow column with actions', () => {
+  it('gives the status the column under the summary, never the width of the actions', () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<HappierPageHeader testID="header" initialFrameWidthPx={390} title={<Text testID="title">Plan</Text>} description="Runs every night"
+        actions={<View testID="run" />} status={<Text testID="status">The trigger now runs something else</Text>} />);
+    });
+    onTestFinished(() => { act(() => renderer.unmount()); });
+    const below = renderer.root.findAll(node => node.type === 'View' && node.props.testID === 'header-actions-below');
+    expect(below).toHaveLength(1);
+    expect(below[0]!.findAllByProps({ testID: 'run' }).length).toBeGreaterThan(0);
+    expect(below[0]!.findAllByProps({ testID: 'status' })).toHaveLength(0);
+    expect(renderer.root.findAllByProps({ testID: 'status' }).length).toBeGreaterThan(0);
+  });
+});
+
 describe('page header link fact', () => {
   it('keeps a plain prefix before the underlined link words (f-g1 "Server: vps-1 · looked after by Happier Cloud")', () => {
     const seen: Array<Readonly<{ text: string; link?: boolean }>> = [];

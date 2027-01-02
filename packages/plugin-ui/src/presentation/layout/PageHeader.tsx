@@ -141,9 +141,9 @@ export type HappierPageHeaderProps = Readonly<{
   /**
    * A status line under the actions ("Unsaved changes · Save · Ready"). It is the actions' own row:
    * as wide as the actions above it, wrapping within them and ending on their edge, so its changing
-   * words never take width from the title. Without actions (a phone's navigation bar took them) it has
-   * no row to hang from and takes its own line under the summary, so it stands in one place whatever the
-   * title's width. The slot reserves two normal text lines so a one-to-two-line readout does not move
+   * words never take width from the title. Without actions beside the title (a phone's navigation bar took
+   * them, or they stand on their own row in a narrow column) it takes its own line under the summary, so it stands in
+   * one place whatever the title's width. The slot reserves two normal text lines so a one-to-two-line readout does not move
    * the document beneath it.
    */
   status?: ReactNode;
@@ -475,7 +475,8 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   // Reserve the normal two-line readout before its words change. Longer/scaled content can still grow instead of being clipped.
   const statusReserveStyle = { minHeight: HAPPIER_PAGE_TEXT.meta.lineHeight * metricScale * 2 + HAPPIER_PAGE_METRICS.pageHeaderLineGapPx };
   // A status with no actions has no actions row to sit under: it closes the identity's text instead (FIN-DESIGN-ACCEPT-4 A).
-  const statusUnderIdentity = Boolean(props.status) && !actions && !centered;
+  // Nor has one whose actions stand on a row of their own in a narrow column: that row is only as wide as its buttons.
+  const statusUnderIdentity = Boolean(props.status) && !centered && (!actions || stackActions);
   const textBelowTitleContent = (
     <>
       {props.description ? (

@@ -63,6 +63,8 @@ import { accountWorkflowTriggerSets, matchesWorkflowTriggerQuery, repositoryWork
 export type WorkflowTriggerSaveFailure = Readonly<{
     kind: 'failed';
     message: string;
+    /** The Workflow itself was saved; the message says so and what its triggers still lack. */
+    workflowSaved?: true;
     code?: string;
     approval?: ActionApprovalRequestCreatedResult;
     recovery?: Readonly<{ label: string; readDraftWithCurrentTurn: () => WorkflowTriggerDraft | null }>;
@@ -489,7 +491,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                 } : undefined;
             const cause = exactTurnError?.message ?? formatWorkflowProblemMessage(outcome.error);
             const changedSet = outcome.set !== null && (captured.set === null || outcome.set.revision !== captured.set.revision);
-            return { kind: 'failed',
+            return { kind: 'failed', workflowSaved: true,
                 ...(recovery === undefined ? {} : { recovery }),
                 ...(outcome.error instanceof WorkflowActionError && outcome.error.code !== null ? { code: outcome.error.code } : {}),
                 message: changedSet && remainingTriggerSummaries.length > 0

@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierDraftComparison, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, buildHappierWorkMap } from '@happier-dev/plugin-ui/presentation';
 
 import { formatRelativeTime, formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
@@ -67,7 +68,8 @@ export type WorkflowSaveStatusState =
     | Readonly<{ kind: 'saved'; savedAtMs: number | null; savedBy?: WorkflowDefinitionGetResultV1['savedBy']; byAgent?: boolean; discarded?: boolean;
         agentComparison?: Omit<WorkflowSaveComparisonProps, 'testID' | 'nowMs' | 'basis'> }>
     /** `choices`: only the person can settle it. They take Try again's place, because saving again would only ask again. */
-    | Readonly<{ kind: 'failed'; reason: string | null; recovery?: Readonly<{ label: string; onPress: () => void }>;
+    /** `workflowSaved`: only what came after the Workflow's own save failed. The reason says so, so nothing says "Could not save". */
+    | Readonly<{ kind: 'failed'; reason: string | null; workflowSaved?: true; recovery?: Readonly<{ label: string; onPress: () => void }>;
         choices?: readonly Readonly<{ id: string; label: string; onPress: () => void }>[] }>
     | Readonly<{ kind: 'conflict'; conflict: WorkflowSaveConflict }>;
 
@@ -81,6 +83,7 @@ const styles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         columnGap: theme.space.s4,
     },
+    lineStart: { justifyContent: 'flex-start' },
     status: {
         ...Typography.default('regular'),
         ...Typography.variant('meta'),
@@ -143,6 +146,17 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'flex-end',
         maxWidth: '100%',
         minWidth: 0,
+    },
+    conflictStart: { alignItems: 'flex-start' },
+    detailStart: { textAlign: 'left' },
+    // What happened, then the answers to it.
+    partly: { gap: theme.space.s8 },
+    answersEnd: { justifyContent: 'flex-end' },
+    answers: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: theme.space.s8,
     },
     /** The Compare card's body: the card's own text inset, so its lines start on the title's edge. */
     comparison: {
@@ -520,12 +534,12 @@ function StatusAction(props: Readonly<{
  * Separators belong to the following fact. Measured rows hide the leading
  * separator on a wrap, retaining its space so that visibility cannot reflow it.
  */
-function StatusLine(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+function StatusLine(props: Readonly<{ children: React.ReactNode; alignStart?: boolean }>): React.ReactElement {
     // Keys follow each fact's slot, so a fact keeps its mount (and its live region) as others come and go.
     const segments = React.Children.toArray(props.children).filter(React.isValidElement);
     const [rows, setRows] = React.useState<Readonly<Record<string, number>>>({});
     return (
-        <View style={styles.line}>
+        <View style={[styles.line, props.alignStart ? styles.lineStart : null]}>
             {segments.map((segment, index) => (
                 <View key={segment.key} style={styles.segment} onLayout={event => {
                     const top = event.nativeEvent.layout.y;
@@ -589,8 +603,10 @@ export function WorkflowSaveStatus(props: Readonly<{
     testIDPrefix: string;
     /** A one-line band says a failure's reason below itself, so the line keeps its one row. */
     hideReason?: boolean;
+    /** The line starts on the page's text edge (a phone, under a band), instead of ending under the actions. */
+    alignStart?: boolean;
 }>): React.ReactElement {
-    const { state, testIDPrefix } = props;
+    const { state, testIDPrefix, alignStart } = props;
     const [comparing, setComparing] = React.useState(false);
     const comparisonFocusReturnRef = React.useRef<FocusReturnTarget>(null);
     // A phone has no keyboard to press it on.
@@ -625,8 +641,8 @@ export function WorkflowSaveStatus(props: Readonly<{
 
     if (state.kind === 'conflict') {
         return (
-            <View testID={`${testIDPrefix}-save-status`} style={styles.conflict} accessibilityRole="alert">
-                <StatusLine>
+            <View testID={`${testIDPrefix}-save-status`} style={[styles.conflict, alignStart ? styles.conflictStart : null]} accessibilityRole="alert">
+                <StatusLine alignStart={alignStart}>
                     <Text style={styles.status}>{t('workflows.save.conflictTitle')}</Text>
                     <Text style={styles.status}>{t('workflows.save.conflictBody')}</Text>
                     {compareAction}
@@ -640,6 +656,24 @@ export function WorkflowSaveStatus(props: Readonly<{
                         onPress={props.onSaveAsCopy}
                     />}
                 </StatusLine>
+            </View>
+        );
+    }
+
+    if (state.kind === 'failed' && state.workflowSaved && state.reason !== null) {
+        const answers = [
+            ...(state.recovery ? [{ id: 'use-current-turn', ...state.recovery }] : []),
+            ...(state.choices ?? (props.onSave === undefined ? [] : [{ id: 'save-retry', label: t('workflows.retry'), onPress: props.onSave }])),
+        ];
+        return (
+            <View testID={`${testIDPrefix}-save-status`} style={styles.partly}>
+                <Text testID={`${testIDPrefix}-save-status-text`} style={[styles.detail, alignStart ? styles.detailStart : null]}
+                    accessibilityRole="alert" accessibilityLiveRegion="polite">{state.reason}</Text>
+                <View style={[styles.answers, alignStart ? null : styles.answersEnd]}>
+                    {answers.map(answer => <RoundButton key={answer.id} testID={`${testIDPrefix}-${answer.id}`} size="small" display="secondary"
+                        title={answer.label} onPress={answer.onPress} preserveFocusOnPress />)}
+                    {props.readout ?? null}
+                </View>
             </View>
         );
     }
@@ -671,7 +705,7 @@ export function WorkflowSaveStatus(props: Readonly<{
 
     return (
         <View testID={`${testIDPrefix}-save-status`}>
-            <StatusLine>
+            <StatusLine alignStart={alignStart}>
                 <Text
                     testID={`${testIDPrefix}-save-status-text`}
                     style={styles.status}
@@ -726,7 +760,7 @@ export function WorkflowSaveStatus(props: Readonly<{
                 {props.readout ?? null}
             </StatusLine>
             {state.kind === 'failed' && state.reason !== null && props.hideReason !== true ? (
-                <Text style={styles.detail}>{state.reason}</Text>
+                <Text style={[styles.detail, alignStart ? styles.detailStart : null]}>{state.reason}</Text>
             ) : null}
         </View>
     );

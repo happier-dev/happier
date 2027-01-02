@@ -655,7 +655,7 @@ describe('workflow trigger editing lifetime', () => {
         refuseWrite = () => writes.length === 2 ? { status: 409, body: { error: 'invalid_request', code: 'target_unavailable' } } : undefined;
         await act(async () => {
             const outcome = await hook.getCurrent().save(definitionId, () => true);
-            expect(outcome).toMatchObject({ kind: 'failed' });
+            expect(outcome).toMatchObject({ kind: 'failed', workflowSaved: true });
             // The status line carries the problem owner's cause, never the bare "Triggers not updated".
             const message = typeof outcome === 'object' ? outcome.message : '';
             expect(message).toContain('someTriggersSaved');
