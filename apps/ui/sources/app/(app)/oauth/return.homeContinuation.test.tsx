@@ -13,7 +13,7 @@ import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountD
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { adoptHomeProfile, getActiveServerId, getDeviceDefaultServerId, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, clearTabActiveServerId, getActiveServerId, getDeviceDefaultServerId, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -509,7 +509,19 @@ it.each(['current', 'another'] as const)('starts the selected %s Account Team fl
     }
 });
 
-it.each(['signed out', 'signed in'] as const)('lets a member into the Team while the selected Home is %s', async selected => {
+it.each([
+    { platform: 'web', selected: 'signed out' },
+    { platform: 'web', selected: 'signed in' },
+    { platform: 'ios', selected: 'signed out' },
+    { platform: 'android', selected: 'signed out' },
+] as const)('lets a member into the Team on $platform while the selected Home is $selected', async ({ platform, selected }) => {
+    const { Platform } = await import('react-native');
+    const previousPlatform = Platform.OS;
+    Platform.OS = platform;
+    onTestFinished(() => { Platform.OS = previousPlatform; });
+    if (platform === 'web') {
+        restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
+    }
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
         source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
@@ -545,6 +557,13 @@ it.each(['signed out', 'signed in'] as const)('lets a member into the Team while
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/teams/team-1/sessions?serverId=${fixture.home.homeServerIdentityId}`));
     // A person signed in elsewhere keeps the Home they selected.
     expect(homeWhenOpened).toEqual([selected === 'signed out' ? fixture.home.homeServerIdentityId : 'srv_preset_home']);
+    if (platform === 'web') {
+        expect(getDeviceDefaultServerId()).toBe(preset.id);
+        clearTabActiveServerId();
+        expect(getActiveServerId()).toBe(preset.serverIdentityId);
+    } else {
+        expect(getDeviceDefaultServerId()).toBe(home.id);
+    }
 });
 
 it('keeps the exact Team return when handing authentication to the Home-selected Account Service', async () => {

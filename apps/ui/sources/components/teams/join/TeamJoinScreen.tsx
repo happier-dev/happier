@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { TeamInvitationTokenV1Schema, type TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams';
 
@@ -18,6 +19,8 @@ import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { TeamAuthenticationStep } from '@/components/teams/entry/TeamAuthenticationStep';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -140,6 +143,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
      * its own, exactly as the Personal Home bootstrap runtime does.
      */
     const destination = useExactHomeDestination({
+        scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
         refreshAuth: React.useCallback(async () => {
             await getCurrentAuth()?.refreshFromActiveServer();
         }, []),
@@ -149,7 +153,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
         teamId: string,
         page: 'team' | 'setup' = 'team',
     ) => destination.continueToHome(serverId, () => {
-        routerRef.current.replace((page === 'setup' ? teamSetupPath : teamDetailPath)({
+        routerRef.current.replaceAdmitted((page === 'setup' ? teamSetupPath : teamDetailPath)({
             serverId: resolveServerProfileScopeIdForIdentifier(serverId),
             teamId,
         }));

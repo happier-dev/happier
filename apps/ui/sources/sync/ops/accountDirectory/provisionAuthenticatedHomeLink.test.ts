@@ -66,7 +66,7 @@ describe('provisionAuthenticatedHomeLink', () => {
         expect(await provisionAuthenticatedHomeLink(input())).toEqual({ kind: 'linked', homeServerIdentityId: fixture.home.homeServerIdentityId });
         expect(boundary.request.mock.calls.map(([path]) => path)).toEqual([
             '/v1/account-directory/me',
-            '/v1/account-directory/me',
+            '/v1/account-directory/homes',
             '/v1/account-directory/private-labels/recipient-census',
             '/v1/account/directory-links/' + fixture.service.serverIdentityId,
             '/v1/account-directory/homes/' + fixture.home.homeServerIdentityId,

@@ -55,8 +55,12 @@ import { parseToken } from '@/utils/auth/parseToken';
 import type { ServerFetch } from '@/sync/http/client';
 
 export type AccountDirectoryHomeEntryV1 = OpenedAccountDirectoryHomeEntryV1;
+export type ListedAccountDirectoryHomeEntryV1 = OpenedAccountDirectoryHomeEntryV1 & (
+    | Readonly<{ labelUnreadable?: never }>
+    | Readonly<{ label: null; labelUnreadable: true }>
+);
 export type AccountDirectoryHomesResponseV1 = Omit<WireAccountDirectoryHomesResponseV1, 'homes'> & Readonly<{
-    homes: OpenedAccountDirectoryHomeEntryV1[];
+    homes: ListedAccountDirectoryHomeEntryV1[];
 }>;
 
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -181,12 +185,12 @@ export function createAccountDirectoryClient(
     const request = async <T>(path: string, init: RequestInit | undefined, schema: z.ZodMiniType<T>): Promise<T> =>
         await requestResponse(path, init, response => readDirectoryResponse(response, path, schema));
 
-    async function privateLabels() {
+    async function privateLabels(reportedMode?: AccountDirectoryMeResponseV1['encryptionMode']) {
         const credentials = await custody.read();
         if (!credentials || !custody.isCurrent()) throw new AccountDirectoryResponseError('home_label_credentials_unavailable');
         const accountId = parseToken(credentials.token);
         const contentEncryptionMode = await custody.resolveContentEncryptionMode(
-            async signal => (await request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
+            async signal => reportedMode ?? (await request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
                 { signal }, AccountDirectoryMeResponseV1Schema)).encryptionMode,
         );
         return {
@@ -209,8 +213,11 @@ export function createAccountDirectoryClient(
         };
     }
 
-    async function openHome(entry: WireAccountDirectoryHomeEntryV1,
-        labelContext?: Awaited<ReturnType<typeof privateLabels>>): Promise<OpenedAccountDirectoryHomeEntryV1> {
+    async function openHome(
+        entry: WireAccountDirectoryHomeEntryV1,
+        labelContext: Awaited<ReturnType<typeof privateLabels>> | undefined,
+        labelPolicy: 'required' | 'allow-unreadable-encrypted' = 'required',
+    ): Promise<ListedAccountDirectoryHomeEntryV1> {
         // Bootstrap can publish a descriptor before any client owns its label.
         if (entry.label === null) return { ...entry, label: null };
         const { client, contentEncryptionMode } = labelContext ?? await privateLabels();
@@ -220,16 +227,20 @@ export function createAccountDirectoryClient(
             binding: { entity: 'account_directory_home', field: 'label', id: entry.homeServerIdentityId },
             label: entry.label,
         });
-        if (label === null) throw new AccountDirectoryResponseError('home_label_unavailable');
-        return { ...entry, label };
+        if (label !== null) return { ...entry, label };
+        if (labelPolicy === 'allow-unreadable-encrypted'
+            && contentEncryptionMode === 'e2ee' && entry.label.content.t === 'encrypted') {
+            return { ...entry, label: null, labelUnreadable: true };
+        }
+        throw new AccountDirectoryResponseError('home_label_unavailable');
     }
 
     async function prepareHome(home: Readonly<{
         homeServerIdentityId: string;
         label: string;
         connectionDescriptor: HomeConnectionDescriptorV1;
-    }>): Promise<() => Promise<OpenedAccountDirectoryHomeEntryV1>> {
-        const labelContext = await privateLabels();
+    }>, reportedMode?: AccountDirectoryMeResponseV1['encryptionMode']): Promise<() => Promise<OpenedAccountDirectoryHomeEntryV1>> {
+        const labelContext = await privateLabels(reportedMode);
         const { accountId, client } = labelContext;
         const label = await client.seal({
             owner: { kind: 'account', accountId },
@@ -269,10 +280,11 @@ export function createAccountDirectoryClient(
         });
     }
 
-    async function listHomes(): Promise<AccountDirectoryHomesResponseV1> {
+    async function listHomes(reportedMode?: AccountDirectoryMeResponseV1['encryptionMode']): Promise<AccountDirectoryHomesResponseV1> {
         const result = await request(ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, undefined, AccountDirectoryHomesResponseV1Schema);
-        const labelContext = result.homes.some(entry => entry.label !== null) ? await privateLabels() : undefined;
-        return { ...result, homes: await Promise.all(result.homes.map(entry => openHome(entry, labelContext))) };
+        const labelContext = result.homes.some(entry => entry.label !== null) ? await privateLabels(reportedMode) : undefined;
+        const homes = await Promise.all(result.homes.map(entry => openHome(entry, labelContext, 'allow-unreadable-encrypted')));
+        return { ...result, homes };
     }
 
     return {

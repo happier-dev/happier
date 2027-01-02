@@ -284,15 +284,22 @@ describe('account directory client', () => {
             },
         });
         const predecessor = tweetnacl.box.keyPair();
-        await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: realisticJWT(accountId) }, {
-            retainedContentKey: { machineKey: encodeBase64(predecessor.secretKey, 'base64'),
-                publicKey: encodeBase64(predecessor.publicKey, 'base64'), contentRoot: encodeBase64(contentRoot, 'base64') },
-        });
+        const credentials = { token: realisticJWT(accountId) };
+        const retention = { retainedContentKey: { machineKey: encodeBase64(predecessor.secretKey, 'base64'),
+            publicKey: encodeBase64(predecessor.publicKey, 'base64'), contentRoot: encodeBase64(contentRoot, 'base64') } };
+        expect(await TokenStorage.accountDirectoryAuthCredentials.set(target, credentials, retention)).toBe(true);
         const canonicalServerUrl = 'https://destination.test';
         const homeServerIdentityId = 'srv_destination';
         const connectionDescriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl, revision: 1,
             endpoints: [{ kind: 'https' as const, url: canonicalServerUrl }] };
         const label = 'Private Home after rotation';
+        const secondHome = toAccountDirectoryHomeWire({
+            v: 1, homeServerIdentityId: 'srv_second_home', canonicalServerUrl: 'https://second-home.test', label: null,
+            connectionDescriptor: { v: 1, homeServerIdentityId: 'srv_second_home', canonicalServerUrl: 'https://second-home.test',
+                revision: 1, endpoints: [{ kind: 'https', url: 'https://second-home.test' }] },
+            createdAtMs: 1, updatedAtMs: 1, preferred: false,
+        });
+        let privateHome: unknown;
         endpointFetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
             if (path === '/v1/account-directory/me') return json({ v: 1, accountId, encryptionMode: 'e2ee',
                 displayName: null, avatar: null, linkedAuthenticationMethods: [], recoveryKey: 'key_only' });
@@ -302,17 +309,35 @@ describe('account directory client', () => {
                     readiness: { status: 'unavailable', reason: 'encryption_setup_required' }, envelopeStatus: 'missing',
                     signedXWingRecipient: proof.enrollment, recipientEd25519Pk: ed25519Pk }],
             });
+            if (path === '/v1/account-directory/homes') return json({
+                v: 1, homes: [privateHome, secondHome], preferredHomeServerIdentityId: null,
+            });
             expect(path).toBe(`/v1/account-directory/homes/${homeServerIdentityId}`);
             expect(init?.method).toBe('PUT');
             const wire = PrivateLabelStoredV1Schema.parse(JSON.parse(String(init?.body)).label);
             expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(wire.recipients[0]!.envelope.encryptedDataKey)))
                 .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
-            return json({ v: 1, homeServerIdentityId, canonicalServerUrl, connectionDescriptor,
+            privateHome = { v: 1, homeServerIdentityId, canonicalServerUrl, connectionDescriptor,
                 label: projectPrivateLabelForRecipientV1({ stored: wire, recipientAccountId: accountId }),
-                createdAtMs: 1, updatedAtMs: 1, preferred: false });
+                createdAtMs: 1, updatedAtMs: 1, preferred: false };
+            return json(privateHome);
         });
         await expect(createAccountDirectoryClient(target).putHome({ homeServerIdentityId, connectionDescriptor, label }))
             .resolves.toMatchObject({ label });
+
+        expect(await TokenStorage.accountDirectoryAuthCredentials.set(target, credentials)).toBe(true);
+        await expect(createAccountDirectoryClient(target).listHomes()).resolves.toEqual({
+            v: 1, preferredHomeServerIdentityId: null, homes: [
+                { v: 1, homeServerIdentityId, canonicalServerUrl, connectionDescriptor,
+                    label: null, labelUnreadable: true, createdAtMs: 1, updatedAtMs: 1, preferred: false },
+                secondHome,
+            ],
+        });
+
+        expect(await TokenStorage.accountDirectoryAuthCredentials.set(target, credentials, retention)).toBe(true);
+        await expect(createAccountDirectoryClient(target).listHomes()).resolves.toMatchObject({
+            homes: [{ homeServerIdentityId, label }, { homeServerIdentityId: secondHome.homeServerIdentityId, label: null }],
+        });
     });
 
     it('publishes the exact destination descriptor with its durable frontier and mixed endpoints', async () => {

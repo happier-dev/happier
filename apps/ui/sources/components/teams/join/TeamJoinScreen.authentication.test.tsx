@@ -3,10 +3,10 @@ import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChalle
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { MMKV } from 'react-native-mmkv';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import {
     installWebLockManagerMock,
@@ -23,7 +23,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
-import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, setActiveServerId, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, getActiveServerId, getDeviceDefaultServerId, resolveServerProfileScopeIdForIdentifier, setActiveServerId, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChangeWake, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationPreviewResultV1Schema, createTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
@@ -97,6 +97,8 @@ function answerSavedAccountInvitation(serverId: string, identity: string, accoun
 }
 
 it.each(['none', 'retry', 'new_invitation'] as const)('reaches the admitted profile before offering a name after an off-Home saved Account joins (focus recovery: %s)', async recovery => {
+    const browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' });
+    onTestFinished(browser.restore);
     const identity = 'srv_saved_account_join';
     const origin = 'https://saved-account-join.test';
     const credentials = { token: createAccountTokenForTests('admitted-account', { currentAccount: true }) };
@@ -106,6 +108,7 @@ it.each(['none', 'retry', 'new_invitation'] as const)('reaches the admitted prof
     const otherIdentity = 'srv_other_account_join';
     const otherServerId = await home.addHome({ name: 'Other Home', serverUrl: 'https://other-home.test',
         serverIdentityId: otherIdentity, accountId: 'other-account', credentials: otherCredentials, teamsEnabled: true });
+    await setActiveServerId(otherServerId, { scope: 'device' });
     await switchConnectionToActiveServer();
     answerSavedAccountInvitation(serverId, identity, 'admitted-account');
     // The saved target uses a device-local profile reference; authenticated
@@ -123,16 +126,13 @@ it.each(['none', 'retry', 'new_invitation'] as const)('reaches the admitted prof
         authenticatedAsAdmittedAccount: request.token === credentials.token,
     }))).toEqual([{ serverId, authenticatedAsAdmittedAccount: true }]);
     const identityHeading = screen.findByTestId('team-auth-entry-heading');
-    const writeStorage = MMKV.prototype.set;
-    // Profile selection uses the native SDK boundary in this Node renderer,
-    // independently of the credential store's explicit web platform fixture.
-    const focusStorage = recovery !== 'none' ? vi.spyOn(MMKV.prototype, 'set').mockImplementation(function (this: MMKV, key, value) {
-        const state: unknown = key === 'server-state-v1' && typeof value === 'string' ? JSON.parse(value) : null;
-        if (state && typeof state === 'object' && 'activeServerId' in state && state.activeServerId === serverId) {
-            throw new Error('Device storage is temporarily unavailable');
-        }
-        writeStorage.call(this, key, value);
-    }) : null;
+    const writeStorage = browser.window.Storage.prototype.setItem;
+    const focusStorage = recovery !== 'none'
+        ? vi.spyOn(browser.window.Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+            if (this === browser.window.sessionStorage) throw new Error('Tab storage is temporarily unavailable');
+            writeStorage.call(this, key, value);
+        })
+        : null;
     try {
         await screen.pressByTestIdAsync('team-auth-entry-join');
         if (recovery !== 'none') {
@@ -164,6 +164,8 @@ it.each(['none', 'retry', 'new_invitation'] as const)('reaches the admitted prof
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-admission-complete-action'), screen.getTextContent()).not.toBeNull());
         expect(screen.findByTestId('team-auth-entry-admission-complete-name-field'), screen.getTextContent()).not.toBeNull();
         expect(screen.findByTestId('team-auth-entry-heading')).toBe(identityHeading);
+        expect(getActiveServerId()).toBe(identity);
+        expect(getDeviceDefaultServerId()).toBe(otherServerId);
         expect(home.requestsFor('/v1/team-invitations/accept')).toEqual([
             expect.objectContaining({ serverId, token: credentials.token }),
         ]);
@@ -416,6 +418,10 @@ it.each([
     { method: 'email_password', offHome: false },
     { method: 'email_password', offHome: true },
 ] as const)('retains the invitation authentication host through credential adoption and offers Open Team after atomic $method provisioning (off-Home: $offHome)', async ({ method, offHome }) => {
+    if (offHome) {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' });
+        onTestFinished(browser.restore);
+    }
     const identity = `srv_${method}_join`;
     const origin = `https://${method.replaceAll('_', '-')}-join.test`;
     const mode = method === 'key_challenge' ? 'keyed' : 'keyless';

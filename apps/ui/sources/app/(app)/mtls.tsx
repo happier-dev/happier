@@ -44,7 +44,7 @@ import {
 } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { completeTeamSignInBrowserReturn, teamSignInReturnPath } from '@/components/teams/entry/teamSignInPath';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
-import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
+import { admitInternalRouteHref, admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
 
 type CertificateProblem =
     | { kind: 'certificate-transport'; code: HomeClientCertificateFailureCode }
@@ -249,7 +249,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         carrier: pending.teamContinuation.homeServerIdentityId,
                         returnTo: pending.teamContinuation.returnTo,
                     })
-                    : typeof pending.returnTo === 'string' && tryAdmitInternalRouteHref(pending.returnTo) ? pending.returnTo : '/';
+                    : admitOpaqueInternalReturnPath(pending.returnTo) ?? '/';
                 if (typeof params.error === 'string' && params.error) {
                     if (mounted) setFailure({ ...readBrowserRefusal(params.error, serverId, serverUrl), returnTo: failureReturnTo });
                     return;
@@ -334,7 +334,9 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         setFailure({ kind: 'restore-required', returnTo: failureReturnTo });
                         return;
                     }
-                    await continueToHome(serverId, () => { if (mounted) router.replace('/restore'); });
+                    const restoreHref = failureReturnTo === '/' ? '/restore'
+                        : admitInternalRouteHref('/restore?returnTo=' + encodeURIComponent(failureReturnTo));
+                    await continueToHome(serverId, () => { if (mounted) router.replace(restoreHref); });
                 };
                 const proof = pending.proof;
                 const code = typeof params.code === 'string' ? params.code : '';

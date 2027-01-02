@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
@@ -15,6 +16,8 @@ import { projectTeamAuthSelection } from '@/components/teams/entry/teamAuthActio
 import { resolveTeamSignInDestination, teamSignInReturnPath, useTeamSignInHome, type TeamSignInHome } from '@/components/teams/entry/teamSignInHome';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -131,6 +134,7 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     const routerRef = React.useRef(router);
     React.useLayoutEffect(() => { routerRef.current = router; }, [router]);
     const arrival = useExactHomeDestination({
+        scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
         refreshAuth: async () => { await getCurrentAuth()?.refreshFromActiveServer(); },
     });
     const [arrived, setArrived] = React.useState(false);

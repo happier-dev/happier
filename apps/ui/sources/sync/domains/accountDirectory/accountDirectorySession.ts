@@ -8,7 +8,9 @@ import {
     type AccountDirectoryHomeEntryV1,
     type AccountDirectoryMeResponseV1,
     type HomeConnectionDescriptorV1,
+    type ListedAccountDirectoryHomeEntryV1,
 } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { readServerProfileHomeName, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { AccountDirectoryCredentialCustody, AccountDirectoryCredentialTarget } from '@/auth/storage/tokenStorage';
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import {
@@ -29,7 +31,7 @@ export type AccountDirectoryReconciliationResult =
 export type AccountDirectorySessionSnapshot = Readonly<{
     endpoint: string;
     status: AccountDirectorySessionStatus;
-    homes: readonly AccountDirectoryHomeEntryV1[];
+    homes: readonly ListedAccountDirectoryHomeEntryV1[];
     preferredHomeServerIdentityId: string | null;
     refreshedAtMs: number | null;
     error: unknown | null;
@@ -161,21 +163,27 @@ export class AccountDirectorySession {
 
     async prepareHomeLink(input: Readonly<{
         homeServerIdentityId: string;
-        label: string;
+        profile: Pick<ServerProfile, 'name' | 'serverUrl' | 'canonicalServerUrl' | 'publicServerUrl'>;
         connectionDescriptor: HomeConnectionDescriptorV1;
         account: Pick<AccountDirectoryMeResponseV1, 'accountId' | 'encryptionMode'>;
         useServiceHome: boolean;
         isCurrent: () => boolean;
-    }>): Promise<() => Promise<AccountDirectoryHomeEntryV1>> {
+    }>): Promise<() => Promise<void>> {
         if (this.capability?.homeDirectory !== true) throw new Error('Account Service Home directory is unsupported');
-        const { homeServerIdentityId, label, account } = input;
-        let connectionDescriptor = input.connectionDescriptor;
-        if (input.useServiceHome) {
-            // Same-service sign-up can publish its own Home and trust atomically on the server.
-            const ownHome = (await this.client.listHomes()).homes.find(home => home.homeServerIdentityId === homeServerIdentityId);
-            if (!ownHome) throw new Error('Account Service did not publish its own Home');
-            connectionDescriptor = ownHome.connectionDescriptor;
-        }
+        const { homeServerIdentityId, profile, account } = input;
+        // A write must use the current listing. refresh() also joins a read already in flight.
+        const directory = await this.refresh(account.encryptionMode);
+        if (!input.isCurrent()) throw new Error('Account Service credential custody superseded');
+        if (directory.status !== 'ready') throw directory.error ?? new Error('Account Service Home list is unavailable');
+        const listedHome = directory.homes.find(home => home.homeServerIdentityId === homeServerIdentityId);
+        // Same-service sign-up can publish its own Home and trust atomically on the server.
+        if (input.useServiceHome && !listedHome) throw new Error('Account Service did not publish its own Home');
+        const chosenName = readServerProfileHomeName(profile);
+        if (!chosenName && listedHome?.labelUnreadable) return async () => {};
+
+        const connectionDescriptor = input.useServiceHome && listedHome
+            ? listedHome.connectionDescriptor : input.connectionDescriptor;
+        const label = chosenName ?? listedHome?.label ?? profile.name;
         const secret = this.keyAuthSecret;
         if (account.encryptionMode === 'e2ee' && secret && !this.keyAuthLocator) {
             await this.client.ensureRecoveryRecipient({
@@ -183,7 +191,10 @@ export class AccountDirectorySession {
             });
         }
         if (!input.isCurrent()) throw new Error('Account Service credential custody superseded');
-        return await this.client.prepareHome({ homeServerIdentityId, label, connectionDescriptor });
+        const publish = await this.client.prepareHome({ homeServerIdentityId, label, connectionDescriptor }, account.encryptionMode);
+        return async () => {
+            await publish();
+        };
     }
 
     /** Idempotent directory publication of one Home entry; requires the advertised Home directory capability. */
@@ -268,7 +279,7 @@ export class AccountDirectorySession {
         return this.snapshotValue;
     }
 
-    async refresh(): Promise<AccountDirectorySessionSnapshot> {
+    async refresh(reportedMode?: AccountDirectoryMeResponseV1['encryptionMode']): Promise<AccountDirectorySessionSnapshot> {
         if (this.refreshPromise) return await this.refreshPromise;
         if (this.capability?.homeDirectory !== true) {
             this.update({ ...this.snapshotValue, status: 'unsupported', error: null });
@@ -280,7 +291,7 @@ export class AccountDirectorySession {
         this.update({ ...this.snapshotValue, status: 'loading', error: null });
         this.refreshPromise = (async () => {
             try {
-                const homes = await this.client.listHomes();
+                const homes = await this.client.listHomes(reportedMode);
                 if (!isCurrent()) return this.snapshotValue;
                 const next: AccountDirectorySessionSnapshot = {
                     ...this.snapshotValue,

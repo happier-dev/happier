@@ -628,6 +628,7 @@ describe('exact Account post-auth continuation', () => {
         await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: fixture.home.homeServerIdentityId }, { token: fixture.token });
         request.mockImplementation(async (path: string) => {
             if (path.startsWith(refusedPath)) return Response.json({ error: 'invalid_token' }, { status: 401 });
+            if (path === '/v1/account-directory/homes') return fixture.request(service.endpointUrl, path);
             if (path === '/v1/account-directory/me') return Response.json({ v: 1, accountId: 'directory-subject', encryptionMode: 'plain',
                 displayName: null, avatar: null, linkedAuthenticationMethods: [] });
             if (path === '/v1/account-directory/private-labels/recipient-census') return Response.json({ contentEncryptionMode: 'plain', recipients: [] });

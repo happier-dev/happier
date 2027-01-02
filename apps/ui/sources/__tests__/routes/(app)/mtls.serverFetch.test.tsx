@@ -440,7 +440,7 @@ describe('MtlsCallbackScreen', () => {
                 expect(login).not.toHaveBeenCalled();
             } else {
                 expect(claimUrls).toEqual([entered + '/v1/auth/mtls/claim']);
-                expect(boundary.replace).toHaveBeenCalledWith('/restore');
+                expect(boundary.replace).toHaveBeenCalledWith('/restore?returnTo=%2Fsetup%2Fwizard');
                 expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
             }
         } finally {
@@ -521,11 +521,19 @@ describe('MtlsCallbackScreen', () => {
         expect(claimCalls()).toHaveLength(1);
     });
 
-    it('routes an existing encrypted Account to restore on its original Home', async () => {
+    it.each([
+        { returnTo: '/session/session-to-open?jumpTo=message%2B1#latest', keep: true },
+        { returnTo: '/discussions/new?draftId=00000000-0000-4000-8000-000000000904&sourceSurface=discussions', keep: true },
+        { returnTo: '/', keep: false },
+    ])('restores on the original Home with initiating destination $returnTo', async ({ returnTo, keep }) => {
+        expect(await TokenStorage.setPendingExternalAuth({ ...await seedPending(), returnTo },
+            { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
         claimStatus = 409;
         claimResponse = { error: 'restore-required' };
+        boundary.params.returnTo = 'https://elsewhere.example.test/';
         await mountRoute();
-        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/restore'));
+        const restoreHref = keep ? '/restore?returnTo=' + encodeURIComponent(returnTo) : '/restore';
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(restoreHref));
         expect(getActiveServerUrl()).toBe(home.serverUrl);
         expect(claimCalls()).toHaveLength(1);
         expect(login).not.toHaveBeenCalled();
@@ -543,7 +551,7 @@ describe('MtlsCallbackScreen', () => {
         expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({
             purpose: 'mtls_account_enrollment', code: 'mtls-code', proof: pending.proof,
         });
-        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/restore'));
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/restore?returnTo=%2Fsetup%2Fwizard'));
         expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/challenge')).toBe(false);
         expect(login).not.toHaveBeenCalled();
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();

@@ -9,8 +9,10 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useRouter } from 'expo-router';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
@@ -329,6 +331,7 @@ function approvalRefusalTitle(code: string): string {
 export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(props: TeamAuthEntrySurfaceProps) {
     const router = useRouter();
     const destination = useExactHomeDestination({
+        scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
         refreshAuth: React.useCallback(async () => {
             await getCurrentAuth()?.refreshFromActiveServer();
         }, []),

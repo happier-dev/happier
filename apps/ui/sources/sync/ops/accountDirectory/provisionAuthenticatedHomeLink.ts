@@ -184,7 +184,9 @@ export async function provisionAuthenticatedHomeLink(
             publishLinkToHome: async ({ credential, issuerSubjectId, relink }) => {
                 const useServiceHome = homeServerIdentityId === issuerServerIdentityId && parseToken(credential.token) !== issuerSubjectId;
                 publishPreparedHome = await input.session.prepareHomeLink({
-                    ...directoryHome,
+                    homeServerIdentityId,
+                    connectionDescriptor: descriptor,
+                    profile,
                     account: { accountId: issuerSubjectId, encryptionMode },
                     useServiceHome,
                     isCurrent: () => !shouldCancel(),

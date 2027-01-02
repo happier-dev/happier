@@ -3,9 +3,9 @@ import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/au
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
 
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
 // Navigation is a platform boundary owned by the testkit; everything below it —
@@ -48,6 +48,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
 import { createDeferred, renderScreen as renderScreenBase, standardCleanup } from '@/dev/testkit';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import {
     primeServerFeaturesSnapshot,
     resetServerFeaturesClientForTests,
@@ -55,6 +56,7 @@ import {
 import {
     adoptHomeProfile,
     getActiveServerId,
+    getDeviceDefaultServerId,
     getServerProfileById,
     listServerProfiles,
     resolveLinkOnlyHomeDescriptor,
@@ -82,7 +84,6 @@ import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/r
 import { storage } from '@/sync/domains/state/storage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
-import { MMKV } from 'react-native-mmkv';
 import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -129,16 +130,6 @@ async function setServerProfileIdentityForUrl(url: string, identity: string) {
     } });
     tryWriteServerEnabledBitInPlace(features, 'teams', true);
     homeBoundary.answer(home.serverId, '/v1/features', { body: features });
-}
-function blockFocus() {
-    const write = MMKV.prototype.set;
-    return vi.spyOn(MMKV.prototype, 'set').mockImplementation(function (this: MMKV, key, value) {
-        const state: unknown = key === 'server-state-v1' && typeof value === 'string' ? JSON.parse(value) : null;
-        if (state && typeof state === 'object' && 'activeServerId' in state) {
-            throw new Error('Device storage temporarily unavailable');
-        }
-        write.call(this, key, value);
-    });
 }
 async function completeProvision(rendered: Awaited<ReturnType<typeof renderScreen>>) {
     await waitForHomeGovernance(() => expect(rendered.findByTestId('email-password-email'), rendered.getTextContent()).not.toBeNull());
@@ -730,6 +721,8 @@ describe('TeamJoinScreen', () => {
     });
 
     it('never opens a Team before the Home its admission committed on is focused', async () => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://workspace.test/join/invitation' });
+        onTestFinished(browser.restore);
         // The device is looking at Home A while the invitation belongs to Home B.
         // Routing first would render Home A's Teams stack under Home B's Team id.
         const other = await addCapableHome('Other', 'https://other-home.example');
@@ -737,7 +730,11 @@ describe('TeamJoinScreen', () => {
         await addCapableHome('Acme', 'https://acme-home.example');
         await setServerProfileIdentityForUrl('https://acme-home.example', 'srv_acme_home');
         await setActiveServerId(other, { scope: 'device' });
-        const focusFailure = blockFocus();
+        const write = browser.window.Storage.prototype.setItem;
+        const focusFailure = vi.spyOn(browser.window.Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+            if (this === browser.window.sessionStorage) throw new Error('Tab storage temporarily unavailable');
+            write.call(this, key, value);
+        });
         const joinFetch = async (input: string | Readonly<{ url: string }>) => {
             const path = typeof input === 'string' ? input : input.url;
             if (path.includes('/v1/team-invitations/preview')) return new Response(JSON.stringify(TeamInvitationPreviewResultV1Schema.parse({
@@ -902,30 +899,19 @@ describe('TeamJoinScreen', () => {
 
     it.each([false, true])('opens an already-admitted Team through the current workspace after real Home focus (scope changes=%s)', async scopeChanges => {
         routePathname.current = '/join/invitation';
-        const location = { pathname: routePathname.current, search: '', hash: '' };
-        const history = { state: null as unknown,
-            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
-                this.state = state;
-                if (href) { const next = new URL(href, 'https://workspace.test'); location.pathname = next.pathname; location.search = next.search; }
-            },
-            pushState(state: unknown, unused: string, href: string) { this.replaceState(state, unused, href); },
-            go() {},
-        };
-        const events = new EventTarget();
-        vi.stubGlobal('window', { location, history, sessionStorage: { getItem: () => 'main' },
-            localStorage: globalThis.localStorage,
-            addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
-            dispatchEvent: events.dispatchEvent.bind(events) });
+        const browser = await installBrowserRuntimeForTests({ url: 'https://workspace.test/join/invitation' });
+        const { location } = browser.window;
         let rendered: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             const home = await addCapableHome('Acme', 'https://acme-home.example');
             await setServerProfileIdentityForUrl('https://acme-home.example', 'srv_acme_home');
             await setActiveServerId(home, { scope: 'device' });
             if (scopeChanges) {
-                const other = await addCapableHome('Other', 'https://other-home.example');
-                await setServerProfileIdentityForUrl('https://other-home.example', 'srv_other_home');
+                const other = await homeBoundary.addHome({ name: 'Other', serverUrl: 'https://other-home.example',
+                    serverIdentityId: 'srv_other_home', accountId: null });
                 await setActiveServerId(other, { scope: 'device' });
             }
+            const deviceDefault = getDeviceDefaultServerId();
             runtimeFetchMock.mockImplementation(async (input: string) => {
                 if (input.includes('/v1/team-invitations/preview')) return Response.json(TeamInvitationPreviewResultV1Schema.parse({ outcome: 'ok', preview: teamInvitationPreviewFixture() }));
                 if (input.includes('/v1/auth/entry')) return Response.json(AuthEntryProjectionV1Schema.parse({ v: 1, state: 'already_member', scope: { kind: 'invitation' },
@@ -953,37 +939,24 @@ describe('TeamJoinScreen', () => {
             expect(hrefForDestinationRef(catalog, focused.target)).toBe('/settings/teams/srv_acme_home/team-1');
             expect(location.pathname).toBe('/settings/teams/srv_acme_home/team-1');
             expect(getActiveServerId()).toBe('srv_acme_home');
+            expect(getDeviceDefaultServerId()).toBe(deviceDefault);
         } finally {
             await rendered?.unmount();
-            vi.unstubAllGlobals();
+            browser.restore();
         }
     });
 
     it('keeps the first Team destination through workspace restoration after sign-in', async () => {
         routePathname.current = '/join/invitation';
         routeParams.current = { token: TOKEN, target: 'srv_acme_home' };
-        const location = {
-            origin: 'https://workspace.test', pathname: routePathname.current, search: '', hash: '',
-            get href() { return this.origin + this.pathname + this.search + this.hash; },
-        };
+        const browser = await installBrowserRuntimeForTests({ url: 'https://workspace.test/join/invitation' });
+        const { location, history } = browser.window;
+        const replaceState = history.replaceState.bind(history);
         const browserWrites: string[] = [];
-        const history = { state: null as unknown,
-            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
-                this.state = state;
-                if (!href) return;
-                browserWrites.push(String(href));
-                const next = new URL(href, location.origin);
-                location.pathname = next.pathname;
-                location.search = next.search;
-            },
-            pushState(state: unknown, unused: string, href: string) { this.replaceState(state, unused, href); },
-            go() {},
-        };
-        const events = new EventTarget();
-        vi.stubGlobal('window', { location, history, sessionStorage: { getItem: () => 'main' },
-            localStorage: globalThis.localStorage,
-            addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
-            dispatchEvent: events.dispatchEvent.bind(events) });
+        const historyWrites = vi.spyOn(history, 'replaceState').mockImplementation((state, unused, href) => {
+            if (href) browserWrites.push(String(href));
+            replaceState(state, unused, href);
+        });
         installWorkspaceBrowserHistory();
         let rendered: Awaited<ReturnType<typeof renderScreen>> | undefined;
         const releaseRestore = createDeferred<void>();
@@ -1046,7 +1019,8 @@ describe('TeamJoinScreen', () => {
             await rendered?.unmount();
             routerReplaceSpy.mockReset();
             routeParams.current = {};
-            vi.unstubAllGlobals();
+            historyWrites.mockRestore();
+            browser.restore();
         }
     });
 
@@ -1371,6 +1345,8 @@ describe('certificate browser return with a held Team invitation', () => {
         const { default: TeamSignInRoute } = await import('@/app/(app)/teams/[teamId]/sign-in');
         const serverUrl = 'https://acme-home.example';
         const appOrigin = 'https://app.example.test';
+        const browser = await installBrowserRuntimeForTests({ url: appOrigin });
+        onTestFinished(browser.restore);
         const serverIdentityId = await getOrCreateServerIdentityId();
         const recipientEmail = 'joiner@example.test';
         const joiner = await db.account.create({ data: {
