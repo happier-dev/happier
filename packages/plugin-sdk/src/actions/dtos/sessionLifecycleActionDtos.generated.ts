@@ -336,6 +336,7 @@ export type SessionLifecycleActionInputById = {
                     armingDelegation?: undefined | ActionDtoShape_5477fcd624df48d1;
                 };
                 termsAcceptance?: ActionDtoShape_7d12e446c5887aff;
+                purpose?: 'composer-message' | 'composer-session-start' | undefined;
                 description?: null | string | undefined;
                 workflowDefinitionId?: null | string | undefined;
                 cloudGrowth?: ActionDtoShape_cd278a17bb6a50f4;
