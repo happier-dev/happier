@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { projectWorkflowSessionAttentionEventOccurrenceV1, sealWorkflowTriggerEventValuesV1, workflowSessionAttentionFieldV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator, withoutWorkflowStepRole } from './workflowCoordinator.testkit';
@@ -331,6 +332,11 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     { name: 'skips a settled permission with a direct response', request: 'other', use: 'direct', decision: 'deny', skipReason: 'stale' },
     { name: 'skips when the permission source is unavailable', request: 'unavailable', use: 'classifier', decision: 'deny', skipReason: 'source_unavailable' },
     { name: 'passes ordinary status output to the next step', request: 'other', use: 'ordinary', decision: 'deny', skipReason: null },
+    { name: 'completes with an optional original request input', request: 'other', use: 'optional', decision: 'deny', skipReason: null },
+    { name: 'completes after only reading status', request: 'settled', use: 'statusOnly', decision: 'deny', skipReason: null },
+    { name: 'completes with a response in an untaken branch', request: 'other', use: 'untaken', decision: 'deny', skipReason: null },
+    { name: 'keeps a missing field on another Session as an input error', request: 'other', use: 'anotherSession', decision: 'deny', skipReason: null },
+    { name: 'keeps an unrelated missing status field as an input error', request: 'other', use: 'unrelated', decision: 'deny', skipReason: null },
   ] as const)('permission-triggered Workflow $name', async ({ name, request, use, decision, skipReason }) => {
     const cause = AutomationRunCauseSchema.parse({
       ...attentionCause, evidence: { ...attentionEvidence, requestKind: 'permission', attentionKind: 'approval' },
@@ -339,29 +345,45 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
     const otherPermission = { ...pendingPermission, requestId: 'other-req' };
     const sourceSession = { kind: 'input', name: 'sourceSessionId' } as const;
     const output = (blockId: string, ...path: string[]) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path } as const);
+    const originalField = (field: string) => ({
+      ...output('status', 'triggeringPendingRequest', field),
+      producer: { blockId: 'status', scope: use === 'untaken' ? { kind: 'outer', levels: 1 } : { kind: 'current' } },
+    } satisfies ReturnType<typeof output> | { kind: 'result'; producer: { blockId: string; scope: { kind: 'outer'; levels: number } }; path: string[] });
+    const reply = {
+      kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
+        sessionId: sourceSession,
+        requestId: use === 'classifier' ? workflowSessionAttentionFieldV1('requestId') : originalField('requestId'),
+        turnId: use === 'classifier' ? workflowSessionAttentionFieldV1('sourceTurnId') : originalField('turnId'),
+        decision: use === 'classifier' ? output('classify', 'decision') : { kind: 'literal', value: decision },
+      },
+    } satisfies WorkflowDefinitionV1['blocks'][number];
     const definition: WorkflowDefinitionV1 = {
       version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: { agentTarget },
       blocks: [
-        { kind: 'action', id: 'status', actionId: 'session.status.get', input: { sessionId: sourceSession, live: { kind: 'literal', value: true } } },
-        ...(use !== 'direct' ? [{
+        { kind: 'action', id: 'status', actionId: 'session.status.get', input: {
+          sessionId: use === 'anotherSession' ? { kind: 'literal', value: 'sess-2' } : sourceSession,
+          live: { kind: 'literal', value: true },
+        } },
+        ...(use !== 'direct' && use !== 'untaken' && use !== 'statusOnly' ? [{
           kind: 'step', id: 'classify', execution: { conversation: { kind: 'fresh' } },
           document: { text: 'Inspect Session status.', references: [], attachments: [] },
-          input: [output('status', use === 'ordinary' ? 'pendingRequests' : 'triggeringPendingRequest')],
+          input: [use === 'optional' ? { ...output('status', 'triggeringPendingRequest'), optional: true }
+            : output('status', use === 'ordinary' ? 'pendingRequests' : use === 'unrelated' ? 'triggeringQuestionDecision' : 'triggeringPendingRequest')],
           result: { kind: 'json', schema: { type: 'object', additionalProperties: false, required: ['decision'], properties: { decision: { enum: ['deny', 'allow'] } } } },
         } satisfies WorkflowDefinitionV1['blocks'][number]] : []),
-        ...(use !== 'ordinary' ? [{
-          kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
-            sessionId: sourceSession, requestId: output('status', 'triggeringPendingRequest', 'requestId'),
-            turnId: output('status', 'triggeringPendingRequest', 'turnId'),
-            decision: use === 'direct' ? { kind: 'literal', value: decision } : output('classify', 'decision'),
-          },
+        ...(use === 'classifier' || use === 'direct' ? [reply] : []),
+        ...(use === 'untaken' ? [{
+          kind: 'if', id: 'gate', when: { kind: 'exists', value: output('status', 'triggeringPendingRequest') }, then: [reply], otherwise: [],
         } satisfies WorkflowDefinitionV1['blocks'][number]] : []),
       ],
     };
     const profile = ApprovalProfileV1Schema.parse({ id: 'safe-permissions', name: 'Safe permissions', actions: {
       'session.permission.respond': { sessionAttention: { allowedAttentionKinds: ['approval'], allowDanger: false } },
     } });
-    const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 }, metadata: null, encryption: null });
+    const session = projectSessionSummaryV1({
+      row: { id: use === 'anotherSession' ? 'sess-2' : 'sess-1', active: true, activeAt: 2000, createdAt: 1000, updatedAt: 2000 },
+      metadata: null, encryption: null,
+    });
     const responses: unknown[] = [];
     const classifierInputs: unknown[] = [];
     const pendingRequests = {
@@ -401,6 +423,7 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       },
     });
     const outcome = await coordinator.run({ runId: `d3-permission-${name}`, definition, automationCause: cause,
+      triggerEventValues: sealWorkflowTriggerEventValuesV1([definition], projectWorkflowSessionAttentionEventOccurrenceV1(cause)),
       inputs: { sourceSessionId: 'sess-1' }, executionTarget: { kind: 'session' },
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
       origin: { kind: 'direct', originSessionId: 'sess-1', actionRequestAttributionV1: {
@@ -413,14 +436,19 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
       expect(approval).toBeNull();
       expect(classifierInputs).toEqual([]);
       expect(outcome).toMatchObject({ state: 'skipped', reason: skipReason, skippedReason: skipReason });
-      expect(store.list()).toContainEqual(expect.objectContaining({ blockId: 'status', lifecycle: 'skipped', reason: skipReason }));
-      expect(store.list().map(row => row.blockId)).not.toContain('classify');
-      expect(store.list().map(row => row.blockId)).not.toContain('respond');
+      expect(store.list()).toContainEqual(expect.objectContaining({ blockId: 'status', lifecycle: 'completed' }));
+      expect(store.list()).toContainEqual(expect.objectContaining({
+        blockId: use === 'direct' ? 'respond' : 'classify', lifecycle: 'skipped', reason: skipReason,
+      }));
+      expect(store.list().map(row => row.blockId)).not.toContain(use === 'direct' ? 'classify' : 'respond');
       return;
     }
-    if (use === 'ordinary') {
-      expect(outcome).toMatchObject({ state: 'succeeded' });
-      expect(classifierInputs).toEqual([[[otherPermission]]]);
+    if (use === 'ordinary' || use === 'optional' || use === 'untaken' || use === 'statusOnly' || use === 'anotherSession' || use === 'unrelated') {
+      const expected = use === 'anotherSession' || use === 'unrelated'
+        ? { state: 'failed', reason: 'invalid_reference_scope' }
+        : { state: 'succeeded' };
+      expect(outcome).toMatchObject(expected);
+      expect(classifierInputs).toEqual(use === 'ordinary' ? [[[otherPermission]]] : use === 'optional' ? [[]] : []);
       expect(responses).toEqual([]);
       return;
     }

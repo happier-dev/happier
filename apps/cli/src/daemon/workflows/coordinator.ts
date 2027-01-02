@@ -685,6 +685,8 @@ class WorkflowFinishNoWorkTermination extends Error {
   }
 }
 
+class WorkflowSessionAttentionInputUnavailable extends WorkflowFinishNoWorkTermination {}
+
 class WorkflowFailStopClosure extends WorkflowLeafFailure {
   constructor(code: string, readonly original: unknown) {
     super('interrupted', code);
@@ -1138,6 +1140,7 @@ function createResolutionRuntime(
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
   onSelectedProducer?: (record: WorkflowCoordinatorInvocation) => void,
   serverId?: string,
+  automationCause?: AutomationRunCause,
 ): WorkflowValueResolutionRuntime & { producerBinding: WorkflowStepProducerBinding } {
   const seed = frame.resultContext.seed;
   store = seed?.results ?? store;
@@ -1222,6 +1225,18 @@ function createResolutionRuntime(
       // Replay borrows the result, while an optional conversation belongs to the producing Run.
       if (projection === 'local_session_context' && row && seed?.kind === 'replay' && seed.isSeeded(row.recordId)) {
         throw new WorkflowInputResolutionError('missing_reference');
+      }
+      if (automationCause && missingPathCode === undefined && path[0] === 'triggeringPendingRequest'
+        && row?.lifecycle === 'completed' && row.runId === runId && !seed?.isSeeded(row.recordId)
+        && row.execution?.kind === 'action' && row.execution.actionId === SESSION_STATUS_GET_ACTION_ID_V1) {
+        const cause = readSessionAttentionRunCauseV1(automationCause);
+        const selector = row.execution.input.pendingRequest;
+        if (cause?.evidence.requestKind === 'permission'
+          && !(isWorkflowJsonObject(selector) && selector.readQuestionCreatedAt === true)) {
+          const status = readWorkflowSessionAttentionSource(row.result, cause);
+          const unavailable = status && readWorkflowSessionAttentionUnavailable(status);
+          if (unavailable) throw new WorkflowSessionAttentionInputUnavailable(unavailable.reason, unavailable.summary);
+        }
       }
       const value = await readInvocationResultPath(
         requireResultProducer(row), path, store, frame, sessionContext, missingPathCode, block, onSelectedProducer,
@@ -5030,6 +5045,13 @@ async function executePublishedLeaf(
         return;
       } catch (error) {
         if (error instanceof WorkflowStepRevisionChanged && !context.structuralSequence) continue;
+        if (error instanceof WorkflowSessionAttentionInputUnavailable) {
+          assertWorkflowAbortSignal(context);
+          const consumer = await context.deps.store.readCurrent(address);
+          if (!consumer) throw new WorkflowRuntimeInterruption();
+          await context.deps.store.commitFact({ key: consumer.key, lifecycle: 'skipped',
+            reason: error.skippedReason, reasonMessage: error.summary });
+        }
         if (recovery || !(error instanceof WorkflowLeafFailure)) throw error;
         const failed = await context.deps.store.readCurrent(address);
         if (!failed || failed.lifecycle !== 'failed' || !isTransientWorkflowFailure(failed)) throw error;
@@ -5298,7 +5320,8 @@ async function executeCodeBlock(
     }
   }
 
-  const runtime = createResolutionRuntime(context.inputs, frame, producerStore, context.deps.sessionContext);
+  const runtime = createResolutionRuntime(context.inputs, frame, producerStore, context.deps.sessionContext,
+    undefined, undefined, context.automationCause);
   const selectedTest = context.seed?.kind === 'test_step' && context.seed.classify(address) === 'selected';
   const inputRuntime: WorkflowValueResolutionRuntime = selectedTest
     ? { ...runtime, missingTriggerEventValueCode: WORKFLOW_TEST_EVENT_VALUE_MISSING }
@@ -5788,7 +5811,7 @@ async function executeActionBlock(
         : (await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 })))?.acceptedAtMs
       : undefined;
     const resolution = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
-      undefined, context.deps.serverId);
+      undefined, context.deps.serverId, context.automationCause);
     const runtime = { ...resolution,
       ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs,
         // The alert that reads this series decides how far back it must reach, exactly as Backtest does.
@@ -5837,6 +5860,7 @@ async function executeActionBlock(
         input[field] = await resolveWorkflowActionFieldBinding(binding, fieldRuntime, context.originSessionId,
           binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, field) : undefined);
       } catch (error) {
+        if (error instanceof WorkflowSessionAttentionInputUnavailable) await ensurePersisted();
         if (!(error instanceof WorkflowInputResolutionError)) throw error;
         if (error.code === 'target_unavailable') return await fail(error.code);
         const missingValue = (binding.kind === 'trigger_event' || binding.kind === 'input') && error.code === 'missing_reference';
@@ -6889,6 +6913,24 @@ function readTriggeringQuestionApprovalProfileId(
   return answerProfileId === readProfileId(statusProfileId) ? undefined : answerProfileId;
 }
 
+function readWorkflowSessionAttentionSource(
+  result: WorkflowJsonValue | undefined,
+  cause: NonNullable<ReturnType<typeof readSessionAttentionRunCauseV1>>,
+): Readonly<Record<string, WorkflowJsonValue>> | undefined {
+  return isWorkflowJsonObject(result) && isWorkflowJsonObject(result.session)
+    && result.session.id === cause.evidence.sourceSessionId ? result : undefined;
+}
+
+function readWorkflowSessionAttentionUnavailable(status: Readonly<Record<string, WorkflowJsonValue>>): {
+  reason: 'stale' | 'source_unavailable';
+  summary: string;
+} | undefined {
+  if (status.triggeringPendingRequest !== undefined) return undefined;
+  return Array.isArray(status.pendingRequests)
+    ? { reason: 'stale', summary: 'Session attention request already resolved or superseded' }
+    : { reason: 'source_unavailable', summary: 'Session pending requests are unavailable' };
+}
+
 async function settleWorkflowSessionAttentionStatus(params: Readonly<{
   row: Pick<WorkflowCoordinatorInvocation, 'blockId' | 'execution' | 'key'>;
   result: WorkflowJsonValue;
@@ -6896,35 +6938,28 @@ async function settleWorkflowSessionAttentionStatus(params: Readonly<{
 }>): Promise<void> {
   const { row, result, context } = params;
   const cause = readSessionAttentionRunCauseV1(context.automationCause);
-  if (
-    !cause
-    || row.execution?.kind !== 'action'
-    || !isWorkflowJsonObject(result)
-    || !isWorkflowJsonObject(result.session)
-    || result.session.id !== cause.evidence.sourceSessionId
-  ) {
-    return;
-  }
+  if (!cause || row.execution?.kind !== 'action') return;
+  const status = readWorkflowSessionAttentionSource(result, cause);
+  if (!status) return;
 
   const evaluatesQuestion = row.execution.input.evaluateTriggeringQuestion === true;
+  const unavailable = readWorkflowSessionAttentionUnavailable(status);
   let reason: WorkflowSkippedReasonV1;
   let summary: string;
-  if (result.triggeringPendingRequest === undefined) {
-    const available = Array.isArray(result.pendingRequests);
-    reason = available ? 'stale' : 'source_unavailable';
-    summary = available ? 'Session attention request already resolved or superseded' : 'Session pending requests are unavailable';
+  if (unavailable) {
+    // A permission Run only needs the original request when a required input reads it.
+    if (cause.evidence.requestKind === 'permission') return;
+    ({ reason, summary } = unavailable);
   } else {
     if (evaluatesQuestion) return;
-    const decision = ApprovalProfileSessionAttentionDecisionV1Schema.safeParse(result.triggeringQuestionDecision);
+    const decision = ApprovalProfileSessionAttentionDecisionV1Schema.safeParse(status.triggeringQuestionDecision);
     if (!decision.success || decision.data.allowed) return;
 
     reason = 'no_work';
     summary = decision.data.reason;
   }
-  // A question-policy refusal only applies to a linked question answer.
-  if (!evaluatesQuestion && !readTriggeringAttentionResponses(context, row.blockId).some(response =>
-    response.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
-      || (reason !== 'no_work' && cause.evidence.requestKind === 'permission'),
+  if (!evaluatesQuestion && !readTriggeringAttentionResponses(context, row.blockId).some(
+    response => response.actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
   )) return;
   await context.deps.store.commitFact({ key: row.key, lifecycle: 'skipped', reason, reasonMessage: summary });
   throw new WorkflowFinishNoWorkTermination(reason, summary);
@@ -7331,7 +7366,7 @@ async function executeStepBlockOnTarget(
       document = { ...document, text: markdown, references: [] };
     }
     const inputRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
-      undefined, context.deps.serverId);
+      undefined, context.deps.serverId, context.automationCause);
     const materialized: Awaited<ReturnType<typeof materializeWorkflowStepInput>> = step.inputMode === 'none'
       ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
       automationCause: context.automationCause,

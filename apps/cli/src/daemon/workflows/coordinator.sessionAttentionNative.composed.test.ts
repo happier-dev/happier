@@ -705,7 +705,7 @@ describe('D3 native request producer → Workflow → registered permission owne
       expect(workflow.readStatus).toHaveBeenCalledOnce();
       expect(boundary.rpc).not.toHaveBeenCalledWith(expect.objectContaining({ method: `${sessionId}:session.permission.respond` }));
       expect(outcome).toMatchObject({ state: 'skipped', reason: 'stale', skippedReason: 'stale' });
-      expect(workflow.store.list()).toContainEqual(expect.objectContaining({ blockId: 'status', lifecycle: 'skipped', reason: 'stale' }));
+      expect(workflow.store.list()).toContainEqual(expect.objectContaining({ blockId: 'respond', lifecycle: 'skipped', reason: 'stale' }));
       expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toMatchObject({ status: 'approved' });
     } finally { await native.close(); }
   });
@@ -735,8 +735,8 @@ describe('D3 native request producer → Workflow → registered permission owne
         boundary.rpc.mockClear();
 
         const source = { kind: 'input', name: 'sourceSessionId' } as const;
-        const result = (blockId: string, field: string) => ({
-          kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path: [field],
+        const result = (blockId: string, ...path: string[]) => ({
+          kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path,
         } as const);
         const usesCode = consumer === 'Code with a declared status input';
         const definition: WorkflowDefinitionV1 = {
@@ -750,15 +750,15 @@ describe('D3 native request producer → Workflow → registered permission owne
               code: `
                 const [request, sessionId] = input;
                 await happier.session.permission.respond({ sessionId, requestId: request.requestId, turnId: request.turnId, decision: 'deny' });
-                return true;
+                return { responded: true };
               `,
-            } as const] : [
+            } satisfies WorkflowDefinitionV1['blocks'][number]] : [
               { kind: 'step', id: 'classify', execution: { conversation: { kind: 'fresh' } },
                 document: { text: 'Classify the permission.', references: [], attachments: [] },
                 input: [result('status', 'triggeringPendingRequest')],
                 result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
                   required: ['decision'], properties: { decision: { enum: ['deny', 'allow'] } } } },
-              } as const,
+              } satisfies WorkflowDefinitionV1['blocks'][number],
               { kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
                 sessionId: source, requestId: workflowSessionAttentionFieldV1('requestId'),
                 turnId: workflowSessionAttentionFieldV1('sourceTurnId'), decision: result('classify', 'decision'),
@@ -814,6 +814,7 @@ describe('D3 native request producer → Workflow → registered permission owne
         const outcome = await run();
 
         expect(readStatus).toHaveBeenCalledOnce();
+        expect(store.list()).toContainEqual(expect.objectContaining({ blockId: 'status', lifecycle: 'completed' }));
         if (reason === null) {
           expect(outcome, JSON.stringify(store.list().map(({ blockId, lifecycle, reason, reasonMessage }) => ({ blockId, lifecycle, reason, reasonMessage })))).toMatchObject({ state: 'succeeded' });
           expect(classify).toHaveBeenCalledTimes(usesCode ? 0 : 1);
