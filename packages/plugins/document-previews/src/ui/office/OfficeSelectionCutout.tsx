@@ -6,6 +6,10 @@ import { useDocumentPreviewCopy } from '../copy.js';
 export { activate } from '../../office/composer/officeSelectionDragSource.js';
 
 const shownRows = 6;
+// Names and words end in "…" long before a number loses a digit.
+const wordsGiveWay = 1000;
+// Holds a line its height where the words of a title stand over it.
+const noText = '\u00a0';
 // The words of a letter or a slide keep a document's face, so they do not read as the App's own text.
 const documentFace = Platform.select({ web: "Georgia, 'Times New Roman', serif", ios: 'Georgia', default: 'serif' });
 
@@ -41,20 +45,38 @@ export function OfficeSelectionCutout({ value }: Readonly<{ value: OfficeSelecti
     const more = lines.length - shownRows;
     const shown = lines.slice(0, more === 1 ? shownRows + 1 : shownRows);
     const shownColumns = [...columns].sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).slice(0, 3);
+    const textAt = (line: { texts: Map<string, string> }, column: string) => line.texts.get(column) ?? '';
+    const numbered = new Set(value.cells.filter(cell => typeof cell.value === 'number').map(cell => cell.ref.replace(/[0-9]+$/u, '')));
+    const [firstColumn = '', ...nextColumns] = shownColumns;
+    // A title has nothing beside it: it runs over the next columns, as in the sheet, and does not widen its own.
+    const hasNext = (line: { texts: Map<string, string> }) => nextColumns.some(column => textAt(line, column) !== '');
+    const titles = new Set(!numbered.has(firstColumn) && shown.some(([, line]) => hasNext(line))
+        ? shown.filter(([, line]) => textAt(line, firstColumn) !== '' && !hasNext(line)).map(([row]) => row) : []);
+    const named = value.cells.some(cell => cell.name);
+    const hasWords = shownColumns.some(column => !numbered.has(column));
     const cellStyle = { minHeight: 21, justifyContent: 'center', paddingHorizontal: 9, borderTopWidth: 1, borderTopColor: colors.divider } as const;
     return <View testID="office-attachment" style={{ maxWidth: 280 }}>
         <View style={{ flexDirection: 'row' }}>
-            <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+            <View style={{ flexGrow: 1, flexShrink: named ? wordsGiveWay : 0, minWidth: 48 }}>
                 {shown.map(([row, line]) => <View key={row} style={cellStyle}>
                     <Text variant="meta" tone="secondary" numberOfLines={1} value={line.name} />
                 </View>)}
             </View>
-            {shownColumns.map(column => <View key={column} style={{ borderLeftWidth: 1, borderLeftColor: colors.divider, position: 'relative' }}>
+            <View style={{ flexDirection: 'row', flexShrink: hasWords ? wordsGiveWay : 1, minWidth: 0 }}>
                 <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.focus, opacity: 0.09 }} />
-                {shown.map(([row, line]) => <View key={row} style={{ ...cellStyle, alignItems: 'flex-end' }}>
-                    <Text variant="meta" emphasis="semiBold" numberOfLines={1} value={line.texts.get(column) ?? ''} />
+                {shownColumns.map(column => <View key={column} style={{ flexShrink: numbered.has(column) ? 1 : wordsGiveWay, minWidth: 0 }}>
+                    {shown.map(([row, line]) => <View key={row} style={{ ...cellStyle, borderLeftColor: colors.divider,
+                        ...(titles.has(row) && column !== firstColumn ? { paddingLeft: 10 } : { borderLeftWidth: 1 }),
+                        alignItems: numbered.has(column) ? 'flex-end' : 'flex-start' }}>
+                        <Text variant="meta" emphasis="semiBold" numberOfLines={1} value={titles.has(row) ? noText : textAt(line, column)} />
+                    </View>)}
                 </View>)}
-            </View>)}
+                {titles.size > 0 ? <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 1, pointerEvents: 'none' }}>
+                    {shown.map(([row, line]) => <View key={row} style={{ ...cellStyle, borderTopColor: 'transparent', alignItems: 'flex-start' }}>
+                        <Text variant="meta" emphasis="semiBold" numberOfLines={1} value={titles.has(row) ? textAt(line, firstColumn) : noText} />
+                    </View>)}
+                </View> : null}
+            </View>
         </View>
         {more > 1 ? <View style={{ borderTopWidth: 1, borderTopColor: colors.divider, paddingHorizontal: 9, paddingTop: 3, paddingBottom: 5 }}>
             <Text variant="meta" tone="secondary" value={copy('officePage.moreRows', { count: more })} />
