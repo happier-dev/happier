@@ -2820,7 +2820,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         unavailableConfiguredDefaultModel,
         modelOptions,
         modelOptionsProbeState,
-        modelDiscoveryFailed,
         selectedModelDiscovery,
         connectedServicesForProviderProjection,
         acpSessionModeOptions,
@@ -2881,19 +2880,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
 
     React.useEffect(() => {
-        if (!teamCredentialModelRequirement.ready || connectedAccountSelected || modelIsManagedDefault || modelOptionsProbeState.phase !== 'idle' || modelDiscoveryFailed
+        if (!teamCredentialModelRequirement.ready || connectedAccountSelected || modelIsManagedDefault || modelOptionsProbeState.phase !== 'idle' || modelOptionsProbeState.failed
             || (modelSelection && isSessionModelRefSourceBound(modelSelection.ref)) || selectedTeamCredentialModel) return;
         const reconciled = resolveCanonicalModelOptionId(modelOptions, modelMode, preflightModels);
         if (reconciled === modelMode) return;
         correctModelMode(reconciled);
         rememberCurrentEngineSelection({ modelMode: reconciled });
-    }, [connectedAccountSelected, modelIsManagedDefault, modelMode, modelOptions, modelDiscoveryFailed, modelOptionsProbeState.phase, modelSelection,
+    }, [connectedAccountSelected, modelIsManagedDefault, modelMode, modelOptions, modelOptionsProbeState.failed, modelOptionsProbeState.phase, modelSelection,
         preflightModels, rememberCurrentEngineSelection, selectedTeamCredentialModel, correctModelMode, teamCredentialModelRequirement.ready]);
 
     React.useEffect(() => {
         if (!teamCredentialModelRequirement.ready) return;
         const acceptedSnapshot = !connectedAccountSelected && preflightModels && preflightModels.unavailable !== true
-            && modelOptionsProbeState.phase === 'idle' && !modelDiscoveryFailed
+            && modelOptionsProbeState.phase === 'idle' && !modelOptionsProbeState.failed
             && !acpConfigOptionsProbeState.failed && !acpConfigOptionsUnavailable
             && !(modelSelection && isSessionModelRefSourceBound(modelSelection.ref)) && !selectedTeamCredentialModel;
         if (acpConfigOptionsProbeState.phase !== 'idle' || (!acpConfigOptionsProbeState.rejectedConfigOptionOverrides && !acceptedSnapshot)
@@ -2913,7 +2912,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         correctSessionConfigOptionOverrides(next);
         rememberCurrentEngineSelection({ sessionConfigOptionOverrides: next });
     }, [connectedAccountSelected, acpConfigOptions, acpConfigOptionsUnavailable, acpConfigOptionsProbeState.failed, acpConfigOptionsProbeState.phase,
-        acpConfigOptionsProbeState.rejectedConfigOptionOverrides, modelMode, modelOptions, modelDiscoveryFailed,
+        acpConfigOptionsProbeState.rejectedConfigOptionOverrides, modelMode, modelOptions, modelOptionsProbeState.failed,
         modelOptionsProbeState.phase, modelSelection, preflightModels, rememberCurrentEngineSelection, selectedBackendTargetKey,
         selectedTeamCredentialModel, sessionConfigOptionOverrides, correctSessionConfigOptionOverrides, teamCredentialModelRequirement.ready]);
 

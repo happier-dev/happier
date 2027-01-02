@@ -52,7 +52,7 @@ function NewSessionAgentPickerDetailContent(props: Omit<
     const detail = props;
     const settings = useAgentUiSettings({ agentIds: [props.runtimeCarrierAgentId ?? props.agentCatalogEntry.agentId],
         machineId: props.selectedMachineId, domain: 'runtime' });
-    return buildSessionAgentPickerDetailContent({ ...detail, settings, draftModelList: true });
+    return buildSessionAgentPickerDetailContent({ ...detail, settings });
 }
 
 export function buildNewSessionAgentPickerOptionInteractions(

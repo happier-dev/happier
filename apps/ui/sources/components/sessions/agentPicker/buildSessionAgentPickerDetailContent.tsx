@@ -73,7 +73,6 @@ type SessionAgentPickerDetailContentParams = Readonly<{
     includeConfiguredDefaultModel?: boolean;
     canonicalReasoningEffort?: boolean;
     agentAndModelOnly?: boolean;
-    draftModelList?: boolean;
     onSelectionChange: (selection: SessionAgentPickerSelection) => void;
 }>;
 
@@ -141,7 +140,6 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             selectedConfigOverrides={params.selection.configOverrides}
             canonicalReasoningEffort={params.canonicalReasoningEffort}
             agentAndModelOnly={params.agentAndModelOnly}
-            draftModelList={params.draftModelList}
             reconcileSelection={params.reconcileSelection}
             favoriteModelSelections={params.favoriteModelSelections ?? []}
             onToggleFavoriteModel={params.onToggleFavoriteModel}
