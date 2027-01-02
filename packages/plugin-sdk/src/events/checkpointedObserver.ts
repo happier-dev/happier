@@ -459,7 +459,11 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         if (disposition.failure !== undefined && nextEligibleAt !== null) {
                             await reportSource({ state: 'backingOff', code: disposition.failure.code }, nextEligibleAt);
                         } else if (disposition.failure === undefined && result.status !== undefined) await reportSource(result.status, nextEligibleAt, result.selectStatusDefinition);
-                        else if (result.observations.length === 0 && disposition.kind === 'checkpointSafe') await reportSource({ state: 'observing', code: 'none' }, null);
+                        else if (disposition.kind === 'checkpointSafe' && (result.observations.length === 0
+                            || (result.checkpoint !== undefined && sourceState.status?.state === 'backingOff'))) {
+                            // A retained admission may not have reported anything on checkpoint retry.
+                            await reportSource({ state: 'observing', code: 'none' }, null);
+                        }
                     };
                     try {
                         const completed = admitting.get(key);
@@ -495,7 +499,10 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         // Admission publishes its own observation/counter status. The
                         // next empty scan must reconcile against that publication.
                         if (result.observations.length > 0) {
-                            delete sourceState.status;
+                            // Keep the published backoff until the retained batch can commit.
+                            if (sourceState.status?.state !== 'backingOff' || !state.pendingObservations.get(key)?.size) {
+                                delete sourceState.status;
+                            }
                             for (const member of group) reportedStatuses.delete(statusKey(member));
                         }
                         const retained = admitting.get(key);

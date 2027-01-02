@@ -6037,8 +6037,11 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
     });
 
-    it.each(["retry", "counts", "replacement", "alongside", "failed save"] as const)(
-        "preserves real Folder Watch admission across %s", async scenario => {
+    it.each([
+        ...["retry", "counts", "replacement", "alongside"].map(scenario => [scenario, "plain"] as const),
+        ...(["plain", "e2ee"] as const).flatMap(mode => (["failed save", "pause with missed files"] as const).map(scenario => [scenario, mode] as const)),
+    ])(
+        "preserves real Folder Watch admission across %s (%s)", async (scenario, mode) => {
         const directoryPath = await mkdtemp(join(tmpdir(), "happier-folder-full-"));
         const eventRef = { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: FOLDER_FILE_ARRIVED_EVENT };
         const materialization = { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
@@ -6054,13 +6057,16 @@ describe("Automation Event admission", () => {
         let now = Date.now();
         let retry: (() => void) | undefined;
         let invalidateCatalog: (() => void) | undefined;
+        let adoptedInvalidate: (() => void) | undefined;
         let adoptedSecondTrigger = false;
         let nextWakeBatch = 0;
         let observer: Promise<void> | undefined;
         let releaseAfterAdmission = false;
 
         // Coalesce the native file settle notifications so this really is a three-file batch.
-        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        let closedWatches = 0;
+        const createWatcher = () => Object.assign(new EventEmitter(), { close() { closedWatches += 1; } });
+        let watcher = createWatcher();
         const adapter = createFolderArrivalEventSourceAdapter(() => now, (_path, callback) => {
             if (typeof callback === "function") watcher.on("change", callback);
             return watcher as ReturnType<NonNullable<Parameters<typeof createFolderArrivalEventSourceAdapter>[1]>>;
@@ -6070,8 +6076,9 @@ describe("Automation Event admission", () => {
                 if (nextWakeBatch > 0 && --nextWakeBatch > 0) return;
                 await wake(sourceInstanceId);
             }) };
+        const writeFiles = (names: readonly string[]) => Promise.all(names.map(name => writeFile(join(directoryPath, name), name)));
         const drop = async (names: readonly string[]) => {
-            await Promise.all(names.map(name => writeFile(join(directoryPath, name), name)));
+            await writeFiles(names);
             nextWakeBatch = names.length;
             for (const name of names) watcher.emit("change", "rename", name);
         };
@@ -6085,6 +6092,20 @@ describe("Automation Event admission", () => {
             const automation = await getAutomation({ accountId: ACCOUNT_ID, automationId });
             if (!automation) throw new Error("Missing Folder Watch Workflow");
             return (await loadAutomationEventStatusProjections({ automations: [automation] })).get(triggerId)?.sourceStatus;
+        };
+        const readSourceHistory = async () => (await listAutomationTriggerDispositionsInSnapshot(db, {
+            accountId: ACCOUNT_ID, triggerId: TRIGGER_ID,
+        })).filter(row => row.disposition === "source_unavailable");
+        const refreshCatalog = () => {
+            adoptedInvalidate?.();
+            invalidateCatalog!();
+        };
+        const toggle = async (enabled: boolean) => {
+            await inTx(async tx => {
+                await tx.automation.update({ where: { id: AUTOMATION_ID }, data: { enabled } });
+                await incrementAutomationEventCatalogRevisionsTx(tx, [ACCOUNT_ID]);
+            });
+            refreshCatalog();
         };
         const admitted = (triggerId: string) => attempts.flatMap(attempt =>
             attempt.results.flatMap((result, index) =>
@@ -6106,6 +6127,34 @@ describe("Automation Event admission", () => {
             const configured = await setup();
             const savedDefinition = { eventRef, sourceInstanceId: configured.sourceInstanceId, sourceConfig: configured.sourceConfig };
             await seed({ ...savedDefinition, payloadSchema: FolderFileArrivedPayloadV1Schema.jsonSchema });
+            const e2ee = mode === "e2ee" ? await configureE2eeAccount() : undefined;
+            if (e2ee) {
+                const seal = {
+                    mode: "e2ee" as const, material: e2ee.snapshot.material,
+                    writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: e2ee.accountScopedWriteV2At }),
+                    randomBytes: tweetnacl.randomBytes,
+                };
+                await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+                    definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                        ...seal,
+                        binding: { v: 1, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1,
+                            sourceSelectorId: SOURCE_SELECTOR_ID, triggerKind: "pluginEvent", eventRef },
+                        definition: { v: 1, sourceInstanceId: configured.sourceInstanceId, sourceConfig: configured.sourceConfig,
+                            displayLabel: "Folder Watch", filter: null, maximumObservationAgeMs: null },
+                    })),
+                } });
+                const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: directoryPath, prompt: "Review file" });
+                if (fixture.workflow.t !== "plain") throw new Error("Expected a plain Workflow fixture");
+                const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                    ...fixture, workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                        ...seal, kind: "automation_template_payload", payload: fixture.workflow.v,
+                    }) },
+                });
+                if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
+                await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+                    templateCiphertext: recipe.serialized, targetType: null,
+                } });
+            }
             const manifest = readStoredPluginManifestV2(readIndexedBundledDeclarationManifest(new URL(
                 "../../../../cli/assets/bundled-plugin-manifests/machine-services.json", import.meta.url,
             )), eventRef.pluginId);
@@ -6118,7 +6167,7 @@ describe("Automation Event admission", () => {
 
             const sources = await loadCurrentAutomationAdmissionSources();
             const adopted = sources.createAdoptedDefinitionSet({
-                credentials: { token: "test-token", encryption: null },
+                credentials: { token: "test-token", encryption: e2ee?.snapshot.material ?? null },
                 caller: materialization,
                 occurrenceId: folderCaller.occurrenceId,
                 sourceCustody: folderCaller.sourceCustody,
@@ -6133,13 +6182,15 @@ describe("Automation Event admission", () => {
                 },
                 resolveAccountEncryptionCurrentness: async (): Promise<AccountEncryptionCurrentnessResponse> => {
                     const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true, updatedAt: true } });
-                    return { mode: "plain", version: account.seq, updatedAt: account.updatedAt.getTime(),
-                        signingKeyFingerprint: null, contentKeyFingerprint: null, accountScopedWriteV2At: null,
+                    return { mode, version: account.seq, updatedAt: account.updatedAt.getTime(),
+                        signingKeyFingerprint: null, contentKeyFingerprint: e2ee?.accountCurrentness.contentKeyFingerprint ?? null,
+                        accountScopedWriteV2At: e2ee?.accountScopedWriteV2At ?? null,
                         recipientEnvelopeReadiness: { status: "available" } };
                 },
-                resolveAccountEncryptionMaterial: async () => null,
+                resolveAccountEncryptionMaterial: async () => e2ee?.snapshot ?? null,
             });
             await expect(adopted.refresh()).resolves.toMatchObject({ kind: "adopted" });
+            adoptedInvalidate = () => adopted.invalidate?.();
             const context = {
                 plugin: { id: eventRef.pluginId, version: PLUGIN_VERSION },
                 materialization, signal, services: {
@@ -6179,7 +6230,24 @@ describe("Automation Event admission", () => {
                                 }
                                 if (id !== "automation.event.admit") throw new Error(`Unexpected Folder Watch Action: ${id}`);
                                 const request = AutomationEventAdmitInputV1Schema.parse(raw);
-                                const result = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller: folderCaller, input: raw });
+                                const results = [];
+                                if (e2ee) {
+                                    const requests = await adopted.prepareAdmission({
+                                        accountId: ACCOUNT_ID,
+                                        caller: { pluginId: folderCaller.pluginId, occurrenceId: folderCaller.occurrenceId,
+                                            sourceCustody: folderCaller.sourceCustody, materialization },
+                                        input: request, randomBytes: tweetnacl.randomBytes,
+                                    });
+                                    if (!requests) throw new Error("Expected a prepared Folder Watch admission");
+                                    for await (const prepared of requests) {
+                                        const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(prepared);
+                                        if ("input" in body) throw new Error("Expected encrypted Folder Watch evidence");
+                                        results.push(...(await admitAutomationEventV1Impl({ accountId: ACCOUNT_ID, caller: folderCaller, request: body })).results);
+                                    }
+                                } else {
+                                    results.push(...(await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller: folderCaller, input: raw })).results);
+                                }
+                                const result = { results };
                                 const payload = FolderFileArrivedPayloadV1Schema.parse(request.payload);
                                 attempts.push({ relativePath: payload.relativePath, triggerIds: request.definitions.map(item => item.triggerId),
                                     results: result.results });
@@ -6222,10 +6290,86 @@ describe("Automation Event admission", () => {
                 await drop(initialFiles.slice(0, 2));
                 await waitFor(() => expect(failedSaves).toBe(1));
                 await waitFor(() => expect(retry).toBeDefined());
+                const waitingToRetry = { state: "backingOff", code: "Error", nextRetryAt: expect.any(Number) };
+                await expect(status()).resolves.toMatchObject(waitingToRetry);
+                expect(checkpoints).toHaveLength(2);
+                failSave = true;
+                retry!();
+                await waitFor(() => expect(failedSaves).toBe(2));
+                await waitFor(() => expect(retry).toBeDefined());
+                expect(checkpoints).toHaveLength(2);
+                await expect(status()).resolves.toMatchObject(waitingToRetry);
                 retry!();
                 await waitFor(() => expect(checkpoints).toHaveLength(3));
                 expect(attempts.map(attempt => attempt.relativePath).sort()).toEqual(["a.pdf", "b.pdf", "control.pdf"]);
-                expect(await status()).toMatchObject({ observedCount: 3, admittedCount: 3 });
+                await waitFor(async () => expect(await status()).toMatchObject({
+                    state: "observing", code: null, nextRetryAt: null, observedCount: 3, admittedCount: 3,
+                }));
+                await expect(readSourceHistory()).resolves.toEqual([]);
+                expect(retry).toBeUndefined();
+                await completeRuns();
+                await drop(["d.pdf"]);
+                await waitFor(() => expect(checkpoints).toHaveLength(4));
+                expect(admitted(TRIGGER_ID)).toEqual(["a.pdf", "b.pdf", "control.pdf", "d.pdf"]);
+                failSave = true;
+                await drop(["e.pdf"]);
+                await waitFor(() => expect(failedSaves).toBe(3));
+                await waitFor(() => expect(retry).toBeDefined());
+                await drop(["during-retry.pdf"]);
+                await waitFor(() => expect(checkpoints).toHaveLength(6));
+                expect(attempts.map(attempt => attempt.relativePath).sort()).toEqual([
+                    "a.pdf", "b.pdf", "control.pdf", "d.pdf", "during-retry.pdf", "e.pdf",
+                ]);
+                await waitFor(async () => expect(await status()).toMatchObject({
+                    state: "observing", code: null, nextRetryAt: null, observedCount: 6, admittedCount: 6,
+                }));
+                await completeRuns();
+
+                const stoppedWatcher = watcher;
+                await rename(directoryPath, directoryPath + "-offline");
+                stoppedWatcher.emit("close");
+                watcher = createWatcher();
+                await waitFor(() => expect(retry).toBeDefined());
+                await expect(status()).resolves.toMatchObject({ state: "attention", code: "watcher_error" });
+                await expect(readSourceHistory()).resolves.toEqual([
+                    expect.objectContaining({ reasonCode: "watcher_error" }),
+                ]);
+                await mkdir(directoryPath);
+                await writeFiles(["offline-a.pdf", "offline-b.pdf"]);
+                now += 1;
+                retry!();
+                await waitFor(() => expect(checkpoints).toHaveLength(7));
+                await waitFor(async () => expect(await status()).toMatchObject({ state: "observing", code: null, nextRetryAt: null }));
+                const outage = await readSourceHistory();
+                expect(outage.map(row => row.reasonCode).sort()).toEqual(["observation_gap", "watcher_error"]);
+                await drop(["reconnected.pdf"]);
+                await waitFor(() => expect(checkpoints).toHaveLength(8));
+                expect(admitted(TRIGGER_ID)).toEqual([
+                    "a.pdf", "b.pdf", "control.pdf", "d.pdf", "during-retry.pdf", "e.pdf", "reconnected.pdf",
+                ]);
+                await expect(readSourceHistory()).resolves.toEqual(outage);
+                return;
+            }
+
+            if (scenario === "pause with missed files") {
+                await toggle(false);
+                await waitFor(() => expect(closedWatches).toBe(1));
+                await writeFiles(["paused-a.pdf", "paused-b.pdf"]);
+                await expect(readSourceHistory()).resolves.toEqual([]);
+                watcher = createWatcher();
+                now += 1;
+                await toggle(true);
+                await waitFor(() => expect(checkpoints).toHaveLength(3));
+                const pauseHistory = await readSourceHistory();
+                expect(pauseHistory).toEqual([
+                    expect.objectContaining({ reasonCode: "observation_gap", observedAt: now }),
+                ]);
+                expect(admitted(TRIGGER_ID)).toEqual(["control.pdf"]);
+
+                await drop(["resumed.pdf"]);
+                await waitFor(() => expect(checkpoints).toHaveLength(4));
+                expect(admitted(TRIGGER_ID)).toEqual(["control.pdf", "resumed.pdf"]);
+                await expect(readSourceHistory()).resolves.toEqual(pauseHistory);
                 return;
             }
 
@@ -6301,6 +6445,7 @@ describe("Automation Event admission", () => {
             await observer;
             vi.unstubAllEnvs();
             await rm(directoryPath, { recursive: true, force: true });
+            if (scenario === "failed save") await rm(directoryPath + "-offline", { recursive: true, force: true });
         }
     }, 30_000);
 
