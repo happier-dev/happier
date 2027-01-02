@@ -395,6 +395,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
             return false;
         }
         if (logoOutcome.kind === 'succeeded') {
+            setCommittedTeam({ ...committed, team: logoOutcome.team, logoSource: null });
             openCreatedTeam({ ...committed, team: logoOutcome.team });
             return true;
         }
@@ -700,9 +701,9 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                 ) : undefined,
                 primaryAction: selectedStale && committedTeam === null ? undefined : {
                     testID: 'teams-create-submit',
-                    title: committedTeam
+                    title: committedTeam?.logoSource
                         ? t('teams.logo.retry')
-                        : submitting ? t('teams.create.submitting') : t('teams.create.submit'),
+                        : submitting || committedTeam ? t('teams.create.submitting') : t('teams.create.submit'),
                     loading: submitting,
                     disabled: committedTeam
                         ? submitting || approvalPending || committedTeam.logoSource === null
@@ -738,7 +739,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                     }}
                 />
             ) : null}
-            {committedTeam ? (
+            {committedTeam?.logoSource && !submitting ? (
                 // The Team exists even when the logo request lacks a confirmed result. The person
                 // can open the Team and check the saved logo before deciding whether to upload again.
                 <AttentionBanner
@@ -749,7 +750,6 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
                     action={{
                         label: t('common.continue'),
                         onPress: () => openCreatedTeam(committedTeam),
-                        disabled: submitting,
                         testID: 'teams-create-continue-without-logo',
                     }}
                 />

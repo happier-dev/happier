@@ -711,6 +711,21 @@ describe('TeamCreateScreen', () => {
         expect(screen.findByTestId(`teams-create-home:${home}`)).not.toBeNull();
     });
 
+    it('opens a Team created without a logo and never asks to check one', async () => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: 'https://team-create.example',
+            accountId: 'owner', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
+        harness.answer(home, TEAM_CREATE_PATH, { body: teamSummaryFixture({ id: 'server-team-id', name: 'Platform' }) });
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-submit')).not.toBeNull());
+        act(() => screen.changeTextByTestId('teams-create-name', 'Platform'));
+        await screen.pressByTestIdAsync('teams-create-submit');
+        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(`/settings/teams/${home}/server-team-id`));
+        expect(screen.findByTestId('teams-create-logo-failed')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('teams.logo.retry');
+    });
+
     it('creates once, then uploads a confirmed logo using the returned Team id and captured Home', async () => {
         const home = await harness.addHome({
             name: 'Home A',
@@ -753,6 +768,7 @@ describe('TeamCreateScreen', () => {
         // Team is opened once the Home's answer has been accepted.
         await vi.waitFor(() => expect(routerReplace)
             .toHaveBeenCalledWith(`/settings/teams/${home}/server-team-id`));
+        expect(screen.findByTestId('teams-create-logo-failed')).toBeNull();
     });
 
     it('retains a confirmed logo after upload failure and retries without creating another Team', async () => {
