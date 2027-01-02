@@ -96,6 +96,7 @@ export { admitCheckpointedPluginEventObservationV1 } from '../eventAutomation.js
 export { admitDurablePushPluginEventObservationForSourcesV1 } from '../eventAutomation.js';
 export { admitDurablePushPluginEventObservationV1 } from '../eventAutomation.js';
 export { admitSessionSocketPluginEventObservationV1 } from '../eventAutomation.js';
+export { automationEventFilterExplicitlySelectsPullRequestMergeV1 } from '../events.js';
 export { automationSubjectKeyV1 } from './databaseSubjects.js';
 export { buildTaskResourceChangeEntityIdV1 } from './accountFacts.js';
 export { createPluginEventAutomationSetupResultV1JsonSchema } from '../events.js';

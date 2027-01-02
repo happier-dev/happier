@@ -52,6 +52,7 @@
 | `.` | `ComposerValueSchema` | type | any |
 | `.` | `ContributionOperationContracts` | type | any |
 | `.` | `ContributionSurfaceHandles` | type | any |
+| `.` | `DEPLOYMENT_PLATFORM_KEY_REFUSED` | value | any |
 | `.` | `DOCKER_ENGINE_RECIPE_REF_V1` | value | any |
 | `.` | `DatabaseEngineConnectionV1` | type | any |
 | `.` | `DatabaseEnginesServiceV1` | type | any |
@@ -438,6 +439,7 @@
 | `.` | `projectHealthCheckFailureFactV1` | value | any |
 | `.` | `projectPluginFailureText` | value | any |
 | `.` | `readCanonicalPaddedBase64DecodedLength` | value | any |
+| `.` | `readDeploymentPlatformKeyRefusalV1` | value | any |
 | `.` | `readHealthCheckTransitionV1` | value | any |
 | `.` | `readPluginErrorRequestIdV1` | value | any |
 | `.` | `readString` | value | any |
@@ -2570,6 +2572,7 @@
 | `./events` | `admitDurablePushPluginEventObservationForSourcesV1` | value | any |
 | `./events` | `admitDurablePushPluginEventObservationV1` | value | any |
 | `./events` | `admitSessionSocketPluginEventObservationV1` | value | any |
+| `./events` | `automationEventFilterExplicitlySelectsPullRequestMergeV1` | value | any |
 | `./events` | `automationSubjectKeyV1` | value | any |
 | `./events` | `buildTaskResourceChangeEntityIdV1` | value | any |
 | `./events` | `createPluginEventAutomationSetupResultV1JsonSchema` | value | any |
