@@ -1344,6 +1344,58 @@ async function currentE2eeRunAccountFixture() {
   }) };
 }
 
+it('rejoins a lost Another round reply for an encrypted Workflow Run', async () => {
+  const { encryption, census } = await currentE2eeRunAccountFixture();
+  const continuationId = '22222222-2222-4222-8222-222222222222';
+  const stored = new Map<string, ReturnType<typeof runSnapshot>>();
+  const admit = vi.fn();
+  const owner = createWorkflowAccountRunActionOwner({
+    ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') {
+        const existing = stored.get(operation.runId);
+        if (existing) return existing;
+        if (operation.prepareAdmission) return { run: null, keyCensus: { ...census, runId: operation.runId } };
+        throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      }
+      if (operation.operation === 'run-key.census') {
+        return stored.get(operation.runId)?.keyCensus ?? { ...census, runId: operation.runId };
+      }
+      if (operation.operation !== 'admit') throw new Error(`Unexpected storage operation: ${operation.operation}`);
+      admit(operation.runId);
+      const { ownerWriteRecipient: _prospective, ...keyCensus } = census;
+      const ownerEnvelope = operation.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? null;
+      const snapshot = runSnapshot();
+      const run = { ...snapshot.run, id: operation.runId };
+      stored.set(run.id, { ...snapshot, run, acceptedEnvelope: String(operation.acceptedEnvelope),
+        keyCensus: { ...keyCensus, runId: run.id, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope } });
+      return { kind: 'created', run };
+    } }),
+    resolveEncryption: async () => encryption,
+    randomBytes,
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async ({ projectTarget }) => ({
+      ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } },
+    }),
+  });
+  const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+    externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+  const definition = {
+    version: 1,
+    inputs: [{ name: 'previousRoundContext', valueType: 'json', required: false }],
+    blocks: [{ kind: 'code', id: 'check', input: [], code: 'return true;' }],
+  };
+  const start = (input: unknown) => owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+    input: WorkflowRunStartRequestV1Schema.parse(input), context });
+  await expect(start({ runId, source: { kind: 'inline', definition } })).resolves.toMatchObject({ admission: 'created' });
+  stored.get(runId)!.run.state = 'succeeded';
+
+  const source = { kind: 'inline', definition, replay: { runId, intent: 'another_round' } };
+  const retry = { runId: continuationId, source };
+  await expect(start(retry)).resolves.toMatchObject({ admission: 'created', run: { id: continuationId } });
+  await expect(start(retry)).resolves.toMatchObject({ admission: 'existing', run: { id: continuationId } });
+  expect(admit.mock.calls).toEqual([[runId], [continuationId]]);
+});
+
 it('prepares a plaintext replay source only for a plain requester', async () => {
   const snapshot = runSnapshot();
   const storage = { execute: async () => snapshot };
@@ -9156,6 +9208,7 @@ definition:
     const reads: string[] = [];
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       if (operation.operation === 'get') {
+        if (operation.prepareAdmission) return { run: null, keyCensus: { ...census, runId: operation.runId } };
         reads.push(operation.runId);
         if (operation.runId === runId) return original;
         throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });

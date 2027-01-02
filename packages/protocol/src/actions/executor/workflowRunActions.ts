@@ -2697,25 +2697,30 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return result;
       } };
     }
+    async function readEncryptedStartDestination(sourceArtifactId: string | null, publisherMachineId?: string): Promise<Readonly<{
+      census?: WorkflowRunRecipientCensusResponseV1;
+      existing?: ReturnType<typeof parseSnapshot>;
+    }>> {
+      // The Home returns either the accepted Run or a census for a new admission.
+      let raw: unknown;
+      try {
+        raw = await deps.storage.execute({ operation: 'get', runId: input.runId,
+          prepareAdmission: { sourceArtifactId,
+            ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
+            ...(executionAdmission ? { executionAdmission } : {}) },
+        }, { ...(args.context.signal ? { signal: args.context.signal } : {}),
+          ...(publisherMachineId ? { publisherMachineId } : {}) });
+      } catch (error) { translateStorageError(error); }
+      const preparation = readWorkflowAdmissionPreparation.safeParse(raw);
+      return preparation.success ? { census: preparation.data.keyCensus } : { existing: parseSnapshot(raw) };
+    }
     async function readStartDestination(enc: WorkflowRunAccountEncryptionV1, publisherMachineId?: string): Promise<Readonly<{
       census?: WorkflowRunRecipientCensusResponseV1;
       existing?: ReturnType<typeof parseSnapshot>;
     }> | undefined> {
       if (enc.witness.mode === 'e2ee' && (inputSource.kind === 'inline' || inputSource.kind === 'saved')) {
-        // These sources already name the final audience. Return either the exact
-        // accepted Run or its admission census without a second network round.
-        let raw: unknown;
-        try {
-          raw = await deps.storage.execute({ operation: 'get', runId: input.runId,
-            prepareAdmission: { sourceArtifactId: inputSource.kind === 'saved'
-              ? inputSource.definitionId : inputSource.sourceArtifactId ?? null,
-              ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
-              ...(executionAdmission ? { executionAdmission } : {}) },
-          }, { ...(args.context.signal ? { signal: args.context.signal } : {}),
-            ...(publisherMachineId ? { publisherMachineId } : {}) });
-        } catch (error) { translateStorageError(error); }
-        const preparation = readWorkflowAdmissionPreparation.safeParse(raw);
-        return preparation.success ? { census: preparation.data.keyCensus } : { existing: parseSnapshot(raw) };
+        return await readEncryptedStartDestination(inputSource.kind === 'saved'
+          ? inputSource.definitionId : inputSource.sourceArtifactId ?? null, publisherMachineId);
       }
       if (executionAdmission || enc.witness.mode !== 'plain'
         || (reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1 && reviewContinuationSourceRunId === undefined)) {
@@ -3646,8 +3651,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }).catch(translateStorageError);
         accepted = { ...accepted, morningDigestSpan };
       }
+      // Only now are the replay's source audience and comparable accepted snapshot known.
+      const replayDestination = enc.witness.mode === 'e2ee' && replaySource && fullReplay?.intent === 'another_round'
+        ? await readEncryptedStartDestination(sourceArtifactId, accepted.machineId) : undefined;
+      if (replayDestination?.existing) {
+        const existing = await projectExisting(replayDestination.existing);
+        return existing.execute(context);
+      }
       const census = enc.witness.mode === 'e2ee'
-        ? admissionCensus ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.census',
+        ? admissionCensus ?? replayDestination?.census ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.census',
           runId: input.runId, sourceArtifactId, ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
           ...(executionAdmission ? { executionAdmission } : {}) }, args.context.signal ? { signal: args.context.signal } : {}))
         : undefined;
