@@ -441,10 +441,14 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow" runStates={runStates as never} />
         </View>));
         const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 600 },
-            texts: [name], settle: replay => act(replay) });
+            texts: [name, '12 min'], settle: replay => act(replay) });
         const card = layout.rect('flow-node-validate');
         const texts = layout.textRects(name);
+        const state = layout.textRects('12 min');
         expect(texts).toHaveLength(1);
+        expect(state).toHaveLength(1);
+        expect(state[0].clipped).toBe(false);
+        expect(state[0].top).toBeGreaterThanOrEqual(texts[0].bottom);
         expect(texts[0].clipped, JSON.stringify(texts[0])).toBe(false);
         expect(texts[0].width + 1, JSON.stringify({ text: texts[0], card })).toBeGreaterThanOrEqual(Math.min(HAPPIER_WORK_MAP_LANE_MIN_WIDTH, card.width - 24));
     });

@@ -608,7 +608,7 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
         copyRoom={copyRoom}
         // A frame on the spine is a card wide: its short heading keeps its fact beside it (lab `.wc-grp.err .eh`).
         // Its longest word stays whole beside the mark, or the name drops under it.
-        copyFloor={Math.max(appearance === 'card' || (spine && appearance === 'frame')
+        copyFloor={Math.max((appearance === 'card' && inLane) || (spine && appearance === 'frame')
           ? laneCardCopyFloor : HAPPIER_WORK_MAP_LANE_MIN_WIDTH, appearance === 'card' ? wordWidthByNodeId.get(node.nodeId) ?? 0 : 0)}
         leadingGap={leadingGap}
         leadingMinWidth={appearance === 'card' ? g.mark : GLYPH_MIN_WIDTH}
