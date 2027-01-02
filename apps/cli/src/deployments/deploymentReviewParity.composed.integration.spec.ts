@@ -14,7 +14,7 @@ import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decis
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
-    ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -113,9 +113,9 @@ async function exerciseReviewParity(
     const replay = replayCase === 'approved' ? {
         reachedTransition: Promise.withResolvers<void>(),
         releaseTransition: Promise.withResolvers<void>(),
-        verified: Promise.withResolvers<void>(),
+        repeatedDispatch: Promise.withResolvers<void>(),
         holdNextTransition: false,
-        verifyingToken: undefined as string | undefined,
+        dispatches: undefined as number | undefined,
     } : undefined;
     const railway = target === 'railway';
     const combined = actionId === 'deployments.templates.instantiate' || actionId === 'deployments.environments.create';
@@ -172,11 +172,6 @@ async function exerciseReviewParity(
             });
             app.addHook('onResponse', (request, reply, done) => {
                 const route = request.routeOptions.url;
-                if (replay?.verifyingToken && request.method === 'POST'
-                    && route === '/v1/actions/:actionId/execution-authorization/verify' && reply.statusCode === 200
-                    && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === replay.verifyingToken) {
-                    replay.verified.resolve();
-                }
                 const signIn = (request.headers.authorization ?? '').replace(/^Bearer /, '');
                 if (route && signIn && isOtherComputerSignIn(signIn))
                     machineSignInRequests.push({ method: request.method, route, status: reply.statusCode });
@@ -283,6 +278,11 @@ async function exerciseReviewParity(
             serverId: home.serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
             acquirePluginRuntimeRegistryLease, signal: lifetime.signal });
         const daemon = await createS0DeploymentDaemonIngress({ home, resolveDeploymentRequesterIdentity: resolveRequesterIdentity,
+            async observeReceivedRequest(request) {
+                if (replay?.dispatches !== undefined
+                    && request.method === `${home.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`
+                    && ++replay.dispatches === 2) replay.repeatedDispatch.resolve();
+            },
             isSessionCallerCurrent: async ({ caller, signal }) => !signal?.aborted && activeSession?.id === caller.sessionId,
             resolveRequesterSessionBootstrap: async sessionId => {
                 const bootstrap = sessionBootstrap;
@@ -614,7 +614,7 @@ async function exerciseReviewParity(
                 if (!opened) throw new Error('The approved POST returned an invalid response envelope');
                 return opened;
             };
-            return { approvedRequestId, approvedAuthorization, sendApprovedPost };
+            return { approvedRequestId, sendApprovedPost };
         };
 
         if (replay) {
@@ -654,7 +654,8 @@ async function exerciseReviewParity(
                 approvalPress = { ...mountedPress, press: await mountedPress.send() };
                 expect(await receipts()).toEqual(previous);
             }
-            const { approvedRequestId, approvedAuthorization, sendApprovedPost } = await approveMountedDeployment(actionId, rolloutInput, approvalPress);
+            const { approvedRequestId, sendApprovedPost } = await approveMountedDeployment(actionId, rolloutInput, approvalPress);
+            replay.dispatches = 0;
             replay.holdNextTransition = true;
             const first = sendApprovedPost();
             let receiptId: string;
@@ -669,11 +670,10 @@ async function exerciseReviewParity(
                 expect(added).toEqual([{ id: expect.any(String), requestKey: rolloutInput.requestKey, state: 'queued' }]);
                 receiptId = added[0].id;
 
-                // Verify the second request at the daemon's signed Home boundary while the first is still held.
-                replay.verifyingToken = approvedAuthorization.token;
+                // The retry joins the admitted request at the daemon before a second authorization would run.
                 during = sendApprovedPost();
-                await Promise.race([replay.verified.promise, during.then(result => {
-                    throw new Error(`The concurrent POST returned before its authorization was verified: ${JSON.stringify(result)}`);
+                await Promise.race([replay.repeatedDispatch.promise, during.then(result => {
+                    throw new Error(`The concurrent POST returned before the daemon received its dispatch: ${JSON.stringify(result)}`);
                 })]);
                 expect(await receipts()).toEqual(running);
             } finally {
