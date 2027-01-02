@@ -20,13 +20,14 @@ function buildActionBackedTools(
   for (const [name, id] of listActionSpecMcpToolBindings()) {
     if (include && !include(id)) continue;
     const spec = getActionSpec(id);
+    const binding = spec.surfaceBindings?.[surface] ?? spec.surfaceBindings?.mcp;
 
     const tool: HappierBuiltInToolDefinition = {
       name,
       title: spec.title,
-      description: spec.description ?? spec.title,
+      description: binding?.toolDescription ?? spec.description ?? spec.title,
       actionId: spec.id,
-      inputSchema: spec.surfaceBindings?.[surface]?.inputSchema ?? spec.surfaceBindings?.mcp?.inputSchema ?? spec.inputSchema,
+      inputSchema: binding?.toolInputSchema ?? binding?.inputSchema ?? spec.inputSchema,
       ...(spec.examples ? { examples: spec.examples } : {}),
       ...(spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema }),
       annotations: {

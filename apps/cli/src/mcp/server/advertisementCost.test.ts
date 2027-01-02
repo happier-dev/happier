@@ -93,7 +93,8 @@ describe('Happier advertisement cost', () => {
 
   // The outside MCP fixture measures 21,040 bytes with 16 direct tools.
   it.each([
-    { surface: 'agent', count: 6, maxBytes: 5_000 },
+    // Plan offers stay direct so Agents can show their plan in the Session.
+    { surface: 'agent', count: 7, maxBytes: 6_600 },
     { surface: 'mcp', count: 16, maxBytes: 23_000 },
   ] as const)('keeps $surface advertisements sectioned at catalog scale', async ({ surface, count, maxBytes }) => {
     const server = new McpServer({ name: 'advertisement-cost', version: '1' });
@@ -128,6 +129,27 @@ describe('Happier advertisement cost', () => {
         const native = resolveSessionNativeToolDescriptors({ accountSettings, sessionId: 'cost-session',
           memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true });
         expect(result.tools.map(tool => tool.name)).toEqual(native.map(tool => tool.name));
+        const plan = result.tools.find(tool => tool.name === 'session_plan_offer');
+        expect(plan?.inputSchema.properties).toMatchObject({
+          mode: { enum: ['wait', 'continue'] },
+          plan: { properties: {
+            summary: { type: 'string' },
+            sections: { items: { properties: { title: { type: 'string' }, items: { type: 'array' } } } },
+            tasks: { items: { properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              agent: { anyOf: expect.arrayContaining([{ type: 'string', const: 'lead' }, { type: 'string', const: 'at_start' }]) },
+              blockedBy: { type: 'array', items: { type: 'string' } },
+            } } },
+          } },
+        });
+        for (const agentId of ['pi', 'claude'] as const) {
+          const nativePlan = resolveSessionNativeToolDescriptors({ accountSettings, sessionId: 'cost-session',
+            agentId, memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true })
+            .find(tool => tool.name === 'session_plan_offer');
+          expect(nativePlan?.description, agentId).toBe(plan?.description);
+          expect(nativePlan?.inputSchema, agentId).toEqual({ ...plan?.inputSchema, $schema: 'https://json-schema.org/draft/2020-12/schema' });
+        }
       } else {
         expect(result.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
           'approval_request_list', 'approval_request_decide', 'session_list', 'session_activity_get', 'session_message_send',
@@ -144,10 +166,10 @@ describe('Happier advertisement cost', () => {
     } finally { await client.close(); await server.close(); }
   });
   it.each([
-    { family: 'native Session tools (including Pi)', count: 6, beforeBytes: 10_372, descriptors: () =>
-      resolveSessionNativeToolDescriptors({ accountSettings, sessionId: 'cost-session',
+    { family: 'native Session tools (including Pi)', count: 7, beforeBytes: 10_372, descriptors: () =>
+      resolveSessionNativeToolDescriptors({ accountSettings, sessionId: 'cost-session', agentId: 'pi',
         memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true }) },
-    { family: 'Claude native Session tools (suppresses forbidden session_tasks_set)', count: 5, beforeBytes: 9_742, descriptors: () =>
+    { family: 'Claude native Session tools (suppresses forbidden session_tasks_set)', count: 6, beforeBytes: 9_742, descriptors: () =>
       resolveSessionNativeToolDescriptors({ accountSettings, sessionId: 'cost-session', agentId: 'claude',
         memoryRecallGuidanceEnabled: false, sessionMemoryEnabled: true, isServerFeatureEnabled: () => true }) },
     { family: 'Codex native Voice function', count: 1, beforeBytes: 789_347, descriptors: () => [getVoiceActionFunctionTool()] },

@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { AuthoredPlanV1Schema } from './planOutputV1.js';
+import { AuthoredPlanV1Schema, PlanOutputSectionV1Schema, PlanOutputTasksV1Schema, PlanStepAgentV1Schema } from './planOutputV1.js';
 
 export const SESSION_PLAN_OFFER_META_KIND_V1 = 'session_plan_offer.v1';
 
@@ -22,6 +22,28 @@ export const SessionPlanOfferInputV1Schema = lazyZodSchema(() => z.strictObject(
   return begunParts.every(part => part.taskId === undefined || taskIds.has(part.taskId));
 }, { path: ['begunParts'], message: 'A begun part’s taskId must name a Task in the plan' })));
 export type SessionPlanOfferInputV1 = z.infer<typeof SessionPlanOfferInputV1Schema>;
+
+export const SessionPlanOfferToolInputV1Schema = lazyZodSchema(() => {
+  const { summary } = AuthoredPlanV1Schema.shape;
+  const { title: sectionTitle, items } = PlanOutputSectionV1Schema.shape;
+  const { id, title, blockedBy } = PlanOutputTasksV1Schema.def.element.shape;
+  const [lead, atStart] = PlanStepAgentV1Schema.def.options;
+
+  // Allow fields discovered on demand through action_spec_get.
+  return z.looseObject({
+    mode: SessionPlanOfferInputV1Schema.shape.mode,
+    plan: z.looseObject({
+      summary,
+      sections: z.array(z.looseObject({ title: sectionTitle, items: z.array(items.def.element) })),
+      tasks: z.optional(z.array(z.looseObject({
+        id,
+        title,
+        agent: z.optional(z.union([lead, atStart, z.looseObject({})])),
+        blockedBy,
+      }))),
+    }),
+  });
+});
 
 export const SessionPlanOfferResponseV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.minLength(1)),

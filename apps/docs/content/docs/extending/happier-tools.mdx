@@ -240,6 +240,12 @@ to see its typed inputs. In an MCP client connected to `happier mcp serve`,
 use `action_spec_search` and `action_spec_get` for the Actions available on that
 surface.
 
+In a Session, `session_plan_offer` shows or updates a plan in the conversation.
+Its advertised fields cover steps, assignments and dependencies. For shared
+Workflow stages, a Task tracker destination or smaller parts within a step,
+call `action_spec_get` with `{"id":"session.plan.offer"}` and pass the fields you
+need directly to `session_plan_offer`.
+
 The built-in discovery flow is:
 
 1. **Search action specs** when the agent knows the goal but not the exact action id

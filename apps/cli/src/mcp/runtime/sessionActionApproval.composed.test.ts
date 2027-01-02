@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import Ajv from 'ajv';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, getActionSpec, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
-import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1, TriageReadConfiguredSourceInstancesResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -407,7 +409,8 @@ it.each([
     try {
         await runtime.mcp.connect(serverTransport);
         await client.connect(clientTransport);
-        expect((await client.listTools()).tools.map(tool => tool.name)).toContain('session_plan_offer');
+        const planTool = (await client.listTools()).tools.find(tool => tool.name === 'session_plan_offer');
+        expect(planTool).toBeDefined();
         const sharedWorkflow = personalDecision === 'editorStart' || personalDecision === 'approverStart' ? undefined : {
             version: 1, inputs: [], defaults: {},
             blocks: [{ kind: 'step', id: 'check', name: 'Check the repair',
@@ -420,15 +423,41 @@ it.each([
             plan: {
                 summary: 'Improve keyboard navigation',
                 ...(trackerDestination && { trackerDestination }),
-                ...(!continuing && !tracker && sharedWorkflow && { sharedWorkflow }),
+                ...(!continuing && tracker !== 'disconnected' && sharedWorkflow && { sharedWorkflow }),
                 sections: [{ title: 'Changes', items: ['Support the Escape key'] }],
                 tasks: [
-                    { id: 'events', title: 'Handle keyboard events' },
+                    { id: 'events', title: 'Handle keyboard events', agent: 'lead',
+                        ...(tracker === 'connected' && { parts: ['Handle Escape', 'Handle Tab'] }) },
                     { id: 'focus', title: 'Restore focus', blockedBy: ['events'], baseFromTaskId: 'events' },
                     { id: 'verify', title: 'Verify keyboard navigation', blockedBy: ['focus'] },
                 ],
             },
         };
+        if (tracker === 'connected') {
+            if (!planTool) throw new Error('Missing advertised Plan tool');
+            expect(planTool.description).toContain('action_spec_get');
+            expect(planTool.description).toContain(SESSION_PLAN_OFFER_ACTION_ID_V1);
+            expect(JSON.stringify(planTool.inputSchema)).not.toMatch(/"(trackerDestination|sharedWorkflow|parts)"/);
+
+            const definition = await readCompleteActionSpecV1({
+                actionId: SESSION_PLAN_OFFER_ACTION_ID_V1,
+                read: async input => {
+                    const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get', arguments: input }));
+                    expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
+                    const content = reply.content.find(item => item.type === 'text');
+                    if (content?.type !== 'text') throw new Error('Missing Plan discovery result');
+                    return JSON.parse(content.text);
+                },
+            });
+            expect(definition.id).toBe(SESSION_PLAN_OFFER_ACTION_ID_V1);
+            const fullSchema = JSON.stringify(definition.inputSchema);
+            for (const field of ['trackerDestination', 'sharedWorkflow', 'parts']) {
+                expect(fullSchema).toContain(JSON.stringify(field));
+            }
+            const ajv = new Ajv({ strict: false, validateFormats: false });
+            expect(ajv.compile(planTool.inputSchema)(argumentsForOffer)).toBe(true);
+            expect(ajv.compile(definition.inputSchema)(argumentsForOffer)).toBe(true);
+        }
         const offer = async () => CallToolResultSchema.parse(await client.callTool({ name: 'session_plan_offer', arguments: argumentsForOffer }));
         const result = await offer();
         if (tracker === 'disconnected') {
@@ -440,9 +469,13 @@ it.each([
         if (tracker === 'connected') {
             expect(result, JSON.stringify(result)).not.toHaveProperty('isError', true);
             expect(trackerReads).toBe(1);
-            expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.plan.trackerDestination).toEqual(trackerDestination);
+            expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.plan).toEqual(argumentsForOffer.plan);
             expect(transcript).toHaveLength(1);
-            expect(transcript[0]?.meta).toMatchObject({ happier: { payload: { plan: { summary: argumentsForOffer.plan.summary } } } });
+            expect(transcript[0]?.meta).toMatchObject({ happier: { payload: { plan: {
+                summary: argumentsForOffer.plan.summary,
+                sharedWorkflow,
+                tasks: argumentsForOffer.plan.tasks,
+            } } } });
             expect(JSON.stringify(transcript[0]?.meta)).not.toContain('trackerDestination');
             return;
         }

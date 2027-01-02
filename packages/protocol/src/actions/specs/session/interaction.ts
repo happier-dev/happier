@@ -5,7 +5,7 @@ import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../de
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
 import { PLAN_SHARED_WORKFLOW_PIECES_INPUT_V1 } from '../../../messages/structured/planOutputV1.js';
-import { SessionPlanOfferInputV1Schema, SessionPlanOfferOutputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
+import { SessionPlanOfferInputV1Schema, SessionPlanOfferOutputV1Schema, SessionPlanOfferToolInputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
 import { SessionAnswerConsentOutcomeV1Schema, type SessionAnswerConsentOutcomeV1, SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -606,6 +606,11 @@ function createSessionInteractionActionSpecs() {
       { path: 'begunParts', title: 'Begun parts', widget: 'json' },
     ] },
     inputSchema: SessionPlanOfferInputV1Schema,
+    surfaceBindings: { agent: {
+      inputSchema: SessionPlanOfferInputV1Schema,
+      toolInputSchema: SessionPlanOfferToolInputV1Schema,
+      toolDescription: `Offer or update this Session's plan. Use wait when asked to wait and continue for independent work on large plans. blockedBy lists prerequisite step IDs. When pieces share steps, parts have already begun, a step has smaller parts, the person asked to track the job, or you name a specific Agent, first read those fields with action_spec_get, id ${SESSION_PLAN_OFFER_ACTION_ID_V1}.`,
+    } },
     outputSchema: SessionPlanOfferOutputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
