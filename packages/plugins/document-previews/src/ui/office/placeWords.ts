@@ -1,4 +1,5 @@
-import type { OfficePlace } from '../../office/address.js';
+import { resolveHappierDistinguishingFolders } from '@happier-dev/plugin-ui/presentation';
+import type { OfficePlace, OfficeSource } from '../../office/address.js';
 import type { OfficeAnswerEntry } from '../../office/page/useOfficeAnswer.js';
 import type { OfficeParagraphName } from '../../office/viewer/adapter.js';
 import type { useDocumentPreviewCopy } from '../copy.js';
@@ -15,6 +16,15 @@ export function paragraphWords(copy: OfficeCopy, { nth, of, heading }: OfficePar
 
 /** A file as a person calls it: without its ending. */
 export const officeFileWords = (name: string) => name.replace(/\.(?:xlsx|xlsm|docx|pptx)$/iu, '');
+
+/** The folders that tell a file from another of the same name, or nothing; a kept file stands in none. */
+export function officeFileFolders(source: OfficeSource, files: readonly OfficeSource[]): string {
+    if (source.kind !== 'workspaceFile') return '';
+    // A Windows computer's paths may come with backslashes.
+    const slashed = (path: string) => path.replaceAll('\\', '/');
+    const folders = resolveHappierDistinguishingFolders(slashed(source.path), files.flatMap(file => file.kind === 'workspaceFile' ? [slashed(file.path)] : []));
+    return folders && `${folders}/`;
+}
 
 /** Files that could not be read are only counted: the person may not be allowed to see one. */
 export const officeUnreadWords = (copy: OfficeCopy, count: number) =>

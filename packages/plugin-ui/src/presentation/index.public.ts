@@ -668,6 +668,7 @@ export {
   splitForWebMiddleEllipsis,
 } from './text/middleEllipsis.js';
 export { HAPPIER_BALANCED_TEXT_WRAP } from './text/balancedTextWrap.js';
+export { resolveHappierDistinguishingFolders } from './text/distinguishingFolders.js';
 export {
   HAPPIER_TYPE_SCALE,
   HAPPIER_TYPE_WEIGHT,

@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useRef } from 'react';
 import type { OfficeChange } from '../../office/contracts.js';
-import type { OfficeAnswerEntry } from '../../office/page/useOfficeAnswer.js';
+import { fileKey, type OfficeAnswerEntry } from '../../office/page/useOfficeAnswer.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeGlyph } from './officeUi.js';
-import { officeChangeWords, officeFileWords, officePlaceWords } from './placeWords.js';
+import { officeChangeWords, officeFileFolders, officeFileWords, officePlaceWords } from './placeWords.js';
 
 const shown = (text: string | undefined, value: OfficeChange['changes'][number]['before']) => text ?? (value === null ? '' : String(value));
 
@@ -22,6 +22,7 @@ export function OfficeChangeList({ changes, entries, current, earlierVersionGone
     const copy = useDocumentPreviewCopy();
     const panel = useRef<HTMLDivElement>(null);
     const count = entries?.length ?? changes.length;
+    const files = entries?.map(entry => entry.source) ?? [];
     useEffect(() => {
         const row = panel.current?.querySelector<HTMLButtonElement>('[aria-current]');
         row?.focus({ preventScroll: true });
@@ -50,9 +51,12 @@ export function OfficeChangeList({ changes, entries, current, earlierVersionGone
                 {before ? <s aria-label={copy('officePage.was', { value: before })}>{before}</s> : null}
                 {change ? <b>{shown(change.afterText, change.after) || copy('officePage.empty')}</b> : null}
             </button>;
-            return entry && entry.name !== entries[index - 1]?.name ? <Fragment key={index}>
-                <h3 data-format={entry.place.format}><OfficeGlyph name={glyphs[entry.place.format]} size={15} />{officeFileWords(entry.name)}</h3>{row}
-            </Fragment> : row;
+            const above = entries?.[index - 1];
+            if (!entry || above && fileKey(above.source) === fileKey(entry.source)) return row;
+            const folders = officeFileFolders(entry.source, files);
+            return <Fragment key={index}>
+                <h3 data-format={entry.place.format}><OfficeGlyph name={glyphs[entry.place.format]} size={15} /><span>{folders ? <small>{folders}</small> : null}{officeFileWords(entry.name)}</span></h3>{row}
+            </Fragment>;
         })}</div>
     </div>;
 }

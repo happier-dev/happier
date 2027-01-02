@@ -6,7 +6,7 @@ import {
     WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE,
 } from '@/components/ui/text/webStartEllipsisTextStyles';
 import { normalizeRepoPathParts } from '@/utils/path/normalizeRepoPathParts';
-import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierDistinguishingFolders, type FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 
 const PATH_SEPARATOR = '/';
@@ -69,30 +69,6 @@ export function indexPathsByFileName(files: Iterable<Readonly<{ fileName: string
     return byName;
 }
 
-function splitDir(dir: string | null): string[] {
-    return dir ? dir.split(PATH_SEPARATOR).filter(Boolean) : [];
-}
-
-/**
- * The shortest run of trailing folders that tells `fullPath` apart from every sibling with the same
- * file name ('' when the name is already unique, or when no folder can separate them).
- */
-function resolveDistinguishingFolderPrefix(fullPath: string, siblingPaths: readonly string[]): string {
-    const own = normalizeRepoPathParts({ fullPath });
-    const ownDir = splitDir(own.dir);
-    const rivals = siblingPaths
-        .map((path) => normalizeRepoPathParts({ fullPath: path }))
-        .filter((parts) => parts.name === own.name && (parts.dir ?? '') !== (own.dir ?? ''))
-        .map((parts) => splitDir(parts.dir));
-    if (rivals.length === 0 || ownDir.length === 0) return '';
-    const tail = (segments: readonly string[], count: number) => segments.slice(Math.max(0, segments.length - count)).join(PATH_SEPARATOR);
-    for (let count = 1; count <= ownDir.length; count += 1) {
-        const candidate = tail(ownDir, count);
-        if (rivals.every((dir) => tail(dir, count) !== candidate)) return candidate;
-    }
-    return own.dir ?? '';
-}
-
 export const InlineRepoPathLabel = React.memo(function InlineRepoPathLabel(props: InlineRepoPathLabelProps) {
     const { dir, name } = React.useMemo(() => {
         return normalizeRepoPathParts({
@@ -108,7 +84,7 @@ export const InlineRepoPathLabel = React.memo(function InlineRepoPathLabel(props
     const dirLabel = dir ? `${dir}${PATH_SEPARATOR}` : null;
     const disambiguation = React.useMemo(() => {
         if (props.layout === 'inline' || props.layout === undefined || !props.siblingPaths || props.siblingPaths.length === 0) return '';
-        return resolveDistinguishingFolderPrefix(dir ? `${dir}${PATH_SEPARATOR}${name}` : name, props.siblingPaths);
+        return resolveHappierDistinguishingFolders(dir ? `${dir}${PATH_SEPARATOR}${name}` : name, props.siblingPaths);
     }, [dir, name, props.layout, props.siblingPaths]);
     const containerStyle = React.useMemo<StyleProp<ViewStyle>>(() => {
         return [

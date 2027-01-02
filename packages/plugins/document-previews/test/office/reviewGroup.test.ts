@@ -254,9 +254,13 @@ test('names a readable refused file and withholds an unreadable one', async ({ o
     const id = await run.group(first);
     run.readOnly.add(second);
     run.hidden.add(third);
-    expect(await run.list(id)).toMatchObject({ changes: [{ name: first }, { name: second }] });
-    expect(await run.settle(id)).toMatchObject({ files: [
-        { name: first, status: 'done' }, { name: second, status: 'not_reachable' }, { status: 'not_reachable' },
+    const listed = await run.list(id) as { changes: { name: string; source: object }[] };
+    expect(listed).toMatchObject({ changes: [{ name: first }, { name: second }] });
+    // Each file it names is the one the list named; of the other nothing is said but why.
+    expect(await run.settle(id)).toEqual({ kind: 'settled_group', files: [
+        { name: first, source: listed.changes[0]!.source, status: 'done' },
+        { name: second, source: listed.changes[1]!.source, status: 'not_reachable', code: expect.any(String) },
+        { status: 'not_reachable', code: expect.any(String) },
     ] });
     expect(run.writes).toEqual([first, second, third, first]);
     expect(JSON.stringify(await run.settle(id))).not.toContain(third);

@@ -130,6 +130,8 @@
 /* Lab 16: a file's name over its places. */
 .office-change-rows h3 { display: flex; align-items: center; gap: 8px; margin: 10px 10px 4px; font-size: 12px; line-height: 17px; font-weight: 500; color: var(--o-quiet); overflow-wrap: anywhere; }
 .office-change-rows h3:first-child { margin-top: 4px; }
+.office-change-rows h3 small { display: inline; font-size: inherit; font-weight: 400; opacity: .75; }
+.office-change-rows h3 span { white-space: normal; }
 .office-change-rows h3[data-format=xlsx] > svg { color: var(--happier-plugin-color-success); }
 .office-change-rows h3[data-format=docx] > svg { color: var(--happier-plugin-color-blue); }
 .office-change-rows h3[data-format=pptx] > svg { color: var(--happier-plugin-color-warning); }

@@ -79,7 +79,8 @@ async function open({ target = inSession, position, own = change(), group = entr
         if (localId === OFFICE_ACTION_IDS.settle) {
             settles.push(OfficeSettleInputSchema.parse(input));
             if (!('groupId' in (input as object))) { computer.own = null; return { kind: 'kept' }; }
-            const files = computer.settle.shift() ?? [];
+            // The computer says of each file it names which one it is.
+            const files = (computer.settle.shift() ?? []).map(file => 'name' in file ? { source: entries.find(entry => entry.name === file.name)?.source, ...file } : file);
             return OfficeSettleResultSchema.parse({ kind: 'settled_group', files });
         }
         if ('groupId' in (input as object)) {
@@ -465,6 +466,43 @@ describe('one answer that changed several files', () => {
         await settled(() => expect(page.find('office-answer-left')?.textContent).toContain('One file is back'));
         expect(page.settles).toEqual([{ groupId, operation: { kind: 'undo' } }]);
         expect(page.find('office-answer-left')?.textContent).toContain('One file can’t be reached right now.');
+    });
+
+    const nextYear = { ...prices, path: 'archive/2026/prices.xlsx' };
+    const twoOfOneName = [entries[0]!, { ...entries[2]!, source: nextYear, name: 'prices.xlsx', place: cell('Prices'), label: 'Sheet Prices, B4' }];
+
+    it.each(['archive/2026/prices.xlsx', 'archive\\2026\\prices.xlsx'])('lists two files of the same name each under its own name with the folder that tells them apart: %s', async path => {
+        const page = await open({ group: [twoOfOneName[0]!, { ...twoOfOneName[1]!, source: { ...nextYear, path } }, entries[3]!] });
+        await settled(() => expect(count(page)).toBe('1 of 3 changes'));
+        await page.press('office-change-place');
+        expect([...page.find('office-change-list')!.querySelectorAll('h3')].map(heading => heading.textContent)).toEqual(['suppliers/prices', '2026/prices', 'Open day']);
+    });
+
+    it.each([['still open', twoOfOneName.slice(1)], ['not to be read any more', []]])('opens the one of two files of the same name that stayed, %s', async (_when, left) => {
+        const page = await open({ group: twoOfOneName });
+        await settled(() => expect(count(page)).toBe('1 of 2 changes'));
+        page.computer.settle.push([{ name: 'prices.xlsx', status: 'done' }, { name: 'prices.xlsx', source: nextYear, status: 'changed_meanwhile', code: 'hash_mismatch' }],
+            [{ name: 'prices.xlsx', source: nextYear, status: 'done' }]);
+        page.computer.own = null;
+        page.computer.open = left;
+        await page.press('office-change-undo');
+        await settled(() => expect(page.find('office-answer-left')?.textContent).toContain('2026/prices stays as it is. It was changed since.'));
+        await page.press('office-answer-open');
+        await settled(() => expect(page.opened).toMatchObject([{ file: { path: nextYear.path } }]));
+        page.computer.open = [];
+        await page.press('office-answer-again');
+        await settled(() => expect(page.opened).toMatchObject([{ file: { path: nextYear.path } }, { file: { path: nextYear.path } }]));
+    });
+
+    it('says that a picture from before may remain only in the file it remains in', async () => {
+        const page = await open({ group: twoOfOneName });
+        await settled(() => expect(count(page)).toBe('1 of 2 changes'));
+        page.computer.settle.push([{ name: 'prices.xlsx', status: 'done' }, { name: 'prices.xlsx', source: nextYear, status: 'done', previousPictureMayRemain: true }]);
+        page.computer.own = null;
+        page.computer.open = [];
+        await page.press('office-change-keep');
+        await settled(() => expect(page.find('office-change-card')).toBeNull());
+        expect(page.find('office-previous-picture')).toBeNull();
     });
 
     it('leaves the bar of an answer that changed one file as it was', async () => {

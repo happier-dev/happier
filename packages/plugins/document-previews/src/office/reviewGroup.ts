@@ -98,11 +98,10 @@ export async function settleReviewGroup<T extends OpenFile>(
     const files: Settlement['files'][number][] = [];
     for (const batch of batches) {
         signal.throwIfAborted();
-        let name: string | undefined;
+        let file: T | undefined;
         let previousPictureMayRemain: true | undefined;
         try {
-            let file = await open(batch.source);
-            name = file.name;
+            file = await open(batch.source);
             // Undo walks a file's own versions backwards. Each write admits the next version it needs.
             for (const [index, review] of batch.reviews.reverse().entries()) {
                 signal.throwIfAborted();
@@ -110,13 +109,13 @@ export async function settleReviewGroup<T extends OpenFile>(
                 const result = await settle(review, file, kind === 'undo' || index === 0);
                 if (result.kind === 'kept' && result.previousPictureMayRemain) previousPictureMayRemain = true;
             }
-            files.push({ name, status: 'done', ...(previousPictureMayRemain ? { previousPictureMayRemain } : {}) });
+            files.push({ name: file.name, source: file.source, status: 'done', ...(previousPictureMayRemain ? { previousPictureMayRemain } : {}) });
         } catch (error) {
             const code = fileFailureCode(error, signal);
             const changed = code === 'hash_mismatch' || code === 'version_mismatch' || code === 'STALE_TARGET';
-            files.push(changed && name
-                ? { name, status: 'changed_meanwhile', code }
-                : { ...(name === undefined ? {} : { name }), status: 'not_reachable', code });
+            files.push(file
+                ? { name: file.name, source: file.source, status: changed ? 'changed_meanwhile' : 'not_reachable', code }
+                : { status: 'not_reachable', code });
         }
     }
     return { kind: 'settled_group', files };

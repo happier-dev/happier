@@ -27,6 +27,8 @@ export type OfficeAnswerOutcome = Readonly<{
     kind: Kind;
     done: number;
     left: readonly Exclude<SettledFile, { status: 'done' }>[];
+    /** The files of the answer, to tell two of the same name apart. */
+    files: readonly OfficeSource[];
     /** Where the first named file that was left is opened. */
     entry?: Entry;
     again: boolean;
@@ -34,7 +36,7 @@ export type OfficeAnswerOutcome = Readonly<{
     failed?: true;
 }>;
 
-function fileKey(source: OfficeSource): string {
+export function fileKey(source: OfficeSource): string {
     return JSON.stringify(source.kind === 'artifact' ? [source.artifactId] : [source.machineId, source.workspaceId, source.path]);
 }
 
@@ -198,17 +200,18 @@ export function useOfficeAnswer({ host, surface, signal, office, source, opening
             const open = now.entries;
             const left = result.files.filter(file => file.status !== 'done');
             const done = (before?.done ?? 0) + result.files.length - left.length;
-            const names = new Set(left.map(file => file.name));
+            const named = left.flatMap(file => 'source' in file ? [fileKey(file.source)] : []);
             next = left.length === 0 ? null : { groupId: id, kind, done, left, again: before !== null,
-                entry: [...open, ...known.entries].find(entry => names.has(entry.name)) };
+                files: before?.files ?? known.entries.map(entry => entry.source),
+                entry: [...open, ...known.entries].find(entry => named.includes(fileKey(entry.source))) };
             if (!next) {
-                const name = before && result.files.length === 1 ? result.files[0]?.name : undefined;
-                last = before?.entry?.name === name && before?.entry && !mine(before.entry) ? before.entry : undefined;
-                if (!last) onDone(kind, result.files.length ? done : 0, name ? { name, leaving: false } : undefined);
+                const file = before && result.files.length === 1 ? result.files[0] : undefined;
+                const only = file && 'source' in file ? file : undefined;
+                last = only && before?.entry && fileKey(before.entry.source) === fileKey(only.source) && !mine(before.entry) ? before.entry : undefined;
+                if (!last) onDone(kind, result.files.length ? done : 0, only ? { name: only.name, leaving: false } : undefined);
             }
             if (result.files.length && open.some(mine)) return null;
-            const name = known.entries.find(mine)?.name;
-            const remains = result.files.some(file => file.status === 'done' && file.name === name && file.previousPictureMayRemain);
+            const remains = result.files.some(file => file.status === 'done' && fileKey(file.source) === own && file.previousPictureMayRemain);
             return kind === 'undo' ? { kind: 'undone' as const } : { kind: 'kept' as const, ...remains ? { previousPictureMayRemain: true as const } : {} };
         };
         try {

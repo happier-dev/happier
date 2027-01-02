@@ -137,9 +137,11 @@ export const OfficeEditResultSchema = union([
 export const OfficeSettleResultSchema = union([
     OfficeEditResultSchema,
     object({ kind: literal('settled_group'), files: array(union([
-        object({ name: nonempty, status: literal('done'), previousPictureMayRemain }, closed),
-        object({ name: nonempty, status: literal('changed_meanwhile'), code: nonempty }, closed),
-        object({ name: nonempty.optional(), status: literal('not_reachable'), code: nonempty }, closed),
+        object({ name: nonempty, source: OfficeSourceSchema, status: literal('done'), previousPictureMayRemain }, closed),
+        object({ name: nonempty, source: OfficeSourceSchema, status: literal('changed_meanwhile'), code: nonempty }, closed),
+        object({ name: nonempty, source: OfficeSourceSchema, status: literal('not_reachable'), code: nonempty }, closed),
+        // The person may not be allowed to see it, so nothing says which file it is.
+        object({ status: literal('not_reachable'), code: nonempty }, closed),
     ])) }, closed),
 ]);
 
