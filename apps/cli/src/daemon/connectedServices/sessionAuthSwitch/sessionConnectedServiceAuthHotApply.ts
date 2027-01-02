@@ -33,6 +33,7 @@ type HotApplyResult =
         | 'hot_apply_unavailable'
         | 'hot_apply_failed'
         | 'hot_apply_restart_required'
+        | 'runtime_ended_while_waiting_for_helpers'
         | 'credential_revision_missing'
         | 'credential_revision_superseded';
       serviceId?: ConnectedAccountServiceKey;
@@ -146,7 +147,7 @@ function readHotApplyFailureErrorCode(
   result: Readonly<Record<string, unknown>>,
 ): Exclude<HotApplyResult, Readonly<{ ok: true }>>['errorCode'] {
   for (const code of [result.reason, result.errorCode]) {
-    if (isRetryableConnectedServiceCredentialApplyFailure(code)) return code;
+    if (code === 'runtime_ended_while_waiting_for_helpers' || isRetryableConnectedServiceCredentialApplyFailure(code)) return code;
   }
   if (
     result.status === 'superseded_after_apply'

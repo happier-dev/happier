@@ -2387,6 +2387,20 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
         };
       }
       if (!hotApplyResult.ok) {
+        if (switchReason === 'manual' && hotApplyResult.errorCode === 'runtime_ended_while_waiting_for_helpers') {
+          const publishedAccountSwitchServiceIds: ConnectedServiceId[] = [];
+          const evidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({
+            emitSessionEvent: input.emitSessionEvent, publishedAccountSwitchServiceIds,
+            sessionId: input.request.sessionId, reason: switchReason,
+            runtimeAuthApplyReason: input.runtimeAuthApplyReason, mode: 'spawn_next_turn',
+            groupMetadataByServiceId: normalized.groupMetadataByServiceId, previousByServiceId, nextByServiceId,
+          }));
+          return {
+            ok: true, action: 'metadata_updated', normalizedBindings: normalized.normalized, continuityByServiceId,
+            ...(publishedAccountSwitchServiceIds.length > 0 ? { publishedAccountSwitchServiceIds } : {}),
+            warnings: evidenceAdmitted ? warnings : [...warnings, CONNECTED_SERVICE_SWITCH_EVENT_ADMISSION_FAILED_WARNING],
+          };
+        }
         if (isPostSwitchRecoveryFailure(hotApplyResult)) {
           return hotApplySucceededButRecoveryFailed(switchReason);
         }

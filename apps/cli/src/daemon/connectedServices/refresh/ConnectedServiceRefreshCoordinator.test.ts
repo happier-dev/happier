@@ -5185,6 +5185,28 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     }
   });
 
+  it('renews the exact token refused by the native bridge when the Session registry still has its predecessor', async () => {
+    const h = await createRefusedSessions({ nativeSdkDelivery: true });
+    try {
+      const initial = h.revision();
+      const scheduled = await h.renew();
+      const appliedRevision = h.revision();
+      expect(appliedRevision).not.toBe(initial);
+      expect(h.heldRevision('session-1')).toBe(initial);
+      expect(scheduled.credential?.oauth?.accessToken).toBe('access-2');
+      const unproven = await h.reportSdkRefusal('session-1', appliedRevision, 'unproven-deferred-renewal');
+      expect(unproven).toMatchObject({ message: 'connected_service_credential_revision_mismatch' });
+      expect(h.renewals).toHaveBeenCalledOnce();
+      const result = await h.reportSdkRefusal('session-1', appliedRevision, 'refused-deferred-renewal',
+        computeConnectedServiceAccessTokenFingerprint('access-2'));
+      expect(result).toMatchObject({ ok: true, result: { status: 'refreshed',
+        result: { accessToken: 'access-3', credentialRevision: h.revision() } } });
+      expect(h.revision()).not.toBe(appliedRevision);
+      expect(h.heldRevision('session-1')).toBe(h.revision());
+      expect(h.renewals).toHaveBeenCalledTimes(2);
+    } finally { await h.app.close(); }
+  });
+
   it('renews a credential refused by a Session while that same credential is still being distributed', async () => {
     let finishDistribution!: () => void;
     const distributing = new Promise<void>(resolve => { finishDistribution = resolve; });

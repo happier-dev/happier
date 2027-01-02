@@ -3167,8 +3167,14 @@ export class ConnectedServiceRefreshCoordinator {
       options.expectedCredentialRevision
       && source.credentialRevision !== options.expectedCredentialRevision
     ) {
-      // Another computer may have replaced the refused sign-in before this one heard of it.
-      if (!options.refusedCredential || !storedCredentialReplacedRefused(source, options.refusedCredential)) {
+      const refused = options.refusedCredential;
+      const replaced = refused && storedCredentialReplacedRefused(source, refused);
+      // The authorized native bridge can report the exact token it refused while
+      // the daemon still holds the revision from before its deferred login.
+      const refusedStoredToken = !replaced && options.reason === 'provider_auth_bridge'
+        && source.record.kind === 'oauth'
+        && normalizeConnectedServiceAccessTokenFingerprint(refused?.accessTokenFingerprint) !== null;
+      if (!replaced && !refusedStoredToken) {
         throw new Error('connected_service_credential_revision_mismatch');
       }
       options = { ...options, expectedCredentialRevision: source.credentialRevision };

@@ -1,1 +1,1 @@
-export const RENEWED_ACCESS_TOKEN_AUTH_GENERATION = 'renewed_access_token';
+export { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';

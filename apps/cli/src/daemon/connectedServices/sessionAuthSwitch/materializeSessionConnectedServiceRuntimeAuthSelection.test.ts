@@ -239,7 +239,7 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it.each(['accepted', 'refused', 'invalid', 'unverified', 'Stop during the wait', 'old Stop before the choice'] as const)(
+  it.each(['accepted', 'refused', 'invalid', 'unverified', 'Stop during the wait', 'old Stop before the choice', 'runner exited', 'Session closed'] as const)(
     'preserves the runner adoption result through an exhausted-account switch (%s)', async (outcome) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-account-switch-transport-'));
     const sessionId = 'c1234567890123456789012345';
@@ -271,8 +271,10 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
         connectedServices: bindings('exhausted'),
       } };
       let activeProviderAccount = 'provider-exhausted';
-      const waitsForHelper = outcome === 'Stop during the wait' || outcome === 'old Stop before the choice';
+      const runnerEnded = outcome === 'runner exited' || outcome === 'Session closed';
+      const waitsForHelper = outcome === 'Stop during the wait' || outcome === 'old Stop before the choice' || runnerEnded;
       let helperWorking = waitsForHelper;
+      let runnerCurrent = true;
       const activityListeners = new Set<() => void>();
       const turnDeferral = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
       if (outcome === 'old Stop before the choice') turnDeferral.recordForegroundStop(sessionId);
@@ -281,11 +283,16 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       const completedNotice = Promise.withResolvers<string | undefined>();
       const observeNativeHelpers = waitsForHelper ? {
         signal: new AbortController().signal,
-        read: async () => {
+        read: async (signal: AbortSignal) => {
           readActivity.resolve();
+          if (outcome === 'Session closed') {
+            await new Promise<never>((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+          }
           return helperWorking ? 'active' as const : 'settled' as const;
         },
-        isCurrent: () => true,
+        isCurrent: () => runnerCurrent,
         subscribe: (listener: () => void) => {
           activityListeners.add(listener);
           return () => { activityListeners.delete(listener); };
@@ -358,11 +365,20 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
           turnDeferral.recordForegroundStop(sessionId);
         } else {
           expect(await Promise.race([readActivity.promise.then(() => 'read'), pending])).toBe('read');
-          helperWorking = false;
+          if (runnerEnded) runnerCurrent = false;
+          else helperWorking = false;
           for (const listener of activityListeners) listener();
         }
       }
       const result = await pending;
+      if (runnerEnded) {
+        expect(result).toMatchObject({ ok: true, action: 'metadata_updated' });
+        expect(persistSessionBindings).toHaveBeenLastCalledWith(expect.objectContaining({ normalizedBindings: bindings('healthy') }));
+        expect(activeProviderAccount).toBe('provider-exhausted');
+        await expect(completedNotice.promise).resolves.toBe('completed_at_boundary');
+        expect(activityListeners.size).toBe(0);
+        return;
+      }
       if (waitsForHelper) {
         expect(result).toMatchObject({ ok: true, action: 'hot_applied' });
         expect(persistSessionBindings).toHaveBeenLastCalledWith(expect.objectContaining({ normalizedBindings: bindings('healthy') }));

@@ -52,29 +52,56 @@ export async function applyConnectedServiceCredentialUpdate(input: Readonly<{
     generation: number | null;
     reason: 'credential_renewed';
   }>): Promise<Readonly<{ ok: true; action?: string }> | Readonly<{ ok: false; errorCode: string; diagnostics?: unknown }>>;
-  runtimeOwnsRefreshedCredential?(tracked: TrackedSession, serviceId: ConnectedAccountServiceKey):
-    Promise<'self_managed' | 'hot_applied' | 'restart'>;
+  canOfferRuntimeManagedRenewal?(tracked: TrackedSession): boolean;
+  runtimeOwnsRefreshedCredential?(
+    tracked: TrackedSession, serviceId: ConnectedAccountServiceKey, runtimeManaged: boolean,
+  ): Promise<'self_managed' | 'superseded' | 'hot_applied' | 'restart'>;
 }>): Promise<CredentialUpdateResult> {
   input.signal?.throwIfAborted();
   const sessionId = input.sessionId.trim();
   if (!sessionId) return { status: 'failed', errorCode: 'session_not_found' };
-  return await input.core.run<CredentialUpdateResult>({ sessionId, reason: 'automatic_runtime_failure', execute: async () => {
-    // A preceding application may replace the runner or roll back its staged
-    // selection. Re-read both only after that transition has settled.
+  const readAdmission = () => {
     const tracked = input.getTrackedSession(sessionId);
-    if (!tracked) return { status: 'failed', errorCode: 'session_not_found' };
+    if (!tracked || tracked.reportMarkerCustody?.retiring === true) {
+      return { status: 'failed', errorCode: 'session_not_found' } as const;
+    }
     const state = readConnectedServiceCredentialApplicationState({ serviceId: input.serviceId,
       connectedServicesBindingsRaw: resolveTrackedConnectedServiceBindingsRaw(tracked),
       connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables });
-    if (!state) return { status: 'failed', errorCode: 'unsupported_service' };
+    if (!state) return { status: 'failed', errorCode: 'unsupported_service' } as const;
     const selection = state.childSelection;
     if (state.binding?.source !== 'connected'
       || (selection?.kind === 'group' ? selection.activeProfileId
         : selection?.profileId ?? state.binding.profileId) !== input.profileId) {
-      return { status: 'unchanged' };
+      return { status: 'unchanged' } as const;
     }
-    const runtime = await input.runtimeOwnsRefreshedCredential?.(tracked, state.serviceId);
-    if (runtime === 'self_managed') return { status: 'unchanged' };
+    return { tracked, state, selection };
+  };
+  let offeredTo: TrackedSession | undefined;
+  let offerResult: 'hot_applied' | 'restart' | undefined;
+  if (input.canOfferRuntimeManagedRenewal) {
+    // The runtime owns the helper boundary. A manual switch can still hold the Session lock.
+    const admission = readAdmission();
+    if (admission.tracked && input.canOfferRuntimeManagedRenewal(admission.tracked)) {
+      offeredTo = admission.tracked;
+      const runtime = await input.runtimeOwnsRefreshedCredential?.(offeredTo, admission.state.serviceId, true);
+      if (runtime === 'self_managed' || runtime === 'superseded') return { status: 'unchanged' };
+      offerResult = runtime;
+    }
+  }
+  return await input.core.run<CredentialUpdateResult>({ sessionId, reason: 'automatic_runtime_failure', execute: async () => {
+    // A preceding application may replace the runner or roll back its staged
+    // selection. Re-read both only after that transition has settled.
+    const admission = readAdmission();
+    if (!admission.tracked) {
+      return offeredTo && admission.status === 'failed' && admission.errorCode === 'session_not_found'
+        ? { status: 'unchanged' } : admission;
+    }
+    const { tracked, state, selection } = admission;
+    const runtime = tracked === offeredTo ? offerResult : await input.runtimeOwnsRefreshedCredential?.(
+      tracked, state.serviceId, input.canOfferRuntimeManagedRenewal?.(tracked) ?? false,
+    );
+    if (runtime === 'self_managed' || runtime === 'superseded') return { status: 'unchanged' };
     if (runtime === 'hot_applied') return { status: 'hot_applied' };
     // Admission matched the runner's selected account. A renewal descriptor is only needed for hot apply.
     const result = await input.applyGeneration({ sessionId, serviceId: state.serviceId, reason: 'credential_renewed',

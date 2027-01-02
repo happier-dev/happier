@@ -264,6 +264,8 @@ import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/reso
 import { ComposerRefV1Schema } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import {
   ConnectedServiceBindingsV2IngressSchema,
   ConnectedAccountServiceKeySchema,
@@ -8146,10 +8148,18 @@ export async function startDaemonSessionControlRuntime(
       }>,
     ) => {
       const renewal = input.renewal;
+      const canOfferRuntimeManagedRenewal = renewal !== undefined && input.executionAuthority !== 'passive_projection'
+        && readBuiltInLegacyConnectedAccountServiceKeyIngress(input.serviceId)
+          === buildQualifiedPluginContributionKey(OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE)
+        ? (tracked: TrackedSession) => {
+          const agentId = resolveTrackedSessionRuntimeAgentId(tracked);
+          return agentId !== null && areSameAgentRoutingIdentity(agentId, 'codex');
+        } : undefined;
       return await applyConnectedServiceCredentialUpdate({ ...input,
+        canOfferRuntimeManagedRenewal,
         core: connectedServiceSessionAuthSwitchCore,
         getTrackedSession: sessionId => findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId),
-        runtimeOwnsRefreshedCredential: renewal && input.executionAuthority !== 'passive_projection' ? async (_, serviceId) => {
+        runtimeOwnsRefreshedCredential: renewal && input.executionAuthority !== 'passive_projection' ? async (_, serviceId, runtimeManaged) => {
           const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(serviceId);
           if (!service) return 'restart';
           try {
@@ -8161,13 +8171,21 @@ export async function startDaemonSessionControlRuntime(
                   account: { service, accountId: input.profileId },
                   getAccountEncryptionMode: signal => resolveConnectedServiceAccountMode(accountContext?.api ?? params.api, { signal }),
                   signal: input.signal });
-                if (material?.snapshot.credentialRevision !== renewal.credentialRevision
-                  || material.snapshot.configurationRevision !== renewal.configurationRevision) return 'restart' as const;
-                const { credentialKind, accessToken, expiresAtMs } = material.credential.values;
+                if (!material) return 'restart' as const;
+                if (material.snapshot.credentialRevision !== renewal.credentialRevision
+                  || material.snapshot.configurationRevision !== renewal.configurationRevision) {
+                  return runtimeManaged ? 'superseded' as const : 'restart' as const;
+                }
+                const { credentialKind, accessToken, expiresAtMs, providerAccountId } = material.credential.values;
                 if (credentialKind !== 'oauth' || !accessToken || !expiresAtMs) return 'restart' as const;
+                const accountId = providerAccountId ?? material.snapshot.metadata.providerIdentity?.accountId;
+                if (runtimeManaged && !accountId) return 'restart' as const;
                 await assertSessionAccountCurrent(input.sessionId, accountContext);
                 return await applyLocalSessionAccessTokenRenewal({ sessionId: input.sessionId, token: credentials.token,
-                  signal: input.signal, serviceId, profileId: input.profileId, accessToken, expiresAtMs });
+                  signal: input.signal, serviceId, profileId: input.profileId, accessToken, expiresAtMs,
+                  ...(runtimeManaged && accountId ? {
+                    runtimeManaged: { credentialRevision: renewal.credentialRevision, providerAccountId: accountId },
+                  } : {}) });
               }), undefined, input.signal);
           } catch {
             input.signal?.throwIfAborted();

@@ -6,6 +6,8 @@ import { parseCredentialRecord } from '@happier-dev/plugin-sdk/connected-account
 import type { CodexConnectedServiceRefreshSelection } from './application.js';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../constants.js';
 
+const RENEWED_ACCESS_TOKEN_AUTH_GENERATION = 'renewed_access_token';
+
 function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -122,6 +124,27 @@ export function normalizeCodexConnectedServiceAuthGenerationRequest(
     stoppedWhileWaiting: generation.nativeHelperBoundary === 'foreground_stop_requested',
     expected: readCodexConnectedServiceExpected(record.expected),
   };
+}
+
+export type CodexScheduledCredentialRenewal = Readonly<{
+  profileId: string;
+  providerAccountId: string;
+  accessToken: string;
+  credentialRevision: string;
+}>;
+
+export function readCodexScheduledCredentialRenewal(value: unknown): CodexScheduledCredentialRenewal | null {
+  const request = readRecord(value);
+  if (!isCodexConnectedServiceId(request?.serviceId)) return null;
+  const generation = readRecord(request?.authGeneration);
+  if (generation?.kind !== RENEWED_ACCESS_TOKEN_AUTH_GENERATION) return null;
+  const { profileId } = readCodexConnectedServiceExpected(request?.expected);
+  const providerAccountId = readString(generation.providerAccountId);
+  const accessToken = readString(generation.accessToken);
+  const credentialRevision = readString(generation.credentialRevision);
+  return profileId && providerAccountId && accessToken && credentialRevision
+    ? { profileId, providerAccountId, accessToken, credentialRevision }
+    : null;
 }
 
 export function resolveCodexAppliedProfileId(input: Readonly<{

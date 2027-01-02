@@ -65,12 +65,16 @@ async function applyAuthAfterNativeHelpers(input: Readonly<{
   const { observe, apply, assertSelectionCurrent } = input;
   const { signal } = observe;
   let change = Promise.withResolvers<void>();
-  const unsubscribe = observe.subscribe(() => change.resolve());
   const foregroundStop = new AbortController();
-  const activitySignal = AbortSignal.any([signal, foregroundStop.signal]);
+  const runnerEnded = new AbortController();
+  const activitySignal = AbortSignal.any([signal, foregroundStop.signal, runnerEnded.signal]);
+  const unsubscribe = observe.subscribe(() => {
+    if (!observe.isCurrent()) runnerEnded.abort();
+    change.resolve();
+  });
   let unsubscribeForegroundStop: (() => void) | undefined;
   let notice: Readonly<{ occurrenceId: string; published: Promise<void> }> | undefined;
-  let applied = false;
+  let completed = false;
   const mayApply = () => !signal.aborted && observe.isCurrent();
   try {
     while (mayApply()) {
@@ -81,13 +85,14 @@ async function applyAuthAfterNativeHelpers(input: Readonly<{
           return undefined;
         })
         : undefined;
+      if (!mayApply()) break;
       if (!notice || foregroundStop.signal.aborted || activity === 'settled') {
         if (notice) await assertSelectionCurrent();
         if (!mayApply()) break;
         const stoppedWhileWaiting = foregroundStop.signal.aborted;
         const result = await apply(signal, stoppedWhileWaiting);
         if (result.ok || result.errorCode !== 'codex_native_helpers_working' || stoppedWhileWaiting) {
-          applied = result.ok;
+          completed = result.ok;
           return result;
         }
         if (!notice) {
@@ -108,7 +113,9 @@ async function applyAuthAfterNativeHelpers(input: Readonly<{
       const changed = change.promise;
       if (await waitForChangeOrDeadline({ signal, waitForChange: () => changed }) === 'aborted') break;
     }
-    const errorCode = signal.aborted ? 'switch_cancelled' : 'runtime_replaced_during_auth_apply';
+    completed = !signal.aborted && notice !== undefined;
+    const errorCode = completed ? 'runtime_ended_while_waiting_for_helpers'
+      : signal.aborted ? 'switch_cancelled' : 'runtime_replaced_during_auth_apply';
     return { ok: false, errorCode, error: errorCode };
   } finally {
     unsubscribeForegroundStop?.();
@@ -117,7 +124,7 @@ async function applyAuthAfterNativeHelpers(input: Readonly<{
       const { occurrenceId, published } = notice;
       void published.then(() => observe.announce({
         type: 'connected_service_account_switch_deferral_completed', policy: 'defer_until_idle', occurrenceId,
-        reason: applied ? 'completed_at_boundary' : 'switch_cancelled',
+        reason: completed ? 'completed_at_boundary' : 'switch_cancelled',
       }));
     }
   }

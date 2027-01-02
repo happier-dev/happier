@@ -220,6 +220,9 @@ export const SessionConnectedServiceAuthApplyGenerationReasonV1Schema = lazyZodS
 export type SessionConnectedServiceAuthApplyGenerationReasonV1 =
   z.infer<typeof SessionConnectedServiceAuthApplyGenerationReasonV1Schema>;
 
+export const RENEWED_ACCESS_TOKEN_AUTH_GENERATION = 'renewed_access_token';
+export const RUNTIME_MANAGED_CREDENTIAL_RENEWAL = 'runtime_managed_renewal';
+
 export const SessionConnectedServiceAuthApplyGenerationAppliedViaV1Schema = lazyZodSchema(() => z.union([
   z.enum([
     'direct_live_hot_auth',

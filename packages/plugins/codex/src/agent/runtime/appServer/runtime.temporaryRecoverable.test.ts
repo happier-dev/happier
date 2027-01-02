@@ -5680,6 +5680,124 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
+  it.each([
+    'latest at settlement', 'foreground Stop switches account', 'waiting switch replaces renewal',
+    'runtime disposed', 'native refresh before settlement', 'native refresh already refused',
+  ] as const)(
+    'takes ownership of scheduled Codex renewal: %s', async (scenario) => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-helper-renewal-'));
+    const refreshRuntimeAuth = vi.fn(async () => scenario === 'native refresh already refused'
+      ? { status: 'unavailable' as const, reason: 'connected_service_session_refresh_forbidden' }
+      : { status: 'refreshed' as const, result: {
+          accessToken: 'last-renewal', chatgptAccountId: 'acct_original',
+          credentialRevision: 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1',
+        } });
+    const runtime = asConnectedServiceAuthRuntime(createRuntime({
+      processEnv: { CODEX_HOME: codexHome },
+      ctx: { auth: { services: { refreshRuntimeAuth } } },
+    }));
+    try {
+      await startCodexAppServerRuntime(runtime);
+      const target = buildConnectedCodexCredential();
+      if (target.kind !== 'oauth') throw new Error('Expected OAuth fixture');
+      await expect(runtime.runtimeAuth.apply({
+        serviceId: 'openai-codex',
+        authGeneration: {
+          credential: { ...target, profileId: 'original', oauth: {
+            ...target.oauth, providerAccountId: 'acct_original', accessToken: 'original-access',
+          } },
+          selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'original' },
+          credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        },
+      })).resolves.toMatchObject({ ok: true });
+      const requestsBeforeHelpers = clientState.requests.length;
+      await runtime.send({ v: 1, text: 'Start helpers' });
+      const notify = async (method: string, value: unknown) => {
+        const handle = clientState.handlers.get(method);
+        if (!handle) throw new Error(`Missing notification handler for ${method}`);
+        await handle(value);
+      };
+      for (const id of ['one', 'two']) {
+        await notify('thread/started', { thread: { id, parentThreadId: 'thread-1' } });
+        await notify('turn/started', { threadId: id, turn: { id: 'work' } });
+      }
+      const renew = (accessToken: string, credentialRevision: string) => runtime.runtimeAuth.apply({
+        serviceId: 'openai-codex',
+        expected: { profileId: 'original' },
+        authGeneration: {
+          kind: 'renewed_access_token', accessToken, credentialRevision,
+          expiresAtMs: '1880000000000', providerAccountId: 'acct_original',
+        },
+      });
+      const loginRequests = () => clientState.requests.slice(requestsBeforeHelpers)
+        .filter(({ method }) => method === 'account/login/start');
+      const refreshFromCodex = () => clientState.invokeRequestHandler('account/chatgptAuthTokens/refresh', { reason: 'unauthorized' });
+      if (scenario === 'native refresh already refused') {
+        await expect(refreshFromCodex()).rejects.toThrow('connected_service_chatgpt_refresh_invalid_result');
+      }
+      const renewLatest = () => renew('last-renewal', 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1');
+      if (scenario !== 'native refresh already refused') {
+        await expect(renew('first-renewal', 'csr_A123456789ABCDEFGHJKMNPQRS'))
+          .resolves.toMatchObject({ ok: true, appliedVia: 'runtime_managed_renewal' });
+      }
+      await expect(renewLatest()).resolves.toMatchObject({ ok: true, appliedVia: 'runtime_managed_renewal' });
+      const renewedLogin = expect.objectContaining({
+        params: expect.objectContaining({ chatgptAccountId: 'acct_original', accessToken: 'last-renewal' }),
+      });
+      if (scenario === 'native refresh already refused') {
+        await vi.waitFor(() => expect(loginRequests()).toEqual([renewedLogin]));
+        return;
+      }
+      if (scenario === 'native refresh before settlement') {
+        await expect(refreshFromCodex()).resolves.toMatchObject({ accessToken: 'last-renewal', chatgptAccountId: 'acct_original' });
+        await notify('turn/completed', { threadId: 'one', turn: { id: 'work', status: 'failed' } });
+        await notify('turn/completed', { threadId: 'two', turn: { id: 'work', status: 'failed' } });
+        expect(loginRequests()).toHaveLength(0);
+        return;
+      }
+      expect(loginRequests()).toHaveLength(0);
+      if (scenario === 'runtime disposed') {
+        await runtime.dispose();
+        expect(loginRequests()).toHaveLength(0);
+        return;
+      }
+      await notify('turn/completed', { threadId: 'one', turn: { id: 'work', status: 'completed' } });
+      expect(loginRequests()).toHaveLength(0);
+      const changeAccount = (stopped: boolean) => runtime.runtimeAuth.apply({
+        serviceId: 'openai-codex',
+        authGeneration: {
+          credential: target,
+          selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'target' },
+          ...(stopped ? { nativeHelperBoundary: 'foreground_stop_requested' } : {}),
+        },
+      });
+      if (scenario === 'waiting switch replaces renewal') {
+        await expect(changeAccount(false)).resolves.toMatchObject({ ok: false, errorCode: 'codex_native_helpers_working' });
+        await notify('turn/completed', { threadId: 'two', turn: { id: 'work', status: 'completed' } });
+        await expect(changeAccount(false)).resolves.toMatchObject({ ok: true });
+        expect(loginRequests()).toEqual([expect.objectContaining({
+          params: expect.objectContaining({ chatgptAccountId: 'acct_target', accessToken: 'target-access' }),
+        })]);
+        return;
+      }
+      if (scenario === 'foreground Stop switches account') {
+        await expect(changeAccount(true)).resolves.toMatchObject({ ok: true });
+        await notify('turn/completed', { threadId: 'two', turn: { id: 'work', status: 'interrupted' } });
+        expect(loginRequests()).toEqual([expect.objectContaining({
+          params: expect.objectContaining({ chatgptAccountId: 'acct_target', accessToken: 'target-access' }),
+        })]);
+        return;
+      }
+      await notify('turn/completed', { threadId: 'two', turn: { id: 'work', status: 'completed' } });
+      await vi.waitFor(() => expect(loginRequests()).toEqual([renewedLogin]));
+      await expect(renewLatest()).resolves.toMatchObject({ ok: true });
+      expect(loginRequests()).toEqual([renewedLogin]);
+    } finally {
+      await runtime.dispose();
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it.each(['different account', 'same-account renewal', 'external app-server', 'foreground Stop'] as const)(
     'applies auth at the native helper boundary for %s', async (scenario) => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-helper-auth-boundary-'));

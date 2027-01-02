@@ -65,6 +65,8 @@ import {
 import {
   isCodexConnectedServiceId,
   normalizeCodexConnectedServiceAuthGenerationRequest,
+  readCodexScheduledCredentialRenewal,
+  type CodexScheduledCredentialRenewal,
   resolveCodexAppliedGeneration,
   resolveCodexAppliedGroupId,
   resolveCodexAppliedProfileId,
@@ -279,6 +281,8 @@ function isCodexThreadBoundToAnotherModelSource(error: unknown, selectsModelSour
 
 const codexAppServerRuntimeStarters = new WeakMap<object, CodexAppServerStartSession>();
 const codexAppServerRuntimeCompletionWaiters = new WeakMap<object, () => Promise<void>>();
+
+const RUNTIME_MANAGED_CREDENTIAL_RENEWAL = 'runtime_managed_renewal';
 
 export type CodexAppServerRuntime = CodexAppServerSession & Readonly<{
   updateConfig: NonNullable<CodexAppServerSession['updateConfig']>;
@@ -1311,6 +1315,9 @@ export function createCodexAppServerRuntime(
   };
   let activeChatGptAccessTokenFingerprint: string | null = null;
   let appliedChatGptAccessTokens: Readonly<{ accessToken: string; accountId: string }> | null = null;
+  let scheduledCredentialRenewal: CodexScheduledCredentialRenewal | null = null;
+  let activeCredentialRefused = false;
+  let nativeAuthRefreshesInFlight = 0;
   let clientHasExternalAuthTokens = false;
   let latestConnectedServiceRuntimeIdentity: CodexConnectedServiceRuntimeIdentity | null = null;
   let publishedProvisionalProviderAccountUsageRecordId: string | null = null;
@@ -1397,6 +1404,7 @@ export function createCodexAppServerRuntime(
     // serves subsequent native authentication and account-scoped observations.
     appliedChatGptAccessTokens = { accessToken, accountId };
     activeChatGptAccessTokenFingerprint = computeCodexAccessTokenFingerprint(accessToken);
+    activeCredentialRefused = false;
   };
   const readHostOwnedAuthStoreProof = async () => {
     try {
@@ -1859,6 +1867,7 @@ export function createCodexAppServerRuntime(
     // No end-state comparison (including A -> B -> A) restores that proof.
     invalidatePendingProviderOperationIdentity();
     const refreshTurn = pendingTurn;
+    const renewalBeforeNativeRefresh = scheduledCredentialRenewal;
     const selection = activeChatGptAuthTokensRefreshSelection;
     if (!selection) {
       throw new Error('connected_service_chatgpt_refresh_selection_unavailable');
@@ -1938,6 +1947,8 @@ export function createCodexAppServerRuntime(
     }
     if (refreshTurn && refreshTurn === pendingTurn) refreshTurn.refusedRenewal = undefined;
     pendingChatGptRefreshAttempt = null;
+    if (scheduledCredentialRenewal === renewalBeforeNativeRefresh
+      || scheduledCredentialRenewal?.credentialRevision === refreshed.credentialRevision) scheduledCredentialRenewal = null;
     recordAppliedChatGptAccessTokens(refreshed.accessToken, refreshed.chatgptAccountId);
     if (
       latestConnectedServiceRuntimeIdentity
@@ -2255,6 +2266,7 @@ export function createCodexAppServerRuntime(
       publishActivity(activeCount: number) {
         if (activeCount > 0 && (disposed || unexpectedExitObserved)) return;
         publishRuntimeEvent({ kind: 'runtime-activity-snapshot', state: activeCount > 0 ? 'active' : 'idle', activeCount });
+        if (activeCount === 0) handOverScheduledCredentialRenewal();
       },
     } : {}),
     observeReasoning: observeAssistantReasoningNotification,
@@ -2704,6 +2716,12 @@ export function createCodexAppServerRuntime(
     const { providerErrorMessage: _providerMessage, ...diagnostic } = readCodexAppServerFailureCause(failure);
     const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn, failurePreview);
     Object.assign(error, { runtimeIssueV1: issue });
+    if (sanitizeCodexAppServerRuntimeAuthClassification(
+      readRecord(failure)?.runtimeAuthClassification,
+    )?.kind === 'auth_expired') {
+      activeCredentialRefused = true;
+      handOverScheduledCredentialRenewal();
+    }
     activeTurn.failureSettling = true;
     publishSteerAvailability();
     publishToolEventsFromNotification('turn/interrupted', { threadId: activeTurn.threadId, turnId: activeTurn.agentTurnId });
@@ -2977,6 +2995,7 @@ export function createCodexAppServerRuntime(
         return;
       }
       unexpectedExitObserved = true;
+      scheduledCredentialRenewal = null;
       const exitDescription = result.signal
         ? `signal ${result.signal}`
         : `exit code ${result.exitCode ?? 'unknown'}`;
@@ -3009,7 +3028,16 @@ export function createCodexAppServerRuntime(
     nextClient.onExit(result => handleAppServerExit(result, ownsStdioAppServer && (result.exitCode !== null || result.signal !== null)));
     void ownedProcessExit?.then(result => handleAppServerExit(result, true)).catch(() => undefined);
     if (params.host.refreshRuntimeAuth) {
-      nextClient.registerRequestHandler('account/chatgptAuthTokens/refresh', request => refreshChatGptAuthTokens(request, nextClient));
+      nextClient.registerRequestHandler('account/chatgptAuthTokens/refresh', async request => {
+        if (readRecord(request)?.reason === 'unauthorized') activeCredentialRefused = true;
+        nativeAuthRefreshesInFlight += 1;
+        try {
+          return await refreshChatGptAuthTokens(request, nextClient);
+        } finally {
+          nativeAuthRefreshesInFlight -= 1;
+          handOverScheduledCredentialRenewal();
+        }
+      });
     }
     if (params.functionTools?.length) {
       nextClient.registerRequestHandler('item/tool/call', async request => {
@@ -4791,6 +4819,7 @@ export function createCodexAppServerRuntime(
 
   const resetOrDisposeRuntime = async (): Promise<void> => {
     disposed = true;
+    scheduledCredentialRenewal = null;
     nativeChildren.stopApprovals();
     publishSteerAvailability();
     activeInputBinding?.dispose();
@@ -4898,7 +4927,73 @@ export function createCodexAppServerRuntime(
       : {}),
   });
 
+  const requestConnectedServiceLogin = (
+    appServerClient: DisposableCodexAppServerClient, method: string, requestParams: unknown,
+  ): Promise<unknown> => {
+    const attempt = pendingTurn?.loginInterruption ? undefined : pendingTurn?.agentTurnIdObservation;
+    const reply = appServerClient.request(method, requestParams);
+    if (method === 'account/login/start' && attempt?.dispatched) {
+      const accepted = reply.then(() => true, () => false);
+      const earlier = attempt.accountLogin;
+      attempt.accountLogin = earlier ? earlier.then(applied => applied || accepted) : accepted;
+    }
+    return reply;
+  };
+
+  const mayHandOverScheduledCredentialRenewal = () => scheduledCredentialRenewal !== null
+    && !disposed && !unexpectedExitObserved && nativeAuthRefreshesInFlight === 0
+    && (activeCredentialRefused || !canReportNativeChildActivity || !nativeChildren.hasWorkingChildren());
+
+  const handOverScheduledCredentialRenewal = (): void => {
+    if (!mayHandOverScheduledCredentialRenewal()) return;
+    void runConnectedServiceAuthApply(async () => {
+      if (!mayHandOverScheduledCredentialRenewal()) return;
+      const renewal = scheduledCredentialRenewal;
+      scheduledCredentialRenewal = null;
+      const appServerClient = client;
+      const identity = latestConnectedServiceRuntimeIdentity;
+      if (!renewal || !appServerClient || !identity || !runtimeIdentityMatchesActiveSelection(identity)
+        || identity.profileId !== renewal.profileId || identity.providerAccountId !== renewal.providerAccountId
+        || identity.credentialRevision === renewal.credentialRevision) return;
+      const applied = await applyCodexExternalAuthTokens({
+        client: { request: (method, requestParams) => requestConnectedServiceLogin(appServerClient, method, requestParams) },
+        accountId: renewal.providerAccountId,
+        accessToken: renewal.accessToken,
+      });
+      if (disposed || unexpectedExitObserved || client !== appServerClient
+        || latestConnectedServiceRuntimeIdentity !== identity) return;
+      if (!applied.applied) {
+        params.host.logger.warn('Codex scheduled sign-in could not be handed over', { reason: applied.reason });
+        return;
+      }
+      recordAppliedChatGptAccessTokens(renewal.accessToken, applied.activeAccountId);
+      latestConnectedServiceRuntimeIdentity = {
+        ...identity,
+        credentialFingerprint: activeChatGptAccessTokenFingerprint,
+        credentialRevision: renewal.credentialRevision,
+        source: 'token_refresh',
+      };
+    }).catch(() => params.host.logger.warn('Codex scheduled sign-in could not be handed over'));
+  };
+
   const applyRuntimeAuth = async (
+    rawRequest: AgentSessionRuntimeAuthApplyRequest,
+  ): Promise<AgentSessionRuntimeAuthApplyResult> => {
+    const renewal = readCodexScheduledCredentialRenewal(rawRequest);
+    if (renewal) {
+      const identity = latestConnectedServiceRuntimeIdentity;
+      if (!disposed && !unexpectedExitObserved && identity && runtimeIdentityMatchesActiveSelection(identity)
+        && identity.profileId === renewal.profileId && identity.providerAccountId === renewal.providerAccountId
+        && identity.credentialRevision !== renewal.credentialRevision) {
+        scheduledCredentialRenewal = renewal;
+        handOverScheduledCredentialRenewal();
+      }
+      return { ok: true, appliedVia: RUNTIME_MANAGED_CREDENTIAL_RENEWAL };
+    }
+    return await applyRuntimeAuthGeneration(rawRequest);
+  };
+
+  const applyRuntimeAuthGeneration = async (
     rawRequest: AgentSessionRuntimeAuthApplyRequest,
   ): Promise<AgentSessionRuntimeAuthApplyResult> => await runConnectedServiceAuthApply(async () => {
     const request = normalizeCodexConnectedServiceAuthGenerationRequest(rawRequest);
@@ -4926,18 +5021,14 @@ export function createCodexAppServerRuntime(
     const applied = await applyCodexConnectedServiceAuthGeneration({
       client: {
         request: (method, requestParams) => {
-          const attempt = pendingTurn?.loginInterruption ? undefined : pendingTurn?.agentTurnIdObservation;
-          if (method === 'account/login/start' && request.stoppedWhileWaiting && !pendingTurn) {
-            // Foreground cancellation already interrupts children when there is a lead turn.
-            interruptNativeChildren(appServerClient);
+          if (method === 'account/login/start') {
+            scheduledCredentialRenewal = null;
+            if (request.stoppedWhileWaiting && !pendingTurn) {
+              // Foreground cancellation already interrupts children when there is a lead turn.
+              interruptNativeChildren(appServerClient);
+            }
           }
-          const reply = appServerClient.request(method, requestParams);
-          if (method === 'account/login/start' && attempt?.dispatched) {
-            const accepted = reply.then(() => true, () => false);
-            const earlier = attempt.accountLogin;
-            attempt.accountLogin = earlier ? earlier.then(applied => applied || accepted) : accepted;
-          }
-          return reply;
+          return requestConnectedServiceLogin(appServerClient, method, requestParams);
         },
       },
       candidate: request.credential,
@@ -4946,7 +5037,11 @@ export function createCodexAppServerRuntime(
       refreshSelection: request.selection,
       ...(appliedChatGptAccessTokens ? { activeProviderAccountId: appliedChatGptAccessTokens.accountId } : {}),
       ...(canReportNativeChildActivity && !request.stoppedWhileWaiting
-        ? { hasWorkingNativeHelpers: nativeChildren.hasWorkingChildren }
+        ? { hasWorkingNativeHelpers: () => {
+            const working = nativeChildren.hasWorkingChildren();
+            if (working) scheduledCredentialRenewal = null;
+            return working;
+          } }
         : {}),
       updateRefreshSelection: (selection) => {
         const previousSelection = activeChatGptAuthTokensRefreshSelection;
