@@ -1157,6 +1157,16 @@ test('a run that wants one worker by name or a type of computer waits in the sam
   assert.deepEqual(order, ['one', 'first', 'type', 'name', 'next', 'two']);
 });
 
+test('the journal line of a run on a worker says when somebody asked for it', { skip }, t => {
+  const { repo, run } = checkout(t);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qam', 'all'], { cwd: repo });
+  const before = Math.floor(Date.now() / 1000);
+  const { stdout, stderr } = run('--worker', '--base=HEAD', '--', 'sh', '-c', 'systemctl --user show-environment >/dev/null 2>&1 || echo none; tr "\\0" "\\n" </proc/$PPID/cmdline');
+  if (stdout.startsWith('none')) return t.skip('systemd does not answer here');
+  const asked = Number(stdout.match(/^hstack-run [0-9a-f]{40}@(\d+) /m)?.[1]);
+  assert.ok(asked >= before && asked <= Date.now() / 1000, stdout + stderr);
+});
+
 test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {
   const { base, repo, env, worker, launcher: command } = checkout(t);
   const list = places => writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places }] }));

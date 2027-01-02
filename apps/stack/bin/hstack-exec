@@ -246,7 +246,7 @@ end_run() { # stop-command folders
 }
 
 # Starts a command in a scope with a memory limit, so that a test dies when memory ends and not an agent. The journal keeps
-# its line, with the Git tree of the sources (git log --format=%T names the commit) and the folder.
+# its line, with the Git tree of the sources (git log --format=%T names the commit), when somebody asked for it, and the folder.
 run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
@@ -271,7 +271,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
         ( [ "$(< /proc/self/oom_score_adj)" -ge 800 ] || echo 800 > /proc/self/oom_score_adj; exec "$@" ); status=$?
         grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.events" 2>/dev/null || exit "$status"
         echo "[hstack-exec] OUT OF MEMORY: this run may use '"$limit"' and the system killed a part of it. This is not a test result.'"$more"'" >&2
-        exit 137' "hstack-run ${tree-} ${folder-}" "$@"
+        exit 137' "hstack-run ${tree-}@${asked-} ${folder-}" "$@"
     stop="systemctl --user stop $unit.scope"
   else
     # Without systemd the command gets a process group of its own.
@@ -882,8 +882,8 @@ run_there() {
   # In a sandbox that keeps .git read-only a run would wait for ever: every worker looked full.
   [ -w "$answers" ] || { say "cannot write into $answers, where runs wait for a worker; start this outside the sandbox that forbids it"; exit 73; }
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  tree=$base
-  functions=$(declare -p needed_disk test_files elsewhere tree; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  tree=$base asked=$(date +%s)
+  functions=$(declare -p needed_disk test_files elsewhere tree asked; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   # Those for a worker by name have a line of their own: without one they took every place there the moment it got free, and on
   # 2 January 2027 held 11 of 16 large ones while others waited six hours.
