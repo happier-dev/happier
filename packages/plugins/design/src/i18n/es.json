@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "Crear diseño",
   "plugins.design.ui.preparingFormats": "Preparando formatos…",
   "plugins.design.ui.askAgentToFillRows": "Pedir al agente que rellene filas",
+  "plugins.design.ui.bulkSetup": "Origen y resultado",
   "plugins.design.ui.bulkOutput": "Resultado en serie",
   "plugins.design.ui.oneWork": "Un solo diseño",
   "plugins.design.ui.oneWorkPerRow": "Un diseño por fila",

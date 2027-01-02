@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "Utwórz projekt",
   "plugins.design.ui.preparingFormats": "Przygotowywanie formatów…",
   "plugins.design.ui.askAgentToFillRows": "Poproś agenta o wypełnienie wierszy",
+  "plugins.design.ui.bulkSetup": "Źródło i wynik",
   "plugins.design.ui.bulkOutput": "Wynik zbiorczy",
   "plugins.design.ui.oneWork": "Jeden projekt",
   "plugins.design.ui.oneWorkPerRow": "Jeden projekt na wiersz",

@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "Crea el disseny",
   "plugins.design.ui.preparingFormats": "Preparant els formats…",
   "plugins.design.ui.askAgentToFillRows": "Demana a l’agent que ompli les files",
+  "plugins.design.ui.bulkSetup": "Origen i resultat",
   "plugins.design.ui.bulkOutput": "Resultat en bloc",
   "plugins.design.ui.oneWork": "Un disseny",
   "plugins.design.ui.oneWorkPerRow": "Un disseny per fila",

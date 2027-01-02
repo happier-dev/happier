@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "Design erstellen",
   "plugins.design.ui.preparingFormats": "Formate werden vorbereitet…",
   "plugins.design.ui.askAgentToFillRows": "Agenten Zeilen füllen lassen",
+  "plugins.design.ui.bulkSetup": "Quelle und Ausgabe",
   "plugins.design.ui.bulkOutput": "Serienausgabe",
   "plugins.design.ui.oneWork": "Ein Design",
   "plugins.design.ui.oneWorkPerRow": "Ein Design pro Zeile",

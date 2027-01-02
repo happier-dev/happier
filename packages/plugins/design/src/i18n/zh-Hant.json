@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "建立設計",
   "plugins.design.ui.preparingFormats": "正在準備格式…",
   "plugins.design.ui.askAgentToFillRows": "請代理填寫列",
+  "plugins.design.ui.bulkSetup": "來源與輸出",
   "plugins.design.ui.bulkOutput": "批次輸出",
   "plugins.design.ui.oneWork": "一個設計",
   "plugins.design.ui.oneWorkPerRow": "每列一個設計",

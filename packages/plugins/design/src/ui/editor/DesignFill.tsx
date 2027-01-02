@@ -1661,6 +1661,7 @@ export function DesignFill(props: {
   const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
   const [editingPhoneRow, setEditingPhoneRow] = useState(false);
+  const [bulkSetupOpen, setBulkSetupOpen] = useState(Boolean(fill.bulkImportProblem));
   const resetBulkSelection = () => {
     setSelected(0);
     setEditingPhoneRow(false);
@@ -2033,6 +2034,13 @@ export function DesignFill(props: {
       {failure.message}
     </p>
   ) : null;
+  // On a phone the rows come first. What they come from and what they become is set up once, one press away.
+  const phoneSetupShown = !bulk.bulk || bulkSetupOpen;
+  const phoneSource = <>
+    <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} compact />
+    {askAgent}
+  </>;
+  const phoneOutput = <>{formatPicker}{outputChoice}{bulkMapping}</>;
   const stripProps = {
     work: bulkWork,
     media: bulkMedia,
@@ -2134,7 +2142,7 @@ export function DesignFill(props: {
                 className="phone"
               />
             ) : null}
-            <DesignSheet label={say('plugins.design.ui.rows', 'Rows')} detent="large">
+            <DesignSheet label={say('plugins.design.ui.rows', 'Rows')} detent={phoneSetupShown ? 'large' : 'medium'}>
               <div className="dce-sheethead">
                 <b>{say('plugins.design.ui.rows', 'Rows')}</b>
                 {bulk.bulk ? (
@@ -2160,12 +2168,17 @@ export function DesignFill(props: {
                 {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected} source={bulk.bulk.source}
                   {...bulkPictureControls} mapping={bulk.bulk.mapping} record={phoneRecord}
                   row={bulk.entryAt(selected)?.row} onCellChange={draft.cancelBulkFileRead} onEdit={bulk.edit} /> : null}
-                <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} compact />
-                {askAgent}
-                <div className="dcf-acts">{addRow}</div>
-                {formatPicker}
-                {outputChoice}
-                {bulkMapping}
+                {bulk.bulk ? <>
+                  <div className="dcf-acts">{addRow}</div>
+                  <details className="dcf-setup" open={bulkSetupOpen} onToggle={event => setBulkSetupOpen(event.currentTarget.open)}>
+                    <summary>{say('plugins.design.ui.bulkSetup', 'Source and output')}<DesignIcon name="chevD" size={16} /></summary>
+                    <div className="in">{phoneSource}{phoneOutput}</div>
+                  </details>
+                </> : <>
+                  {phoneSource}
+                  <div className="dcf-acts">{addRow}</div>
+                  {phoneOutput}
+                </>}
               </div>
               <div className="dcf-foot">{downloadSlides}{createSlides}</div>
             </DesignSheet>
@@ -2446,6 +2459,13 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-phone .dce-sheet .dcf-foot{margin:0 -16px;padding:12px 16px calc(env(safe-area-inset-bottom,0px) + 12px)}
 .dcf-phone .dcf-in{font-size:16px}
 .dcf-prows{flex:1;min-height:120px;margin:0 -16px}
+.dcf-setup{flex:none;border-top:1px solid var(--dce-divider)}
+.dcf-setup summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;margin:0 -8px;padding:8px;border-radius:8px;list-style:none;font-weight:var(--dce-medium);overflow-wrap:anywhere;cursor:pointer}
+.dcf-setup summary::-webkit-details-marker{display:none}
+.dcf-setup summary svg{flex:none;color:var(--dce-text3);transition:transform 160ms var(--dce-ease)}
+.dcf-setup[open] summary svg{transform:rotate(180deg)}
+.dce-sheet .dcf-setup .dce-seg button{height:auto;min-height:32px;white-space:normal}
+.dcf-setup .in{display:flex;flex-direction:column;gap:12px;padding-top:4px}
 .dcf-prow{position:absolute;left:0;right:0;display:flex;align-items:center;gap:12px;padding:0 16px;text-align:left}
 .dcf-prow + .dcf-prow{border-top:1px solid var(--dce-divider)}
 .dcf-prow .n{width:16px;color:var(--dce-text3);font-variant-numeric:tabular-nums;text-align:right}
@@ -2454,5 +2474,5 @@ ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-prow .x span{font-size:var(--dce-meta-size);color:var(--dce-text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dcf-prow.on{background:color-mix(in srgb,var(--dce-sel) 10%,transparent)}
 .dcf-prow.err .x b{color:var(--happier-plugin-color-red,#FF3B30)}
-@media (prefers-reduced-motion:reduce){.dcf-slide .dcf-frb{transition:none}}
+@media (prefers-reduced-motion:reduce){.dcf-slide .dcf-frb,.dcf-setup summary svg{transition:none}}
 `;

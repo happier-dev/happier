@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "Создать дизайн",
   "plugins.design.ui.preparingFormats": "Подготовка форматов…",
   "plugins.design.ui.askAgentToFillRows": "Попросить агента заполнить строки",
+  "plugins.design.ui.bulkSetup": "Источник и результат",
   "plugins.design.ui.bulkOutput": "Пакетный результат",
   "plugins.design.ui.oneWork": "Один дизайн",
   "plugins.design.ui.oneWorkPerRow": "По одному дизайну на строку",

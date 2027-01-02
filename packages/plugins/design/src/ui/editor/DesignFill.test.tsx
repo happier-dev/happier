@@ -2593,6 +2593,26 @@ describe('Design Fill', () => {
     expect(getComputedStyle(form).overflowY).toBe('auto');
   });
 
+  it('Bulk (phone): loaded rows leave room for the drawing, and source and output open on request', async () => {
+    const kit = await mountKit('touch');
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const sheet = () => kit.host.querySelector<HTMLElement>('.dce-sheet[aria-label="Rows"]')!;
+    expect(sheet().classList.contains('large')).toBe(true);
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, 'headline\nFirst slide\nSecond slide');
+    await kit.press('Use rows');
+    expect(sheet().classList.contains('medium')).toBe(true);
+    const setup = sheet().querySelector('details')!;
+    expect(setup.open).toBe(false);
+    expect(setup.querySelector('.dcf-prows')).toBeNull();
+    await act(async () => setup.querySelector('summary')!.click());
+    await vi.waitFor(() => expect(sheet().classList.contains('large')).toBe(true));
+    expect(setup.open).toBe(true);
+    await kit.press('Create 2 slides');
+    expect(kit.applied).toHaveLength(1);
+  });
+
   it('phone: each format has a named pager control above the Fill form', async () => {
     const kit = await mountKit('touch');
     await kit.press('Fill');

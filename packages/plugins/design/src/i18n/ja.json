@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "デザインを作成",
   "plugins.design.ui.preparingFormats": "フォーマットを準備中…",
   "plugins.design.ui.askAgentToFillRows": "エージェントに行の入力を頼む",
+  "plugins.design.ui.bulkSetup": "ソースと出力",
   "plugins.design.ui.bulkOutput": "一括の出力",
   "plugins.design.ui.oneWork": "1 つのデザイン",
   "plugins.design.ui.oneWorkPerRow": "1 行につき 1 デザイン",

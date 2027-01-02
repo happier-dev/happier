@@ -805,6 +805,7 @@
   "plugins.design.ui.createDesign": "创建设计",
   "plugins.design.ui.preparingFormats": "正在准备格式…",
   "plugins.design.ui.askAgentToFillRows": "让智能体填写行",
+  "plugins.design.ui.bulkSetup": "来源和输出",
   "plugins.design.ui.bulkOutput": "批量输出",
   "plugins.design.ui.oneWork": "一个设计",
   "plugins.design.ui.oneWorkPerRow": "每行一个设计",
