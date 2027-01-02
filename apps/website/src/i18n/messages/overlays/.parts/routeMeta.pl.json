@@ -15,7 +15,7 @@
   },
   "/agents/claude-code": {
     "title": "Aplikacja open source dla Claude Code — Happier",
-    "description": "Uruchom Claude Code na własnym komputerze i steruj nim z telefonu, przeglądarki lub pulpitu. Open source, szyfrowanie end-to-end, licencja MIT.",
+    "description": "Uruchom Claude Code na własnym komputerze i steruj nim z telefonu, przeglądarki lub pulpitu. Open source, szyfrowanie end-to-end, własny hosting.",
     "ogTitle": "Aplikacja open source dla Claude Code",
     "ogDescription": "Claude Code działa dalej na twoim własnym komputerze, zalogowany na twoje własne konto Anthropic. Happier daje mu telefon, kartę przeglądarki i okno na pulpicie.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
@@ -31,12 +31,12 @@
     "title": "Aplikacja open source dla OpenCode — telefon i pulpit",
     "description": "OpenCode działa na sprzęcie, który kontrolujesz, z twoimi poświadczeniami opencode auth. Happier dokłada klienty na telefon, przeglądarkę i pulpit.",
     "ogTitle": "Aplikacja open source dla OpenCode",
-    "ogDescription": "OpenCode jest open source. Happier jest open source, na licencji MIT i do samodzielnego hostowania. Żadne z nich nie potrzebuje serwera, nad którym nie masz kontroli.",
+    "ogDescription": "OpenCode jest open source. Happier to aplikacja open source, którą możesz hostować samodzielnie. Żadne z nich nie potrzebuje serwera, nad którym nie masz kontroli.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/agents/cursor": {
     "title": "Uruchom Cursor Agent CLI z telefonu — Happier",
-    "description": "Plik binarny cursor-agent na twoim komputerze albo serwerze, z rozmową, diffami i zatwierdzeniami na telefonie. Open source, licencja MIT.",
+    "description": "Plik binarny cursor-agent na twoim komputerze albo serwerze, z rozmową, diffami i zatwierdzeniami na telefonie. Aplikacja open source.",
     "ogTitle": "Uruchom Cursor Agent CLI z telefonu",
     "ogDescription": "Cursor dostarcza agenta headless, który nie potrzebuje okna edytora. Happier uruchamia go na twoim komputerze i przenosi rozmowę na twój telefon.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
@@ -57,7 +57,7 @@
   },
   "/agents/kimi": {
     "title": "Kimi CLI z telefonu, przeglądarki lub pulpitu",
-    "description": "Terminalowy agent kodujący Moonshota zostaje na twoim komputerze, a ty czytasz go i sterujesz nim skądkolwiek. Darmowy, MIT, szyfrowany end-to-end.",
+    "description": "Terminalowy agent kodujący Moonshota zostaje na twoim komputerze, a ty czytasz go i sterujesz nim skądkolwiek. Darmowy, open source, szyfrowany end-to-end.",
     "ogTitle": "Kimi CLI z telefonu, przeglądarki lub pulpitu",
     "ogDescription": "Terminalowy agent Moonshota zostaje na twoim komputerze. Rozmowa jedzie wszędzie tam, gdzie ty, zaszyfrowana po drodze.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
@@ -85,16 +85,16 @@
   },
   "/agents/pi": {
     "title": "Aplikacja open source dla Pi Coding Agent",
-    "description": "Pi przynosi twoje własne klucze API; Happier przynosi klienty na telefon, przeglądarkę i pulpit. Żadne nie trzyma kluczy na serwerze. Licencja MIT.",
+    "description": "Pi przynosi twoje własne klucze API; Happier przynosi klienty na telefon, przeglądarkę i pulpit. Żadne nie trzyma kluczy na serwerze. Open source.",
     "ogTitle": "Aplikacja open source dla Pi Coding Agent",
     "ogDescription": "Pi przynosi własne klucze i żadnego własnego modelu. Happier przynosi telefon, przeglądarkę i aplikację desktopową, i żadnego serwera pośrodku.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/agents/grok": {
     "title": "Grok Build CLI z telefonu — Happier",
-    "description": "Kodujące CLI od xAI na twoim własnym komputerze, sterowane z każdego urządzenia. Integracja jest eksperymentalna i strona nazywa jej dzisiejsze braki.",
+    "description": "Kodujące CLI od xAI na twoim komputerze, sterowane z każdego urządzenia. Planuj, forkuj i cofaj sesje Groka z telefonu, na własnym koncie xAI.",
     "ogTitle": "Grok Build CLI z telefonu albo zza biurka",
-    "ogDescription": "Kodujące CLI od xAI, działające na twoim własnym komputerze na twoim własnym koncie xAI. Integracja z Happierem jest eksperymentalna i ta strona mówi to, zanim cokolwiek zainstalujesz.",
+    "ogDescription": "Kodujące CLI od xAI, działające na twoim własnym komputerze na twoim własnym koncie xAI. Planuj z nim, forkuj rozmowę albo cofaj się w niej i śledź to wszystko z telefonu.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/vs/claude-code-remote-control": {
@@ -141,14 +141,14 @@
   },
   "/plans": {
     "title": "Plany i cennik — Happier",
-    "description": "Całe oprogramowanie Happier jest darmowe na licencji MIT. Płać tylko za to, co utrzymuje dla Ciebie Happier Cloud: Plus, Pro · Always-On i Team.",
+    "description": "Porównaj darmowy własny hosting, plany Happier Cloud i Supporter Pack.",
     "ogTitle": "Plany Happier — Całe oprogramowanie za darmo",
     "ogDescription": "Uruchamiaj na własnym serwerze bez limitów lub korzystaj z Happier Cloud za darmo. Plany miesięczne na dłuższą historię i Always-On.",
     "ogImageAlt": "Znak słowny Happier z angielskim hasłem o jednym kliencie dla każdego agenta programistycznego AI."
   },
   "/open": {
     "title": "Filozofia otwartego oprogramowania — Happier",
-    "description": "Sprawdź, dlaczego Happier korzysta z licencji MIT, jak finansuje rozwój i jak możesz pomóc utrzymać bezpłatny dostęp do oprogramowania.",
+    "description": "Przeczytaj, co Happier obiecuje w sprawie oprogramowania open source, jak finansuje rozwój i jak możesz pomóc, żeby pozostało darmowe.",
     "ogTitle": "Jak Happier pozostaje darmowy — Open source",
     "ogDescription": "Pięć zobowiązań dotyczących otwartego kodu i trzy sposoby wspierania Happier.",
     "ogImageAlt": "Znak słowny Happier z angielskim hasłem o jednym kliencie dla każdego agenta programistycznego AI."

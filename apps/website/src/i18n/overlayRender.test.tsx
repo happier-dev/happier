@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 import { LocaleProvider } from './index';
 import { AgentsIndex } from '../pages/AgentsIndex';
-import { UPCOMING_LABEL } from '../data/availability';
 import { PAGE_PROSE } from '../data/pageProse';
 import { registerOverlay, siteDataFor } from './siteData';
 import zhHansOverlay from './messages/overlays/zh-Hans.json';
@@ -38,7 +37,7 @@ describe('a translated string reaches rendered HTML', () => {
     // What is being proved is that the overlay REACHES the page; the wording is
     // the translator's business and changes without the mechanism changing.
     const overlay = zhHansOverlay as Record<string, string>;
-    const chinese = overlay['availability.UPCOMING_LABEL'];
+    const chinese = overlay['pageProse.PAGE_PROSE.agentsIndex.p10'];
     const chinesePageProse = overlay['pageProse.PAGE_PROSE.agentsIndex.p0'];
 
     it('renders the English label under the default locale', () => {
@@ -47,7 +46,7 @@ describe('a translated string reaches rendered HTML', () => {
                 <AgentsIndex />
             </LocaleProvider>,
         );
-        expect(markup).toContain(UPCOMING_LABEL);
+        expect(markup).toContain(PAGE_PROSE.agentsIndex.p10);
         expect(markup).not.toContain(chinese);
     });
 
@@ -62,7 +61,7 @@ describe('a translated string reaches rendered HTML', () => {
             'the zh-Hans overlay did not reach the page — AgentsIndex is probably still ' +
                 'importing the data module directly instead of calling useSiteData()',
         ).toContain(chinese);
-        expect(markup).not.toContain(UPCOMING_LABEL);
+        expect(markup).not.toContain(PAGE_PROSE.agentsIndex.p10);
     });
 
     it('renders lifted page prose through the locale overlay instead of its static source import', () => {
@@ -78,7 +77,7 @@ describe('a translated string reaches rendered HTML', () => {
     });
 
     it('falls back to English for every string the overlay does not cover', () => {
-        registerOverlay('zh-Hans', { 'availability.UPCOMING_LABEL': chinese });
+        registerOverlay('zh-Hans', { 'pageProse.PAGE_PROSE.agentsIndex.p10': chinese });
         try {
             const markup = renderToStaticMarkup(
                 <LocaleProvider locale="zh-Hans" path="/zh/agents">
@@ -87,7 +86,7 @@ describe('a translated string reaches rendered HTML', () => {
             );
             expect(markup).toContain(chinese);
             expect(markup).toContain(PAGE_PROSE.agentsIndex.p8);
-            expect(markup).not.toContain(UPCOMING_LABEL);
+            expect(markup).not.toContain(PAGE_PROSE.agentsIndex.p10);
         } finally {
             registerOverlay('zh-Hans', overlay);
         }

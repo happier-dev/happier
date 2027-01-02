@@ -15,7 +15,7 @@
   },
   "/agents/claude-code": {
     "title": "Aplicació de codi obert per a Claude Code — Happier",
-    "description": "Executa Claude Code al teu ordinador i dirigeix-lo des del telèfon, el navegador o l’escriptori. Codi obert, xifrat d’extrem a extrem, llicència MIT.",
+    "description": "Executa Claude Code al teu ordinador i dirigeix-lo des del telèfon, el navegador o l’escriptori. Codi obert, xifrat d’extrem a extrem, autoallotjable.",
     "ogTitle": "Aplicació de codi obert per a Claude Code",
     "ogDescription": "Claude Code continua executant-se al teu propi ordinador, amb la sessió iniciada amb el teu propi compte d’Anthropic. Happier li dona un telèfon, una pestanya del navegador i una finestra d’escriptori.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
@@ -31,12 +31,12 @@
     "title": "OpenCode al telèfon i a l’escriptori — Happier",
     "description": "OpenCode s’executa en maquinari teu, amb les teves credencials d’opencode auth. Happier hi afegeix clients mòbils, web i d’escriptori sobre un relay teu.",
     "ogTitle": "Aplicació de codi obert per a OpenCode",
-    "ogDescription": "OpenCode és de codi obert. Happier és de codi obert, amb llicència MIT i autoallotjable. Cap dels dos necessita un servidor que no controlis.",
+    "ogDescription": "OpenCode és de codi obert. Happier és una aplicació de codi obert i autoallotjable. Cap dels dos necessita un servidor que no controlis.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/agents/cursor": {
     "title": "Executa Cursor Agent CLI des del telèfon — Happier",
-    "description": "El binari cursor-agent sense interfície al teu ordinador o servidor, amb la conversa, els diffs i les aprovacions al telèfon. Codi obert i llicència MIT.",
+    "description": "El binari cursor-agent sense interfície al teu ordinador o servidor, amb la conversa, els diffs i les aprovacions al telèfon. Aplicació de codi obert.",
     "ogTitle": "Executa Cursor Agent CLI des del teu telèfon",
     "ogDescription": "Cursor distribueix un agent sense interfície que no necessita la finestra de l’editor. Happier l’executa al teu ordinador i posa la conversa al teu telèfon.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
@@ -57,7 +57,7 @@
   },
   "/agents/kimi": {
     "title": "Kimi CLI des del telèfon, el navegador o l’escriptori",
-    "description": "L’agent de terminal de Moonshot es queda al teu ordinador i el llegeixes i dirigeixes des d’on siguis. Gratuït, llicència MIT i xifrat d’extrem a extrem.",
+    "description": "L’agent de terminal de Moonshot es queda al teu ordinador i el llegeixes i dirigeixes des d’on siguis. Gratuït, de codi obert i xifrat d’extrem a extrem.",
     "ogTitle": "Kimi CLI des del telèfon, el navegador o l’escriptori",
     "ogDescription": "L’agent de terminal de Moonshot es queda al teu ordinador. La conversa va allà on vas tu, xifrada pel camí.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
@@ -85,16 +85,16 @@
   },
   "/agents/pi": {
     "title": "Aplicació de codi obert per al Pi Coding Agent",
-    "description": "Pi porta les teves claus d’API; Happier porta els clients de telèfon, navegador i escriptori. Cap dels dos les guarda en un servidor. Llicència MIT.",
+    "description": "Pi porta les teves claus d’API; Happier porta els clients de telèfon, navegador i escriptori. Cap dels dos les guarda en un servidor. Codi obert.",
     "ogTitle": "Aplicació de codi obert per al Pi Coding Agent",
     "ogDescription": "Pi porta les seves pròpies claus i cap model propi. Happier porta el telèfon, el navegador i l’aplicació d’escriptori, i cap servidor pel mig.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/agents/grok": {
     "title": "Grok Build CLI des del telèfon — Happier",
-    "description": "La CLI de programació de xAI al teu ordinador, dirigida des de qualsevol dispositiu. La integració és experimental i la pàgina diu què encara no admet.",
+    "description": "La CLI de programació de xAI al teu ordinador, dirigida des de qualsevol dispositiu. Planifica, bifurca i rebobina des del telèfon, amb el teu compte xAI.",
     "ogTitle": "Grok Build CLI des del telèfon o des de l’escriptori",
-    "ogDescription": "La CLI de programació de xAI, executant-se al teu propi ordinador amb el teu propi compte de xAI. La integració amb Happier és experimental, i aquesta pàgina ho diu abans que instal·lis res.",
+    "ogDescription": "La CLI de programació de xAI, executant-se al teu propi ordinador amb el teu propi compte de xAI. Planifica-hi, bifurca una conversa o torna-hi enrere, i segueix-ho tot des del telèfon.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/vs/claude-code-remote-control": {
@@ -141,14 +141,14 @@
   },
   "/plans": {
     "title": "Plans i preus — Happier",
-    "description": "Tot el programari de Happier és gratuït amb llicència MIT. Paga només pel que Happier Cloud opera per a tu: Plus, Pro · Always-On, Team i Supporter Pack.",
+    "description": "Compara l’autoallotjament gratuït, els plans de Happier Cloud i el Supporter Pack.",
     "ogTitle": "Plans de Happier — Tot el programari, gratuït",
     "ogDescription": "Autoallotja amb els teus límits o fes servir Happier Cloud debades. Plans mensuals per a historial llarg, Always-On i servidors.",
     "ogImageAlt": "Logotip tipogràfic de Happier amb el lema en anglès sobre un sol client per a cada agent de programació amb IA."
   },
   "/open": {
     "title": "Filosofia de codi obert — Happier",
-    "description": "Descobreix per què Happier usa la llicència MIT, com es finança el desenvolupament i com pots ajudar a mantenir el programari gratuït.",
+    "description": "Llegeix què promet Happier sobre el programari de codi obert, com en finança el desenvolupament i com pots ajudar a mantenir-lo gratuït.",
     "ogTitle": "Com Happier continua sent gratuït — Open source",
     "ogDescription": "Cinc promeses per mantenir el programari obert i tres maneres de donar suport a Happier.",
     "ogImageAlt": "Logotip tipogràfic de Happier amb el lema en anglès sobre un sol client per a cada agent de programació amb IA."

@@ -15,7 +15,7 @@
   },
   "/agents/claude-code": {
     "title": "Claude Code のためのオープンソースアプリ",
-    "description": "Claude Code を自分のコンピューターで動かし、スマートフォンやブラウザーから操作。MIT ライセンスのオープンソース。",
+    "description": "Claude Code を自分のコンピューターで動かし、スマートフォンやブラウザーから操作。オープンソース、エンドツーエンド暗号化、セルフホスト可能。",
     "ogTitle": "Claude Code のためのオープンソースアプリ",
     "ogDescription": "Claude Code は自分の Anthropic アカウントでサインインしたまま、自分のコンピューターで動き続けます。Happier はそこにスマートフォンとブラウザータブとデスクトップウィンドウを与えます。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
@@ -31,12 +31,12 @@
     "title": "OpenCode のためのオープンソースアプリ",
     "description": "OpenCode を自分が管理するハードウェアで動かし、セルフホスト可能なリレー越しにスマートフォンとデスクトップから操作。",
     "ogTitle": "OpenCode のためのオープンソースアプリ",
-    "ogDescription": "OpenCode はオープンソースです。Happier もオープンソースで、MIT ライセンスであり、セルフホストできます。どちらも、自分の管理下にないサーバーを必要としません。",
+    "ogDescription": "OpenCode はオープンソースです。Happier はオープンソースのアプリで、セルフホストできます。どちらも、自分の管理下にないサーバーを必要としません。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
   },
   "/agents/cursor": {
     "title": "Cursor Agent CLI をスマートフォンから",
-    "description": "ヘッドレスな cursor-agent を自分のコンピューターやサーバーで動かし、会話、差分、承認はスマートフォンで。MIT ライセンス。",
+    "description": "ヘッドレスな cursor-agent を自分のコンピューターやサーバーで動かし、会話、差分、承認はスマートフォンで。オープンソースのアプリ。",
     "ogTitle": "Cursor Agent CLI をスマートフォンから動かす",
     "ogDescription": "Cursor は、エディターウィンドウを必要としないヘッドレスなエージェントを提供しています。Happier はそれをあなたのコンピューターで実行し、会話をスマートフォンに届けます。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
@@ -57,7 +57,7 @@
   },
   "/agents/kimi": {
     "title": "Kimi CLI をスマートフォンやブラウザーで",
-    "description": "Moonshot のターミナルエージェントはコンピューターに留まり、どこからでも読んで方向づけられます。MIT ライセンス。",
+    "description": "Moonshot のターミナルエージェントはコンピューターに留まり、どこからでも読んで方向づけられます。無料のオープンソースアプリ、エンドツーエンド暗号化。",
     "ogTitle": "スマートフォン、ブラウザー、デスクトップから Kimi CLI を",
     "ogDescription": "Moonshot のターミナルエージェントは、あなたのコンピューターに留まります。会話は暗号化されたまま、あなたが行く先へついていきます。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
@@ -92,9 +92,9 @@
   },
   "/agents/grok": {
     "title": "Grok Build CLI をスマートフォンから",
-    "description": "xAI のコーディング CLI を自分のコンピューターで動かし、どのデバイスからでも操作。統合は実験的で、未対応の点も明示。",
+    "description": "xAI のコーディング CLI を自分のコンピューターで動かし、どのデバイスからでも操作。Grok セッションの計画、フォーク、巻き戻しをスマートフォンから、自分の xAI アカウントで。",
     "ogTitle": "スマートフォンから、あるいはデスクから Grok Build CLI を",
-    "ogDescription": "xAI のコーディング CLI を、自分の xAI アカウントで、自分のコンピューター上で動かします。Happier の統合は実験的であり、このページは何かをインストールする前にそう伝えます。",
+    "ogDescription": "xAI のコーディング CLI を、自分の xAI アカウントで、自分のコンピューター上で動かします。計画を立て、会話をフォークしたり前に戻ったりして、そのすべてをスマートフォンから追えます。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
   },
   "/vs/claude-code-remote-control": {
@@ -141,7 +141,7 @@
   },
   "/plans": {
     "title": "プランと料金 — Happier",
-    "description": "HappierのすべてのソフトウェアはMITライセンスで無料です。Plus、Pro · Always-On、Team、Supporter Packなど、Happier Cloudが代行運用する分だけ月額でお支払いいただけます。",
+    "description": "無料のセルフホスト、Happier Cloud の各プラン、Supporter Pack を比較できます。それぞれに含まれる内容と料金をまとめて確認できます。",
     "ogTitle": "Happier プラン — すべてのソフトウェアを無料で",
     "ogDescription": "セルフホストで自由に上限を設定することも、Happier Cloudを無料で使うこともできます。長期履歴、Always-On、サーバー監視に対応したシンプルな月額プランです。",
     "ogImageAlt": "すべてのAIコーディングエージェントを1つのクライアントで扱う英語タグライン付きのHappierワードマーク。"

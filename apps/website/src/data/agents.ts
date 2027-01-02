@@ -365,9 +365,7 @@ export const UNLISTED_AGENTS: Record<string, string> = {
 /**
  * Agents that exist in the unreleased tree and NOT in the released build.
  *
- * They are named because pretending they are not being worked on would be its
- * own small dishonesty. They are labelled because a reader who installs today
- * gets none of them. Everything renders behind UPCOMING_LABEL, and
+ * /agents lists them below the grid as what they are in the finished product, without a release or a "coming" label;
  * availability.test.ts fails the build if one of them turns up in AGENTS, in
  * AGENT_META, in the route table, or in any of the counted sets.
  *
@@ -415,7 +413,7 @@ export const UPCOMING_AGENTS: ReadonlyArray<UpcomingAgent> = [
         // source, and `pi` in the released manifest declares flavorAliases
         // ['pi-coding-agent'] with no mention of it
         // (remote-dev/packages/agents/src/manifest.ts:370-374).
-        note: 'oh-my-pi is a separate CLI from Pi, with its own binary and its own release repository. It arrives in the next version as an agent in its own right. Until that ships, the Pi page is about the pi binary, and nothing on this site runs omp.',
+        note: 'oh-my-pi is a separate CLI from Pi, with its own binary and its own release repository. Happier runs it as an agent of its own, with happier ohmypi. The Pi page is about the pi binary.',
     },
     {
         availability: 'upcoming',
@@ -425,7 +423,7 @@ export const UPCOMING_AGENTS: ReadonlyArray<UpcomingAgent> = [
         binary: 'coderabbit',
         // Dropped: "That is why it would not get a page like the thirteen
         // above." — our URL-minting policy, which is not the reader's question.
-        note: 'CodeRabbit is a review tool rather than a conversational coding agent, so even when it lands there is no session to open on your phone — it would be a tool run inside one.',
+        note: 'CodeRabbit is a review tool rather than a conversational coding agent. You choose it as a reviewer, and its findings stand beside those of your agents and teammates.',
     },
     {
         availability: 'upcoming',
@@ -433,7 +431,7 @@ export const UPCOMING_AGENTS: ReadonlyArray<UpcomingAgent> = [
         name: 'DeepSec',
         vendor: 'DeepSec',
         binary: 'deepsec',
-        note: 'DeepSec is a security-scanning tool run, on the same footing as CodeRabbit: no conversation, no session to carry between your devices. Named here for completeness, not as something you can use.',
+        note: 'DeepSec checks your code for security problems. Like CodeRabbit, it takes part in a review as a tool, and its findings stand in the same Review as everybody else’s.',
     },
 ];
 
@@ -931,7 +929,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         ],
         whatItDoes: [
             'Kiro is AWS’s agentic development CLI, and its documentation is explicitly about the Agent Client Protocol — convenient, because that is the protocol Happier speaks to it over. `happier kiro` runs the `kiro-cli` binary in the repository you point it at.',
-            'Everything about your AWS identity stays where it already was. Happier starts the process on your own computer, carries the conversation to your other devices encrypted, and gets out of the way. There is no gateway between the CLI and AWS, and nothing about your account is copied anywhere.',
+            'Your AWS identity stays where it already was, unless you import the sign-in into Connected Accounts. Happier starts the process on your own computer, carries the conversation to your other devices encrypted, and gets out of the way. There is no gateway between the CLI and AWS.',
             'The computer running it does not have to be the one in front of you. A development box, an EC2 instance or a machine in a cupboard is fine — install the Happier CLI there, start the session, and read it from a phone.',
             'Use device-code sign-in from Kiro settings when the machine running Kiro has no browser.',
             'Open External Sessions to browse and import saved Kiro CLI conversations from the Machine that ran them.',
@@ -951,7 +949,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Does Happier need AWS credentials?',
-                a: 'No. Happier launches `kiro-cli` as a subprocess and the CLI resolves your AWS identity itself, exactly as it does when you run it directly. Nothing about that reaches a Happier server.',
+                a: 'No. Happier launches `kiro-cli` as a subprocess and the CLI resolves your AWS identity itself, exactly as it does when you run it directly. If you would rather pick an account in Happier, import the sign-in into Connected Accounts.',
             },
             {
                 q: 'What if my organisation will not allow a third-party relay?',
@@ -1051,7 +1049,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         ],
         whatItDoes: [
             'Pi is a bring-your-own-key terminal coding agent: it does not ship a model, it drives whichever provider you have credentials for. `happier pi` runs it in your repository with the environment your shell already has.',
-            'That fits the way Happier works, because Happier does not hold those keys either. The agent process reads them on your computer, talks to the provider directly, and the only thing that crosses the network is an encrypted transcript going to your own devices.',
+            'That fits the way Happier works, because Happier does not need those keys. The agent process reads them on your computer, or uses an account you connected in Happier and picked for the session. It talks to the provider directly, and the only thing that crosses the network is an encrypted transcript going to your own devices.',
             'So the shape of a Pi session is: your keys, your computer, your repository, and a phone in your pocket that can read the conversation and answer it. Nothing in that list is rented from us, and the relay in the middle is one you can run yourself if you would rather not use ours.',
             'Rewind to a recorded Pi prompt to continue the same session from that point. Your workspace files stay as they are.',
         ],
@@ -1062,7 +1060,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Where do my API keys live?',
-                a: 'In your own environment on your own computer, which is where Pi reads them. Happier starts the process and does not copy, store or forward provider keys.',
+                a: 'In your own environment on your own computer, which is where Pi reads them. Happier starts the process and leaves them there. If you pick an account you connected in Happier instead, Happier writes that one into Pi’s own credentials file on this computer before it starts.',
             },
             {
                 q: 'Is this the same as oh-my-pi?',

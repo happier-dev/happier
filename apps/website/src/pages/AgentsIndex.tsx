@@ -20,19 +20,14 @@ import { Island } from '../islands';
  * that can be wrong about the product is worse than no table, and the honest
  * per-agent limits belong in the docs, which are versioned with the product.
  *
- * THREE STATES, ONE PAGE. The grid is the shipped set and nothing else. The
- * "not yet" band below it names the agents that exist only in the unreleased
- * tree, each behind UPCOMING_LABEL, because leaving them out entirely would be
- * its own kind of inaccuracy — they are being worked on — while putting them in
- * the grid would be the inaccuracy that actually costs someone an afternoon.
- * availability.test.ts renders this page and fails if an upcoming name ever
- * appears outside that band.
+ * ONE PAGE, THE FINISHED PRODUCT. The grid holds the agents with a page of their own; the band below it names the others.
+ * No release and no "coming" label: the site describes Happier as it will be when it ships (availability.test.ts).
  */
 export function AgentsIndex() {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
     const localeHref = useLocalePath();
 
-    const { agents: { AGENTS, UNLISTED_AGENTS, UPCOMING_AGENTS }, availability: { UPCOMING_LABEL } } = useSiteData();
+    const { agents: { AGENTS, UNLISTED_AGENTS, UPCOMING_AGENTS } } = useSiteData();
 
     return (
         <PageShell>
@@ -107,7 +102,7 @@ export function AgentsIndex() {
             </Prose>
 
             <Prose heading={PAGE_PROSE.agentsIndex.p10} data-section="agents-upcoming">
-                <P>{rich(PAGE_PROSE.agentsIndex.p4, undefined, { length: AGENTS.length })}</P>
+                <P>{rich(PAGE_PROSE.agentsIndex.p4)}</P>
                 <dl className="space-y-5">
                     {UPCOMING_AGENTS.map((agent) => (
                         <div key={agent.id}>
@@ -117,13 +112,6 @@ export function AgentsIndex() {
                                 </span>
                                 <span className="font-mono text-[12px]" style={{ color: 'var(--muted)' }}>
                                     {agent.vendor} · {agent.binary}
-                                </span>
-                                <span
-                                    className="rounded-full border px-2.5 py-[3px] text-[11.5px] font-medium"
-                                    style={{ borderColor: 'var(--card-border)', color: 'var(--muted)' }}
-                                    data-availability="upcoming"
-                                >
-                                    {UPCOMING_LABEL}
                                 </span>
                             </dt>
                             <dd

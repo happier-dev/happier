@@ -15,7 +15,7 @@
   },
   "/agents/claude-code": {
     "title": "Claude Code 的開源應用程式 — Happier",
-    "description": "在你自己的電腦上執行 Claude Code，並從手機、瀏覽器或桌面驅動它。開源、端對端加密、可自行架設、採用 MIT 授權。",
+    "description": "在你自己的電腦上執行 Claude Code，並從手機、瀏覽器或桌面驅動它。開源應用程式，端對端加密，也可以架設在你自己的伺服器上。",
     "ogTitle": "Claude Code 的開源應用程式",
     "ogDescription": "Claude Code 持續在你自己的電腦上執行，登入的是你自己的 Anthropic 帳號。Happier 為它加上手機、瀏覽器分頁和桌面視窗。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
@@ -31,12 +31,12 @@
     "title": "OpenCode 的開源應用程式 — 手機與桌面",
     "description": "OpenCode 在你掌控的硬體上執行，用你自己的 opencode auth 憑證。Happier 透過可自行架設的中繼站加上各裝置用戶端。",
     "ogTitle": "OpenCode 的開源應用程式",
-    "ogDescription": "OpenCode 是開源的。Happier 也是開源的，採用 MIT 授權，而且可以自行架設。兩者都不需要你無法掌控的伺服器。",
+    "ogDescription": "OpenCode 是開源的。Happier 是一款開源應用程式，而且可以自行架設。兩者都不需要你無法掌控的伺服器。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
   },
   "/agents/cursor": {
     "title": "Cursor Agent CLI 上手機 — Happier",
-    "description": "無頭的 cursor-agent 執行檔跑在你自己的電腦或伺服器上，對話、差異和核准則在你的手機上。開源，採用 MIT 授權。",
+    "description": "無頭的 cursor-agent 執行檔跑在你自己的電腦或伺服器上，對話、差異和核准則在你的手機上。Happier 是開源應用程式。",
     "ogTitle": "從手機執行 Cursor Agent CLI",
     "ogDescription": "Cursor 提供不需要編輯器視窗的無頭代理程式。Happier 在你的電腦上執行它，並把對話放到你的手機上。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
@@ -57,7 +57,7 @@
   },
   "/agents/kimi": {
     "title": "Kimi CLI 上手機、瀏覽器與桌面",
-    "description": "Kimi CLI 是 Moonshot 的終端機程式設計代理程式，留在你的電腦上，你從任何地方讀取並引導它。免費、MIT 授權、端對端加密。",
+    "description": "Kimi CLI 是 Moonshot 的終端機程式設計代理程式，留在你的電腦上，你從任何地方讀取並引導它。免費的開源應用程式，端對端加密。",
     "ogTitle": "從手機、瀏覽器或桌面使用 Kimi CLI",
     "ogDescription": "Moonshot 的終端機代理程式留在你的電腦上。對話則跟著你走，途中加密。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
@@ -85,16 +85,16 @@
   },
   "/agents/pi": {
     "title": "Pi Coding Agent 的開源應用程式",
-    "description": "Pi 帶來你自己的 API 金鑰；Happier 帶來手機、瀏覽器和桌面用戶端。兩者都不會把金鑰放在伺服器上。MIT 授權，可自行架設。",
+    "description": "Pi 帶來你自己的 API 金鑰；Happier 帶來手機、瀏覽器和桌面用戶端。兩者都不會把金鑰放在伺服器上。開源應用程式，可自行架設。",
     "ogTitle": "Pi Coding Agent 的開源應用程式",
     "ogDescription": "Pi 自備金鑰，卻不自備模型。Happier 帶來手機、瀏覽器和桌面應用程式，中間沒有伺服器。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
   },
   "/agents/grok": {
     "title": "Grok Build CLI 上手機 — Happier",
-    "description": "Grok Build CLI 跑在你自己的電腦上，用你自己的 xAI 帳號，可從任何裝置驅動。這個整合是實驗性的，本頁會點名它還缺什麼。",
+    "description": "Grok Build CLI 跑在你自己的電腦上，用你自己的 xAI 帳號，可從任何裝置驅動。從手機為 Grok 工作階段做規劃、分支和回溯。",
     "ogTitle": "從手機或座位上使用 Grok Build CLI",
-    "ogDescription": "xAI 的程式設計 CLI，用你自己的 xAI 帳號在你自己的電腦上執行。Happier 的整合是實驗性的，本頁在你安裝任何東西之前就先說明這點。",
+    "ogDescription": "xAI 的程式設計 CLI，用你自己的 xAI 帳號在你自己的電腦上執行。用它規劃、把對話分支或在對話中回溯，並從手機跟進這一切。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
   },
   "/vs/claude-code-remote-control": {
@@ -141,14 +141,14 @@
   },
   "/plans": {
     "title": "方案與定價 — Happier",
-    "description": "Happier 的全部軟體皆採用 MIT 授權且完全免費。你只需為由 Happier Cloud 代為運作的服務按月付費，包括 Plus、Pro · Always-On、Team 與 Supporter Pack。",
+    "description": "比較免費自行架設、Happier Cloud 的各個方案和 Supporter Pack，看看每種方式包含什麼、價格是多少，以及哪一種適合你和你的團隊。",
     "ogTitle": "Happier 方案 — 全部軟體免費開源",
     "ogDescription": "在自架伺服器上自由設定上限，或免費使用 Happier Cloud。按月方案涵蓋更長雲端歷史、Always-On 以及伺服器管理與監控，隨時可匯出或自架。",
     "ogImageAlt": "帶有關於「用一個用戶端連接所有 AI 程式設計代理」英文標語的 Happier 文字標誌。"
   },
   "/open": {
     "title": "開源理念 — Happier",
-    "description": "了解 Happier 為何採用 MIT 授權、專案如何籌募資金以持續開發，以及你可以透過哪些方式支持專案，讓軟體繼續免費開放給所有人使用。",
+    "description": "了解 Happier 對開源軟體作出了哪些承諾、專案如何籌募資金以持續開發，以及你可以透過哪些方式支持專案，讓它繼續保持免費。",
     "ogTitle": "Happier 如何保持免費 — 開源理念",
     "ogDescription": "了解 Happier 的五項開源承諾，以及透過託管服務、Supporter Pack 和 GitHub Sponsors 支持專案的三種方式。",
     "ogImageAlt": "帶有關於「用一個用戶端連接所有 AI 程式設計代理」英文標語的 Happier 文字標誌。"

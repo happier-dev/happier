@@ -6,7 +6,6 @@ import { AGENT_META, UPCOMING_AGENTS } from './agents';
 import {
     UNRELEASED_TREE_ENV_VAR,
     UPCOMING_LABEL,
-    UPCOMING_RELEASE,
     isShippedAgentId,
 } from './availability';
 import { readUnreleasedAgentIds, resolveUnreleasedTreeRoot } from './unreleasedTree';
@@ -82,61 +81,33 @@ describe('upcoming claims are backed by the unreleased registry', () => {
 
 });
 
-describe('an upcoming agent is never described as though it ran', () => {
+describe('/agents describes the finished product', () => {
     // `createElement(AgentsIndex)`, not `AgentsIndex()`. Calling a component as
     // a plain function runs its body with no React dispatcher, so the moment it
     // used a hook — useSiteData, for the translation overlay — useContext read
     // from null. This renders it as an element, which is what it always was.
     const markup = renderToStaticMarkup(createElement(AgentsIndex));
 
-    it('renders every upcoming agent behind the label', () => {
+    it('names every agent, without a release or a promise of one', () => {
         for (const agent of UPCOMING_AGENTS) {
             expect(markup, `/agents does not name '${agent.name}' at all`).toContain(agent.name);
+            expect(agent.note, agent.id).not.toMatch(/\b(next version|upcoming|coming|experimental|beta|until that|when it lands)\b|0\.[23]/i);
         }
-        const labels = markup.split(UPCOMING_LABEL).length - 1;
-        expect(
-            labels,
-            `/agents renders ${UPCOMING_AGENTS.length} upcoming agents but prints the ` +
-                `"${UPCOMING_LABEL}" label ${labels} times. Every one of them needs it.`,
-        ).toBe(UPCOMING_AGENTS.length);
+        expect(markup).not.toContain(UPCOMING_LABEL);
     });
 
-    it('names the release the reader would have to wait for', () => {
-        expect(markup).toContain(UPCOMING_RELEASE);
-    });
-
-    /**
-     * The label being present is not enough — it has to be attached to the
-     * right thing. This checks the upcoming names appear only AFTER the point
-     * where the shipped grid ends, so no amount of markup shuffling can move an
-     * unreleased agent into the list of ones you can install.
-     */
-    it('keeps upcoming agents out of the shipped grid', () => {
+    it('lists the agents without a page of their own below the grid', () => {
         // The page's own content. The sitewide 0.3 header (its Agents menu lists every bundled 0.3 Agent,
         // agentRoster.ts) sits outside <main> on every page and is not this page's shipped grid.
         const content = markup.slice(markup.indexOf('<main'), markup.lastIndexOf('</main>'));
         expect(content, '/agents renders its content inside <main>').not.toBe('');
         const gridEnd = content.indexOf('data-section="agents-upcoming"');
-        expect(gridEnd, 'the upcoming band is missing from /agents').toBeGreaterThan(-1);
+        expect(gridEnd, 'the second band is missing from /agents').toBeGreaterThan(-1);
         for (const agent of UPCOMING_AGENTS) {
             expect(
                 content.indexOf(agent.name),
-                `'${agent.name}' appears above the upcoming band, where every other name on ` +
-                    'the page is something you can install today',
+                `'${agent.name}' appears above its own band, among the agents that have a page`,
             ).toBeGreaterThan(gridEnd);
-        }
-    });
-
-    it('writes each note in the future tense, with a real reason', () => {
-        for (const agent of UPCOMING_AGENTS) {
-            expect(agent.note.length, `UPCOMING_AGENTS['${agent.id}'] needs a real note`).toBeGreaterThan(
-                120,
-            );
-            expect(
-                agent.note,
-                `UPCOMING_AGENTS['${agent.id}'] claims Happier runs it. It does not — that is ` +
-                    'what upcoming means.',
-            ).not.toMatch(/\bHappier (runs|supports|ships|integrates with)\b/);
         }
     });
 });

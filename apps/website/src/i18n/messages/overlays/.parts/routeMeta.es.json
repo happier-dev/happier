@@ -15,7 +15,7 @@
   },
   "/agents/claude-code": {
     "title": "App de código abierto para Claude Code — Happier",
-    "description": "Ejecuta Claude Code en tu ordenador y manéjalo desde el teléfono, el navegador o el escritorio. Código abierto, cifrado de extremo a extremo, licencia MIT.",
+    "description": "Ejecuta Claude Code en tu ordenador y manéjalo desde el teléfono, el navegador o el escritorio. Código abierto, cifrado de extremo a extremo, autoalojable.",
     "ogTitle": "App de código abierto para Claude Code",
     "ogDescription": "Claude Code sigue ejecutándose en tu propio ordenador, con la sesión iniciada en tu propia cuenta de Anthropic. Happier le da un teléfono, una pestaña del navegador y una ventana de escritorio.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
@@ -31,12 +31,12 @@
     "title": "App de código abierto para OpenCode — móvil y escritorio",
     "description": "OpenCode corre en hardware que controlas, con tus credenciales de opencode auth. Happier añade clientes móviles, web y de escritorio sobre un relay tuyo.",
     "ogTitle": "App de código abierto para OpenCode",
-    "ogDescription": "OpenCode es código abierto. Happier es código abierto, con licencia MIT y autoalojable. Ninguno de los dos necesita un servidor que no controles.",
+    "ogDescription": "OpenCode es código abierto. Happier es una aplicación de código abierto y autoalojable. Ninguno de los dos necesita un servidor que no controles.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
   "/agents/cursor": {
     "title": "Ejecuta Cursor Agent CLI desde tu teléfono — Happier",
-    "description": "El binario headless cursor-agent en tu ordenador o servidor, con la conversación, los diffs y aprobaciones en el teléfono. Código abierto, licencia MIT.",
+    "description": "El binario headless cursor-agent en tu ordenador o servidor, con la conversación, los diffs y aprobaciones en el teléfono. App de código abierto.",
     "ogTitle": "Ejecuta Cursor Agent CLI desde tu teléfono",
     "ogDescription": "Cursor distribuye un agente headless que no necesita la ventana del editor. Happier lo ejecuta en tu ordenador y pone la conversación en tu teléfono.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
@@ -57,7 +57,7 @@
   },
   "/agents/kimi": {
     "title": "Kimi CLI desde el teléfono, el navegador o el escritorio",
-    "description": "El agente de terminal de Moonshot se queda en tu ordenador y tú lo lees y diriges desde donde estés. Gratis, licencia MIT y cifrado de extremo a extremo.",
+    "description": "El agente de terminal de Moonshot se queda en tu ordenador y tú lo lees y diriges desde donde estés. Gratis, código abierto y cifrado de extremo a extremo.",
     "ogTitle": "Kimi CLI desde tu teléfono, tu navegador o tu escritorio",
     "ogDescription": "El agente de terminal de Moonshot se queda en tu ordenador. La conversación va donde vayas tú, cifrada por el camino.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
@@ -85,16 +85,16 @@
   },
   "/agents/pi": {
     "title": "App de código abierto para el Pi Coding Agent",
-    "description": "Pi trae tus claves de API; Happier trae clientes de móvil, navegador y escritorio. Ninguno guarda tus claves en un servidor. Licencia MIT y autoalojable.",
+    "description": "Pi trae tus claves de API; Happier trae clientes de móvil, navegador y escritorio. Ninguno guarda tus claves en un servidor. Código abierto, autoalojable.",
     "ogTitle": "App de código abierto para el Pi Coding Agent",
     "ogDescription": "Pi trae sus propias claves y ningún modelo propio. Happier trae el teléfono, el navegador y la app de escritorio, y ningún servidor en medio.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
   "/agents/grok": {
     "title": "Grok Build CLI desde tu teléfono — Happier",
-    "description": "La CLI de programación de xAI en tu ordenador, manejada desde cualquier dispositivo. La integración es experimental y esta página dice qué no soporta aún.",
+    "description": "La CLI de programación de xAI en tu ordenador, manejada desde cualquier dispositivo. Planifica, bifurca y rebobina desde el teléfono, con tu cuenta de xAI.",
     "ogTitle": "Grok Build CLI desde tu teléfono o tu escritorio",
-    "ogDescription": "La CLI de programación de xAI, ejecutándose en tu propio ordenador con tu propia cuenta de xAI. La integración de Happier es experimental, y esta página lo dice antes de que instales nada.",
+    "ogDescription": "La CLI de programación de xAI, ejecutándose en tu propio ordenador con tu propia cuenta de xAI. Planifica con ella, bifurca una conversación o vuelve atrás en ella, y sigue todo eso desde tu teléfono.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
   "/vs/claude-code-remote-control": {
@@ -141,14 +141,14 @@
   },
   "/plans": {
     "title": "Planes y precios — Happier",
-    "description": "Todo el software de Happier es gratis y con licencia MIT. Paga solo por lo que Happier Cloud opera por ti: Plus, Pro · Always-On, Team y Supporter Pack.",
+    "description": "Compara el autoalojamiento gratuito, los planes de Happier Cloud y el Supporter Pack.",
     "ogTitle": "Planes de Happier — Todo el software, gratis",
     "ogDescription": "Autoaloja con tus propios límites o usa Happier Cloud gratis. Planes mensuales para historial largo, Always-On y gestión de servidores.",
     "ogImageAlt": "Logotipo tipográfico de Happier con el lema en inglés sobre un único cliente para cada agente de programación con IA."
   },
   "/open": {
     "title": "Filosofía de código abierto — Happier",
-    "description": "Descubre por qué Happier usa la licencia MIT, cómo se financia el desarrollo y cómo puedes ayudar a que el software siga siendo gratuito.",
+    "description": "Lee qué promete Happier sobre el software de código abierto, cómo financia su desarrollo y cómo puedes ayudar a que siga siendo gratuito.",
     "ogTitle": "Cómo Happier sigue siendo gratis — Open source",
     "ogDescription": "Cinco compromisos con el código abierto y tres formas de apoyar a Happier.",
     "ogImageAlt": "Logotipo tipográfico de Happier con el lema en inglés sobre un único cliente para cada agente de programación con IA."
