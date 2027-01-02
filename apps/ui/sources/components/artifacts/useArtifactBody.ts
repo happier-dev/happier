@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -11,6 +10,8 @@ import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { sync, retainArtifactBodies } from '@/sync/sync';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
+
+import { artifactPreviewNeedsBytes } from './artifactPreviewBytes';
 
 export type ArtifactBodyState = 'ready' | 'loading' | 'missing' | 'failed';
 
@@ -51,8 +52,7 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
         && (readArtifactOwnerKey(artifact) === undefined || artifact.access === undefined);
     const requiresPreview = artifact !== null && artifact.isDecrypted !== false
         && (isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header)
-            || (artifact.body !== null && typeof artifact.body === 'object'
-                && resolveFileViewerKind({ path: artifact.title ?? '', mimeType: artifact.body.mime }).previewable));
+            || artifactPreviewNeedsBytes(artifact));
     const readPolicy = options?.readPolicy;
     const cachedReadRefused = readPolicy === 'addressed' && artifact !== null && artifact.isDecrypted
         && !needsBody && !needsAuthority && !isAddressedArtifactReadAllowedV1({

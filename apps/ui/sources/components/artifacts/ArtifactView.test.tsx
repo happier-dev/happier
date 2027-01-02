@@ -106,6 +106,7 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
 });
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ArtifactView } from './ArtifactView';
+import { useArtifactBody } from './useArtifactBody';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useDocCollaboration } from './useDocCollaboration';
 import { useArtifactTitleProjections } from './useArtifactTitleProjections';
@@ -222,6 +223,18 @@ function reviewDetailResponse(artifact: DecryptedArtifact) {
 }
 
 describe('Artifact composed view reads', () => {
+    it('reads the pictures of a design whose saved reference is already known', async () => {
+        const { head, bytes, reference } = await setup('design');
+        head.body = encodePlainArtifactStoredContent({ body: { ...reference, mime: 'application/vnd.happier.design-package.v1' } });
+        const known = await decryptArtifactWithBody({ artifact: head, encryption: null, artifactDataKeys: new Map() });
+        if (!known) throw new Error('The saved design must open');
+        act(() => getStorage().getState().addArtifact(known));
+        const hook = await renderHook(() => useArtifactBody(known.id, known));
+        await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().state).toBe('ready')); });
+        expect(hook.getCurrent().result?.binaryBytes).toEqual(bytes);
+        await hook.unmount();
+    });
+
     it('publishes the addressed Artifact record while reading without carrying its editor commands', async () => {
         const id = 'side-chat-record';
         const body = 'The shared garden keeps two cedar trees.';
