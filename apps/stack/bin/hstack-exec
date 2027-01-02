@@ -322,6 +322,9 @@ name_tests() { # checkout command...
   done
 }
 
+room_here() { free_memory "$keep"; cpu_room "${1-}" && [ "${memory:-1}" -gt 0 ]; } # [now]
+say_waiting() { say "waiting for memory and a load below $load_limit, then one start a second ($memory GB $what; load $load); keep this one, a second one is no faster"; }
+
 run_here() {
   # Searches and the like need no turn.
   case "${1##*/}" in rg|grep|find|git|ls|cat|jq|sed|awk|du|wc) exec "$@" ;; esac
@@ -329,21 +332,27 @@ run_here() {
   state=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/direct-tests
   keep=$(git -C "$root" config --int happier.directTestFreeMemory) || keep=10
   mkdir -p "$state/cache"
-  # As on a worker: a run starts while memory is free beyond the reserve and the host isn't overloaded.
   if [ -n "$large" ]; then limit=16G; else limit=$(git -C "$root" config happier.directTestMemory || echo 8G); fi
-  said=-120 asked=$(date +%s)
-  # One start every two seconds, so that each sees the work of those before it. The one-minute load shows that too late:
-  # on 2 January 2027 it fell below the limit and 29 waiting runs started at once.
-  while exec 8>"$state/start"; flock 8; free_memory "$keep"; ! cpu_room now || [ "${memory:-1}" -le 0 ]; do
-    exec 8>&-
-    if [ $((SECONDS - said)) -ge 120 ]; then
-      say "waiting for memory and a load below $load_limit ($memory GB $what; load $load); keep this one, a second one is no faster"
+  asked=$(date +%s)
+  # As on a worker: a run starts while memory is free beyond the reserve and the host isn't overloaded. Other commands than
+  # tests, type checks and builds don't wait.
+  case "$large $*" in ' '*test*|' '*spec*|' '*type*|' '*tsc*|' '*build*|[!\ ]*)
+    exec 8>"$state/line"
+    # Whoever waits holds this lock, so a run that finds it free and has room starts at once. Those that waited start one
+    # a second, each after the work of the one before it shows: on 2 January 2027 the load fell below the limit and 29
+    # waiting runs started at once, up to a load of 570.
+    if ! room_here || ! flock -n -s 8; then
+      exec 8>&-; exec 8>"$state/line"
+      say_waiting; until flock -w 120 8; do room_here now; say_waiting; done
       said=$SECONDS
+      until room_here now; do
+        if [ $((SECONDS - said)) -ge 120 ]; then say_waiting; said=$SECONDS; fi
+        sleep 1
+      done
+      sleep 1 >/dev/null 2>&1 &
     fi
-    sleep $((RANDOM % 5 + 1))
-  done
-  sleep 2 >/dev/null 2>&1 9>&- &
-  exec 8>&-
+    exec 8>&- ;;
+  esac
   # All runs share the modules Vitest transformed, one folder per installed set of dependencies. The folder in
   # place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
   VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum 2>/dev/null <"$root/node_modules/.pnpm/lock.yaml" | tr ' ' -)"

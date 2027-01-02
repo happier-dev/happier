@@ -685,7 +685,7 @@ test('a local run waits at the worker load limit and resumes above one task per 
 case "$*" in *loadavg*) cat ${base}/load ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
 `, { mode: 0o755 });
   writeFileSync(join(base, 'load'), '10');
-  const child = spawn(launcher, ['--local', '--', 'echo', 'ran'], { cwd: repo, env });
+  const child = spawn(launcher, ['--local', '--', 'echo', 'a.test.ts'], { cwd: repo, env });
   t.after(() => child.kill());
   const ended = once(child, 'close');
   let out = '', err = '';
@@ -696,32 +696,40 @@ case "$*" in *loadavg*) cat ${base}/load ;; *) PATH="\${PATH#*:}"; exec cut "$@"
   });
   assert.deepEqual(await ended, [0, null], err);
   assert.match(err, /load 10/);
-  assert.equal(out, 'ran\n');
+  assert.equal(out, 'a.test.ts\n');
 });
 
-test('waiting local runs start one after another, each after the work of the one before it shows', { skip, timeout: 60_000 }, async t => {
+test('local runs with room start at once, and those that waited one after another', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher } = checkout(t);
   execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
   writeFileSync(join(base, 'bin/nproc'), '#!/bin/sh\necho 4\n', { mode: 0o755 });
-  // The one-minute load is low; what counts are the tasks that want a core now.
   writeFileSync(join(base, 'bin/cut'), `#!/bin/sh
-case "$*" in '-d. '*loadavg) echo 1 ;; *loadavg) cat ${base}/now ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
+case "$*" in '-d. '*loadavg) cut -d/ -f1 ${base}/now ;; *loadavg) cat ${base}/now ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
 `, { mode: 0o755 });
-  writeFileSync(join(base, 'now'), '12/900');
-  const runs = [1, 2, 3].map(() => {
-    const child = spawn(launcher, ['--local', '--', 'date', '+%s%N'], { cwd: repo, env });
+  const three = () => [1, 2, 3].map(() => {
+    const child = spawn(launcher, ['--local', '--', 'sh', '-c', 'date +%s%N', 'a.test.ts'], { cwd: repo, env });
     t.after(() => child.kill());
     const run = { ended: once(child, 'close'), printed: '' };
     child.stdout.on('data', data => { run.printed += data; });
     run.waits = new Promise(resolve => child.stderr.on('data', data => { if (/load 12\b/.test(data)) resolve(); }));
     return run;
   });
+  const startsOf = async runs => {
+    for (const run of runs) assert.deepEqual(await run.ended, [0, null]);
+    return runs.map(run => Number(run.printed) / 1e9).sort((a, b) => a - b);
+  };
+  writeFileSync(join(base, 'now'), '9/900');
+  const free = await startsOf(three());
+  assert.ok(free[2] - free[0] < 2, free.join(' '));
+  writeFileSync(join(base, 'now'), '12/900');
+  const runs = three();
   for (const run of runs) await run.waits;
+  // A command that tests and builds nothing waits for nobody.
+  assert.equal(execFileSync(launcher, ['--local', '--', 'echo', 'ran'], { cwd: repo, env, encoding: 'utf8' }), 'ran\n');
   assert.deepEqual(runs.map(run => run.printed), ['', '', '']);
   writeFileSync(join(base, 'now'), '9/900');
-  for (const run of runs) assert.deepEqual(await run.ended, [0, null]);
-  const starts = runs.map(run => Number(run.printed) / 1e9).sort((a, b) => a - b);
-  assert.ok(starts[1] - starts[0] > 1.5 && starts[2] - starts[1] > 1.5, starts.join(' '));
+  const starts = await startsOf(runs);
+  assert.ok(starts[1] - starts[0] > 0.8 && starts[2] - starts[1] > 0.8, starts.join(' '));
 });
 
 test('local runs of both sizes start as soon as memory is free beyond the reserve', { skip, timeout: 60_000 }, async t => {
@@ -734,7 +742,7 @@ test('local runs of both sizes start as soon as memory is free beyond the reserv
 case "$*" in *MemAvailable*/proc/meminfo) cat ${join(base, 'free')} ;; *) PATH="\${PATH#*:}" exec awk "$@" ;; esac
 `, { mode: 0o755 });
   const runs = [['--large'], ['--local']].map(size => {
-    const child = spawn(command, [...size, '--', 'echo', 'ran'], { cwd: repo, env });
+    const child = spawn(command, [...size, '--', 'echo', 'a.test.ts'], { cwd: repo, env });
     t.after(() => child.kill());
     const run = { ended: once(child, 'close'), printed: '', said: '' };
     child.stdout.on('data', data => { run.printed += data; });
@@ -746,7 +754,7 @@ case "$*" in *MemAvailable*/proc/meminfo) cat ${join(base, 'free')} ;; *) PATH="
   writeFileSync(join(base, 'free'), '11');
   for (const run of runs) {
     assert.deepEqual(await run.ended, [0, null], run.said);
-    assert.equal(run.printed, 'ran\n');
+    assert.equal(run.printed, 'a.test.ts\n');
   }
 });
 
