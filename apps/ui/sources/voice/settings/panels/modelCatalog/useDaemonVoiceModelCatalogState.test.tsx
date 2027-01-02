@@ -542,33 +542,40 @@ describe('useDaemonVoiceModelCatalogState', () => {
             expect(result).toMatchObject({ ok: true, result: { status: 'completed', value: { roles: {
                 think: { status, code },
             } } } });
-        const { VoiceProviderSection } = await import('../VoiceProviderSection');
-        const screen = await renderScreen(<AuthProvider initialCredentials={{ token: 'token-1', secret: 'secret-1' }}>
-            <VoiceProviderSection voice={storage.getState().settings.voice} setVoice={() => {}}
-                happierVoiceSupported platformOs="ios" executionMachineId="machine-a" executionMachineSelectionKind="resolved" />
-        </AuthProvider>);
-        const panelThink = () => {
-            const pipeline: VoiceSettingsPipeline | undefined = screen.tree.root.findAll(node =>
-                node.props.testID === 'settings.voice.conversations.pipeline' && node.props.pipeline)[0]?.props.pipeline;
+        const capabilityRequests = () => requests
+            .filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))
+            .map(({ method, params }) => ({ method, params }));
+        const codexProbe = {
+            method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`,
+            params: { bypassCache: true, requests: [{ id: 'cli.codex', params: { includeLoginStatus: true } }] },
+        };
+        // The hub observes the result of the Action without running its own readiness check on mount.
+        const { VoiceSettingsIntentIndexScreen } = await import('../../VoiceSettingsIntentIndexScreen');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const hub = await renderScreen(<InjectedAuthProvider credentials={{ token: 'token-1', secret: 'secret-1' }}>
+            <VoiceSettingsIntentIndexScreen />
+        </InjectedAuthProvider>);
+        const hubThink = () => {
+            const pipeline: VoiceSettingsPipeline | undefined = hub.tree.root.findAll(node =>
+                node.props.testID === 'settings.voice.intent.conversations' && node.props.pipeline)[0]?.props.pipeline;
             return pipeline?.steps.find(step => step.roles.includes('think'))?.readiness;
         };
         try {
+            expect(capabilityRequests()).toEqual([]);
             const inFlight = inspect();
             await act(async () => { await probeStarted.promise; });
             try {
-                expect(panelThink()).toMatchObject({ code: 'runtime_unknown' });
+                expect(hubThink()).toMatchObject({ code: 'runtime_unknown' });
             } finally {
                 await act(async () => { failedProbe.resolve(); await inFlight; });
             }
             think(await inFlight, 'unavailable', 'runtime_unavailable');
-            expect(panelThink()).toMatchObject({ status: 'unavailable', code: 'runtime_unavailable', recoveryAction: 'retry' });
+            expect(hubThink()).toMatchObject({ status: 'unavailable', code: 'runtime_unavailable', recoveryAction: 'retry' });
         } finally {
-            await screen.unmount();
+            failedProbe.resolve();
+            await hub.unmount();
         }
-        expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))
-            .map(request => request.params)).toEqual([
-            { bypassCache: true, requests: [{ id: 'cli.codex', params: { includeLoginStatus: true } }] },
-        ]);
+        expect(capabilityRequests()).toEqual([codexProbe]);
 
         codexResult = codex;
         const ready = await inspect();
@@ -576,10 +583,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(ready).toMatchObject({ result: { value: { roles: { think: {
             selectedAgent: { title: 'Codex', needsSignIn: false },
         } } } } });
-        expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))).toMatchObject([
-            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { bypassCache: true, requests: [{ id: 'cli.codex' }] } },
-            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { bypassCache: true, requests: [{ id: 'cli.codex' }] } },
-        ]);
+        expect(capabilityRequests()).toEqual([codexProbe, codexProbe]);
 
         codexResult = signedOut;
         think(await inspect(), 'needs_setup', 'agent_signed_out');
@@ -589,9 +593,9 @@ describe('useDaemonVoiceModelCatalogState', () => {
         think(await inspect(), 'ready', 'ready');
 
         setMachine('machine-offline');
-        const probes = requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)).length;
+        const probes = capabilityRequests().length;
         think(await inspect(), 'unavailable', 'execution_machine_incompatible');
-        expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))).toHaveLength(probes);
+        expect(capabilityRequests()).toHaveLength(probes);
     });
 
     it('refuses an installed batch-only pack as the streaming conversation default through the existing Action', async () => {
