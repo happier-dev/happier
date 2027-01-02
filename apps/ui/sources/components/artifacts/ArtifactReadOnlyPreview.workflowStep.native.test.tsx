@@ -131,6 +131,30 @@ describe('a step of a Workflow in the native read-only preview', () => {
         expect(page()).toBeNull();
     });
 
+    it.each([390, 1024])('opens the same page from a step of the sentence, and keeps it open beside another view, at %s points', async width => {
+        const { screen, page } = await openPreview(width);
+        await screen.pressByTestIdAsync('workflow-preview-view:sentence');
+        const chip = 'workflow-preview-sentence-step:publish';
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findHostByTestId(chip)).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync(chip);
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(page()).not.toBeNull();
+        });
+        expect(screen.getTextContent()).toContain('Wait for you · Step 2 of 2');
+        // A phone's page covers the views; beside a tablet's pane they can still be changed.
+        if (width === 1024) {
+            await screen.pressByTestIdAsync('workflow-preview-view:list');
+            expect(screen.findHostByTestId(chip)).toBeNull();
+            expect(screen.getTextContent()).toContain('Wait for you · Step 2 of 2');
+        }
+        await screen.pressByTestIdAsync('workflow-preview-step-close');
+        expect(page()).toBeNull();
+    });
+
     it('goes back to the same list from its Back line', async () => {
         const { screen, page } = await openPreview();
         const list = screen.findHostByTestId('workflow-flow-node-draft');

@@ -77,6 +77,65 @@ describe('ArtifactReadOnlyPreview (native)', () => {
         expect(Boolean(firstBranchRail)).toBe(width === 390);
     });
 
+    it.each([390, 1024])('reads the same Workflow as a map, a list and a sentence on a %s-point native window', async width => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        onTestFinished(() => dimensions.mockRestore());
+        const document = { text: 'Ready?', references: [], attachments: [] };
+        const body = JSON.stringify(WorkflowDefinitionArtifactBodyV1Schema.parse({
+            kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+            definition: {
+                version: 1, inputs: [], defaults: {},
+                blocks: [{
+                    kind: 'parallel', id: 'release', failurePolicy: 'fail_stop',
+                    branches: [
+                        { id: 'approval', blocks: [{ kind: 'wait', id: 'ship', name: 'Approve the release', document }] },
+                        { id: 'notes', blocks: [{ kind: 'wait', id: 'publish', name: 'Publish the notes', document }] },
+                    ],
+                }],
+                alwaysAtEnd: [{ kind: 'wait', id: 'tidy', name: 'Close the release', document }],
+            },
+        }));
+        const screen = await renderScreen(
+            <ArtifactReadOnlyPreview artifact={{
+                id: 'store-preview:workflow:1', title: 'Release Flow', headerVersion: 1, bodyVersion: 1,
+                rawHeader: { kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 }, body,
+            }} />,
+        );
+        const tab = (view: string) => screen.findHostByTestId(`workflow-preview-view:${view}`);
+        const chosen = () => ['map', 'list', 'sentence'].filter(view => tab(view)?.props.accessibilityState?.selected === true
+            || tab(view)?.props['aria-selected'] === true);
+        const rails = () => screen.findByTestId('workflow-flow-group-release')
+            ?.findAll(node => String(node.props.testID).startsWith('workflow-flow-rail-release')).length ?? null;
+
+        expect(chosen()).toEqual([width === 390 ? 'list' : 'map']);
+
+        await screen.pressByTestIdAsync('workflow-preview-view:sentence');
+        // The view before it stays until the sentence can be drawn, so nothing collapses in between.
+        expect(screen.findByTestId('workflow-flow-group-release') ?? screen.findByTestId('workflow-preview-sentence')).not.toBeNull();
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 2 });
+            expect(screen.findByTestId('workflow-preview-sentence')).not.toBeNull();
+        });
+        expect(chosen()).toEqual(['sentence']);
+        expect(screen.findByTestId('workflow-flow-group-release')).toBeNull();
+        for (const step of ['ship', 'publish', 'tidy']) {
+            expect(screen.findByTestId(`workflow-preview-sentence-step:${step}`)).not.toBeNull();
+        }
+        // Named as the sentence names them, the steps after the run included.
+        expect(screen.getTextContent()).toContain('approve the release');
+
+        await screen.pressByTestIdAsync('workflow-preview-view:map');
+        await flushHookEffects({ cycles: 2 });
+        expect(chosen()).toEqual(['map']);
+        expect(screen.findByTestId('workflow-preview-sentence')).toBeNull();
+        expect(rails()).toBe(0);
+
+        await screen.pressByTestIdAsync('workflow-preview-view:list');
+        await flushHookEffects({ cycles: 2 });
+        expect(chosen()).toEqual(['list']);
+        expect(rails()).toBeGreaterThan(0);
+    });
+
     it.each([DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1])(
         'renders %s through the shared HtmlDocumentFrame instead of falling back to the stored body', async kind => {
         const work = {

@@ -1,8 +1,10 @@
 import * as React from 'react';
-import { ScrollView, type StyleProp, type ViewStyle } from 'react-native';
+import { ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
@@ -14,11 +16,16 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { ArtifactProseBody } from './ArtifactProseBody';
 import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer';
 
-// The page brings the Workflow editor, which leads back to the transcript's tool views. A question's card reaches this
+// Both bring the Workflow editor, which leads back to the transcript's tool views. A question's card reaches this
 // preview too, so an import here would register that card before it exists.
 const WorkflowStepDetailsPage = React.lazy(async () => ({
     default: (await import('@/components/workflows/preview/WorkflowStepDetailsPage')).WorkflowStepDetailsPage,
 }));
+const WorkflowReadOnlySentence = React.lazy(async () => ({
+    default: (await import('@/components/workflows/preview/WorkflowReadOnlySentence')).WorkflowReadOnlySentence,
+}));
+
+type WorkflowPreviewView = 'map' | 'list' | 'sentence';
 
 /**
  * What a read-only viewer opens: an opened Artifact, or a frozen copy held only in memory (a Store payload under
@@ -46,7 +53,7 @@ export function ArtifactReadOnlyPreview({ artifact, binaryBytes, textStyle, chil
     if (!header) return children;
     const viewer = resolveArtifactReadOnlyViewer(header.kind);
     if (viewer === 'workflow') {
-        return <NativeWorkflowReadOnlyPreview title={artifact.title} body={artifact.body}>{children}</NativeWorkflowReadOnlyPreview>;
+        return <NativeWorkflowReadOnlyPreview title={artifact.title} body={artifact.body} textStyle={textStyle}>{children}</NativeWorkflowReadOnlyPreview>;
     }
     if (viewer === 'design-system') {
         return (
@@ -75,9 +82,12 @@ export function ArtifactReadOnlyPreview({ artifact, binaryBytes, textStyle, chil
 function NativeWorkflowReadOnlyPreview({
     title,
     body,
+    textStyle,
     children,
-}: React.PropsWithChildren<Pick<ArtifactReadOnlyPreviewSource, 'title' | 'body'>>) {
+}: React.PropsWithChildren<Pick<ArtifactReadOnlyPreviewSource, 'title' | 'body'> & Pick<ArtifactReadOnlyPreviewProps, 'textStyle'>>) {
     const isPhone = useDeviceType() === 'phone';
+    const [chosenView, setView] = React.useState<WorkflowPreviewView | null>(null);
+    const view = chosenView ?? (isPhone ? 'list' : 'map');
     const [openStep, setOpenStep] = React.useState<string | null>(null);
     const closeStep = React.useCallback(() => setOpenStep(null), []);
     const workflow = React.useMemo(() => {
@@ -91,22 +101,46 @@ function NativeWorkflowReadOnlyPreview({
         const parsed = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(parsedJson);
         if (!parsed.success) return null;
         const { definition } = parsed.data;
-        return { map: projectWorkflowFlow(definition), ...projectWorkflowPreview(definition) };
+        return { definition, map: projectWorkflowFlow(definition), ...projectWorkflowPreview(definition) };
     }, [body]);
 
     if (!workflow) return children;
-    const { map, steps, details } = workflow;
+    const { definition, map, steps, details } = workflow;
     const open = openStep === null ? undefined : details.get(openStep);
     const index = open === undefined ? -1 : steps.indexOf(open.blockId);
     const readBlockId = (node: (typeof map.nodes)[number]) => node.editTarget?.blockId ?? node.blockId;
-    // A tablet's pane leaves the map in view, so the open step is marked there.
-    const marked = open === undefined || isPhone ? undefined : map.nodes.find(node => readBlockId(node) === open.blockId);
+    // A tablet's pane leaves the steps in view, so the open one is marked there.
+    const markedBlockId = open === undefined || isPhone ? null : open.blockId;
+    const markedNode = markedBlockId === null ? undefined : map.nodes.find(node => readBlockId(node) === markedBlockId);
     return <>
-        <WorkflowFlowView projection={map} selectedNodeId={marked?.nodeId ?? null} preview previewLayout={isPhone ? 'list' : undefined}
-            onSelectNode={nodeId => {
-                const node = map.nodes.find(candidate => candidate.nodeId === nodeId);
-                if (node) setOpenStep(readBlockId(node));
-            }} />
+        {/* A bounded frame scrolls the steps; on a page that scrolls itself they take their own height. */}
+        <ScrollView nestedScrollEnabled alwaysBounceVertical={false} contentContainerStyle={textStyle}>
+            <View style={styles.views}>
+                <SegmentedTabBar<WorkflowPreviewView>
+                    testIDPrefix="workflow-preview-view"
+                    accessibilityLabel={t('workflowPreview.view')}
+                    // A phone's views fill one bar of words, as in the editor.
+                    {...(isPhone ? { segmentSizing: 'equal-or-label', overflow: { label: t('common.more') } } : { segmentSizing: 'content' })}
+                    tabs={[
+                        { id: 'map', label: t('workflows.tabs.map') },
+                        { id: 'list', label: t('workflowPreview.list') },
+                        { id: 'sentence', label: t('workflows.tabs.sentence') },
+                    ]}
+                    activeTabId={view}
+                    onSelectTab={setView}
+                />
+            </View>
+            {/* The bar changes views in a transition, so the shown one stays until the sentence has loaded. */}
+            <React.Suspense fallback={null}>
+                {view === 'sentence'
+                    ? <WorkflowReadOnlySentence definition={definition} selectedBlockId={markedBlockId} onSelectBlock={setOpenStep} />
+                    : <WorkflowFlowView projection={map} selectedNodeId={markedNode?.nodeId ?? null} preview previewLayout={view === 'list' ? 'list' : undefined}
+                        onSelectNode={nodeId => {
+                            const node = map.nodes.find(candidate => candidate.nodeId === nodeId);
+                            if (node) setOpenStep(readBlockId(node));
+                        }} />}
+            </React.Suspense>
+        </ScrollView>
         {open === undefined ? null : <React.Suspense fallback={null}><WorkflowStepDetailsPage
             details={open}
             workflowName={title || t('workflows.page.untitled')}
@@ -216,3 +250,7 @@ function NativeDesignReadOnlyPreview({
         />
     );
 }
+
+const styles = StyleSheet.create((theme) => ({
+    views: { marginBottom: theme.space.s12 },
+}));
