@@ -403,7 +403,7 @@ it.each(['e2ee', 'plain'] as const)('on %s Accounts says that a Setup step needs
 
 it('tells an encrypted guest at the next Session step that the computer was taken away', async () => {
     const f = await fixture('e2ee');
-    const { serverId } = await prepareDaemonHome(f);
+    const { serverId, storedInstallationPublicKey } = await prepareDaemonHome(f);
     await f.admit();
     const heldRun = f.readHeldRun();
     if (!heldRun) throw new Error('guest_run_key_unavailable');
@@ -420,7 +420,7 @@ it('tells an encrypted guest at the next Session step that the computer was take
     const start = () => runWithServerHttpBaseUrl(f.server.baseUrl, () => prepareHeldWorkflowSessionStart({ credentials, runId: heldRun.runId,
         creationKey, workDepth: 1, admission: { input, context: { surface: 'cli', authority: 'account_automation' } }, serverId,
         serverIdentityId: f.server.homeId, serverHttpBaseUrl: f.server.baseUrl, machineId: f.machine.id,
-        installation: { installationId: f.machine.installationId, publicKey: Buffer.from(f.machine.keys.publicKey).toString('base64url'),
+        installation: { installationId: f.machine.installationId, publicKey: storedInstallationPublicKey,
             privateKey: f.machine.keys.secretKey }, isCurrent: async () => true, isAcceptedStep: () => true }));
     // With access the Home signs this step. This test's computer has no sealing key, so nothing starts.
     await expect(start()).rejects.toMatchObject({ code: 'credential_scope_denied' });
@@ -692,16 +692,17 @@ async function prepareDaemonHome(f: Readonly<{ directory: string; machine: Machi
         activeServerDir: home, serversDir: home, deviceLocalSecretKeyFile: join(home, 'device-secret') };
     await writeFile(localConfiguration.paths.settingsFile!, JSON.stringify({ schemaVersion: 6,
         machineIdByServerId: { [serverId]: f.machine.id } }), { mode: 0o600 });
+    const storedInstallationPublicKey = encodeBase64(f.machine.keys.secretKey.subarray(32), 'base64url');
     await writeFile(localConfiguration.paths.installationIdentityFile!, JSON.stringify({ version: 1,
         installationId: f.machine.installationId, createdAt: Date.now(),
-        publicKey: Buffer.from(f.machine.keys.secretKey.slice(32)).toString('base64url'),
+        publicKey: storedInstallationPublicKey,
         privateKey: Buffer.from(f.machine.keys.secretKey).toString('base64url'),
         ...(xWingSeed ? { xWingSeed: encodeBase64(xWingSeed, 'base64url') } : {}) }), { mode: 0o600 });
     // The coordinator looks at the Run's folder through the daemon's plugin runtime.
     const pluginRuntime = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
         resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.agent.claude'] }) });
     await pluginRuntime.release();
-    return { home, serverId };
+    return { home, serverId, storedInstallationPublicKey };
 }
 
 it.each(['while the Session of a step runs', 'before a step opens its Session', 'before a step writes to the Session of the step before'] as const)(
