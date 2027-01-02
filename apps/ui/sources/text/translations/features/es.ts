@@ -28043,6 +28043,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         usageLimitWait: 'Espera a que se restablezca el límite de uso del proveedor y vuelve a intentarlo.',
         attentionStepNoAnswer: 'Este paso no devolvió una respuesta a la solicitud de la sesión.',
         stepTimedOut: 'Este paso superó el tiempo límite.',
+        stepTimedOutMayStillRun: 'Este paso superó el tiempo límite. No se pudo confirmar que su agente se detuviera: puede que siga trabajando.',
         stoppedByPerson: 'Alguien detuvo este paso antes de que terminara.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} rechazó la conexión. ¿Está la aplicación en marcha?` : 'La dirección de la página rechazó la conexión. ¿Está la aplicación en marcha?',

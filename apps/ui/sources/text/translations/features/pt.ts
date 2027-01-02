@@ -28089,6 +28089,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         usageLimitWait: 'Aguarde a redefinição do limite de uso do provedor e tente novamente.',
         attentionStepNoAnswer: 'Este passo não devolveu uma resposta ao pedido da sessão.',
         stepTimedOut: 'Este passo excedeu o tempo limite.',
+        stepTimedOutMayStillRun: 'Este passo excedeu o tempo limite. Não foi possível confirmar que o agente parou: talvez ainda esteja a trabalhar.',
         stoppedByPerson: 'Alguém parou este passo antes de terminar.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} recusou a ligação. A aplicação está em execução?` : 'O endereço da página recusou a ligação. A aplicação está em execução?',

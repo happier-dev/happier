@@ -1357,6 +1357,7 @@ export const en = {
         usageLimitWait: 'Wait for the provider’s usage limit to reset, then try again.',
         attentionStepNoAnswer: 'This step didn’t return an answer to the Session request.',
         stepTimedOut: 'This step exceeded its time limit.',
+        stepTimedOutMayStillRun: 'This step exceeded its time limit. Happier couldn’t confirm that its agent stopped, so it may still be working.',
         stoppedByPerson: 'Someone stopped this step before it finished.',
         /** Why a Workflow step couldn’t open its page; `address` when the step kept it. */
         pageNotOpened: {

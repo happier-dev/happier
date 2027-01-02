@@ -28040,6 +28040,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         usageLimitWait: 'プロバイダーの使用制限がリセットされてから、もう一度試してください。',
         attentionStepNoAnswer: 'このステップからセッションのリクエストへの回答は返されませんでした。',
         stepTimedOut: 'このステップは制限時間を超えました。',
+        stepTimedOutMayStillRun: 'このステップは制限時間を超えました。エージェントの停止を確認できなかったため、まだ作業中かもしれません。',
         stoppedByPerson: '完了する前に、誰かがこのステップを停止しました。',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} が接続を拒否しました。アプリは起動していますか？` : 'ページのアドレスが接続を拒否しました。アプリは起動していますか？',

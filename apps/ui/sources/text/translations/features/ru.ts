@@ -28143,6 +28143,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         usageLimitWait: 'Дождитесь сброса лимита использования провайдера и повторите попытку.',
         attentionStepNoAnswer: 'Этот шаг не вернул ответ на запрос сеанса.',
         stepTimedOut: 'Время выполнения этого шага истекло.',
+        stepTimedOutMayStillRun: 'Время выполнения этого шага истекло. Не удалось подтвердить остановку его агента: возможно, он ещё работает.',
         stoppedByPerson: 'Кто-то остановил этот шаг до его завершения.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `Адрес ${address} отклонил подключение. Приложение запущено?` : 'Адрес страницы отклонил подключение. Приложение запущено?',

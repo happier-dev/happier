@@ -28121,6 +28121,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         usageLimitWait: 'Espera que es restableixi el límit d’ús del proveïdor i torna-ho a provar.',
         attentionStepNoAnswer: 'Aquest pas no ha retornat cap resposta a la sol·licitud de la sessió.',
         stepTimedOut: 'Aquest pas ha superat el temps límit.',
+        stepTimedOutMayStillRun: 'Aquest pas ha superat el temps límit. No s’ha pogut confirmar que el seu agent s’hagi aturat: potser encara treballa.',
         stoppedByPerson: 'Algú ha aturat aquest pas abans que acabés.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} ha rebutjat la connexió. Està en marxa l’aplicació?` : 'L’adreça de la pàgina ha rebutjat la connexió. Està en marxa l’aplicació?',

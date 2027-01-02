@@ -28001,6 +28001,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         usageLimitWait: '等待供應商的使用額度重設後再試。',
         attentionStepNoAnswer: '此步驟未傳回工作階段請求的答覆。',
         stepTimedOut: '此步驟已逾時。',
+        stepTimedOutMayStillRun: '此步驟已逾時。無法確認其代理是否已停止，它可能仍在工作。',
         stoppedByPerson: '有人在此步驟完成前將其停止。',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} 拒絕了連線。應用程式是否正在執行？` : '該頁面的位址拒絕了連線。應用程式是否正在執行？',

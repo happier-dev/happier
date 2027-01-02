@@ -324,6 +324,19 @@ describe('managed workflow Run presentation', () => {
             message: null, headline: t('workflows.recovery.stepTimedOut') });
     });
 
+    it('says that the agent may still be working when a step past its deadline could not be stopped', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'workflow_step_timeout' });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'analyze', scope: [] }, reason: { code: 'workflow_step_timeout', failureCause: {
+                phase: 'workflow.session_input_stop', errorClass: 'Error', errorCode: 'turn_cancel_unavailable',
+                httpStatus: null } } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ code: 'workflow_step_timeout',
+            headline: t('workflows.recovery.stepTimedOutMayStillRun') });
+    });
+
     it.each([
         { blockKind: 'step', code: 'action_disabled', failureCause: { phase: 'action.policy', errorClass: 'Error',
             errorCode: 'action_disabled', httpStatus: null, nativeErrorReason: 'disabled_by_settings' } },

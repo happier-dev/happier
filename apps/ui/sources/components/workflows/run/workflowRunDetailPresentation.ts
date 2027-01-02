@@ -421,7 +421,9 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
                 ? params.progress.reason.message && params.progress.reason.message !== ANSWERS_GONE_MESSAGE
                     ? params.progress.reason.message : t('workflowSuites.answersGone')
                 : null)
-            ?? (params.progress.reason.code === 'workflow_step_timeout' ? t('workflows.recovery.stepTimedOut') : null)
+            ?? (params.progress.reason.code === 'workflow_step_timeout'
+                // The only cause kept beside the time limit: the step's agent could not be stopped.
+                ? t(recordedCause ? 'workflows.recovery.stepTimedOutMayStillRun' : 'workflows.recovery.stepTimedOut') : null)
             ?? describeWorkflowStepEnding(params.progress)
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)

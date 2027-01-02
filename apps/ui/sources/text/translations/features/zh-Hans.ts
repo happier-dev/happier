@@ -27980,6 +27980,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         usageLimitWait: '等待提供商的使用限额重置后再试。',
         attentionStepNoAnswer: '此步骤未返回会话请求的答复。',
         stepTimedOut: '此步骤已超时。',
+        stepTimedOutMayStillRun: '此步骤已超时。无法确认其智能体是否已停止，它可能仍在工作。',
         stoppedByPerson: '有人在此步骤完成前将其停止。',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} 拒绝了连接。应用是否正在运行？` : '该页面的地址拒绝了连接。应用是否正在运行？',
