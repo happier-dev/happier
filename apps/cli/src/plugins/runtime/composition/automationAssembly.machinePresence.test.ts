@@ -261,6 +261,7 @@ it.each([
             definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig), sourceConfig: StrictJsonValueSchema.parse(sourceConfig),
                 displayLabel: 'MCP Issue', filter: null, maximumObservationAgeMs: null } }) };
     let admitCalls = 0;
+    const checkpointsAtAdmission: Array<Array<string | null>> = [];
     let transientUnavailable = true;
     const reports: Array<{ input: { state: string; code: string } }> = [];
     let connections = 0;
@@ -268,6 +269,8 @@ it.each([
         if (String(url).endsWith('/source-status/report')) { reports.push(body as (typeof reports)[number]); return { status: 200, data: {} }; }
         if (String(url).endsWith('/events/admit')) {
             admitCalls += 1;
+            checkpointsAtAdmission.push([...cursors.values()]);
+            if (delivery === 'poll') transientUnavailable = admitCalls === 1;
             return {
                 status: 200,
                 data: {
@@ -316,8 +319,7 @@ it.each([
                     nextPollMs: 10,
                 };
             }
-            if (pollCalls === 2) {
-                transientUnavailable = false;
+            if (pollCalls === 2 && cursor !== 'cur-1') {
                 return {
                     events: [{
                         eventId: 'evt-transient-1',
@@ -389,19 +391,20 @@ it.each([
             expect(connections).toBe(2);
         }
 
-        // First read: Home returns checkpointSafe: false -> cursor MUST NOT advance and event MUST NOT be deduplicated.
-        await vi.waitFor(() => expect(admitCalls).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
-        if (admitCalls === 1) {
-            expect([...cursors.values()]).toEqual(delivery === 'poll' ? [] : ['cur-0']);
-        }
-
-        // Second read after Home recovers: same eventId is re-admitted (not deduplicated) and cursor advances to 'cur-1'.
+        // Home sees the event twice and neither admission starts with its cursor saved.
         await vi.waitFor(() => {
             expect(admitCalls).toBe(2);
             expect([...cursors.values()]).toEqual(['cur-1']);
         }, { timeout: 5_000 });
-        if (delivery === 'push') expect(streamCursors).toEqual([initialCursor, 'cur-0']);
-        else expect(pollCursors.slice(0, 2)).toEqual([initialCursor, initialCursor]);
+        if (delivery === 'push') {
+            expect(checkpointsAtAdmission).toEqual([['cur-0'], ['cur-0']]);
+            expect(streamCursors).toEqual([initialCursor, 'cur-0']);
+        } else {
+            expect(checkpointsAtAdmission).toEqual([[], []]);
+            // A saved cursor lets the peer replay. Without one, retry the retained page
+            // before polling the peer again from the newly saved cursor.
+            await vi.waitFor(() => expect(pollCursors).toEqual([initialCursor, initialCursor ?? 'cur-1']));
+        }
     } finally {
         await assembly.disposeMcpEventObserver();
     }
