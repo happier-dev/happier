@@ -671,6 +671,9 @@ refresh_seat() {
   fi
   refresh_plugin_pages
   step 'seat ready'
+  # On 2 January 2027 a refreshed Home was taken for one that had lost its guest package, which takes up to 17 minutes.
+  ! grep -qE '^HAPPIER_DEV_GUEST_CLI_EXPORT="?1"?$' "$HAPPIER_STACK_STORAGE_DIR/$stack/env" ||
+    printf 'Its guest package is built after the start: follow "[guest-package]" in %s\n' "$HAPPIER_STACK_STORAGE_DIR/$stack/logs" >&2
   printf '%s\nSOURCE %s\n' "${public_url:-$peer_origin}" "$revision"
 }
 
