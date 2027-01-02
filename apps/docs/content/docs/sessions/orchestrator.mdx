@@ -129,7 +129,14 @@ override a role's admitted engine or exceed their permission ceiling.
 Use `session.manager.set` for attach/detach/reparent, including
 `managerSessionId` and `expectedManagerSessionId` (null for a root), and
 `session.list` with `underSessionId` to read the subtree.
-Agents normally list their own led subtree. `session.message.send` sends
+Agents normally list their own led subtree. An agent can also ask who works
+around it with `session.list` and `around: {}`: its lead, the lead's other
+helpers and its own helpers, each with its state, its current work and the
+address it can be written to. Ended helpers are listed only with
+`includeFinished: true`, and helpers of helpers with `includeDeeper: true`. A
+Session gets the number of its background Runs at work; `includeRuns: true` lists
+them. `around` can't be combined with other list filters.
+`session.message.send` sends
 explicit input; `session.update.post` persists an update from the current session,
 even when it has no manager. It returns the original publication reference once
 stored; follower policy determines when receivers hear about it. Files the update
