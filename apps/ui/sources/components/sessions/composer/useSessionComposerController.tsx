@@ -940,7 +940,7 @@ export function useSessionComposerController({
     const router = useDestinationRouter();
     const draftsAdmitted = React.useContext(SessionDraftAdmissionContext);
     const composerTextStore = useComposerTextStore(() => {
-        if (!isEmbedWindowContext() || !sessionAccountScope) return '';
+        if (!sessionAccountScope) return '';
         const draft = getSessionDraftSnapshot(sessionAccountScope, { kind: 'session', sessionId })?.document;
         const text = draft && 'composer' in draft ? draft.composer.text.value : undefined;
         return typeof text === 'string' ? text : '';

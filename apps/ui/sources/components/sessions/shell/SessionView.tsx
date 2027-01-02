@@ -10,6 +10,8 @@ import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projection
 import { usePluginLocalizedTextResolver } from "@/sync/domains/plugins/ui/i18n";
 import { isEmbedWindowContext } from "@/embed/isEmbedWindowContext";
 import { useAppPaneActionRailVisible } from "@/components/appShell/panes/hooks/useAppPaneActionRailVisible";
+import { useAppPaneScope } from "@/components/appShell/panes/hooks/useAppPaneScope";
+import type { PaneScopeState } from "@/components/appShell/panes/model/appPaneReducer";
 import { useReadSessionCockpitChromeRegistration, useSessionCockpitTerminalTabAvailable } from "@/components/workspaceCockpit/session/SessionCockpitChromeRegistry";
 import { useOpenSessionCollaboration } from "@/components/sessions/collaboration/useOpenSessionCollaboration";
 import { showSessionShareSheet } from "@/components/sessions/collaboration/showSessionShareSheet";
@@ -1395,6 +1397,21 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         current ? projectUiSessionAwareness(current, nowServerMs(), {
             includeTitle: false, includeWorkspace: false, includeWork: false,
         }).runningWorkCount : undefined);
+    const companionPreference = useSessionCompanionPreference({
+        sessionId,
+        serverId: currentSessionRouteServerId,
+    });
+    const handOverOpenForWorkSources = useHandOverPageOpen({
+        sessionId,
+        serverId: sessionAccountBinding?.scope.serverId ?? '',
+    });
+    const workSourcesPanelOpen = useAppPaneScope(paneScopeId, selectWorkSourcesPanelOpen).scopeState
+        || (companionPreference.preference.visible && !companionPreference.preference.collapsed)
+        || handOverOpenForWorkSources
+        || routeMobileSurface === 'agents'
+        || routeMobileSurface === 'companion'
+        || routeMobileSurface === 'work'
+        || props.openWorkStateRequestKey != null;
     const sessionWorkSources = useSessionWorkSourcesOwner({
         sessionId: acceptedSessionId,
         serverId: expectedRouteServerId ?? session?.serverId ?? null,
@@ -1403,6 +1420,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         runningWorkCount,
         agentActivity: sessionAgentActivity,
         enabled: acceptedSessionId !== '',
+        demandRemoteSources: workSourcesPanelOpen,
     });
     const workSummary = useStableWorkSummary(sessionWorkSources.projection.summary);
     const shouldShowSubagentsButton = subagentCounts.total > 0 || sessionExecutionRunsSupported
@@ -1688,10 +1706,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         return await appPaneNavigationBinding.openSurface(request);
     }, [appPaneNavigationBinding]);
 
-    const companionPreference = useSessionCompanionPreference({
-        sessionId,
-        serverId: currentSessionRouteServerId,
-    });
     const localizeHeaderPluginText = usePluginLocalizedTextResolver({ projection: headerPluginProjection.pluginUiProjection });
     const voiceConversationSubtitle = useVoiceConversationHeaderSubtitle(ownerMetadata, sessionRouteAddress);
     const taskSessionScope = stableSessionForHeader && !blockedSurfaceState ? sessionAccountBinding?.scope : undefined;
@@ -2191,10 +2205,18 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     );
 });
 
+function selectWorkSourcesPanelOpen(scope: PaneScopeState | null): boolean {
+    if (!scope) return false;
+    if (scope.mainTabId === 'agents' || scope.mainTabId === 'companion') return true;
+    if (scope.right.isOpen && (scope.right.activeTabId === 'agents' || scope.right.activeTabId === 'companion')) return true;
+    return scope.details.isOpen;
+}
+
 function SessionViewLoaded({ subagents, ...props }: Omit<Parameters<typeof SessionViewLoadedContent>[0], 'ownsComposerSeat'>
     & Readonly<{ subagents: SessionAgentActivityState['subagents'] }>) {
-    // The transcript, header and panes present at once; only the composer waits for this Session's
-    // own draft read (never the Account's whole draft collection) before it takes custody.
+    // The transcript, header, panes and composer present immediately from the local draft while
+    // this Session's exact remote draft read reconciles in the background (never overwriting
+    // letters, cursor, or attachments if the person already started typing).
     const draftAddresses = React.useMemo(() => [{ kind: 'session' as const, sessionId: props.sessionId }], [props.sessionId]);
     const seat = React.useContext(SessionComposerSeatContext);
     const ownsComposerSeat = React.useSyncExternalStore(seat.subscribe, seat.get, seat.get);

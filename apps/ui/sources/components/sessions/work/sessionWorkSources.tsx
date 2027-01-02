@@ -592,8 +592,11 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     runningWorkCount?: number;
     fallback?: symbol;
     enabled?: boolean;
+    /** Remote Work/Task queries only run while a Work/Overview surface is open; local push sources stay live. */
+    demandRemoteSources?: boolean;
 }>): SessionWorkSources {
     const enabled = params.enabled ?? true;
+    const demandRemoteSources = enabled && (params.demandRemoteSources ?? true);
     const workCapacitySource = readRecord(params.ownerMetadata).workCapacityV1;
     const workCapacity = React.useMemo(
         () => enabled && workCapacitySource !== undefined
@@ -616,7 +619,12 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         metadata: params.ownerMetadata,
         enabled,
     });
-    const managedRuns = useSessionManagedWorkflowRuns({ sessionId: params.sessionId, serverId: params.serverId, enabled, relation: 'work' });
+    const managedRuns = useSessionManagedWorkflowRuns({
+        sessionId: params.sessionId,
+        serverId: params.serverId,
+        enabled: demandRemoteSources,
+        relation: 'work',
+    });
     const normalizedServerId = params.serverId?.trim() ?? '';
     const profilesGeneration = useServerProfilesGeneration(enabled);
     const activeServerId = useActiveServerSnapshot(enabled).serverId;
@@ -653,7 +661,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const isSessionVisible = useSessionRecordingVisibility(enabled);
     const { reportIds, recordingPrivacyWithheld } = React.useMemo(() => selectSessionReports(relations, params.sessionId, { serverId: params.serverId, isSessionVisible }),
         [isSessionVisible, params.serverId, params.sessionId, relations]);
-    const taskItems = usePresentedSessionTaskItems(params.accountScope, params.sessionId, reportIds, enabled, true);
+    const taskItems = usePresentedSessionTaskItems(params.accountScope, params.sessionId, reportIds, demandRemoteSources, true);
     const pieceSources = React.useMemo(() => projectSessionWorkTaskPieces(taskItems), [taskItems]);
     // A Task that changes gives new pieces; Sessions are read again only when other ones hold them.
     const pieceSessionsKey = React.useMemo(() => {

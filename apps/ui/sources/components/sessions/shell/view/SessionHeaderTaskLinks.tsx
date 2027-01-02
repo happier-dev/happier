@@ -9,6 +9,7 @@ import { useOptionalSessionScreenTestId } from '@/components/sessions/shell/sess
 import {
     NO_SESSION_TASK_LINKS, readTaskWorkedFor, type SessionTaskLink, usePresentedSessionTaskItems, useSharedSessionTaskItems,
 } from '@/components/sessions/work/sessionWorkTaskItems';
+import { useSessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -29,8 +30,9 @@ export function SessionHeaderTaskLinksProvider({ taskSession, children }: React.
 }>>) {
     const scope = taskSession?.scope;
     const sessionId = taskSession?.sessionId;
+    const hasWorkSourcesOwner = useSessionWorkSources() !== null;
     const shared = useSharedSessionTaskItems(scope, sessionId);
-    const standalone = usePresentedSessionTaskItems(scope, sessionId, NO_REPORTS, !!taskSession && !shared);
+    const standalone = usePresentedSessionTaskItems(scope, sessionId, NO_REPORTS, !!taskSession && !shared && !hasWorkSourcesOwner);
     // Only a chat that shares this read begins with its Task; a header reading for itself has no such line beside it.
     const links = React.useMemo(() => {
         const inTheChat = shared && readTaskWorkedFor(shared.links);

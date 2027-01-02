@@ -1685,6 +1685,8 @@ class Sync {
       private sessionTurnsByIdsInFlight = new Map<string, Promise<void>>();
       /** Sessions whose stored `sessionTurns` came only from a targeted `turnIds` read (e.g. cold result preview). */
       private targetedOnlyTurnsSessionIds = new Set<string>();
+      /** One-shot click-time prefetch demand so warm Session catch-up starts before the screen mounts. */
+      private readonly openRequestedPrefetchSessionIds = new Set<string>();
       private readonly machineTargetReadInFlight = new Map<string, Promise<Machine | null>>();
       private readonly hostedSystemSessionEnsurer = createHostedSystemSessionEnsurer({
           fetchAccountEncryptionCurrentness: (credentials, request) =>
@@ -4196,6 +4198,7 @@ class Sync {
         this.sessionMessagesFetchedLatestByKey.clear();
         this.sessionMessagesLoadingOlderByKey.clear();
         this.deferredMessagesFetchSessionIds.clear();
+        this.openRequestedPrefetchSessionIds.clear();
         this.sessionMessagesLoadingNewerByKey.clear();
         this.sessionMessagesPaginationSupportedByKey.clear();
         this.externalSessionOlderCursorBySessionId.clear();
@@ -4593,21 +4596,40 @@ class Sync {
 
 
         /**
-         * A Session open was requested: start its first transcript read now, while the destination
-         * renders at transition priority, instead of after the view mounts. The view's visibility
-         * joins it: `invalidateCoalesced` is a no-op while the read runs, and once it has landed the
-         * catch-up policy reads again only for a newer known seq (`decideMessageCatchUpPolicy`).
-         * A transcript already in memory is left to the visibility path.
+         * A Session open was requested: start its first route/transcript read now, while the destination
+         * renders at transition priority, instead of after the view mounts.
+         * - Cold list-only Session (not yet in `storage.sessions`): kick off single-flight route
+         *   hydration (`read-batch?initialTranscript=main`, with turns) so mount joins the in-flight read.
+         * - Warm Session already in memory with messages loaded: start coalesced catch-up now (0 HTTP
+         *   requests when already caught up per `decideMessageCatchUpPolicy`).
+         * - Loaded Session without messages: start initial transcript fetch now.
          */
         onSessionOpenRequested = (sessionId: string, serverId?: string) => {
             if (this.embedSessionScope) return;
+            const normalized = String(sessionId ?? '').trim();
+            if (!normalized) return;
             const state = storage.getState();
+            const existingSession = state.sessions[normalized];
+            if (!existingSession) {
+                fireAndForget(
+                    this.ensureSessionVisibleForMessageRoute(normalized, {
+                        ...(serverId ? { serverId } : {}),
+                        includeTurnsProjection: true,
+                    }),
+                    { tag: 'Sync.onSessionOpenRequested.hydrateRoute' },
+                );
+                return;
+            }
             // This read goes to the held Session's Home, or to the active one for a row not held yet.
             // When that isn't the Home being opened, the route's own read fetches the transcript.
-            const readsFrom = state.sessions[sessionId]?.serverId ?? getActiveServerSnapshot().serverId;
+            const readsFrom = existingSession.serverId ?? getActiveServerSnapshot().serverId;
             if (serverId && !areServerProfileIdentifiersEquivalent(readsFrom, serverId)) return;
-            if (state.sessionMessages[sessionId]?.isLoaded === true) return;
-            this.ensureInitialSessionMessages(sessionId);
+            if (state.sessionMessages[normalized]?.isLoaded === true) {
+                this.openRequestedPrefetchSessionIds.add(normalized);
+                this.getOrCreateMessagesSync(normalized).invalidateCoalesced();
+                return;
+            }
+            this.ensureInitialSessionMessages(normalized);
         };
 
         onSessionVisible = (sessionId: string, demand?: AbortSignal) => {
@@ -14400,9 +14422,10 @@ class Sync {
 
             const isFollowingLiveTail = () => (this.getSessionViewport(sessionId)?.isPinned ?? true)
                 && !this.getSessionTargetWindowState(sessionId).isWindowMode;
+            const openRequestedPrefetch = this.openRequestedPrefetchSessionIds.delete(sessionId);
             const decision = decideMessageCatchUpPolicy({
                 isForeground: this.isForeground && !this.pauseController.isPaused(),
-                isSessionVisible: resolveSessionLiveConsumption(sessionId, read.serverId).isFullContentConsumer,
+                isSessionVisible: resolveSessionLiveConsumption(sessionId, read.serverId).isFullContentConsumer || openRequestedPrefetch,
                 isPinned: isFollowingLiveTail(),
                 materializedMaxSeq: afterSeq,
                 sessionSeqHint,

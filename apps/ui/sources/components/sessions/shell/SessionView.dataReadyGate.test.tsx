@@ -719,7 +719,7 @@ describe('SessionView (data ready gating)', () => {
         expect(screen.findAllByTestId('session-header-action-menu-trigger')).toHaveLength(1);
     });
 
-    it('admits composer custody after its exact draft read while Account draft readiness stays pending', async () => {
+    it('mounts composer immediately from local draft while its exact remote draft read runs in the background', async () => {
         const { SessionView } = await sessionViewModulePromise;
         isDataReadyState = true;
         isSessionDraftsReadyState = false;
@@ -728,9 +728,10 @@ describe('SessionView (data ready gating)', () => {
         try {
             const screen = await renderScreen(<AppPaneProvider><SessionView routeServerId={account.home.id} id="s1" /></AppPaneProvider>);
             await vi.waitFor(() => expect(foregroundDraftReadStarted).toBe(true));
-            // Only the editor waits for its draft: the Session's header and transcript show at once.
+            // Piece 2 (P03 ruling): header, transcript, and composer mount immediately from local draft
+            // without waiting on the remote session-draft read.
             expect(screen.findAllByTestId('session-header-action-menu-trigger')).toHaveLength(1);
-            expect(screen.findAllByTestId('session-composer-input')).toHaveLength(0);
+            expect(screen.findAllByTestId('session-composer-input')).toHaveLength(1);
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
             const { sync } = await import('@/sync/sync');
             const lifetime = captureActiveServerAccountScopeLifetime();
@@ -739,7 +740,7 @@ describe('SessionView (data ready gating)', () => {
                 readHeld.resolve();
                 await sync.prepareSessionDraftSurface(lifetime!, [{ kind: 'session', sessionId: 's1' }]);
             });
-            await vi.waitFor(() => expect(screen.findAllByTestId('session-composer-input')).toHaveLength(1));
+            expect(screen.findAllByTestId('session-composer-input')).toHaveLength(1);
             expect(canonicalStorage.getState().isSessionDraftsReady).toBe(false);
         } finally {
             readHeld.resolve();

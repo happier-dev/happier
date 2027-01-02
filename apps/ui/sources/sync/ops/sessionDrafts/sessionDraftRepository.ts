@@ -1384,6 +1384,13 @@ export class SessionDraftRepository {
     private readonly exactReadInFlight = new Map<string, Readonly<{ runtime: RepositoryRuntime; invalidationRevision?: number; promise: Promise<void> }>>();
     /** Exact replicas read under a runtime; a replaced runtime (scope, credentials, reconnect owner) reads again. */
     private readonly exactMaterialized = new Map<string, RepositoryRuntime>();
+    /**
+     * Session drafts the person edited before their initial exact remote read settled in this runtime.
+     * When that first remote draft arrives, the person's local composer edits (letters, attachments,
+     * mentions — including typing and clearing back to empty) stay untouched instead of being replaced
+     * or merged with stale remote attachments.
+     */
+    private readonly editedBeforeInitialExactRead = new Map<string, string>();
     // Local Delete has no server revision, but still retires the draft for in-flight work.
     private readonly observedTombstoneRevisions = new Map<string, number | null>();
     /**
@@ -1607,6 +1614,9 @@ export class SessionDraftRepository {
         for (const scopeKey of this.pendingHomeDrafts.keys()) {
             if (matches(scopeKey)) this.releasePendingHomeDrafts(scopeKey);
         }
+        for (const [key, scopeKey] of this.editedBeforeInitialExactRead) {
+            if (matches(scopeKey)) this.editedBeforeInitialExactRead.delete(key);
+        }
         this.newListProjectionCache.clear();
         this.lastNewListProjection.clear();
     }
@@ -1621,6 +1631,8 @@ export class SessionDraftRepository {
         for (const scopeKey of this.pendingHomeDrafts.keys()) this.releasePendingHomeDrafts(scopeKey);
         this.flushRequestedDuringFlight.clear();
         this.exactReadInFlight.clear();
+        this.exactMaterialized.clear();
+        this.editedBeforeInitialExactRead.clear();
         this.observedTombstoneRevisions.clear();
         this.snapshotGaps.clear();
         this.censusProgress.clear();
@@ -2013,6 +2025,9 @@ export class SessionDraftRepository {
             return;
         }
         const deleted = this.getScopeState(scope).replicas.delete(canonicalSessionDraftAddressV2(address));
+        if (options.authoritativeRemoval && address.kind === 'session') {
+            this.editedBeforeInitialExactRead.delete(this.replicaListenerKey(scope, address));
+        }
         if (!deleted) return;
         if (isNewSessionListAddress(address)) this.newListProjectionCache.delete(this.scopeKey(scope));
         if (this.recordMutation(scope, address)) {
@@ -2164,6 +2179,13 @@ export class SessionDraftRepository {
         // A Send turns an opener's untouched context into a kept draft, so that its attempt survives a reload.
         const launchKeepsContext = materializationIntent === 'launchInterrupted' && existing?.materialized === false;
         if (!changed && !launchKeepsContext && (existing || materializationIntent === 'passiveHydration')) return false;
+        if (changed && address.kind === 'session' && materializationIntent === 'userEdit') {
+            const key = this.replicaListenerKey(scope, address);
+            const runtime = this.syncRuntime(scope);
+            if (this.exactReadInFlight.has(key) && (!runtime || this.exactMaterialized.get(key) !== runtime)) {
+                this.editedBeforeInitialExactRead.set(key, this.scopeKey(scope));
+            }
+        }
         let conflict = existing?.conflict ?? null;
         if (changed && existing && conflict) {
             const paths = new Map<string, DraftFieldPathV1>();
@@ -3902,6 +3924,13 @@ export class SessionDraftRepository {
         remoteDocument: SessionDraftDocumentV2 | null,
     ): 'rebased' | 'conflict' {
         if (remoteRecord) this.updateObservedTombstoneRevision(scope, remoteRecord);
+        const key = this.replicaListenerKey(scope, address);
+        if (address.kind === 'session' && this.editedBeforeInitialExactRead.has(key)) {
+            this.preserveLocalComposerBeforeInitialExactRead(scope, address, replica, remoteRecord, remoteDocument);
+            const runtime = this.syncRuntime(scope);
+            if (runtime) this.exactMaterialized.set(key, runtime);
+            return 'rebased';
+        }
         let localDocument = remoteDocument ?? createEmptyDocument(address, this.randomUUID);
         const remaining: DraftFieldMutationV1[] = [];
         const conflicts: SessionDraftConflictField[] = [];
@@ -4072,8 +4101,77 @@ export class SessionDraftRepository {
         if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
 
+    private preserveLocalComposerBeforeInitialExactRead(
+        scope: SessionDraftRepositoryScope,
+        address: Extract<SessionDraftAddressV2, { kind: 'session' }>,
+        local: PersistedReplica | null,
+        remoteRecord: SessionDraftRecordV2 | null,
+        remoteDocument: SessionDraftDocumentV2 | null,
+    ): void {
+        const key = this.replicaListenerKey(scope, address);
+        this.editedBeforeInitialExactRead.delete(key);
+        const baseLocal = local?.localRawDocument ?? createEmptyDocument(address, this.randomUUID);
+        let localDocument = remoteDocument ?? createEmptyDocument(address, this.randomUUID);
+        const preservedPaths = new Map<string, DraftFieldPathV1>();
+        for (const path of [
+            { kind: 'composer', field: 'text' },
+            { kind: 'composer', field: 'attachments' },
+            { kind: 'composer', field: 'mentions' },
+        ] as const) {
+            preservedPaths.set(pathKey(path), path);
+        }
+        for (const mutation of local?.pendingFieldMutations ?? []) {
+            if (mutation.intent !== 'clearCaptured') {
+                preservedPaths.set(pathKey(mutation.path), mutation.path);
+            }
+        }
+        const pending: DraftFieldMutationV1[] = [];
+        for (const path of preservedPaths.values()) {
+            const localField = getField(baseLocal, path);
+            const remoteField = getField(remoteDocument, path);
+            if (areDraftFieldsSemanticallyEqual(path, localField, remoteField)) {
+                localDocument = setField(localDocument, path, remoteField);
+                continue;
+            }
+            const field = localField
+                ? { mutationId: localField.mutationId, value: localField.value }
+                : null;
+            localDocument = setField(localDocument, path, field);
+            pending.push({
+                path,
+                mutationId: field?.mutationId ?? this.randomUUID(),
+                intent: 'edit',
+                baseMutationId: remoteField?.mutationId ?? null,
+                field,
+            });
+        }
+        const now = this.now();
+        const localSupplement = local?.localSupplement ?? {};
+        const meaningfulContent = hasMeaningfulContent(localDocument, address, { localSupplement });
+        const documentChanged = !local || !areJsonValuesEqual(local.localRawDocument, localDocument);
+        this.writeReplica(scope, {
+            address,
+            baseRevision: remoteRecord?.revision ?? 'absent',
+            baseRawDocument: remoteDocument,
+            localRawDocument: localDocument,
+            documentRevision: (local?.documentRevision ?? 0) + (documentChanged ? 1 : 0),
+            pendingFieldMutations: pending,
+            unansweredFieldIds: undefined,
+            keepLocal: local?.keepLocal,
+            status: pending.length > 0 ? 'pending' : 'clean',
+            conflict: null,
+            createdAt: remoteRecord?.createdAt ?? local?.createdAt ?? now,
+            updatedAt: Math.max(remoteRecord?.updatedAt ?? 0, local?.updatedAt ?? now),
+            materialized: meaningfulContent,
+            deleteWhenEmpty: false,
+            localSupplement,
+        });
+    }
+
     forgetHeldSessionDraft(scope: SessionDraftRepositoryScope, sessionId: string): void {
-        this.exactMaterialized.delete(this.replicaListenerKey(scope, { kind: 'session', sessionId }));
+        const key = this.replicaListenerKey(scope, { kind: 'session', sessionId });
+        this.exactMaterialized.delete(key);
+        this.editedBeforeInitialExactRead.delete(key);
     }
 
     retireDeletedSessionDraft(scope: SessionDraftRepositoryScope, sessionId: string): void {
@@ -4383,6 +4481,11 @@ export class SessionDraftRepository {
             throw new Error(`Unable to open session draft ${canonicalSessionDraftAddressV2(address)}`);
         }
         this.updateObservedTombstoneRevision(scope, response.record);
+        if (address.kind === 'session' && this.editedBeforeInitialExactRead.has(key)) {
+            this.preserveLocalComposerBeforeInitialExactRead(scope, address, local, response.record, remoteDocument);
+            const rebased = this.readReplica(scope, address);
+            return Boolean(rebased && rebased.pendingFieldMutations.length > 0);
+        }
         if (!local) {
             this.adoptRemote(scope, response.record, remoteDocument);
             return false;

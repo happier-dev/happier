@@ -293,10 +293,6 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? '', machineId: countMachineId,
         enabled: sessionAddress !== null,
     });
-    const boardHasItems = useSessionBoardHasItems({
-        sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? null,
-        enabled: boardFeatureEnabled && sessionAddress !== null,
-    });
     const paneSurfaceScope = props.paneSurfaceScope;
     const collaborationAddress = React.useMemo(() => paneSurfaceScope
         ? paneSurfaceScope.sessionId === props.sessionId
@@ -371,6 +367,12 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
     const hasMainPages = placementContext.presentation === 'desktop' && placementContext.arrangement === 'editor';
     const mainTabId = hasMainPages ? scopeState?.mainTabId ?? null : null;
     const sideVisible = scopeState?.right.isOpen === true && (mainTabId === null || activeTab !== mainTabId);
+    const boardPanelOpen = (sideVisible && activeTab === 'board') || mainTabId === 'board';
+    const boardCountEnabled = boardFeatureEnabled && sessionAddress !== null && boardPanelOpen;
+    const boardHasItems = useSessionBoardHasItems({
+        sessionId: props.sessionId, serverId: sessionAddress?.serverId ?? null,
+        enabled: boardCountEnabled,
+    });
     const setMainHidden = mainColumn?.setHidden;
     const showMain = React.useCallback(() => setMainHidden?.(false), [setMainHidden]);
     const callerHostedHtmlRuntime = mountedBoard?.callerHostedHtmlRuntime ?? null;
@@ -584,7 +586,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         countServerId: sessionAddress?.serverId ?? null,
         countMachineId,
         resourcesMachineId,
-        boardCountEnabled: boardFeatureEnabled && sessionAddress !== null,
+        boardCountEnabled,
         pluginRuntime,
         activePaneLaunch,
         activeInstanceKey,
