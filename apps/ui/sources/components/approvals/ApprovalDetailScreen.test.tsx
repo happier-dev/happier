@@ -5988,7 +5988,7 @@ describe('ApprovalDetailScreen', () => {
     expect(screen).toBeTruthy();
   });
 
-  it('shows an error state when loading a missing approval artifact fails', async () => {
+  it('says that a request the Home does not have for this person is gone or not theirs, without a retry', async () => {
     currentArtifact = null;
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
 
@@ -5997,13 +5997,9 @@ describe('ApprovalDetailScreen', () => {
     );
 
     await vi.waitFor(() => expect(artifactReads('artifact-1').length).toBeGreaterThan(0));
-    await vi.waitFor(() => expect(readRenderedText(screen)).toContain(t('approvals.loadError')));
+    await vi.waitFor(() => expect(readRenderedText(screen)).toContain('This request is gone, or it isn’t yours to answer.'));
     expect(screen.findAllByType(await loadActivitySpinner())).toHaveLength(0);
-    expect(screen.findByTestId('approvals.retry')).not.toBeNull();
-
-    const readsBeforeRetry = artifactReads('artifact-1').length;
-    await screen.pressByTestIdAsync('approvals.retry');
-    await waitForHomeGovernance(() => expect(artifactReads('artifact-1').length).toBeGreaterThan(readsBeforeRetry));
+    expect(screen.findByTestId('approvals.retry')).toBeNull();
   });
 
   it.each([
@@ -6041,8 +6037,8 @@ describe('ApprovalDetailScreen', () => {
     await vi.waitFor(() => {
       expect(artifactReads('artifact-1').length).toBeGreaterThan(0);
       expect(page.findByTestId('approvals.loadError')).not.toBeNull();
-      expect(readRenderedText(page)).toContain(ownerOnly ?? t('approvals.loadError'));
-      expect(Boolean(page.findByTestId('approvals.retry'))).toBe(!ownerOnly);
+      expect(readRenderedText(page)).toContain(ownerOnly ?? t('approvals.notHere'));
+      expect(page.findByTestId('approvals.retry')).toBeNull();
     });
     if (level === 'edit') {
       expect(homes.requestsFor(profilesPath).at(0)?.input).toEqual({ ids: ['owner'] });

@@ -2922,6 +2922,7 @@ export const de: TranslationStructure = {
         review: 'Ansehen',
         loadError: 'Freigabe konnte nicht geladen werden.',
         decisionError: 'Freigabe konnte nicht aktualisiert werden.',
+        notHere: 'Diese Anfrage gibt es nicht mehr, oder sie ist nicht für dich.',
         resumeSessionToAnswer: 'Falls die Session beendet wurde, setze sie fort und beantworte die Anfrage erneut.',
         decisionAuthorityError: 'Diese Anmeldung kann Anfragen nicht genehmigen. Melde dich mit dem Wiederherstellungsschlüssel deines Kontos bei diesem Home an oder genehmige die Anfrage auf einem anderen Gerät mit einer Kontoanmeldung.',
         staleFailure: "Was sie ändern würde, hat sich seit der Anfrage geändert, daher wurde nichts ausgeführt.",

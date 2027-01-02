@@ -3365,6 +3365,7 @@ export const pt: TranslationStructure = {
     review: 'Revisar',
     loadError: "Falha ao carregar a aprovação.",
     decisionError: "Falha ao atualizar a aprovação.",
+    notHere: 'Este pedido já não existe ou não é para você responder.',
     resumeSessionToAnswer: 'Se a sessão tiver parado, retome-a e responda ao pedido novamente.',
     decisionAuthorityError: "Este início de sessão não permite aprovar pedidos. Inicia sessão neste Home com a chave de recuperação da tua conta, ou aprova noutro dispositivo com uma sessão de conta.",
     staleFailure: "O que ela alteraria mudou desde o pedido, então nada foi executado.",

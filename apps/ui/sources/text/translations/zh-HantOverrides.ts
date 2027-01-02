@@ -2437,6 +2437,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
   },
   approvals: {
+    notHere: '此請求已不存在，或不是給你的。',
     ruleAudienceApp: "應用程式內",
     publicLinkFields: { document: "文件", audience: "存取對象", anonymous: "擁有連結的任何人", signedIn: "已登入的檢視者", consent: "要求同意", networkOff: "停用網路存取", preserveExisting: "保留現有發佈" },
     deploymentDefaults: { content: "部署預設值", summary: "新的預設值在這份準備好的文件中。現有環境保留其值。" },

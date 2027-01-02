@@ -3147,6 +3147,7 @@ export const it: TranslationStructure = {
     review: 'Rivedi',
     loadError: "Impossibile caricare l'approvazione.",
     decisionError: "Impossibile aggiornare l'approvazione.",
+    notHere: 'Questa richiesta non c’è più oppure non spetta a te rispondere.',
     resumeSessionToAnswer: 'Se la sessione si è fermata, riprendila e rispondi di nuovo alla richiesta.',
     decisionAuthorityError: "Questo accesso non consente di approvare le richieste. Accedi a questo Home con la chiave di recupero del tuo account oppure approva da un altro dispositivo con un accesso account.",
     staleFailure: "Ciò che modificherebbe è cambiato dopo la richiesta, quindi non è stato eseguito nulla.",

@@ -3154,6 +3154,7 @@ export const fr: TranslationStructure = {
     review: 'Examiner',
     loadError: "Échec du chargement de l’approbation.",
     decisionError: "Échec de la mise à jour de l’approbation.",
+    notHere: 'Cette demande n’existe plus, ou ce n’est pas à vous d’y répondre.',
     resumeSessionToAnswer: 'Si la session s’est arrêtée, reprends-la et réponds de nouveau à la demande.',
     decisionAuthorityError: "Cette connexion ne permet pas d’approuver les demandes. Connecte-toi à ce Home avec la clé de récupération de ton compte, ou approuve depuis un autre appareil connecté à ton compte.",
     staleFailure: "Ce qu'elle modifierait a changé depuis la demande, donc rien n'a été exécuté.",

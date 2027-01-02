@@ -164,7 +164,9 @@ type ApprovalReviewResult =
   | { kind: 'loading' }
   | { kind: 'locked'; goBack: () => void; message: string }
   | { kind: 'error'; goBack: () => void; message: string; diagnosticCode: string | null;
-      homeUnavailableReason: ReviewArtifact['homeUnavailableReason']; retry: (() => void) | null; ownerOnly: boolean }
+      homeUnavailableReason: ReviewArtifact['homeUnavailableReason']; retry: (() => void) | null;
+      /** The Home answered and there is nothing here for this person: reading again can't change that. */
+      nothingHere: boolean }
   | {
       kind: 'ready';
       title: string;
@@ -242,9 +244,11 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     missingApproval && !homeUnavailable ? props.sessionId : undefined,
     requestedServerId,
   );
+  const nothingHere = missingApproval && !homeUnavailable;
   const error = loadError
     ? homeUnavailable
       ? t('actionConfirmations.homeUnavailable')
+      : nothingHere ? ownerOnlyMessage ?? t('approvals.notHere')
       : t('approvals.loadError')
     : null;
   const [isDeciding, setIsDeciding] = React.useState(false);
@@ -805,10 +809,10 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   }
   if (error || !parsed) {
     return {
-      kind: 'error' as const, goBack, message: ownerOnlyMessage ?? (error || t('approvals.loadError')),
+      kind: 'error' as const, goBack, message: error || t('approvals.loadError'),
       diagnosticCode: missingApproval ? null : loadErrorCode, homeUnavailableReason,
-      retry: error && !ownerOnlyMessage ? () => { void refreshArtifact(); } : null,
-      ownerOnly: ownerOnlyMessage !== null,
+      retry: error && !nothingHere ? () => { void refreshArtifact(); } : null,
+      nothingHere,
     };
   }
 

@@ -3311,6 +3311,7 @@ export const ja: TranslationStructure = {
     review: '確認',
     loadError: "承認を読み込めませんでした。",
     decisionError: "承認を更新できませんでした。",
+    notHere: 'この依頼はもうないか、あなた宛てではありません。',
     resumeSessionToAnswer: 'セッションが停止している場合は、再開してからリクエストにもう一度回答してください。',
     decisionAuthorityError: "このログインではリクエストを承認できません。アカウントの復旧キーでこのHomeにログインするか、アカウントでログイン済みの別の端末から承認してください。",
     staleFailure: "依頼後に対象が変更されたため、何も実行されませんでした。",

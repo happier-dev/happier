@@ -1941,6 +1941,7 @@ const enApprovals = {
   review: 'Review',
   loadError: 'Failed to load approval.',
   decisionError: 'Failed to update approval.',
+  notHere: 'This request is gone, or it isn’t yours to answer.',
   resumeSessionToAnswer: 'If the Session has stopped, resume it and answer the Ask again.',
   askAgentToRequestAgain: 'Ask the Agent to make the request again.',
   decisionAuthorityError:
