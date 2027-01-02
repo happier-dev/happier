@@ -121,6 +121,8 @@ export type BrowserCommandV1 = z.infer<typeof BrowserCommandV1Schema>;
 
 export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'adapter_unavailable',
+  'browser_adapter_unavailable',
+  'navigation_failed',
   'bridge_command_failed',
   'request_aborted',
   'sandbox_unavailable',

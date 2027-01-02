@@ -3,6 +3,7 @@ import type { BrowserCommandV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
 
 import {
+  BROWSER_ADAPTER_UNAVAILABLE_MESSAGE,
   browserCommandDispatchFailure,
   type BrowserDaemonControlAdapter,
   type BrowserDaemonControlBroker,
@@ -87,6 +88,13 @@ export function createBrowserDaemonControlBroker(): BrowserDaemonControlBroker {
 
   async function dispatchCommand(command: BrowserCommandV1, scope?: BrowserCommandScope) {
     if (adapters.size === 0) {
+      if (scope?.workflowAction && command.kind === 'openView' && command.target.kind === 'externalUrl') {
+        return browserCommandDispatchFailure({
+          commandId: command.commandId,
+          code: 'browser_adapter_unavailable',
+          message: BROWSER_ADAPTER_UNAVAILABLE_MESSAGE,
+        });
+      }
       return browserCommandDispatchFailure({
         commandId: command.commandId,
         code: hasRegisteredAdapter ? 'view_not_found' : 'adapter_unavailable',
@@ -99,9 +107,10 @@ export function createBrowserDaemonControlBroker(): BrowserDaemonControlBroker {
     if (command.kind === 'openView') {
       const adapter = Array.from(adapters).find((candidate) => candidate.supportsOpenView(command));
       if (!adapter) {
+        const browserDisconnected = scope?.workflowAction && command.target.kind === 'externalUrl' && command.engineOverride === 'userBrowser';
         return browserCommandDispatchFailure({
           commandId: command.commandId,
-          code: 'adapter_unavailable',
+          code: browserDisconnected ? 'browser_adapter_unavailable' : 'adapter_unavailable',
           completion: 'known',
           message: command.engineOverride === 'userBrowser'
             ? 'The person\'s own browser is not connected. Ask them to open the Happier extension in it and press Connect.'

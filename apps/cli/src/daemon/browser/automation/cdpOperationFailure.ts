@@ -1,8 +1,9 @@
 import type { BrowserAutomationErrorCodeV1 } from '@happier-dev/protocol/browser/automation/errors';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
+import { isBrowserSidecarCdpUnavailable } from '../sidecar/cdpTransport';
 import { CdpPolicyViolationError } from '../extensionBridge/cdpPolicy';
-import { ExtensionBridgeTransportError } from '../extensionBridge/extensionCdpControlTransport';
+import { ExtensionBridgeDisconnectedError, ExtensionBridgeTransportError } from '../extensionBridge/extensionCdpControlTransport';
 
 export function browserCdpOperationFailure(
   context: Readonly<{ signal?: AbortSignal; deadlineMs?: number }>,
@@ -31,6 +32,10 @@ export function browserCdpOperationFailure(
     }
   }
   if (context.signal?.aborted) return abortedCdpOperationFailure(context.signal);
+  if (isBrowserSidecarCdpUnavailable(error)
+    || error instanceof ExtensionBridgeDisconnectedError) {
+    return { ok: false, errorCode: 'browser_adapter_unavailable' };
+  }
   return { ok: false, errorCode: context.deadlineMs !== undefined && Date.now() >= context.deadlineMs ? 'timed_out' : 'runtime_unavailable' };
 }
 

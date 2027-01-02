@@ -818,6 +818,14 @@ describe('GuardTab', () => {
             reason: t('browserShell.unavailable.sidecarRuntimeUnavailable'),
             success: { status: 'started' },
         },
+        {
+            name: 'process whose browser is gone', kind: 'stopped_left_behind', rule: 'left_behind', subject: { kind: 'processes', count: 1 },
+            wayBack: { label: 'start_again', actionId: 'machines.processes.startAgain', input: { machineId: 'machine', ref: 'browser-process' } },
+            refusal: { ok: false, errorCode: 'browser_adapter_unavailable', error: 'browser_adapter_unavailable',
+                details: { status: 'refused', reasonCode: 'browser_adapter_unavailable' } },
+            reason: t('browserShell.unavailable.sidecarRuntimeUnavailable'),
+            success: { status: 'started' },
+        },
     ] satisfies Array<Readonly<{
         name: string;
         kind: MachineGuardActivityRowV1['kind'];

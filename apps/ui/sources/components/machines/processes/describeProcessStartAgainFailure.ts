@@ -14,7 +14,7 @@ export function describeProcessStartAgainFailure(result: MachineProcessesStartAg
     });
     return resolveActionExecutionErrorMessage({ code: service.reasonCode }, copy.body, { closedCodesOnly: true });
   }
-  if (result.reasonCode === 'adapter_unavailable') {
+  if (result.reasonCode === 'adapter_unavailable' || result.reasonCode === 'browser_adapter_unavailable') {
     return resolveReasonCopy({ kind: 'browserFrame', reasonCode: result.reasonCode }).body;
   }
   return resolveActionExecutionErrorMessage({ code: result.reasonCode }, fallback, { closedCodesOnly: true });

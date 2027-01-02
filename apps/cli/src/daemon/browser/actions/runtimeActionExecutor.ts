@@ -22,7 +22,7 @@ import type { ActionExecuteResult, RuntimeActionExecute, RuntimeActionExecuteArg
 
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { BrowserDaemonControlRoutes } from '../control/routes';
-import { browserCommandScope, managesBrowserMachine } from '../control/types';
+import { BROWSER_ADAPTER_UNAVAILABLE_MESSAGE, browserCommandScope, managesBrowserMachine } from '../control/types';
 import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
 import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
@@ -331,7 +331,8 @@ async function executeBrowserControlAction(
   }
   if (!control) {
     noteFilmUnavailable('browser_control_route_unavailable');
-    return browserRuntimeActionDisabledResult('browser_control_route_unavailable');
+    return args.context.actionCaller?.kind === 'workflowRun' && input.featureGate.isEnabled('browser.sidecar')
+      ? workflowBrowserUnavailable() : browserRuntimeActionDisabledResult('browser_control_route_unavailable');
   }
   if (args.context.signal?.aborted) noteFilmUnavailable('browser_open_aborted');
   if (opened.kind !== 'openView' || !automatic || args.context.signal?.aborted) {
@@ -427,6 +428,10 @@ async function executeBrowserContextAction(
   return await context.dispatch(args.actionId, args.input, { signal, deadlineMs: deadlineAtMs });
 }
 
+function workflowBrowserUnavailable(): BrowserDaemonRuntimeActionFailure {
+  return { ok: false, errorCode: 'browser_adapter_unavailable', error: BROWSER_ADAPTER_UNAVAILABLE_MESSAGE };
+}
+
 function provisioningFailure(): BrowserDaemonRuntimeActionFailure {
   return { ok: false, errorCode: 'browser_runtime_provisioning_failed',
     error: 'Could not prepare the browser. Check the machine’s internet connection and free disk space, then try opening the page again.' };
@@ -442,7 +447,8 @@ async function executeBrowserAutomationAction(
     // that is `managed_package_missing`. Asking for automation is what authorizes the fetch, so
     // this is where it starts. Retain this invocation through installation and route refresh.
     if (!input.provisionAutomationRuntime) {
-      return browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
+      return args.context.actionCaller?.kind === 'workflowRun'
+        ? workflowBrowserUnavailable() : browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
     }
     const outcome = await input.provisionAutomationRuntime();
     if (outcome === MACHINE_ROLE_INACTIVE_ERROR_CODE) return inactiveBrowserRoleFailure;
@@ -451,7 +457,10 @@ async function executeBrowserAutomationAction(
       await input.featureGate.refresh();
       if (input.featureGate.isEnabled('browser.automation')) automation = input.resolveAutomation?.();
     }
-    if (!automation) return browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
+    if (!automation) {
+      return args.context.actionCaller?.kind === 'workflowRun' && input.featureGate.isEnabled('browser.automation')
+        ? workflowBrowserUnavailable() : browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
+    }
   }
   return await automation.dispatch(args.actionId, args.input, args.context);
 }

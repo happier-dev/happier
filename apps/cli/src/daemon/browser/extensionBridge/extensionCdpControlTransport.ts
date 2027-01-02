@@ -76,6 +76,14 @@ export class ExtensionBridgeTransportError extends Error {
   }
 }
 
+// Replies from the extension can also report adapter_unavailable. Only the local
+// connection owner can establish that a previously usable transport disappeared.
+export class ExtensionBridgeDisconnectedError extends ExtensionBridgeTransportError {
+  constructor(message: string) {
+    super('adapter_unavailable', message);
+  }
+}
+
 export type ExtensionBridgeCustodyDecision =
   | Readonly<{ allowed: true }>
   | Readonly<{ allowed: false; code: 'permission_denied'; message: string }>;
@@ -281,7 +289,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   function retireConnection(connection: BridgeConnection): void {
     if (activeConnection !== connection) return;
     activeConnection = null;
-    pending.rejectAll(new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.'));
+    pending.rejectAll(new ExtensionBridgeDisconnectedError('Browser extension disconnected.'));
     emitConnection({ connected: false });
     connection.stream?.close();
   }
@@ -298,7 +306,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     if (!streamId) return targetId;
     const prefix = `${streamId}:`;
     if (!targetId.startsWith(prefix)) {
-      throw new ExtensionBridgeTransportError('adapter_unavailable', 'Browser target belongs to a disconnected extension.');
+      throw new ExtensionBridgeDisconnectedError('Browser target belongs to a disconnected extension.');
     }
     return targetId.slice(prefix.length);
   }
@@ -309,13 +317,10 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
   ): Promise<unknown> {
     const connection = activeConnection;
     if (disposed || !connection) {
-      throw new ExtensionBridgeTransportError(
-        'adapter_unavailable',
-        'Browser extension bridge is not connected.',
-      );
+      throw new ExtensionBridgeDisconnectedError('Browser extension bridge is not connected.');
     }
     if (scope?.connectionId !== undefined && scope.connectionId !== connection.stream?.id) {
-      throw new ExtensionBridgeTransportError('adapter_unavailable', 'This tab belongs to a disconnected browser. Open the extension and attach the tab again.');
+      throw new ExtensionBridgeDisconnectedError('This tab belongs to a disconnected browser. Open the extension and attach the tab again.');
     }
     if (scope?.signal?.aborted) {
       throw new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.');
@@ -333,7 +338,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       deadlineMs: scope?.deadlineMs,
       abortError: () => new ExtensionBridgeTransportError('request_aborted', 'Browser extension bridge request was aborted.'),
       timeoutError: () => new ExtensionBridgeTransportError('request_timeout', 'Browser extension bridge request timed out.'),
-      sendError: () => new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension bridge stream failed.'),
+      sendError: () => new ExtensionBridgeDisconnectedError('Browser extension bridge stream failed.'),
       dispatch: () => connection.write({ ...frame, requestId }),
     }).catch((error: unknown) => {
       if ((frame.kind === 'attach_tab' || frame.kind === 'open_tab') && activeConnection === connection
@@ -348,7 +353,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       throw error;
     });
     if (activeConnection !== connection) {
-      throw new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.');
+      throw new ExtensionBridgeDisconnectedError('Browser extension disconnected.');
     }
     return result;
   }
@@ -878,7 +883,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       );
       settleClosed(err);
       pending.rejectAll(
-        new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension CDP transport was disposed.'),
+        new ExtensionBridgeDisconnectedError('Browser extension CDP transport was disposed.'),
       );
     },
   };

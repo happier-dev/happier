@@ -114,10 +114,10 @@ describe('browser sidecar CDP control adapter', () => {
         { ending: 'beforeunload', error: 'adapter_unavailable' },
         { ending: '204', error: 'adapter_unavailable' },
         { ending: 'download', error: 'adapter_unavailable' },
-        { ending: 'unreachable', error: 'adapter_unavailable' },
+        { ending: 'unreachable', error: 'navigation_failed' },
         { ending: 'stop', error: 'adapter_unavailable' },
         { ending: 'closed', error: 'view_not_found' },
-        { ending: 'abort', error: 'adapter_unavailable', completion: 'known' },
+        { ending: 'abort', error: 'request_aborted', completion: 'known' },
         { ending: 'deadline', error: 'adapter_unavailable', completion: 'known' },
     ])('ends a reload without a committed document after $ending', async ({ ending, error, completion }) => {
         let emit!: BrowserSidecarCdpEventSubscriber;
@@ -445,7 +445,7 @@ describe('browser sidecar CDP control adapter', () => {
 
             const replacement = externalOpenViewCommand({ commandId: 'replace' });
             expect(await adapter.dispatchCommand(replacement, { signal: replacementLifetime.signal }))
-                .toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+                .toMatchObject({ status: 'failed', error: { code: fault === 'Page.enable failure' ? 'adapter_unavailable' : 'request_aborted' } });
             expect(closedTargets()).toEqual([candidate.targetId]);
             expect(boundTargets).toEqual([original.targetId]);
 
@@ -558,7 +558,7 @@ describe('browser sidecar CDP control adapter', () => {
         if (!('dispose' in adapter) || typeof adapter.dispose !== 'function') return;
         adapter.dispose();
         finishOpen?.({ targetId: 'late', sessionId: 'late' });
-        expect(await opening).toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+        expect(await opening).toMatchObject({ status: 'failed', error: { code: 'browser_adapter_unavailable' } });
         expect(events).toEqual([
             { type: 'bound', browserSessionId: 'browser_session_1', viewId: 'view_1' },
             { type: 'unbound', browserSessionId: 'browser_session_1', viewId: 'view_1' },

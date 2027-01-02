@@ -141,6 +141,8 @@ export type BrowserDaemonControlBroker = Readonly<{
   watchViews(input: BrowserDaemonViewWatch): Promise<void>;
 }>;
 
+export const BROWSER_ADAPTER_UNAVAILABLE_MESSAGE = 'The browser wasn’t available for this step.';
+
 export function browserCommandDispatchFailure(
   input: Readonly<{
     commandId: string;

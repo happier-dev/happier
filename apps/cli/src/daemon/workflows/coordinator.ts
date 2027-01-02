@@ -2440,6 +2440,7 @@ type WorkflowPurposeFailureFacts = Readonly<{
   thrownCode?: string;
   browserFailure?: Awaited<ReturnType<typeof settlePreparedBrowsers>>;
   ownerKey?: string;
+  setupGroup?: true;
 }>;
 
 /**
@@ -2584,7 +2585,8 @@ async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Fram
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(frame.resultContext.definition, context.frozenChildren);
   for await (const { occurrence, insideFailedSetup } of currentWorkflowRows(context, 'failed', ownerKey)) {
     if (occurrence.blockId === '$root' || locate(occurrence.path)?.inCleanup) continue;
-    if (isWorkflowNotSetUpCodeV1(occurrence.reason)) {
+    if (occurrence.reason === 'navigation_failed') return facts.setupGroup ? { reason: occurrence.reason } : failed;
+    if (facts.setupGroup || isWorkflowNotSetUpCodeV1(occurrence.reason)) {
       setupFailed = true;
       if (occurrence.reasonMessage !== occurrence.reason) reasonMessage ??= occurrence.reasonMessage;
     } else if (insideFailedSetup) setupFailed = true;
@@ -4612,21 +4614,23 @@ async function executeBlockBody(
               await executeSequenceBlock(block.body, index, scope, groupFrame, groupContext, key,
                 undefined, index === wrapped?.index ? excludedTest : undefined);
             }
-            if (isSetup && groupFrame.collectedFailures && await readWorkflowPurposeFailure(groupContext, groupFrame, { ownerKey: key })) {
-              throw new WorkflowLeafFailure('failed', WORKFLOW_NOT_SET_UP, true);
+            if (isSetup && groupFrame.collectedFailures) {
+              const failure = await readWorkflowPurposeFailure(groupContext, groupFrame, { ownerKey: key, setupGroup: true });
+              if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true);
             }
           } catch (error) {
             if (wrapped && index < wrapped.index && error instanceof WorkflowLeafFailure
-              && error.state === 'failed' && error.code === WORKFLOW_NOT_SET_UP) {
+              && error.state === 'failed' && (error.code === WORKFLOW_NOT_SET_UP || error.code === 'navigation_failed')) {
               // Reclaim sees the setup's terminal row and follows the same handoff.
               assertWorkflowAbortSignal(context);
               const ordinal = String(wrapped.index);
               await executeBlockWithFailureHandler(wrapped.test, scope, groupFrame, groupContext, key, ordinal, async (bodyContext) => {
-                throw await recordFailedLeaf(wrapped.test, scope, bodyContext, key, ordinal, { reason: WORKFLOW_NOT_SET_UP });
+                throw await recordFailedLeaf(wrapped.test, scope, bodyContext, key, ordinal, { reason: error.code });
               });
               return;
             }
-            if (isSetup && !context.signal?.aborted && workflowHandlerFailure(error)) {
+            const setupFailure = isSetup && !context.signal?.aborted ? workflowHandlerFailure(error) : undefined;
+            if (setupFailure && setupFailure.code !== 'navigation_failed') {
               throw new WorkflowLeafFailure('failed', WORKFLOW_NOT_SET_UP, true);
             }
             throw error;

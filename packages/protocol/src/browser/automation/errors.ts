@@ -9,6 +9,8 @@ export const BrowserAutomationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
    */
   'automation_busy',
   'blocked_by_policy',
+  'browser_adapter_unavailable',
+  'navigation_failed',
   'cross_origin_frame_unavailable',
   'human_interrupted',
   'navigation_mismatch',

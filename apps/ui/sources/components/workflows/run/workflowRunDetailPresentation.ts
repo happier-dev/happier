@@ -413,7 +413,9 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             params.progress.blockKind === 'root' ? 'run' : 'step')?.message
             ?? deploymentRefusal ?? (params.progress.reason.code === 'browser_request_unanswered' && params.progress.reason.message
             ? t('workflowSuites.unanswered', { request: params.progress.reason.message }) : null)
-            ?? (params.progress.reason.code.startsWith(BROWSER_UNAVAILABLE_REASON_PREFIX)
+            ?? (params.progress.reason.code === 'browser_adapter_unavailable'
+                || params.progress.reason.code === 'browser_runtime_provisioning_failed'
+                || params.progress.reason.code.startsWith(BROWSER_UNAVAILABLE_REASON_PREFIX)
                 || params.progress.reason.message?.startsWith(BROWSER_UNAVAILABLE_REASON_PREFIX)
                 ? t('workflowSuites.browserUnavailable') : null)
             // The Browser owner can report a specific setup remedy for rules it couldn't install.

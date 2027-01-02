@@ -60,6 +60,12 @@ export class BrowserSidecarCdpContextGoneError extends BrowserSidecarCdpTranspor
     }
 }
 
+export function isBrowserSidecarCdpUnavailable(error: unknown): boolean {
+    return error instanceof BrowserSidecarCdpTransportError
+        && (error.code === 'cdp_transport_closed' || error.code === 'cdp_transport_disposed'
+            || error.code === 'cdp_unavailable' || error.code === 'cdp_page_detached');
+}
+
 class BrowserSidecarCdpRequestAbortedError extends DOMException {
     readonly dispatchStatus: 'not_dispatched' | 'unknown';
 

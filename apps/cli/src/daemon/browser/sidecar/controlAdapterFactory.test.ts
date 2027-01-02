@@ -128,7 +128,7 @@ describe('browser sidecar CDP control adapter factory', () => {
         expect(unboundViews.sort()).toEqual(['view_factory', 'view_sibling']);
         expect(result.contextCapture?.resolvePageHandle(openViewCommand())).toBeNull();
         expect(await result.adapter.dispatchCommand({ ...openViewCommand(), kind: 'stop', commandId: 'stop_after_exit' }))
-            .toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
+            .toMatchObject({ status: 'failed', completion: 'known', error: { code: 'browser_adapter_unavailable' } });
 
         await result.dispose?.();
         unregister();

@@ -158,6 +158,8 @@ function controlErrorToAutomationError(
       return 'policy_denied';
     case 'unsupported_command':
       return 'unsupported_action';
+    case 'browser_adapter_unavailable':
+    case 'navigation_failed':
     case 'user_revoked':
     case 'debugger_detached':
     case 'cdp_method_blocked':

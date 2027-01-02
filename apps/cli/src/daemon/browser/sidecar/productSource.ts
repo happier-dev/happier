@@ -16,7 +16,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts';
-import { browserCommandDispatchFailure } from '../control/types';
+import { BROWSER_ADAPTER_UNAVAILABLE_MESSAGE, browserCommandDispatchFailure } from '../control/types';
 import { deriveSessionBrowserProfileId, type BrowserProfileStore } from '../profiles/store';
 import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
 import { resolveProductBrowserSidecarBinary } from './binary';
@@ -601,12 +601,14 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             dispatch: (result: Launched) => ReturnType<Launched['adapter']['dispatchCommand']>,
             presentation: 'headless' | 'window' = 'headless',
         ): Promise<BrowserCommandDispatchResultV1> {
-            if (disposal) return failed(command, 'Browser runtime is closing.');
+            const unavailableBrowser = (message: string) => scope?.workflowAction
+                ? failed(command, BROWSER_ADAPTER_UNAVAILABLE_MESSAGE, 'browser_adapter_unavailable') : failed(command, message);
+            if (disposal) return unavailableBrowser('Browser runtime is closing.');
             const accessFailure = getCommandAccessFailure(command, scope);
             if (accessFailure) return accessFailure;
             if (command.kind === 'openView') {
                 await retireExitedEngines();
-                if (disposal) return failed(command, 'Browser runtime is closing.');
+                if (disposal) return unavailableBrowser('Browser runtime is closing.');
                 if (!sessions.get(command.browserSessionId)?.promise) {
                     const denied = engineCapacityFailure();
                     if (denied) {
@@ -632,15 +634,23 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     result = await pendingResult;
                 } catch {
                     await commandSession?.stop();
-                    return failed(command, 'Browser session launch failed.');
+                    return scope?.signal?.aborted
+                        ? failed(command, 'Browser opening was canceled.', 'request_aborted')
+                        : unavailableBrowser('Browser session launch failed.');
                 }
                 if (!result?.ok) {
                     if (result && !session?.promise) await commandSession?.stop();
-                    return failed(command, result?.disabledReason ?? 'Browser session is unavailable.',
-                        result?.errorCode === 'browser_root_unsupported' || result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied' || result?.errorCode === 'browser_request_rules_unsupported'
-                            ? result.errorCode : 'adapter_unavailable');
+                    if (!result) return failed(command, 'Browser session is unavailable.', 'view_not_found');
+                    if (scope?.signal?.aborted) return failed(command, 'Browser opening was canceled.', 'request_aborted');
+                    if (result.errorCode === 'profile_policy_denied' || result.errorCode === 'browser_request_rules_unsupported') {
+                        return failed(command, result.disabledReason, result.errorCode);
+                    }
+                    if (!scope?.workflowAction && (result.errorCode === 'browser_root_unsupported' || result.errorCode === 'sandbox_unavailable')) {
+                        return failed(command, result.disabledReason, result.errorCode);
+                    }
+                    return unavailableBrowser(result.disabledReason);
                 }
-                if (sessions.get(command.browserSessionId)?.closing || disposal) return failed(command, 'Browser session is closing.');
+                if (sessions.get(command.browserSessionId)?.closing || disposal) return unavailableBrowser('Browser session is closing.');
                 const dispatched = await dispatch(result);
                 if (dispatched.status === 'dispatched' && !command.retireOnAbort) {
                     // Keep one recoverable page through the profile owner, including when a

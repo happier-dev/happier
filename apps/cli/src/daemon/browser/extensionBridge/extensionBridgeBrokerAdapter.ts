@@ -20,6 +20,7 @@ import {
 import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 
 import {
+  BROWSER_ADAPTER_UNAVAILABLE_MESSAGE,
   browserCommandDispatchFailure,
   type BrowserCommandAccessTarget,
   type BrowserCommandScope,
@@ -47,6 +48,7 @@ import {
 import { assertAllowedExtensionNavigationUrl, CdpPolicyViolationError } from './cdpPolicy';
 import {
   checkExtensionBridgeCustodyAccess,
+  ExtensionBridgeDisconnectedError,
   ExtensionBridgeTransportError,
   type ExtensionBridgeCapturePayload,
   type ExtensionBridgePageHandle,
@@ -91,7 +93,12 @@ function resolveInitialUrl(command: Extract<BrowserCommandV1, { kind: 'openView'
 function mapBridgeErrorToCommandFailure(
   commandId: string,
   error: unknown,
+  workflowAction?: boolean,
 ): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> {
+  if (workflowAction && error instanceof ExtensionBridgeDisconnectedError) {
+    return browserCommandDispatchFailure({ commandId, adapterKind: 'userBrowserExtension',
+      code: 'browser_adapter_unavailable', message: BROWSER_ADAPTER_UNAVAILABLE_MESSAGE });
+  }
   if (error instanceof ExtensionBridgeTransportError) {
     const bridgeCode = error.code === 'group_exit' ? 'debugger_detached' : error.code;
     const code =
@@ -132,8 +139,8 @@ function mapBridgeErrorToCommandFailure(
   return browserCommandDispatchFailure({
     commandId,
     adapterKind: 'userBrowserExtension',
-    code: 'adapter_unavailable',
-    message: error instanceof Error ? error.message : 'Browser extension bridge command failed.',
+    code: 'bridge_command_failed',
+    message: 'Browser extension bridge command failed.',
   });
 }
 
@@ -674,7 +681,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
               if (failure.code === 'tab_still_open') {
                 const retained = bindAttachedTab({ ...handle, browserSessionId: command.browserSessionId, platform: command.platform });
                 return {
-                  ...mapBridgeErrorToCommandFailure(command.commandId, error),
+                  ...mapBridgeErrorToCommandFailure(command.commandId, error, scope?.workflowAction),
                   cleanupFailure: { viewId: retained.viewId, error: failure },
                 };
               }
@@ -782,7 +789,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         events: [],
       };
     } catch (error) {
-      return mapBridgeErrorToCommandFailure(command.commandId, error);
+      return mapBridgeErrorToCommandFailure(command.commandId, error, scope?.workflowAction);
     }
   }
 

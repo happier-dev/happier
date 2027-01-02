@@ -2,6 +2,18 @@ import { PassThrough, Writable } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { WorkflowActionLeafV1, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { readWorkflowTestOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+
+import { createWorkflowCoordinator } from '../../workflows/coordinator';
+import { buildWorkflowActionContext } from '../../workflows/workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore } from '../../workflows/workflowCoordinator.testkit';
+import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
@@ -187,7 +199,7 @@ describe('Browser sidecar Website view native page cleanup', () => {
             try {
                 expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
                 expect(await adapter.dispatchCommand({ ...open, commandId: 'website-cancelled' }, { signal: controller.signal }))
-                    .toMatchObject({ status: 'failed', completion: 'unknown', error: { code: 'adapter_unavailable' } });
+                    .toMatchObject({ status: 'failed', completion: 'unknown', error: { code: 'request_aborted' } });
                 expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
                 expect([...nativePages]).toEqual(['page-1']);
                 expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
@@ -846,6 +858,97 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
             transport.dispose();
         } finally {
             await server.close();
+        }
+    });
+});
+
+describe('Workflow browser availability', () => {
+    it.each([
+        { scenario: 'browser fails to provision', inSetup: false, outcome: 'not_set_up', runReason: 'workflow_not_set_up' },
+        { scenario: 'browser disconnects', inSetup: false, outcome: 'not_set_up', runReason: 'workflow_not_set_up' },
+        { scenario: 'computer restarts before recording the browser result', inSetup: false, outcome: 'not_set_up', runReason: 'outcome_uncertain' },
+        { scenario: 'app is unreachable', inSetup: false, outcome: 'failed', runReason: 'workflow_tests_failed' },
+        { scenario: 'app is unreachable', inSetup: true, outcome: 'failed', runReason: 'workflow_tests_failed' },
+        { scenario: 'app answers with an HTTP error', inSetup: false, outcome: 'failed', runReason: 'workflow_tests_failed' },
+    ])('settles when $scenario (inside setup: $inSetup)', async ({ scenario, inSetup, outcome, runReason }) => {
+        const restart = scenario === 'computer restarts before recording the browser result';
+        const chromium = createFakeJsonClient(command => {
+            if (command.method === 'Target.createTarget') return { targetId: 'target' };
+            if (command.method === 'Target.attachToTarget') return { sessionId: 'native-session' };
+            if (command.method !== 'Page.navigate') return {};
+            if (scenario === 'browser disconnects' || restart) {
+                chromium.close(new Error('Private Chromium socket detail'));
+                return undefined;
+            }
+            return { errorText: scenario === 'app is unreachable'
+                ? 'net::ERR_CONNECTION_REFUSED' : 'net::ERR_HTTP_RESPONSE_CODE_FAILURE' };
+        });
+        const transport = createBrowserSidecarCdpTransport({ client: chromium.client });
+        const adapter = createBrowserSidecarCdpControlAdapter({ browserSessionId: 'browser', sidecarId: 'sidecar', transport });
+        const broker = createBrowserDaemonControlBroker();
+        broker.registerAdapter(adapter);
+        const store = createInMemoryWorkflowCoordinatorStore();
+        const open: WorkflowActionLeafV1 = { id: 'open', kind: 'action', actionId: 'browser.view.open', input: {
+            kind: { kind: 'literal', value: 'openView' }, commandId: { kind: 'literal', value: 'open' },
+            browserSessionId: { kind: 'literal', value: 'browser' }, viewId: { kind: 'literal', value: 'app' },
+            platform: { kind: 'literal', value: 'web' },
+            target: { kind: 'literal', value: { kind: 'externalUrl', targetId: 'app', url: 'https://app.example.test/' } },
+        } };
+        const definition: WorkflowDefinitionV1 = { version: 1, purpose: 'test', defaults: {}, inputs: [],
+            blocks: inSetup ? [{ id: 'setup', kind: 'group', purpose: 'setup', body: [open] }] : [open] };
+        const workspace = { machineId: 'machine', directory: '/workspace', checkoutRootPath: '/workspace' };
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition,
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+                workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
+            admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true,
+                readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('browser.view.open'))) },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({
+            control: createBrowserDaemonControlRoutes({ broker }),
+            ...(scenario === 'browser fails to provision' ? { provisionAutomationRuntime: async () => 'failed' as const } : {}),
+            featureGate: { isEnabled: () => true, refresh: async () => {} },
+        });
+        const createCoordinator = (crashDuringWrite = false) => createWorkflowCoordinator({
+            store: crashDuringWrite ? { ...store, commitFact: async fact => {
+                if (fact.reason === 'browser_adapter_unavailable') throw new Error('simulated computer stop before step settlement');
+                return await store.commitFact(fact);
+            } } : store,
+            resolveWorkspace: async () => ({ ok: true, workspace }),
+            executeStep: async () => { throw new Error('No agent step in this test'); },
+            action: {
+                executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+                buildContext: async params => ({ ...buildWorkflowActionContext(params), bypassApprovals: true }),
+                observeRun: async () => { throw new Error('No child Run in this test'); },
+            },
+        });
+        try {
+            const run = { ...accepted.snapshot, runId: 'browser-test', observesRunFromStart: true };
+            if (restart) {
+                await expect(createCoordinator(true).run(run)).rejects.toThrow('simulated computer stop before step settlement');
+                expect(store.list().find(invocation => invocation.blockId === open.id)).toMatchObject({ lifecycle: 'admitting' });
+                const commandsBeforeReclaim = chromium.sent.length;
+                await expect(createCoordinator().run({ ...run, observesRunFromStart: false }))
+                    .resolves.toMatchObject({ state: runReason });
+                expect(store.list().find(invocation => invocation.blockId === open.id))
+                    .toMatchObject({ lifecycle: 'outcome_uncertain', reason: runReason });
+                expect(chromium.sent).toHaveLength(commandsBeforeReclaim);
+                return;
+            }
+            const result = await createCoordinator().run(run);
+            if (scenario === 'browser fails to provision') expect(chromium.sent).toHaveLength(0);
+            else expect(chromium.sent).toContainEqual(expect.objectContaining({ method: 'Page.navigate' }));
+            const row = store.list().find(invocation => invocation.blockId === open.id);
+            expect(row).toMatchObject({ lifecycle: 'failed' });
+            expect.soft(readWorkflowTestOutcomeV1([{ index: { lifecycle: row!.lifecycle },
+                progress: { reason: { code: row!.reason!, message: row!.reasonMessage } } }])).toBe(outcome);
+            expect.soft(result).toMatchObject({ state: 'failed', reason: runReason });
+            if (outcome === 'not_set_up') expect(row?.reasonMessage).not.toContain('CDP');
+        } finally {
+            adapter.dispose();
+            transport.dispose();
         }
     });
 });
