@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
 
-import { withCodeBuddyEngine, withCustomAcpEngine, withFxEngine, withGeminiEngine, withGrokEngine } from './acp';
+import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
+
+import { withCodeBuddyEngine, withCustomAcpEngine, withFxEngine, withGeminiEngine, withGrokEngine, withOhMyPiEngine } from './acp';
 import { openSession, startRun, withRuntimeObserver } from './host';
 
 const reply = (stopReason: 'cancelled' | 'end_turn') => ({ id: '$prompt', result: { stopReason } });
@@ -10,6 +12,58 @@ const tool = (toolCallId: string, title: string, status: string) =>
   update({ sessionUpdate: 'tool_call', toolCallId, title, kind: 'execute', status });
 const finishTool = (toolCallId: string, status: string) =>
   update({ sessionUpdate: 'tool_call_update', toolCallId, status });
+
+it('reoffers a refused Oh My Pi ACP steer from Home as exactly one new Session turn', () => withOhMyPiEngine(async engine => {
+  const { vendor } = engine;
+  const first = 'Explain the change';
+  const second = 'Add a regression test';
+  const answer = 'The regression test is in place.';
+  const home = await createProtectedFirstInputHomeHarness();
+  try {
+    const stored = await home.createSession(first, { enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
+    try {
+      const session = await openSession(engine, null, undefined, undefined, stored);
+      try {
+        await vi.waitFor(async () => {
+          expect(vendor.prompts).toHaveLength(1);
+          expect((await stored.client.readSessionTurnsProjection())?.turns.at(-1)).toMatchObject({ status: 'in_progress' });
+        }, { timeout: 5_000 });
+        vendor.requireOwnTurnForNextSteer();
+        const localId = await stored.enqueueOwnerInput(second, undefined, undefined, { v: 1, kind: 'steer_if_active' });
+        await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining(second)]), { timeout: 5_000 });
+        await vi.waitFor(async () => {
+          expect((await stored.readPending()).find(row => row.localId === localId)).toMatchObject({
+            status: 'queued', deliveryState: null, deliveryBlockedReason: 'conditional_steer_unavailable',
+          });
+        }, { timeout: 5_000 });
+        expect(vendor.prompts).toHaveLength(1);
+        await vendor.say('The change is explained.');
+        await vendor.finishTurn();
+
+        const expectedPrompts = [expect.stringContaining(first), expect.stringContaining(second)];
+        await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(expectedPrompts), { timeout: 5_000 });
+        await vendor.say(answer);
+        await vendor.finishTurn();
+
+        await vi.waitFor(async () => {
+          expect((await stored.readPending()).map(row => row.localId)).not.toContain(localId);
+          const projection = await stored.client.readSessionTurnsProjection();
+          expect(projection?.turns.map(turn => turn.status)).toEqual(['completed', 'completed']);
+          expect((await stored.readTranscript()).filter(row => JSON.stringify(row.content).includes(answer))).toHaveLength(1);
+        }, { timeout: 5_000 });
+        expect(vendor.prompts.map(prompt => prompt.text)).toEqual(expectedPrompts);
+        expect(vendor.steers).toEqual([expect.stringContaining(second)]);
+        expect(vendor.stops).toBe(0);
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      await stored.close();
+    }
+  } finally {
+    await home.close();
+  }
+}));
 
 // G1 wire excerpts, out-cancel-wait-R/{agent}-tool-stop-and-send-{run,session}.
 // Local ids and command contents are reduced to fields needed to replay the handoff.

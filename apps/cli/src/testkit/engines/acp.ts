@@ -134,6 +134,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       readStartedConversations(): number;
       openRequests: readonly string[];
       captureAcpPrompt(): CapturedAcpPrompt;
+      requireOwnTurnForNextSteer(): void;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
       supportsFormElicitation: boolean;
     };
@@ -163,6 +164,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let supportsFormElicitation = false;
     let answerLost = false;
     let messageRefusal: string | null = null;
+    let nextSteerRequiresPrompt = false;
     let conversations = 0;
     let launchEnv: Readonly<Record<string, string | undefined>> = {};
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; correlationId: string; turnId: number } | null = null;
@@ -453,7 +455,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           }
           else if (method === '_session/steering' && wire.steering === 'injected') {
             steers.push(promptText(params.prompt));
-            write(socket, { id, result: { outcome: 'injected' } });
+            const outcome = nextSteerRequiresPrompt ? 'promptRequired' : 'injected';
+            nextSteerRequiresPrompt = false;
+            write(socket, { id, result: { outcome } });
           } else if (method === '_session/steer' && wire.steering === 'kiro') {
             steers.push(params.message);
             write(socket, { id, result: { queued: true } });
@@ -727,6 +731,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           get supportsFormElicitation() { return supportsFormElicitation; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
+          requireOwnTurnForNextSteer() { nextSteerRequiresPrompt = true; },
           async refusePlan(message) {
             const { socket, sessionId } = readLive();
             // Kimi writes the failed turn to its log first, then answers the request.
