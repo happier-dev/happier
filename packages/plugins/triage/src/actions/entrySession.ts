@@ -170,7 +170,7 @@ function destinationFrom(
     };
 }
 
-function startResumeServerId(input: TriageStartEntrySessionInputV1): string | undefined {
+function startResumeServerId(input: Pick<TriageStartEntrySessionInputV1, 'destination' | 'resume'>): string | undefined {
     const { destination, resume } = input;
     if (destination.kind === 'new') return destination.spawn.executionTarget.serverId;
     if (destination.kind === 'existing') return destination.serverId;
@@ -184,9 +184,9 @@ function startResumeServerId(input: TriageStartEntrySessionInputV1): string | un
  * only its bounded continuation, and only when the source prepared a worktree
  * whose local HEAD is eligible for the separately owned formal review start.
  */
-function projectStartResult(
+export function projectTriageEntrySessionStartResultV1(
     result: TriageEntrySessionStartResultV1,
-    input: TriageStartEntrySessionInputV1,
+    input: Pick<TriageStartEntrySessionInputV1, 'destination' | 'resume' | 'take' | 'delivery'>,
 ): TriageStartEntrySessionResultV1 {
     const deliveryResult = result.deliveryResult === undefined ? {} : {
         deliveryResult: SessionMessageSendResultV1ProtocolSchema.parse(result.deliveryResult),
@@ -342,7 +342,7 @@ function preparedReviewWorkspaceForWire(
  * opaque pull-request reference.
  */
 function reviewContinuationFor(
-    input: TriageStartEntrySessionInputV1,
+    input: Pick<TriageStartEntrySessionInputV1, 'destination'>,
     result: Extract<
         TriageEntrySessionStartResultV1,
         Readonly<{ type: 'opened' | 'linked' }>
@@ -729,7 +729,7 @@ export async function startTriageEntrySession(
         if (pending === undefined) {
             return { v: 1, type: 'workspacePreparationFailed', reason: 'refused', retryable: false };
         }
-        return projectStartResult(await resumeEntrySessionStart(orchestratorDeps, {
+        return projectTriageEntrySessionStartResultV1(await resumeEntrySessionStart(orchestratorDeps, {
             entryRef: input.entryRef,
             display: input.display,
             pending,
@@ -756,7 +756,7 @@ export async function startTriageEntrySession(
         ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
         ...(input.manager === undefined ? {} : { manager: input.manager }),
     });
-    return projectStartResult(result, input);
+    return projectTriageEntrySessionStartResultV1(result, input);
 }
 
 type SessionApprovalReceipt = Exclude<TriageStartEntrySessionActionResultV1, TriageStartEntrySessionResultV1>;
@@ -802,11 +802,8 @@ export async function startTriageEntrySessionInContext(
         : undefined;
     const refusal = preparedTaskStart?.ok === false ? preparedTaskStart.refusal : undefined;
     if (refusal) {
-        if ('reason' in refusal) {
-            if (refusal.reason === 'on_hold') return { v: 1, type: 'creationFailed', failureCode: refusal.reason };
-            if (refusal.reason === 'blocker_unreadable' || refusal.reason === 'blocker_not_terminal') {
-                return { v: 1, type: 'creationFailed', failureCode: 'task_not_ready' };
-            }
+        if (refusal.status === 'refused' && !('baseUnavailable' in refusal)) {
+            return { v: 1, type: 'creationFailed', failureCode: refusal.reason };
         }
         return { v: 1, type: 'workspacePreparationFailed', reason: refusal.status === 'failed' ? 'failed' : 'refused',
             retryable: refusal.status === 'failed' || refusal.status === 'unavailable',

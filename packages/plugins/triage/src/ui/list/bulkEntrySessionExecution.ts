@@ -213,7 +213,7 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
         throw new PluginError({ code: 'reason' in admission ? admission.reason : 'unavailable' });
     }
     const keyOf = (ownerAccountId: string, taskId: string) => JSON.stringify([ownerAccountId, taskId]);
-    const unitsRefused = new Map<string, 'on_hold' | 'task_not_ready'>();
+    const unitsRefused = new Map<string, NonNullable<ReturnType<typeof readInternalTaskStartBlockV1>>>();
     if (admission) {
         const blocked = new Map(admission.todos.flatMap(todo => {
             const reason = readInternalTaskStartBlockV1(todo.readiness);

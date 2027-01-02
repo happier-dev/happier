@@ -8,6 +8,8 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { expect, it } from 'vitest';
 import { administerTriageAction, readTriageActionsForSurface } from '../../../actions/actionsCatalog.js';
 import { TriageStartEntrySessionInputV1Schema } from '../../../actions/entrySessionProtocol.js';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { graphFixture, makeTaskStartRefuse } from '../../../internalTasks/taskGraph.test-support.js';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { testkitTriageActionId } from '../../../sessions/testkit/entrySessionTestkit.test-support.js';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../../settings/actions.js';
@@ -22,6 +24,9 @@ import { useTriageJobStart } from './useTriageJobStart.js';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 it('launches only startable pieces using their own versions and reports the concurrent Take beside the successful start', async () => {
+  const graph = await graphFixture();
+  graph.rows.set('todo.taken-first', { value: { ...graph.readStored('old'), id: 'taken-first' }, version: 7 });
+  makeTaskStartRefuse(graph, 'taken-first', 'claimed');
   const task = { id: 'phase', title: 'Phase', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } as const;
   const piece = { ...task, parentId: task.id, readiness: { ready: true }, version: 3 } as const;
   const list: TaskList = { status: 'ok', scope: { accountId: 'owner', serverId: 'server-a' },
@@ -54,11 +59,12 @@ it('launches only startable pieces using their own versions and reports the conc
         if (id === 'projects.list') return { items: [], truncated: false };
         if (id === 'tasks.internal.list') return list;
         expect(id).toBe('sessions/start-entry-v1');
-        const { entryRef, take } = TriageStartEntrySessionInputV1Schema.parse(input);
-        calls.push([entryRef.entryId, take?.expectedVersion]);
-        return entryRef.entryId === 'taken-first' ? { v: 1, type: 'linkPending', sessionId: 'lost', disposition: 'created',
-          failure: { codes: ['task_version_conflict'] } }
-          : { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
+        const request = TriageStartEntrySessionInputV1Schema.parse(input);
+        calls.push([request.entryRef.entryId, request.take?.expectedVersion]);
+        if (request.entryRef.entryId === 'taken-first') {
+          return projectNativeJsonValueForTransport(await graph.kit.invokeAction(id, projectNativeJsonValueForTransport(request)));
+        }
+        return { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
       },
       async selectActionInput() {
         return { kind: 'serverStartDraft', draft: {
@@ -79,6 +85,7 @@ it('launches only startable pieces using their own versions and reports the conc
     expect(start?.retry).toBeNull();
   } finally {
     await act(async () => { await fixture.dispose(); });
+    await graph.kit.dispose();
   }
 });
 

@@ -880,8 +880,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (replay && todo && isSupersededTodoClaimV1(todo, replay.claimant)) {
         return { status: 'refused' as const, reason: 'task_claim_lost' };
       }
-      if (takeReplay && !takeClaim?.replaceAttempt && todo?.attemptBinding
-        && !matchesTodoTakeIdentityV1({ ...takeReplay, todo })) {
+      if (takeReplay && todo?.attemptBinding && (takeClaim?.replaceAttempt === undefined
+        ? !matchesTodoTakeIdentityV1({ ...takeReplay, todo })
+        : !sameTodoAttempt(takeClaim.replaceAttempt, todo.attemptBinding)
+          && !sameTodoAttempt(takeReplay.attempt, todo.attemptBinding))) {
         return refuseTransition('task_claimed', todo);
       }
       return refuseTransition('task_version_conflict', todo);

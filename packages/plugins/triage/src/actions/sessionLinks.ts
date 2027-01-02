@@ -63,7 +63,7 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
                     ...(firstMessageAttachment === null ? {} : { firstMessageAttachment }) };
             }
             const result = await takeInternalTaskForSession(input.entryRef, input.claimSessionId, input.take, context.requestId, context,
-                context.admittedTaskStart === undefined ? undefined : { kind: 'existing', admission: context.admittedTaskStart });
+                { kind: 'existing', admission: context.admittedTaskStart });
             if (result.status === 'failed') {
                 throw new PluginError({ code: result.takeRefusal ?? result.failure?.codes[0] ?? 'action_failed' });
             }

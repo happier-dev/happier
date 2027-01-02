@@ -1,4 +1,4 @@
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { readTaskTakeRefusalCopyV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import type { TriageBulkSessionsPhaseV1, TriageBulkUnavailableReasonV1 } from '../../sessions/bulkEntrySessionsController.js';
@@ -40,21 +40,22 @@ export function isTriageBulkEntryOutcomeIncompleteV1(outcome: TriageBulkEntryOut
         || outcome.directSend === 'uncertain';
 }
 
-const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', 'task_not_ready', 'task_claim_lost', 'task_review_pending'];
-
 /** The Task owner refused this start's Take, so pressing again with the same facts can't win. */
 export function wasTriageTaskTakenFirstV1(start: TriageStartEntrySessionResultV1): boolean {
-    return start.type === 'linkPending' && readTriageStoppedTakeCodeV1(start) !== undefined;
+    return readTriageStoppedTakeCodeV1(start) !== undefined;
 }
 
 /** The refusal that makes another press with the same facts terminal. */
-export function readTriageStoppedTakeCodeV1(start: Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>): string | undefined {
-    const take = start.outsideTake;
-    if (take !== undefined) {
-        if (take.status === 'task_claimed') return take.status;
-        return take.status === 'refused' && TASK_TAKEN_FIRST_CODES_V1.includes(take.reason) ? take.reason : undefined;
+export function readTriageStoppedTakeCodeV1(start: TriageStartEntrySessionResultV1): string | undefined {
+    if (start.type === 'creationFailed' && start.committedSessionId === undefined) {
+        const code = start.failureCode;
+        return code !== undefined && readTaskTakeRefusalCopyV1(code) !== undefined ? code : undefined;
     }
-    return start.takeRefusal ?? start.failure?.codes.find((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code));
+    if (start.type !== 'linkPending') return undefined;
+    const take = start.outsideTake;
+    if (take?.status === 'task_claimed') return take.status;
+    if (take?.status === 'refused') return take.reason;
+    return start.takeRefusal;
 }
 
 export function readTriageTaskChoicesV1(start: TriageStartEntrySessionResultV1) {
@@ -112,9 +113,11 @@ export function summarizeTriageBulkSettlementV1(input: Readonly<{
             notStarted += 1;
             continue;
         }
-        const start = result.outcome.start;
+        const { start, entries } = result.outcome;
+        const stopped = entries.filter(entry => entry.takeRefusal?.status === 'task_claimed' || entry.takeRefusal?.status === 'refused');
         if (start.type === 'creationPending' || ('delivery' in start && start.delivery === 'outcomeUnknown')
             || hasUnconfirmedTake(start)) {
+            notStarted += stopped.length;
             unknown += 1;
             continue;
         }
@@ -124,12 +127,15 @@ export function summarizeTriageBulkSettlementV1(input: Readonly<{
             notStarted += 1;
             continue;
         }
-        // These Takes started no work, even if a native Session had already been created for them.
-        const allTakesRefused = start.type === 'linkPending' && start.outsideTakeRefusals !== undefined
-            && result.outcome.entries.every(entry => entry.takeRefusal !== undefined);
-        if (!allTakesRefused && readTriageTaskChoicesV1(start) === null && !wasTriageTaskTakenFirstV1(start)) opened += 1;
-        incompleteEntries += result.outcome.entries.filter(
-            isTriageBulkEntryOutcomeIncompleteV1,
+        if (stopped.length === 0 && wasTriageTaskTakenFirstV1(start)) {
+            notStarted += 1;
+            continue;
+        }
+        notStarted += stopped.length;
+        const allTakesRefused = entries.length > 0 && entries.every(entry => entry.takeRefusal !== undefined);
+        if (!allTakesRefused && readTriageTaskChoicesV1(start) === null) opened += 1;
+        incompleteEntries += entries.filter(entry =>
+            isTriageBulkEntryOutcomeIncompleteV1(entry) && !stopped.includes(entry),
         ).length;
     }
     return Object.freeze({

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
-import type { TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import { readTaskTakeRefusalCopyV1, type TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import {
   Button,
   Icon,
@@ -459,7 +459,10 @@ function TriageBulkPhaseStatus(props: Readonly<{
     });
     const startedOne = takeNotices.length > 0 ? readTriageOneStartedSessionV1(phase) : null;
     const settlement = single && takeNotices.length > 0 ? null
-      : startedOne !== null ? <TriageStartedSessionNotice {...startedOne} />
+      : startedOne !== null ? <>
+        <TriageStartedSessionNotice {...startedOne} />
+        {summary.notStarted > 0 ? <Status tone="warning" label={counts({ ...summary, opened: 0 })} /> : null}
+      </>
       : <TriageBulkSettlementLine phase={phase} summary={summary} counts={counts(summary)} />;
     if (takeNotices.length === 0 && phase.retryRefusal === undefined && phase.folder === undefined && props.onClose === undefined) return settlement;
     const result = (
@@ -512,19 +515,21 @@ function TriageBulkTakeRefusal({ label, refusal }: Readonly<{
       <TriageBulkTaskChoicesNotice choices={refusal.choices} />
     </Stack>
   );
-  const reason = holder === undefined
-    ? refusal.status === 'uncertain'
-      ? text('plugins.triage.surface.session.handoffUncertain', 'Happier could not confirm this action. Press again to resume the same request.')
-      : text('plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.')
-    : name?.sessionId === holder
-      ? text('plugins.triage.surface.bulk.takenBy', 'Taken by {session}', { session: name.title })
-      : text('plugins.triage.surface.bulk.alreadyTaken', 'Already taken');
+  const words = refusal.status === 'task_claimed' ? readTaskTakeRefusalCopyV1(refusal.status)
+    : refusal.status === 'refused' ? readTaskTakeRefusalCopyV1(refusal.reason) : undefined;
+  const reason = refusal.status === 'uncertain'
+    ? text('plugins.triage.surface.session.handoffUncertain', 'Happier could not confirm this action. Press again to resume the same request.')
+    : text('plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
   return (
     <Stack gap="xsmall">
       {label === undefined ? null : <Status tone="secondary" label={label} />}
-      {'reason' in refusal ? <ActionFailureDetails code={refusal.reason}
-        message={'message' in refusal ? refusal.message : undefined} inline={{ fallback: reason }} />
-        : <Status tone="warning" label={reason} />}
+      {words !== undefined ? <Status tone="warning" labelKey={words.labelKey} label={words.label} />
+        : 'reason' in refusal ? <ActionFailureDetails code={refusal.reason}
+          message={'message' in refusal ? refusal.message : undefined} inline={{ fallback: reason }} />
+          : <Status tone="warning" label={reason} />}
+      {name !== undefined && name.sessionId === holder
+        ? <Status tone="secondary" label={text('plugins.triage.surface.bulk.takenBy', 'Taken by {session}', { session: name.title })} />
+        : null}
     </Stack>
   );
 }
@@ -589,7 +594,8 @@ function TriageBulkSettlementLine({ phase, summary, counts }: Readonly<{
   const refused = only === undefined ? phase.results.find(result => {
     if (result.status !== 'settled') return false;
     const { start } = result.outcome;
-    return start.type === 'creationFailed' || (start.type === 'workspacePreparationFailed' && start.failure !== undefined);
+    return (start.type === 'creationFailed' && describeTriageStoppedTakeV1(start) === null)
+      || (start.type === 'workspacePreparationFailed' && start.failure !== undefined);
   }) : undefined;
   // A start the person stopped has no failure to explain: its count says it.
   const described = only?.status === 'settled' ? only

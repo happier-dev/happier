@@ -69,8 +69,8 @@ async function takeArchivedOutsideTask(
         if (attemptBinding?.sessionId === sessionId && attemptBinding.runId === undefined) {
             return takeOrdinaryOutsideTask({ ...input, takeKey, replay: task }, context);
         }
-        if (version !== expectedVersion || attemptBinding?.sessionId !== replaceAttempt.sessionId
-            || attemptBinding.runId !== replaceAttempt.runId) return refused;
+        if (attemptBinding?.sessionId !== replaceAttempt.sessionId || attemptBinding.runId !== replaceAttempt.runId) return refused;
+        if (version !== expectedVersion) return { status: 'refused', reason: 'task_version_conflict' };
         const oldSession = await readTriageOwnedSession(replaceAttempt.sessionId, context);
         if (typeof oldSession?.archivedAt !== 'number') return refused;
     } catch (error) {
@@ -84,7 +84,6 @@ async function takeArchivedOutsideTask(
             ? { status: 'taken', receipt: { ...result.taskClaim, task }, claimOwnedByCall: true }
             : refused;
     }
-    if (result.takeRefusal === 'task_version_conflict' || result.takeRefusal === 'task_claimed') return refused;
     if (result.takeRefusal !== undefined) return { status: 'refused', reason: result.takeRefusal };
     const reason = result.failure?.codes[0] ?? 'task_receipt_incomplete';
     return reason === 'action_outcome_unknown' || reason === 'task_receipt_incomplete'

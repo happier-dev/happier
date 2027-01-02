@@ -475,8 +475,8 @@ function resolvePostCreateFollowUpMessage(error: unknown, triageCode?: string): 
         return resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true, outcomeUnknownMessage: fallback });
     }
     const task = readTaskTakeRefusalCopyV1(triageCode);
-    const reason = (task && readPostCreateReasonTranslation(task.labelKey))
-        || describeTriageSourceFailureV1({ code: triageCode }, '', readPostCreateReasonTranslation)
+    if (task !== undefined) return readPostCreateReasonTranslation(task.labelKey, task.label);
+    const reason = describeTriageSourceFailureV1({ code: triageCode }, '', readPostCreateReasonTranslation)
         || resolveActionExecutionErrorMessage(error, '', { closedCodesOnly: true, outcomeUnknownMessage: '' });
     return reason ? `${fallback}\n${reason}` : fallback;
 }
@@ -1417,6 +1417,7 @@ export function useCreateNewSession(params: Readonly<{
             ? readNewSessionDraftFromRepository({ scope: submittedDraftScope, draftId: submittedDraftId })?.postCreateAction
             : undefined;
         let admittedTaskStartForLaunch: InternalTaskStartAdmissionV1 | undefined;
+        let composerTaskStartRefusal: Readonly<{ error: unknown; message: string }> | undefined;
         let admittedTaskStartProvenance: import('@happier-dev/protocol/actions').ActionExecutorContext['sessionStartBaseProvenance'];
         const beforeFirstMessage = submittedPostCreateAction && 'intent' in submittedPostCreateAction
             && submittedPostCreateAction.intent.beforeFirstMessage === true;
@@ -1683,7 +1684,15 @@ export function useCreateNewSession(params: Readonly<{
             if (!prepared) return undefined;
             if (!prepared.ok) {
                 const code = 'reason' in prepared.refusal ? prepared.refusal.reason : 'task_read_unavailable';
-                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, details: prepared.refusal });
+                const words = prepared.refusal.status === 'refused' ? readTaskTakeRefusalCopyV1(code) : undefined;
+                const error = createActionExecuteFailureError({
+                    ok: false, errorCode: code, error: code, details: prepared.refusal,
+                    ...(prepared.refusal.status === 'refused' ? { effectAttempted: false } : {}),
+                });
+                if (words !== undefined) {
+                    composerTaskStartRefusal = { error, message: readPostCreateReasonTranslation(words.labelKey, words.label) };
+                }
+                throw error;
             }
             admittedTaskStartForLaunch = prepared.admission;
             admittedTaskStartProvenance = prepared.provenance.base;
@@ -4949,13 +4958,13 @@ export function useCreateNewSession(params: Readonly<{
             // exception text ("Failed to fetch") and codes stay behind Technical details, never in the body.
             const failure = normalizeActionExecutorThrownError(error);
             launchRefusal ??= { status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } };
+            const taskRefusalMessage = composerTaskStartRefusal?.error === error ? composerTaskStartRefusal?.message : undefined;
             showStartFailure({
-                ...startFailureTitle(failure.errorCode),
-                reason: error instanceof NewSessionInstructionsPreparationError
-                    ? t('bots.create.documentFailed')
+                ...(taskRefusalMessage === undefined ? startFailureTitle(failure.errorCode) : {}),
+                reason: taskRefusalMessage ?? (error instanceof NewSessionInstructionsPreparationError ? t('bots.create.documentFailed')
                     : resolveActionExecutionErrorMessage(error,
                         resolveSessionSpawnNewActionFailureMessage({ ok: false, ...failure }, 'details'),
-                        { spawnCodePlacement: 'details' }),
+                        { spawnCodePlacement: 'details' })),
                 code: failure.errorCode, requestId: failure.requestId,
                 failureCause: failure.failureCause, context: {
                     ...readSafeFailureDetails(failure.details),

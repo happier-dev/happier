@@ -1,3 +1,4 @@
+import { projectTriageEntrySessionStartResultV1 } from '../actions/entrySession.js';
 import { createTriageBulkEntrySessionsController, projectTriageConfiguredBulkResultV1, type TriageBulkSessionsRequestV1, type TriageBulkHostV1 } from './bulkEntrySessionsController.js';
 import { createTriageEntrySessionStartController, planTriageEntryTaskTakeV1, type TriageStartHostV1, type TriagePendingPullRequestReviewV1 } from './entrySessionStartController.js';
 import type { TriageRunConfiguredActionInputV1, TriageLegacyConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1, TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
@@ -8,7 +9,7 @@ import { openLinkedSession } from './entrySessionOpen.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { resolveTriageConfiguredActionForExecutionV1 } from './actionResolution.js';
 import { readTriageActionPlacementV1, resolveTriageActionReferencesV1, resolveTriageActionInstructionV1 } from './actionResolution.js';
-import { isInternalTaskReferenceV1, triageFailureSubjectEntryV1, triageHealthAlertEntryV1, TRIAGE_DEFAULT_FIX_ACTION_ID_V1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, readTaskTakeRefusalCopyV1, triageFailureSubjectEntryV1, triageHealthAlertEntryV1, TRIAGE_DEFAULT_FIX_ACTION_ID_V1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 import { resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, prepareSessionInputCompositionV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema, DatabaseStatsReasonV1Schema, type DatabaseInsightBriefBuildInputV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -842,10 +843,16 @@ export async function runTriageConfiguredHandoffV1(
     if (result.type === 'creationFailed') {
         const preparedRepositoryStart = input.context.kind === 'repository' && input.delivery === 'send'
             && result.committedSessionId === undefined;
-        return targetUnavailable('session_start_refused', readTriageEntryCreationFailureCodeV1(result),
-            preparedRepositoryStart ? custody : undefined);
+        const reason = readTriageEntryCreationFailureCodeV1(result);
+        const refusal = targetUnavailable('session_start_refused', reason, preparedRepositoryStart ? custody : undefined);
+        return result.committedSessionId === undefined && reason !== undefined && readTaskTakeRefusalCopyV1(reason) !== undefined
+            ? { ...refusal, result: projectTriageEntrySessionStartResultV1(result, invocation) }
+            : refusal;
     }
     if (result.type === 'rejected' || result.type === 'workspacePreparationFailed') return targetUnavailable('session_start_refused', result.reason);
+    const refusal = result.type === 'linkPending' && (result.takeRefusal !== undefined || result.outsideTake !== undefined)
+        ? takeRefusal(projectTriageEntrySessionStartResultV1(result, invocation)) : undefined;
+    if (refusal !== undefined) return refusal;
     const session = { serverId: custody.state.serverId, sessionId: result.sessionId };
     if (result.type === 'linkPending' || result.delivery === 'outcomeUnknown') {
         const phase = result.type === 'linkPending' ? 'link' : 'send';

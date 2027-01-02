@@ -10,10 +10,11 @@ import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
 const TASK_SUBJECTS = INTERNAL_TASK_DESCRIPTOR_V1.kinds.filter(kind => kind.task).map(kind => kind.workflowSubject);
 
 /** The Task readiness reasons that stop a fresh launch, before it creates a Session. */
-export function readInternalTaskStartBlockV1(readiness: TodoReadinessV1 | undefined): 'task_not_ready' | 'on_hold' | undefined {
+export function readInternalTaskStartBlockV1(readiness: TodoReadinessV1 | undefined) {
     if (readiness?.ready !== false) return undefined;
-    if (readiness.reason === 'on_hold') return readiness.reason;
-    if (readiness.reason === 'blocker_not_terminal' || readiness.reason === 'blocker_unreadable') return 'task_not_ready';
+    if (readiness.reason === 'on_hold' || readiness.reason === 'blocker_not_terminal' || readiness.reason === 'blocker_unreadable') {
+        return readiness.reason;
+    }
     return undefined;
 }
 

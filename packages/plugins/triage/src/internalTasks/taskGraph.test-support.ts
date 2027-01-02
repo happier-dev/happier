@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { TaskPlanBatchRequestV1Schema, TaskResourceContentV1Schema, TaskResourceDeleteRequestV1Schema, type TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
-import { createTodoItemV1, type TodoClaimAttemptBindingV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { bindTodoClaimV1, createTodoItemV1, transitionTodoItemV1, type TodoClaimAttemptBindingV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol.js';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
@@ -147,6 +147,9 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       if (method === 'PUT') {
         if (options.childOnly && options.access === 'view') return { status: 404, body: { error: 'task_not_found' } };
         const written = body as { expectedVersion?: number; content: { t: string; v?: unknown; c?: string } };
+        if (written.expectedVersion !== undefined && written.expectedVersion !== current.version) {
+          return { status: 409, body: { error: 'task_version_conflict' } };
+        }
         const value = written.content.t === 'encrypted' ? unseal(written.content.c!) : written.content.v;
         if (options.childOnly && TodoItemV1StoredSchema.parse(value).state === 'started') {
           return { status: 403, body: { error: 'task_access_forbidden' } };
@@ -179,4 +182,26 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
   } as Pick<PluginUiHostApi, 'executeAction' | 'notify' | 'openSurface'>;
   return { ...f, ref, viewer, requests, network, previews, notices, opened, host,
     readStored: (id: string) => TodoItemV1StoredSchema.parse(rows.get(`todo.${id}`)?.value) };
+}
+
+export const taskTakeRefusalCases = [
+  ['claimed', 'Someone else took this task first. Nothing was sent.'],
+  ['changed', 'This task changed meanwhile. Nothing was sent. Look at it, then try again.'],
+  ['waiting', 'This task still waits for another one. Nothing was sent.'],
+  ['review', 'Ready for review'],
+  ['finished', 'Done'],
+] as const;
+
+export function makeTaskStartRefuse(
+  graph: Awaited<ReturnType<typeof graphFixture>>, id: string, refusal: typeof taskTakeRefusalCases[number][0],
+) {
+  const task = graph.readStored(id);
+  const row = graph.rows.get(`todo.${id}`)!;
+  if (refusal === 'changed') row.version++;
+  else if (refusal === 'claimed') row.value = bindTodoClaimV1(task, { sessionId: 'other-worker' }, 4);
+  else if (refusal === 'waiting') {
+    const blockerTarget = task.parentId ?? id;
+    const target = graph.rows.get(`todo.${blockerTarget}`)!;
+    target.value = { ...graph.readStored(blockerTarget), blockedBy: ['destination'] };
+  } else row.value = transitionTodoItemV1(task, refusal === 'review' ? 'ready_for_review' : 'completed', 4);
 }

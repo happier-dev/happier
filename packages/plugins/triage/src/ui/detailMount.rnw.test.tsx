@@ -87,7 +87,8 @@ import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate as activateMountedUi } from '../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { createTriageStartEntrySessionActionHandler } from '../actions/entrySession.js';
-import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { graphFixture, makeTaskStartRefuse, taskTakeRefusalCases } from '../internalTasks/taskGraph.test-support.js';
 import { readPassInternalTaskList } from '../internalTasks/source.js';
 import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
@@ -6880,6 +6881,36 @@ describe.each([
             }
         } finally { await graph.kit.dispose(); }
     });
+});
+
+it.each(taskTakeRefusalCases)('shows the Task store’s %s refusal on a Ready row Take', async (refusal, sentence) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, createdBy: graph.viewer.accountId };
+        const dispatch = vi.fn(async (input: unknown) => {
+            const start = TriageStartEntrySessionInputV1Schema.parse(input);
+            expect(start.take).toEqual({ expectedVersion: 1 });
+            makeTaskStartRefuse(graph, 'old', refusal);
+            return projectNativeJsonValueForTransport(await graph.kit.invokeAction(
+                TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, projectNativeJsonValueForTransport(start),
+            ));
+        });
+        const { host } = graphStarts(graph, 'old');
+        const page = await openGraphPage(graph, 'old', {
+            ...host, query: '',
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: null,
+                filters: { ...TRIAGE_MY_TASKS_ROUTE_LENS_V1.filters, ready: true } }),
+            executeAction: async ({ action, input }) => testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1
+                ? dispatch(input) : undefined,
+            presentActionFailure: () => ({ reason: 'Host diagnostic', nextStep: null, technicalDetails: [] }),
+        });
+        await measureFillRegion(1440);
+        await pressGraphButton(page, 'Take Existing task');
+        await seesText(sentence);
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(document.body.textContent).not.toMatch(/Host diagnostic|unconfirmed|could not be created|No workspace could be prepared/iu);
+    } finally { await graph.kit.dispose(); }
 });
 
 it('shows the stopped mark beside the saved status and keeps the held Task controls', async () => {

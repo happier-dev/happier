@@ -398,7 +398,7 @@ describe('bulk Session execution lifecycle', () => {
             });
             expect(harness.startInputs.map(input => input.entryRef.entryId)).toEqual(['destination']);
             expect(result[0]).toMatchObject({
-                status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'task_not_ready' } },
+                status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'blocker_not_terminal' } },
             });
             expect(result[1]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'ready-session' } } });
         } finally { await graph.kit.dispose(); }

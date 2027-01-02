@@ -6,6 +6,8 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionStartSetup, HostSessionStartSetupBlock } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, expect, it, vi } from 'vitest';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { graphFixture, makeTaskStartRefuse, taskTakeRefusalCases } from '../../../internalTasks/taskGraph.test-support.js';
 import { TriageStartEntrySessionInputV1Schema } from '../../../actions/entrySessionProtocol.js';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1 } from '../../../sessions/actionResolution.js';
@@ -235,39 +237,42 @@ const Phase = () => <TriageJobStartScope model={model} sourceInstanceId="1111111
   configuredActions={{ actions, resolveForExecution: vi.fn() }}><PhasePage /></TriageJobStartScope>;
 const startButton = () => document.querySelector('[data-testid="triage-job-start"]')!;
 
-it.each([
-  [{ takeRefusal: 'task_not_ready' }, 'This task still waits for another one. Nothing was sent.'],
-  [{ outsideTake: { status: 'refused', reason: 'task_review_pending' } }, 'Ready for review'],
-  [{ takeRefusal: 'task_version_conflict' }, 'This task changed meanwhile. Nothing was sent. Look at it, then try again.'],
-] as const)('shows the specific Take refusal beside the job Task that did not start (%j)', async (refusal, sentence) => {
+it.each(taskTakeRefusalCases)('shows the Task store’s %s refusal on the job', async (refusal, sentence) => {
   const fix = actions.find(action => action.actionId === 'fix')!;
-  await mount(() => <TriageJobStartScope model={model} sourceInstanceId="11111111-1111-4111-8111-111111111111"
-    canStart isPhase configuredActions={{ actions: [fix], resolveForExecution: async () => ({ status: 'resolved', action: fix }) }}>
-    <PhasePage />
-  </TriageJobStartScope>, {
-    executeAction({ action, input }) {
-      const id = testkitTriageActionId(action);
-      if (id === 'projects.list') return { items: [], truncated: false };
-      if (id === 'tasks.internal.list') return list;
-      expect(id).toBe('sessions/start-entry-v1');
-      const { entryRef } = TriageStartEntrySessionInputV1Schema.parse(input);
-      return entryRef.entryId === 'one'
-        ? { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' }
-        : { v: 1, type: 'linkPending', sessionId: 'unused', disposition: 'created', ...refusal };
-    },
-    selectActionInput() {
-      return { kind: 'serverStartDraft', draft: {
-        executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
-        directory: { kind: 'path', path: '/workspace' },
-      } };
-    },
-  });
-  await pressButton('Start 2 Tasks');
-
-  expect(document.body.textContent).toContain('Not started');
-  expect(document.body.textContent).toContain(sentence);
-  expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+  const graph = await graphFixture();
+  try {
+    const task = { ...graph.readStored('old'), id: 'one', parentId: 'phase' };
+    const phase = { ...graph.readStored('other'), id: 'phase', group: true };
+    graph.rows.set('todo.phase', { value: phase, version: 3 });
+    graph.rows.set('todo.one', { value: task, version: 3 });
+    makeTaskStartRefuse(graph, 'one', refusal);
+    const job = withPhases(model.phases.map(phase => ({ ...phase, pieces: phase.pieces.slice(0, 1) })));
+    await mount(() => <TriageJobStartScope model={job} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+      canStart isPhase configuredActions={{ actions: [fix], resolveForExecution: async () => ({ status: 'resolved', action: fix }) }}>
+      <PhasePage whole={job} />
+    </TriageJobStartScope>, {
+      async executeAction({ action, input }) {
+        const id = testkitTriageActionId(action);
+        if (id === 'projects.list') return { items: [], truncated: false };
+        if (id === 'tasks.internal.list') return projectNativeJsonValueForTransport(await graph.invoke(id, input));
+        expect(id).toBe('sessions/start-entry-v1');
+        const request = TriageStartEntrySessionInputV1Schema.parse(input);
+        expect(request.take).toEqual({ expectedVersion: 3 });
+        return projectNativeJsonValueForTransport(await graph.kit.invokeAction(id, projectNativeJsonValueForTransport(request)));
+      },
+      selectActionInput() {
+        return { kind: 'serverStartDraft', draft: {
+          executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+          directory: { kind: 'path', path: '/workspace' },
+        } };
+      },
+    });
+    await pressButton('Start 1 Task');
+    expect(document.body.textContent).toContain(sentence);
+    expect(document.body.textContent).not.toMatch(/unconfirmed/iu);
+    expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+  } finally { await graph.kit.dispose(); }
 });
 
 it('says before the press that the computer sleeps, holds Start back and wakes it from there', async () => {

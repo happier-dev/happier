@@ -14,6 +14,8 @@ import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredAct
 import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
 import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { graphFixture, makeTaskStartRefuse } from '../internalTasks/taskGraph.test-support.js';
 import { internalTaskRef } from '../internalTasks/source.js';
 const entryRef = testkitEntryRef();
 const request: TriageBulkSessionsRequestV1 = { action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!,
@@ -246,6 +248,9 @@ describe('bulk host Action control preparation', () => {
         } finally { owner.dispose(); }
     });
     it('sends each Task version to Take and continues the rest of a batch after a concurrent claim', async () => {
+        const graph = await graphFixture();
+        graph.rows.set('todo.task-1', { value: { ...graph.readStored('old'), id: 'task-1' }, version: 11 });
+        makeTaskStartRefuse(graph, 'task-1', 'claimed');
         const entries = Array.from({ length: 21 }, (_, index) => {
             const entryRef = internalTaskRef(`task-${index}`, 'account-one', 'account-one');
             return { ...request.entries[0]!, entryRef, key: entryRef.entryId,
@@ -259,8 +264,9 @@ describe('bulk host Action control preparation', () => {
             if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
             const start = TriageStartEntrySessionInputV1Schema.parse(input);
             takes.push([start.entryRef.entryId, start.take]);
-            if (start.entryRef.entryId === entries[1]!.key) return { v: 1, type: 'linkPending', sessionId: 'refused-session',
-                disposition: 'created', failure: { codes: ['task_version_conflict'] } };
+            if (start.entryRef.entryId === entries[1]!.key) {
+                return projectNativeJsonValueForTransport(await graph.kit.invokeAction(actionId, projectNativeJsonValueForTransport(start)));
+            }
             return { v: 1, type: 'linked', sessionId: `session-${start.entryRef.entryId}`, disposition: 'created',
                 delivery: 'accepted', finalOpen: 'suppressed' };
         };
@@ -275,11 +281,11 @@ describe('bulk host Action control preparation', () => {
             expect(takes).toEqual(entries.map(entry => [entry.key, entry.take]));
             expect(snapshot.phase).toMatchObject({ kind: 'settled', results: [
                 { outcome: { start: { type: 'linked' } } },
-                { outcome: { start: { type: 'linkPending', failure: { codes: ['task_version_conflict'] } } } },
+                { outcome: { start: { type: 'creationFailed', failureCode: 'task_claimed' } } },
                 ...entries.slice(2).map(() => ({ outcome: { start: { type: 'linked' } } })),
             ] });
             expect(snapshot.retryable).toBe(false);
-        } finally { owner.dispose(); }
+        } finally { owner.dispose(); await graph.kit.dispose(); }
     });
     it('says why the Home could not check the Tasks, starts none, and starts them on the next press', async () => {
         const entryRef = internalTaskRef('task-one', 'account-one', 'account-one');

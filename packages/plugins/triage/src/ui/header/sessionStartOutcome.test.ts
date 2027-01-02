@@ -58,10 +58,10 @@ it.each([
 
 it.each([
     [{ takeRefusal: 'task_not_ready' }, 'task_not_ready', 'plugins.triage.tasks.give.refused.waiting'],
-    [{ failure: { codes: ['task_review_pending'] } }, 'task_review_pending', 'plugins.triage.status.readyForReview'],
+    [{ takeRefusal: 'task_review_pending' }, 'task_review_pending', 'plugins.triage.status.readyForReview'],
     [{ takeRefusal: 'task_claimed' }, 'task_claimed', 'plugins.triage.tasks.give.refused.claimed'],
-    [{ takeRefusal: 'task_terminal' }, 'task_terminal', 'plugins.triage.surface.session.handoffUnavailable'],
-    [{ failure: { codes: ['task_version_conflict'] } }, 'task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
+    [{ takeRefusal: 'task_terminal' }, 'task_terminal', 'plugins.triage.status.done'],
+    [{ takeRefusal: 'task_version_conflict' }, 'task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
 ] as const)('says why an internal Take was refused (%j)', (refusal, failureCode, labelKey) => {
     const result = TriageStartEntrySessionResultV1Schema.parse({
         v: 1, type: 'linkPending', sessionId, disposition: 'created', ...refusal,

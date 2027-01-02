@@ -10457,11 +10457,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return { ok: false, errorCode: reason, error: reason, ...(result.status === 'failed' ? {} : { effectAttempted: false }) };
             }
           }
-          // A rule's refused start ends its step with the Task's own reason, never as an ordinary result.
+          const taskInput = readRecord(admittedInput);
+          const claim = readRecord(taskInput.claim);
+          // A rule's refused start ends its step with the Task's own reason.
           const ruleStartsTask = ctx.workflowAutomationCause?.kind === 'trigger'
-            && (readRecord(readRecord(admittedInput).claim).kind === 'take' || readRecord(admittedInput).start !== undefined);
-          if (!savesPlan && result.status === 'refused' && (ruleStartsTask || result.reason === 'task_version_conflict'
-            || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')) {
+            && (claim.kind === 'take' || taskInput.start !== undefined);
+          // An exact Start or keyed Give Back settles in the Task result union. Review corrections
+          // still use Action errors to decide if an already-created Session can resume.
+          const settlesTaskTake = (actionId === 'tasks.internal.read' && readRecord(taskInput.start).expectedVersion !== undefined)
+            || (actionId === 'tasks.internal.create' && claim.kind === 'take')
+            || (actionId === 'tasks.internal.transition' && claim.kind === 'take'
+              && (taskInput.start !== undefined || ctx.admittedTaskStart !== undefined
+                || (claim.takeKey !== undefined && claim.returnVersion === undefined)));
+          if (!savesPlan && result.status === 'refused' && (ruleStartsTask || (!settlesTaskTake
+            && (result.reason === 'task_version_conflict' || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')))) {
             return { ok: false, errorCode: result.reason, error: result.reason };
           }
           if (actionId === 'tasks.internal.transition' && result.status === 'applied') {

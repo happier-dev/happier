@@ -1579,7 +1579,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     'docked-fix-start', 'docked-add-instructions', 'docked-outside-issue', 'docked-outside-issue-source-refused', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
     'docked-task', 'docked-task-base-unavailable', 'docked-task-ref-unavailable', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
-    'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
+    'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply', 'docked-task-early-change',
+    'docked-task-early-claimed', 'docked-task-early-waiting', 'docked-task-early-review', 'docked-task-early-finished',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
     const docked = scenario.startsWith('docked-');
     const task = scenario.startsWith('docked-task');
@@ -1601,6 +1602,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const fileInputRefused = scenario === 'docked-task-file-input-refused';
     const deferredInputRefused = scenario === 'docked-task-deferred-input-refused' || fileInputRefused;
     const competingTake = scenario === 'docked-task-conflict';
+    const earlyTakeRefusal = scenario.startsWith('docked-task-early-');
+    const earlyTakeWords: Readonly<Partial<Record<typeof scenario, string>>> = {
+      'docked-task-early-change': 'This task changed meanwhile. Nothing was sent. Look at it, then try again.',
+      'docked-task-early-claimed': 'Someone else took this task first. Nothing was sent.',
+      'docked-task-early-waiting': 'This task still waits for another one. Nothing was sent.',
+      'docked-task-early-review': 'Ready for review',
+      'docked-task-early-finished': 'Done',
+    };
     const alreadyClaimed = scenario === 'docked-task-claimed' || handoff !== undefined;
     const takeRefusal = alreadyClaimed ? 'task_claimed' : competingTake ? 'task_version_conflict'
       : scenario === 'docked-task-hold' ? 'on_hold' : undefined;
@@ -1609,7 +1618,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       task_version_conflict: 'This task changed meanwhile. Nothing was sent. Look at it, then try again.',
       on_hold: 'New work is paused on this task. Nothing was sent.',
     };
-    const refusalLine = takeRefusal && `inbox.actionOperations.followUpNeedsAttention\n${takeReasons[takeRefusal]}`;
+    const refusalLine = takeRefusal && takeReasons[takeRefusal];
     const editedRequest = outsideIssue ? 'Fix issue 36 and explain the regression' : 'The edited Task request';
     const refused = scenario === 'refused' || scenario === 'docked-refused';
     const plain = scenario === 'docked-plain';
@@ -1667,10 +1676,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       : scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
     const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
     const taskRows = new Map<string, { key: string; version: number; value: unknown }>([
-      ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
+      ['todo.task-1', { key: 'todo.task-1', version: scenario === 'docked-task-early-change' ? 5 : 4, value: {
         id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
-        ...(!alreadyClaimed ? { attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' } } : {}),
+        ...(!alreadyClaimed && (!earlyTakeRefusal || scenario === 'docked-task-early-change' || scenario === 'docked-task-early-claimed') ? { attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' } } : {}),
         ...(alreadyClaimed ? { state: 'unstarted' } : {}),
+        ...(scenario === 'docked-task-early-waiting' ? { state: 'unstarted', blockedBy: ['predecessor'] } : {}),
+        ...(scenario === 'docked-task-early-review' ? { state: 'ready_for_review' } : {}),
+        ...(scenario === 'docked-task-early-finished' ? { state: 'completed', done: true } : {}),
         ...(missingTaskBase || missingMachineRef
           ? { blockedBy: ['predecessor'], planWorker: { baseFromTaskId: 'predecessor' } } : {}),
       } }],
@@ -1761,9 +1773,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }));
       };
     }
-    if (missingTaskBase || missingMachineRef) {
+    if (missingTaskBase || missingMachineRef || scenario === 'docked-task-early-waiting') {
       taskRows.set('todo.predecessor', { key: 'todo.predecessor', version: 1, value: {
-        id: 'predecessor', title: 'The predecessor', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 1,
+        id: 'predecessor', title: 'The predecessor', done: false, state: scenario === 'docked-task-early-waiting' ? 'unstarted' : 'ready_for_review', createdAt: 1, updatedAt: 1,
         ...(missingMachineRef ? { branch: 'the-returned-branch' } : {}),
       } });
     }
@@ -2104,14 +2116,15 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       else {
         const { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
         const authoring = {
-          entries: competingTake || deferredInputRefused || homeId ? [{ entryRef,
+          entries: takeRefusal || earlyTakeRefusal || deferredInputRefused || homeId ? [{ entryRef,
             sourceInstance: { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 },
             presentation: { label: 'The Task' },
           }] : [],
           linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, ...(task ? {} : { sourceInstance: configured.instance }) },
           ...(outsideIssue ? { take: { kind: 'outside' as const, title: 'Fix GitHub issue 36' } } : {}),
           ...(task ? { take: { expectedVersion: 4,
-            ...(!alreadyClaimed ? { replaceAttempt: { sessionId: 'earlier-session' } } : {}) } } : {}),
+            ...(!alreadyClaimed && (!earlyTakeRefusal || scenario === 'docked-task-early-change')
+              ? { replaceAttempt: { sessionId: 'earlier-session' } } : {}) } } : {}),
           ...(scenario === 'docked-walkthrough' ? {
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' } as const,
           } : {}),
@@ -2217,7 +2230,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         return [id, { id, pluginId: manifest.id, identity: { pluginId: manifest.id, localId: definition.id },
           occurrenceId: 'triage-release', definition, valueValidator: compilePluginJsonSchema(definition.valueSchema) }];
       }));
-      const composer = competingTake ? await renderHook(() => useNewSessionComposerDocument({
+      const composer = takeRefusal || earlyTakeRefusal ? await renderHook(() => useNewSessionComposerDocument({
         draftId, draftScope, promptStore, scopeKey: draftId,
         persistedAttachments: [],
         persistedAttachmentSeeds: readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.composerAttachmentSeeds,
@@ -2255,6 +2268,16 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           }
           await creation;
         });
+        if (earlyTakeRefusal) {
+          expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+          expect(admittedMessages).toEqual([]);
+          expect(router.replace).not.toHaveBeenCalled();
+          expect(hook.getCurrent().startFailureLine?.text).toBe(earlyTakeWords[scenario]);
+          expect(composer?.getCurrent().attachmentRowItems).toMatchObject([{ label: 'The Task' }]);
+          expect(promptStore.getPrompt()).toBe(editedRequest);
+          expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          return;
+        }
         if (missingTaskBase) {
           expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
           expect(reportSettlement).toHaveBeenCalledWith(expect.objectContaining({
@@ -2438,7 +2461,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           if (takeRefusal) {
             expect(admittedMessages).toEqual([]);
             expect(promptStore.getPrompt()).toBe(editedRequest);
-            expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+            expect(composer?.getCurrent().attachmentRowItems).toMatchObject([{ label: 'The Task' }]);
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.composerAttachments)
+              .toMatchObject([{ value: { entryRef } }]);
             expect(router.push).not.toHaveBeenCalled();
             expect(router.replace).not.toHaveBeenCalled();
             if (handoff) {
@@ -2447,7 +2472,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               const status = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession: router.push, openDraft }));
               try {
                 const failure = status.getCurrent();
-                expect(failure?.text.split('\n').slice(0, 2).join('\n')).toBe(refusalLine);
+                expect(failure?.text.split('\n')[0]).toBe(refusalLine);
                 expect(failure?.text).toContain(takeRefusal);
                 expect(failure?.secondaryAction?.testID).toBe('new-session-start-failure-open-session');
                 await act(async () => { failure?.secondaryAction?.onPress(); });

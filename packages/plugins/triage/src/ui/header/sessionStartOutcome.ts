@@ -67,6 +67,7 @@ export type TriageEntrySessionNoticeV1 = Readonly<{
   /** Values the translated `labelKey` takes (the Session a send names); `label` already carries them in English. */
   labelParams?: Readonly<Record<string, string>>;
   failureCode?: string;
+  taskTakeRefused?: true;
   failureDetails?: ProtocolJsonValue;
   failure?: TriageNewSessionFailureV1;
   /** The separate repository-hosting sign-in the notice offers to open; pressing the action again then retries. */
@@ -174,6 +175,8 @@ function settledNotice(
   result: TriageStartEntrySessionResultV1,
   reviewLinkPending: boolean,
 ): TriageEntrySessionNoticeV1 | null {
+  const stopped = describeTriageStoppedTakeV1(result);
+  if (stopped !== null) return stopped;
   switch (result.type) {
     case 'opened':
       return null;
@@ -326,23 +329,22 @@ function describePersonStoppedSend(context: TriageEntrySessionNoticeContextV1 | 
 }
 
 export function describeTriageStoppedTakeV1(result: TriageStartEntrySessionResultV1): TriageEntrySessionNoticeV1 | null {
-  if (result.type !== 'linkPending') return null;
   const failureCode = readTriageStoppedTakeCodeV1(result);
   if (failureCode === undefined) return null;
   const { labelKey, label } = readTaskTakeRefusalCopyV1(failureCode)
     ?? { labelKey: 'plugins.triage.surface.session.handoffUnavailable', label: 'This action could not be completed.' };
-  return Object.freeze({ ...notice('warning', labelKey, label, result.failure), failureCode });
+  return Object.freeze({
+    ...notice('warning', labelKey, label, result.type === 'linkPending' ? result.failure : undefined),
+    failureCode, taskTakeRefused: true,
+  });
 }
 
 function linkPendingTakeNotice(
   result: Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>,
 ): TriageEntrySessionNoticeV1 | null {
-  const stopped = describeTriageStoppedTakeV1(result);
   const take = result.outsideTake;
-  if (stopped !== null || take === undefined) return stopped;
+  if (take === undefined) return null;
   const failureCode = 'reason' in take ? take.reason : take.status;
-  const reason = take.status === 'refused' ? readTaskTakeRefusalCopyV1(failureCode) : undefined;
-  if (reason) return Object.freeze({ ...notice('warning', reason.labelKey, reason.label, result.failure), failureCode });
   const copy = take.status === 'task_choices'
     ? TRIAGE_SEVERAL_TASKS_COPY_V1
     : canRetryTriageOutsideTakeV1(take)
@@ -395,7 +397,8 @@ export function describeTriageEntrySessionPhaseV1(
       return null;
     case 'handoffSettled': {
       const start = phase.result.result;
-      const take = start?.type === 'linkPending' ? linkPendingTakeNotice(start) : null;
+      const stopped = start === undefined ? null : describeTriageStoppedTakeV1(start);
+      const take = stopped ?? (start?.type === 'linkPending' ? linkPendingTakeNotice(start) : null);
       if (take !== null) return take;
       if (start?.type === 'openPending' && start.retryDelivery === true) return undeliveredNotice(start);
       const result = phase.result.handoff;

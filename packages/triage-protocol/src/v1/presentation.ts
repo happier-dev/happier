@@ -366,13 +366,15 @@ const TASK_TAKE_REFUSAL_COPY: Readonly<Record<string, Readonly<{ key: string; ti
 
 export function readTaskTakeRefusalCopyV1(code: string): Readonly<{ labelKey: string; label: string }> | undefined {
   if (code === 'task_review_pending') return { labelKey: 'plugins.triage.status.readyForReview', label: 'Ready for review' };
+  if (code === 'task_terminal') return { labelKey: 'plugins.triage.status.done', label: 'Done' };
   if (code === 'task_access_forbidden' || code === 'task_access_denied') {
     return { labelKey: 'plugins.triage.internal.sharedViewOnly', label: 'Shared with you · View only' };
   }
   if (code === 'task_not_found') {
     return { labelKey: 'plugins.triage.internal.noLongerShared', label: 'This task isn’t shared with you anymore' };
   }
-  const words = Object.hasOwn(TASK_TAKE_REFUSAL_COPY, code) ? TASK_TAKE_REFUSAL_COPY[code] : undefined;
+  const copyCode = code === 'blocker_not_terminal' || code === 'blocker_unreadable' ? 'task_not_ready' : code;
+  const words = Object.hasOwn(TASK_TAKE_REFUSAL_COPY, copyCode) ? TASK_TAKE_REFUSAL_COPY[copyCode] : undefined;
   return words === undefined ? undefined : { labelKey: `plugins.triage.tasks.give.refused.${words.key}`, label: words.title };
 }
 

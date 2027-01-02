@@ -1550,8 +1550,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             { ...start, destination: { ...destination, creationKey: 'creation-key-2' } }, context,
         ));
         expect(conflict).toMatchObject({
-            type: 'workspacePreparationFailed', reason: 'refused', retryable: false,
-            failure: { codes: ['task_version_conflict'] },
+            type: 'creationFailed', failureCode: 'task_version_conflict',
         });
         expect(calls).toEqual(['tasks.internal.read']);
         expect(takeWrites).toBe(3);
@@ -3166,7 +3165,9 @@ describe('the Session-start Action a mounted header can actually press', () => {
             const refused = TriageStartEntrySessionResultV1Schema.parse(await start(input, context));
 
             expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
-            expect(refused).toMatchObject({ type: 'creationFailed', failureCode: 'task_not_ready' });
+            expect(refused).toMatchObject({
+                type: 'creationFailed', failureCode: kind === 'open' ? 'blocker_not_terminal' : 'blocker_unreadable',
+            });
 
             graph.rows.set(`todo.${blockerId}`, { version: 1,
                 value: { ...graph.readStored('destination'), id: blockerId, state: 'completed', done: true } });

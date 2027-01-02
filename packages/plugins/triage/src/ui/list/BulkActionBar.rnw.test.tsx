@@ -7,6 +7,10 @@ import { defineUiSurface, List, useListMultiSelectionController } from '@happier
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageBulkActionBar } from './BulkActionBar.js';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { graphFixture, makeTaskStartRefuse, taskTakeRefusalCases } from '../../internalTasks/taskGraph.test-support.js';
+import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../../actions/entrySessionProtocol.js';
+import { TESTKIT_LINK_DISPLAY, TESTKIT_SPAWN_REQUEST } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
 import { bindTodoClaimV1, createTodoItemV1, transitionTodoItemV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { projectTriageBulkEntryOutcomesV1 } from './bulkSessionOutcome.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
@@ -101,16 +105,29 @@ it('shows starting progress and stops the run from the selection bar', async () 
   expect(stop).toHaveBeenCalledOnce();
 });
 
+async function startRefusedTask(refusal: typeof taskTakeRefusalCases[number][0]): Promise<Result> {
+  const graph = await graphFixture();
+  try {
+    const unit = { creationKey: 'task', entries: [{ key: 'task', entryRef: graph.ref('old'),
+      presentation: { label: 'Existing task' } }] };
+    makeTaskStartRefuse(graph, 'old', refusal);
+    const input = TriageStartEntrySessionInputV1Schema.parse({
+      v: 1, entryRef: graph.ref('old'), display: TESTKIT_LINK_DISPLAY, workspaceMode: 'reference_only',
+      destination: { kind: 'new', creationKey: 'task', spawn: TESTKIT_SPAWN_REQUEST,
+        materialization: { kind: 'referenceOnly', directory: '/workspace' } },
+      take: { expectedVersion: 1 },
+    });
+    const raw = await graph.kit.invokeAction(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, projectNativeJsonValueForTransport(input));
+    const start = TriageStartEntrySessionResultV1Schema.parse(projectNativeJsonValueForTransport(raw));
+    return { unit, status: 'settled', outcome: { start, entries: projectTriageBulkEntryOutcomesV1({
+      entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+    }) } };
+  } finally { await graph.kit.dispose(); }
+}
+
 it('explains that the Task changed and lets the person close the result after selection ends', async () => {
   const close = vi.fn();
-  const changed: Result = {
-    unit: refusedStart('task').unit,
-    status: 'settled',
-    outcome: { start: {
-      v: 1, type: 'linkPending', sessionId: 'lost', disposition: 'created',
-      failure: { codes: ['task_version_conflict'] },
-    }, entries: [] },
-  };
+  const changed = await startRefusedTask('changed');
   await mountBar({ kind: 'settled', results: [changed], selectionKeys: ['task'], unavailableKeys: [], refusals: [] },
     ['task'], { selected: false, onTryTakeAgain: vi.fn(), onDismiss: close });
   expect(document.body.textContent).toContain('This task changed meanwhile. Nothing was sent. Look at it, then try again.');
@@ -119,20 +136,13 @@ it('explains that the Task changed and lets the person close the result after se
   expect(close).toHaveBeenCalledOnce();
 });
 
-it.each([
-  [{ outsideTake: { status: 'refused', reason: 'task_not_ready' } }, 'This task still waits for another one. Nothing was sent.'],
-  [{ failure: { codes: ['task_review_pending'] } }, 'Ready for review'],
-] as const)('shows the specific Take refusal in the selection bar (%j)', async (refusal, sentence) => {
-  const unit = refusedStart('task').unit;
-  const start = { v: 1, type: 'linkPending', sessionId: 'unused', disposition: 'created', ...refusal } as const;
-  const outcome = { start, entries: projectTriageBulkEntryOutcomesV1({
-    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
-  }) };
-  await mountBar({ kind: 'settled', results: [{ unit, status: 'settled', outcome }],
-    selectionKeys: ['task'], unavailableKeys: [], refusals: [] }, ['task'], { selected: false, onTryTakeAgain: vi.fn() });
+it.each(taskTakeRefusalCases)('counts the Task store’s %s refusal apart from a lost reply', async (refusal, sentence) => {
+  const stopped = await startRefusedTask(refusal);
+  const lost: Result = { unit: refusedStart('Lost reply').unit, status: 'unknownOutcome' };
+  await mountSettled([stopped, lost]);
 
   expect(document.body.textContent).toContain(sentence);
-  expect(document.body.textContent).not.toContain('Try again');
+  expect(document.body.textContent).toContain('1 unconfirmed, 1 not started');
 });
 
 it('says in words that one Task did not start and why, and takes it again', async () => {
@@ -258,7 +268,7 @@ it('keeps the started and left counts beside the issues that require a choice or
   };
   const lostUnit = refusedStart('Changed Task').unit;
   const lost = { v: 1, type: 'linkPending', sessionId: 'lost', disposition: 'created', restartRequired: true,
-    failure: { codes: ['task_version_conflict'] } } as const;
+    takeRefusal: 'task_version_conflict' } as const;
   await mountSettled([
     started, choiceStart('Issue A', ['First', 'Second']), choiceStart('Issue B', ['Third', 'Fourth']),
     { unit: lostUnit, status: 'settled', outcome: {
@@ -269,7 +279,7 @@ it('keeps the started and left counts beside the issues that require a choice or
   ]);
 
   const text = document.body.textContent;
-  expect(text).toContain('1 started, 3 could not be used');
+  expect(text).toContain('1 started, 1 not started, 2 could not be used');
   expect(text).toContain('This task changed meanwhile. Nothing was sent. Look at it, then try again.');
   expect(text).toMatch(/Issue A.*several of your Tasks.*First.*Second.*Issue B.*several of your Tasks.*Third.*Fourth/su);
 });
@@ -286,7 +296,7 @@ it('opens the one Session that started beside the issue somebody else has', asyn
   await mountBar({ kind: 'settled', results: [{ unit, status: 'settled', outcome: { start, entries: projectTriageBulkEntryOutcomesV1({
     entries: unit.entries, start, secondaryLinks: ['created'], compose: 'notRequested',
   }) } }], selectionKeys: ['Stock count', 'Gift wrap'], unavailableKeys: [], refusals: [] }, ['Stock count', 'Gift wrap']);
-  await vi.waitFor(() => expect(document.body.textContent).toMatch(/Started · Gift wrap.*Stock count.*Already taken/su));
+  await vi.waitFor(() => expect(document.body.textContent).toMatch(/Started · Gift wrap.*Stock count.*Someone else took this task first/su));
   await expect(fixture!.getByRole('button', { name: 'Open' })).resolves.toBeDefined();
 });
 
@@ -311,8 +321,8 @@ it.each([
       pendingPermissions: [],
     } : null },
   });
-  const expected = readable ? 'Taken by Release fixes' : 'Already taken';
-  await vi.waitFor(() => expect(document.body.textContent).toContain(expected));
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Someone else took this task first. Nothing was sent.'));
+  if (readable) await vi.waitFor(() => expect(document.body.textContent).toContain('Taken by Release fixes'));
   expect(document.body.textContent).toContain('Ticket 17');
   expect(document.body.textContent).not.toContain('private-holder');
   expect(document.body.textContent).not.toContain('Try again');

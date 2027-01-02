@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readTriageStoppedTakeCodeV1 } from '../list/bulkSessionOutcome.js';
 import { Banner, Button, HappierText, HappierTextLinkButton, Row, Stack, Status, usePluginHostApi, usePluginTheme, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { readTaskTakeRefusalCopyV1, TriageTaskWriteResultV1Schema, type TriageEntryLocatorV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -7,6 +8,7 @@ import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../actions/tasksP
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
+import { ActionFailureDetails } from '../ActionFailureDetails.js';
 
 /** Holds the name's place while the sentence is split around it. */
 const NAME_PLACE = '\u0000';
@@ -58,11 +60,7 @@ function TitleWords(props: Pick<React.ComponentProps<typeof HappierText>, 'child
 }
 
 export function readTaskGiveRefusalV1(result: TriageStartEntrySessionResultV1 | undefined): string | null {
-  if (result?.type === 'linkPending') return result.takeRefusal ?? null;
-  if (result?.type === 'creationFailed' && (result.failureCode === 'task_not_ready' || result.failureCode === 'task_review_pending' || result.failureCode === 'on_hold')) {
-    return result.failureCode;
-  }
-  return null;
+  return result === undefined ? null : readTriageStoppedTakeCodeV1(result) ?? null;
 }
 
 /** The claim a press made, once its Session has the request; a delivery still to be repeated keeps its own notice. */
@@ -104,6 +102,7 @@ export function TaskGiveNotice(props: Readonly<{
     return (
       <Stack gap="small">
         <Banner tone="warning" title={text(words.labelKey, words.label)} />
+        <ActionFailureDetails code={refusal} requestId={result.type === 'linkPending' ? result.failure?.requestId : undefined} showReason={false} />
         {props.existing || result.type !== 'linkPending' ? null : (
           <Row gap="small" align="center" wrap>
             <Button size="small" variant="secondary" busy={opener.busySessionId !== null}

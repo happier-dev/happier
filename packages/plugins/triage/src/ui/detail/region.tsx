@@ -429,9 +429,9 @@ function renderEntrySessionNotice(
   if (notice === null) return null;
   const label = text(notice.labelKey, notice.label, notice.labelParams);
   const code = notice.failureCode ?? (notice.retrySameStart ? failure?.codes[0] : undefined);
-  if (code !== undefined && (notice.retrySameStart || notice.failureDetails !== undefined || notice.failure !== undefined)) {
+  if (code !== undefined && (notice.taskTakeRefused || notice.retrySameStart || notice.failureDetails !== undefined || notice.failure !== undefined)) {
     return <ActionFailureDetails code={code} details={notice.failureDetails} requestId={failure?.requestId}
-      showReason={!notice.retrySameStart} inline={{ fallback: label, diagnostics: failure?.codes }} />;
+      showReason={!notice.retrySameStart && !notice.taskTakeRefused} inline={{ fallback: label, diagnostics: failure?.codes }} />;
   }
   if (notice.failureCode !== undefined) return <ActionFailureDetails code={notice.failureCode} message={label} />;
   // A failure's codes sit behind the line's own quiet Details, so the sentence leads and nothing below outweighs it (N13).
@@ -2019,7 +2019,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const acceptedByName = acceptedPersonId !== undefined ? pauseNames?.get(acceptedPersonId)
     : acceptedBy?.kind === 'session' ? linkedSessionStates.get(acceptedBy.sessionId)?.state?.agent?.displayName : undefined;
   const taskStartBlock = readInternalTaskStartBlockV1(snapshot?.taskReadiness);
-  const waitingToStart = taskStartBlock === 'task_not_ready';
+  const waitingToStart = taskStartBlock !== undefined && taskStartBlock !== 'on_hold';
   const count = useTriagePluralCount();
   const waitingLabel = waitingToStart ? readTriageTaskWaitLabelV1(snapshot?.taskReadiness, text, count) : undefined;
   const startDisabledReason = taskStartBlock === 'on_hold'
