@@ -350,7 +350,7 @@ it.each([
       : { status: 'available', source, value: { afterMinutes } },
   });
   expect(invocation?.sessionCreationDefaults?.startSettingsApplied?.usageLimitRecoveryPreference?.usageLimitRecoveryDecision)
-    .toMatchObject(unreadableTeam ? { status: 'unavailable', source: 'team' } : { status: 'available', value: 'wait' });
+    .toEqual({ status: 'available', source: 'member', value: 'wait', lock: null, groupConflict: false });
   expect(readSessionCreationAccountSettingsContext(invocation?.sessionCreationDefaults)).toBeUndefined();
   expect(JSON.stringify({ input: prepared.input, defaults: prepared.defaults })).not.toContain('987654321');
 });
