@@ -2296,6 +2296,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const jobPreset = plainGuestBackgroundStart && jobPresetId && !cache.has(jobPresetId)
                     ? await readForeignWorkflowJobPresetSettings(account, jobPresetId, params.signal) : undefined;
                 plainWorkflowSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                    ...(plainGuestBackgroundStart && roles ? { workflowRoles: roles } : {}),
                     ...(jobPreset?.jobPresetWorkSettings ? { jobPresetWorkSettings: jobPreset.jobPresetWorkSettings } : {}),
                     ...(startEnvironments.length ? { startEnvironments } : {}),
                     ...(sessionStartRules.length ? { sessionStartRules } : {}) };
@@ -3798,7 +3799,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
         const needsRecipient = Boolean(params.plainReviewContinuationSelection) || plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length || plainWorkflowSignIns?.ownAgents?.length
             || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool)
-            || plainWorkflowSignIns?.startEnvironments || plainWorkflowSignIns?.sessionStartRules?.length);
+            || plainWorkflowSignIns?.startEnvironments || plainWorkflowSignIns?.sessionStartRules?.length || plainWorkflowSignIns?.workflowRoles);
         if (needsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
         if (plainScopedBackgroundStart) {
             if (wake) return failure('admission_unavailable');

@@ -76,12 +76,13 @@ export function bindPressedRestrictedStartToCredentials(credentials: StoredCrede
     ...(start.replaySourceKey ? { replaySourceKey: start.replaySourceKey } : {}),
   }) : scoped;
   const environments = signIns?.startEnvironments;
+  const roles = start ? undefined : signIns?.workflowRoles;
   const launchProfiles = !start && Array.isArray(environments)
     ? environments.flatMap(environment => environment.launchProfile ? [environment.launchProfile] : [])
     : [];
   return bindScopedWorkflowRun(credentialsForRun, { runId, requesterAccountId,
     ...(!start && providerSignIns ? { providerSignIns } : {}), ...(signIns ? { signIns } : {}),
-    ...(launchProfiles.length ? { launchProfiles } : {}) });
+    ...(launchProfiles.length ? { launchProfiles } : {}), ...(roles ? { roles } : {}) });
 }
 
 export function bindKeptStartToCredentials(credentials: StoredCredentials, runId: string, requesterAccountId: string,

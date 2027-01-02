@@ -782,6 +782,36 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       materializedLeaves: [{ executionTarget: { kind } }] } });
   });
 
+  it('freezes the selected Review engine for a Role that inherits its Agent', async () => {
+    const reviewers = [
+      { kind: 'engine' as const, engineId: 'claude', roleId: 'reviewer' },
+      { kind: 'engine' as const, engineId: 'codex' },
+    ];
+    const child = buildReviewStepsWorkflowV1({ sessionId: 'origin', reviewers, engines: {}, cwd: '/project',
+      scope: 'changes', instructions: 'Review the changes', then: 'report' },
+    { reviewId: '7d20a27c-8adb-49e6-a7a8-3d44bebee2d8', roundOrdinal: 1 });
+    const result = await materialize({
+      definition: child.definition,
+      context: { ...context, origin: { kind: 'direct', originSessionId: 'origin' }, inputs: child.inputs },
+      effects: {
+        resolveTargetAvailability: available,
+        resolveSessionTarget: resolveOriginSessionTarget,
+        readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))),
+      },
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const reviewer = result.snapshot.materializedLeaves.find(
+      leaf => leaf.actionId === 'review.start' && leaf.role?.roleId === 'reviewer',
+    );
+    expect(reviewer).toMatchObject({
+      role: {
+        roleId: 'reviewer',
+        workspaceWrites: 'deny',
+        engine: { agentTargetKey: 'agent:happier.agent.claude/claude' },
+      },
+    });
+  });
+
   it.each(['implicit steps', 'selected steps', 'fix'] as const)(
     'reserves Review start capacity in the reviewer child only (%s)', async variant => {
       const reviewers = [{ kind: 'engine' as const, engineId: 'agent:happier.agent.codex/codex', cwd: '/project',

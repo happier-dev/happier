@@ -2550,7 +2550,11 @@ it.each(['e2ee', 'plain'] as const)('settles both of a Restricted guest’s revi
   await assertNoGuestSessionSignIn();
 
   const instructions = 'Review the changed line.';
-  const reviewers = [first, second].map(connectedServices => ({ kind: 'engine' as const, engineId: 'claude', connectedServices }));
+  // The Review launcher records the inherited selection as the named Reviewer role.
+  const reviewers = [
+    { kind: 'engine' as const, engineId: 'claude', roleId: 'reviewer' },
+    { kind: 'engine' as const, engineId: 'claude', connectedServices: second },
+  ];
   const digest = (key: string) => createHash('sha256').update(key).digest('hex');
   const assertRound = async (execute: Execute, reviewId: string, runId: string, roundOrdinal: number) => {
     const { act } = guestCalls(execute, shared);

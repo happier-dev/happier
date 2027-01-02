@@ -1,4 +1,5 @@
 import { WorkflowJobPresetWorkSettingsV1Schema } from '../sessions/workStartPreferencesV1.js';
+import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountCredentialSnapshotV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { describePoolWithoutAccountV1, POOL_WITHOUT_ACCOUNT } from '../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js';
 export { POOL_WITHOUT_ACCOUNT };
@@ -166,6 +167,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
     ]),
   })),
   teamConnectedAccount: z.optional(RunTeamConnectedAccountV1Schema),
+  /** Roles read by the requester and lent in a sealed plain Restricted Workflow start. */
+  workflowRoles: z.optional(RequesterRolesV1Schema as z.ZodMiniType<RequesterRolesV1>),
   /** Defaults read by the requester for this scoped detached start. */
   managedDefaults: z.optional(ManagedSessionDefaultsContextV1Schema),
   /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */

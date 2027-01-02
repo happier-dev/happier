@@ -78,7 +78,8 @@ import { readSessionStartConnectedAccountLayersV1 } from '../sessions/creation/s
 import { isWorkflowSessionListInputV1, readWorkflowInputSessionListV1, workflowStepAcceptsExistingSessionV1 } from './workflowInputSessionV1.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewEnginePresetIdV1, readReviewReviewerListsV1,
-  readReviewSessionScopeAddressesV1, ReviewStartInputSchema } from '../reviews/reviewStart.js';
+  readReviewSessionScopeAddressesV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema } from '../reviews/reviewStart.js';
+import { tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
 import { readReviewFixWorkspaceWriteRefusalV1 } from '../reviews/reviewApplyV1.js';
 import { normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
@@ -1270,7 +1271,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       ...roleEngineModelFieldsV1(completed.fields.modelSelection?.ref) } } : { installedAgents };
   })();
   const readRoleStepSelection = async (roleId: string, step: Pick<RoleStepSelection, 'workflowRoles' | 'runOverrides'> = {},
-    scheduledFreshStart = false, profileId?: string | null): Promise<RoleStepSelection> => {
+    scheduledFreshStart = false, profileId?: string | null, reviewerEngine?: RoleEngineV1): Promise<RoleStepSelection> => {
     const roleSelection = { ...await readRoleSelection(roleId), ...step };
     const preset = profileId ? await readPreset(profileId) : undefined;
     const presetTarget = preset && getProfileDefaultBackendTarget(preset);
@@ -1285,8 +1286,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         ...(fallback.installedAgents === undefined ? {} : { installedAgents: fallback.installedAgents }) });
       return { ...authored, defaultEngine: fallback.engine };
     }
-    // A Role without its own Agent uses the Preset's Agent before the ambient default.
-    if (presetEngine) return { ...roleSelection, defaultEngine: presetEngine };
+    // A Role without its own Agent uses the selected reviewer or Preset Agent before the ambient default.
+    const selectedEngine = reviewerEngine ?? presetEngine;
+    if (selectedEngine) return { ...roleSelection, defaultEngine: selectedEngine };
     if (roleSelection.defaultEngine) return roleSelection;
     const role = resolveRoleSelectionV1({ ...roleSelection, roleId });
     const fallback = role.ok && !role.selection.engine ? await readDefaultSessionAgent() : undefined;
@@ -1984,8 +1986,15 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             && !writesIntoExistingSession({ conversation: selectionInput.step?.conversation ?? definition.defaults.conversation });
           const profileId = startsAgent
             ? resolveWorkflowStepSelectionV1({ ...selectionInput, purpose: 'authoring' }).selection.profileId : undefined;
+          const reviewers = leaf.kind === 'action' && leaf.actionId === REVIEW_START_ACTION_ID_V1
+            && leaf.input.reviewers?.kind === 'literal' ? leaf.input.reviewers.value : undefined;
+          const reviewer = Array.isArray(reviewers) && reviewers.length === 1
+            ? ReviewEngineReviewerSelectionV1Schema.safeParse(reviewers[0]).data : undefined;
+          const reviewerTargetKey = reviewer && reviewer.roleId === engine.role
+            ? tryNormalizeExecutionBackendOptionValue(reviewer.engineId) : undefined;
           return resolveWorkflowStepSelectionV1({ ...selectionInput, roleSelection: await readRoleStepSelection(engine.role,
-            { workflowRoles: definition.roles, runOverrides: overrides.data }, useScheduledRoleAgentDefaults && startsAgent, profileId) });
+            { workflowRoles: definition.roles, runOverrides: overrides.data }, useScheduledRoleAgentDefaults && startsAgent, profileId,
+            reviewerTargetKey ? { agentTargetKey: reviewerTargetKey } : undefined) });
         };
         if (frozen?.engineBindings && !agentOverride) boundEngines = structuredClone(frozen.engineBindings);
         else if (!frozen && binding && (binding.kind === 'item' || sourceKey !== '$root'

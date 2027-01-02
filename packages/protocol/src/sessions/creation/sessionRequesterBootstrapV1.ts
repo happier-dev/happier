@@ -854,9 +854,10 @@ z.refine(({ authorization: { binding }, backgroundStartMode, accountKeyProof, gu
 z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, reviewRoles, backgroundStartMode }) =>
   runSignIns === undefined && reviewRoles === undefined
   || backgroundStartMode === 'plain' && reviewRoles === undefined
-  || reviewRoles === undefined && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    && (runSignIns?.workflowRoles === undefined || isRestrictedWorkflowStartBindingV1(binding))
+  || reviewRoles === undefined && runSignIns?.workflowRoles === undefined && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
     && binding.accountEncryptionMode === 'e2ee' && isScopedDetachedRunBindingV1(binding)
-  || runSignIns !== undefined && reviewRoles !== undefined && restrictedReviewBirth !== undefined
+  || runSignIns !== undefined && runSignIns.workflowRoles === undefined && reviewRoles !== undefined && restrictedReviewBirth !== undefined
     && binding.actionId === REVIEW_START_ACTION_ID_V1 && admitsScopedReviewRunnerV1(binding, reviewRoles)),
 z.refine(({ authorization, restrictedSessionBirth }) =>
   (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),

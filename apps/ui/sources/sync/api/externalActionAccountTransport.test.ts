@@ -9294,6 +9294,43 @@ async function answerPressedWorkflowReplay(params: {
     return { runId, runDataKey, providerConnectionId, definition };
 }
 
+it('sends a role Workflow to the plain Account’s own Restricted computer', async () => {
+    if (!account) throw new Error('Expected the plain Account');
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const actionPath = `/v1/actions/${actionId}`;
+    const machineId = 'machine-1';
+    const installationId = 'own-restricted-workflow';
+    const custodian = { accountId: account.accountId };
+    const requestId = 'eca760ee-b248-4b93-a8e3-d47c5929c8da';
+    const root = { ...binding, actionId, requestId };
+
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+    homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+    answerPromptLibraryRows([]);
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+        const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: { v: 1, token: 'home-own-workflow-proof', binding: { ...root, machineId, installationId,
+            custodianAccountId: custodian.accountId, admittedMachineRole: 'manage', accountEncryptionMode: 'plain',
+            restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+    } });
+    const execution = { ok: true, result: { runId: requestId } };
+    homes.answer(serverId, actionPath, { body: { v: 1, actionId, requestId, execution } });
+
+    const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
+        authority: 'present_user',
+        input: { runId: requestId, source: { kind: 'inline', definition: { version: 1, defaults: {}, inputs: [],
+            blocks: [{ kind: 'step', id: 'check', document: { text: 'Review the change' }, input: [],
+                execution: { roleId: 'reviewer' } }],
+        } } },
+        machineCustody: { accountMode: 'plain', installationId, custodian, accessClass: 'restricted', sessionStart: 'scoped' },
+    });
+
+    expect(result).toEqual(execution);
+    expect(homes.requestsFor(actionPath)).toHaveLength(1);
+});
+
 it.each([false, true])('sends the accepted Provider sign-in for a plain pressed full replay (verified computer: %s)', async verified => {
     if (!account) throw new Error('Expected the plain Account');
     const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
