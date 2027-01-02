@@ -870,7 +870,9 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 refuse: presentRefusal,
                 readPinned,
                 async refresh(candidate, revision) {
-                    await refreshSelected(candidate.index, { saved: { revision, original: candidate.original, refinement: { revision, showing: 'refined' } } });
+                    const original = candidate.original;
+                    await refreshSelected(candidate.index, { saved: { revision, original,
+                        ...(original ? { refinement: { revision, showing: 'refined' as const } } : {}) } });
                 },
             });
         } catch (error) {

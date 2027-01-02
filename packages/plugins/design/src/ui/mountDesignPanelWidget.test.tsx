@@ -3351,7 +3351,7 @@ describe('Design Panel journeys from the mounted card', () => {
     /** The person goes to the other pane. */
     const comeBack = () => act(async () => { window.dispatchEvent(new Event('focus')); });
 
-    it.each(['stored', 'empty', 'older'] as const)('builds the saved Mix after a %s displayed choice write', async choice => {
+    it.each(['stored', 'empty', 'older', 'pruned original'] as const)('builds the saved Mix after a %s displayed choice write', async choice => {
         const { native, applied, hostApi } = await mixedDesigns();
         const original = pinned('destination');
         const options = { signal: new AbortController().signal };
@@ -3359,13 +3359,35 @@ describe('Design Panel journeys from the mounted card', () => {
             native.advance(original.ref.artifactId, work('Earlier refinement', original));
             await designDisplayedRevision(hostApi).write(original.ref, native.revisions.get(original.ref.artifactId)!, options);
         }
-        let refuseChoice = choice !== 'stored';
-        const card = await mountJourney(runId, { ...hostApi, async deviceState(request, options) {
+        if (choice === 'pruned original') {
+            native.advance(original.ref.artifactId, work('Earlier refinement', original));
+            await designDisplayedRevision(hostApi).write(original.ref, native.revisions.get(original.ref.artifactId)!, options);
+            native.advance(original.ref.artifactId, work('Recovered Work', original));
+        }
+        let refuseChoice = choice === 'empty' || choice === 'older';
+        const host = { ...hostApi, async executeAction(id, input, options) {
+            if (choice === 'pruned original' && id === 'artifact.get') {
+                const request = input as { artifactId: string; revision?: ArtifactRevisionV1 };
+                if (request.artifactId === original.ref.artifactId && request.revision && request.revision.bodyVersion <= original.revision.bodyVersion + 1) {
+                    throw new PluginError({ code: 'artifact_revision_unavailable' });
+                }
+            }
+            return hostApi.executeAction!(id, input, options);
+        }, async deviceState(request, options) {
             if (refuseChoice && request.operation === 'write' && request.key.startsWith('displayedRevision:')) {
                 return { status: 'unavailable', reason: 'storage_unavailable' };
             }
             return hostApi.deviceState!(request, options);
-        } });
+        } } satisfies typeof hostApi;
+        const card = await mountJourney(runId, host);
+        if (choice === 'pruned original') await act(async () => findVariantTab(card.element, 1)!.click());
+        if (choice === 'pruned original') {
+            const reopen = [...card.element.querySelectorAll('button')]
+                .find(button => /^Open .+ again$/.test(button.textContent?.trim() ?? ''))!;
+            expect(reopen).toBeDefined();
+            await act(async () => reopen.click());
+            expect(card.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Recovered Work');
+        }
         await card.click('Select parts');
         await card.pick(['ArrowDown', ' ']);
         await act(async () => findVariantTab(card.element, 2)!.click());
@@ -3373,7 +3395,15 @@ describe('Design Panel journeys from the mounted card', () => {
         await card.click('Mix');
         await card.click('Apply to Pricing');
         const saved = native.revisions.get('destination')!;
-        expect(saved.bodyVersion).toBe(choice === 'older' ? 3 : 2);
+        expect(saved.bodyVersion).toBe(choice === 'pruned original' ? 4 : choice === 'older' ? 3 : 2);
+        if (choice === 'pruned original') {
+            await act(async () => card.close());
+            const remounted = await mountJourney(runId, host);
+            expect(remounted.element.textContent).not.toContain('As drawn');
+            await remounted.click('Build this');
+            expect(await deliveredFrame(native)).toMatchObject({ destination: { ref: original.ref, revision: saved } });
+            return;
+        }
 
         await act(async () => findVariantTab(card.element, 2)!.click());
         await act(async () => findVariantTab(card.element, 1)!.click());

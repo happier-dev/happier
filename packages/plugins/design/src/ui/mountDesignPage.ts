@@ -1304,7 +1304,7 @@ export async function mountDesignPage(context: RenderContext) {
                 const destinationPart = parts.find(part => part.source && sourceKey(part.source) === sourceKey(input.destination));
                 const candidate = candidates.find(row => row.index + 1 === destinationPart?.variantIndex
                     && row.ref.artifactId === input.destination.ref.artifactId && row.ref.serverId === input.destination.ref.serverId);
-                const original = candidate?.original ?? input.destination.revision;
+                const original = candidate ? candidate.original : input.destination.revision;
                 const copied = new Set(composed.mappings.map(mapping => designMixPartKey({
                     variantIndex: 0, name: '', label: '', frameId: mapping.source.frameId,
                     layerId: mapping.nodeId, source: mapping.source,
