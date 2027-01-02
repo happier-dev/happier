@@ -19,11 +19,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-it('starts sibling Sessions when one plugin has unreadable exact Home fields', async () => {
+it('starts sibling Sessions with additive Home fields when one plugin has an unknown allocation', async () => {
   const agentTarget = { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } };
   const unavailablePlugin = 'happier.agent.pi';
   const claudeTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-  let widenedExactParts = false;
+  let injectedUnknownAllocation = false;
   let fixture: Awaited<ReturnType<typeof startInstalledDaemonFixture>> | undefined;
   try {
     fixture = await startInstalledDaemonFixture({
@@ -33,14 +33,15 @@ it('starts sibling Sessions when one plugin has unreadable exact Home fields', a
         const answer: unknown = JSON.parse(payload);
         const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(answer);
         return JSON.stringify({ ...page, futureField: true, intentReads: page.intentReads.map(entry => {
-          if (entry.pluginId !== unavailablePlugin) return entry;
-          widenedExactParts = true;
+          if (entry.pluginId !== unavailablePlugin) {
+            return { ...entry, response: { ...entry.response, futureResponseField: true } };
+          }
+          injectedUnknownAllocation = true;
           return { ...entry, response: {
             ...entry.response,
-            currentDeclaration: { declarationDigestSha256: `sha256:${'a'.repeat(64)}`, futureDeclarationField: true },
             managedResources: [{
               managedId: 'resource', homeId: 'home', custodianAccountId: 'account', intentRevision: 1,
-              allocation: 'unsubmitted', opaquePreset: true, futureResourceField: true,
+              allocation: 'future-allocation', opaquePreset: true,
             }],
           } };
         }) });
@@ -56,7 +57,7 @@ it('starts sibling Sessions when one plugin has unreadable exact Home fields', a
       directory: fixture.directory, spawnNonce: randomUUID(),
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     }, { timeoutMs: null });
-    expect(widenedExactParts).toBe(true);
+    expect(injectedUnknownAllocation).toBe(true);
     expect(claude, JSON.stringify({ claude, codex, result })).not.toMatchObject({
       errorDetail: { code: 'plugin_account_census_failed' },
     });
