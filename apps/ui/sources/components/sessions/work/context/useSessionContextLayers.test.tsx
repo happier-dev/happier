@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { getBuiltInBackendProfile } from '@happier-dev/protocol/profiles/builtInBackendProfiles';
+import { applyPromptLibraryCatalogSnapshot, resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -37,6 +38,7 @@ afterEach(async () => {
     standardCleanup();
     resetProfileCatalogEngineForTests();
     resetProfileCatalogSnapshotsForTests();
+    resetPromptLibraryCatalogSnapshotsForTests();
     await fixture?.dispose();
     fixture = undefined;
 });
@@ -286,6 +288,57 @@ describe('Work admitted Profile context', () => {
             expect(body().source.view).toBeNull();
             expect(body().source.target).toBeNull();
         } finally { pendingRead?.resolve(Response.json({ ok: false, error: 'source_access_denied' })); }
+    });
+
+    it('reopens Account memory when the person retries its failed Home read', async () => {
+        let homeReachable = false;
+        let headerReads = 0;
+        fixture = await createPlainArtifactHomeFixture('https://work-memory-retry.example', {
+            handleRequest: async (path, init) => {
+                if (path !== '/v1/artifacts/read' || typeof init?.body !== 'string'
+                    || JSON.parse(init.body).projection !== 'headers') return null;
+                headerReads += 1;
+                return homeReachable ? null : Response.json({ error: 'unavailable' }, { status: 503 });
+            },
+        });
+        const scope = { serverId: fixture.home.id, accountId: 'artifact-account' };
+        storage.getState().applySettingsForScope(scope, settingsDefaults, 1);
+        replacePersistentUiStateForTest(sessionInfoDisclosuresState, { memory: true });
+        applyProjectAccountRowsFixture(storage);
+        const memory = { id: 'account-memory', title: 'Your memory',
+            header: { v: 1, kind: 'memory_doc.v1', title: 'Your memory' },
+            ownerAccountId: scope.accountId, access: 'owner' as const, isDecrypted: true as const,
+            body: JSON.stringify({ v: 1, index: [{ id: 'fact', text: 'Keep the release notes current', createdAtMs: 1,
+                sourceSessionRef: null }], topics: [] }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        fixture.boundary.replaceStoredRow(createPlainArtifactHttpFixture(memory, scope.accountId));
+        applyPromptLibraryCatalogSnapshot(scope, {
+            catalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'coding', value: { v: 1,
+                scope: { kind: 'coding' }, entries: [{ id: 'account.memory', ref: { kind: 'doc', artifactId: memory.id },
+                    enabled: true, placement: 'system_append' }] } } }], tombstones: [], diagnostics: [] },
+            rawSettings: {}, sourceSettingsVersion: 1,
+        }, true);
+        const { SessionSetupSections } = await import('../SessionSetupSections');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const session = createSessionFixture({ id: 'work', serverId: scope.serverId, metadataVersion: 1,
+            metadata: { path: '/repo', host: 'localhost', machineId: 'machine', work: { memoryEnabled: true } } });
+        function Setup() { return <SessionSetupSections session={session} serverId={scope.serverId} />; }
+        const screen = await renderScreen(await createRealAppRouteElement(Setup,
+            await TokenStorage.getCredentialsForServerUrl(fixture.home.serverUrl, { serverId: scope.serverId })));
+        const retry = 'session-work-memory.doc.unavailable-action';
+        await waitForHomeGovernance(() => {
+            expect(headerReads).toBeGreaterThan(0);
+            expect(screen.findByTestId(retry)).not.toBeNull();
+        });
+        expect(screen.findByTestId('session-work-memory.remember')).toBeNull();
+        const failedReads = headerReads;
+        homeReachable = true;
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => {
+            expect(headerReads).toBe(failedReads + 1);
+            expect(screen.getTextContent()).toContain('Keep the release notes current');
+        });
+        expect(screen.findByTestId(retry)).toBeNull();
     });
 
     it('keeps Project memory usable after an ordinary attachment disappears from Home', async () => {

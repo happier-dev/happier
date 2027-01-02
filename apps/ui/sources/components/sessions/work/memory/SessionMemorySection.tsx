@@ -117,12 +117,20 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
     const unavailable = selection.status === 'unavailable' && receipt === null;
     const refreshing = selection.scope === 'project' && layers.project.refreshing;
     const source = useMemoryDocument({ ref, serverId, enabled });
+    // With known attachments and a failed header read, no document was selected for the body to retry.
+    const retryHeaders = selection.resolving && (selection.scope === 'project'
+        ? layers.project.status === 'ready' : layers.accountStatus === 'ready');
+    const retryUnavailable = React.useCallback(async () => {
+        if (!retryHeaders) return source.refresh();
+        layers.retryEntryHeaders();
+        return null;
+    }, [layers.retryEntryHeaders, retryHeaders, source.refresh]);
     // Keep the renderer's draft/notice mounted through the owning catalog's read; unknown is not empty.
     const missingAttachment = botMemory && ref === selection.ref && source.status === 'not_found';
     const displayedSource = React.useMemo(() => missingAttachment ? source : resolving
         ? { ...source, status: 'loading' as const, view: null, target: null, stale: false }
-        : unavailable ? { ...source, status: 'unavailable' as const, view: null, target: null, stale: false }
-            : refreshing ? { ...source, target: null } : source, [missingAttachment, refreshing, resolving, source, unavailable]);
+        : unavailable ? { ...source, status: 'unavailable' as const, view: null, target: null, stale: false, refresh: retryUnavailable }
+            : refreshing ? { ...source, target: null } : source, [missingAttachment, refreshing, resolving, retryUnavailable, source, unavailable]);
     const navigateToSession = useNavigateToSession();
     const openSession = React.useCallback((ref: Readonly<{ serverId: string; sessionId: string; messageId?: string }>) => {
         fireAndForget(navigateToSession(ref.sessionId, { serverId: ref.serverId, messageId: ref.messageId }), { tag: 'SessionMemorySection.source' });

@@ -22,6 +22,7 @@ export function isPromptStackEntryUnavailable(status: PromptStackEntryPresentati
 }
 export type PromptStackEntryPresentations = ((entry: PromptStackEntryV1) => PromptStackEntryPresentation) & Readonly<{
     status: (entry: PromptStackEntryV1) => PromptStackEntryPresentationStatus;
+    retryHeaders: () => void;
     /** An entry whose key is still on its way: its kind as the Home serves it, and the words for it. */
     locked: (entry: PromptStackEntryV1) => PromptStackLockedEntry | null;
 }>;
@@ -231,7 +232,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
         const remote = read?.key === scopeKey ? read.facts.get(JSON.stringify([active ? activeScope.serverId : target, entry.ref.artifactId])) : undefined;
         return local ?? (remote?.isCurrent() ? remote.locked : null);
     }, [activeLocked, activeScope, lifetime, read, scopeKey, serverId, status]);
-    return React.useMemo(() => Object.assign(presentation, { status, locked }), [presentation, status, locked]);
+    return React.useMemo(() => Object.assign(presentation, { status, locked, retryHeaders: reload }), [presentation, status, locked, reload]);
 }
 
 /** Where an entry's text goes, in the words every Context list uses. */

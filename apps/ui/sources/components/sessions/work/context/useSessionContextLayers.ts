@@ -44,6 +44,7 @@ export type SessionContextRow = Readonly<{
 export type SessionContextLayers = Readonly<{
     /** The Account layer has an active scope on the Session Home. */
     accountKnown: boolean;
+    retryEntryHeaders: () => void;
     accountStatus: 'pending' | 'ready' | 'unavailable';
     isBot: boolean;
     memoryEnabled: boolean;
@@ -156,6 +157,7 @@ export function useSessionContextLayers(params: Readonly<{
             });
         return {
             accountKnown,
+            retryEntryHeaders: presentations.retryHeaders,
             accountStatus: coding.status === 'ready' ? 'ready' : coding.status === 'loading' ? 'pending' : 'unavailable',
             isBot,
             memoryEnabled,
