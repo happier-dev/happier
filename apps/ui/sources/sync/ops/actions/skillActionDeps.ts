@@ -1,6 +1,7 @@
 import { createSkillActionExecuteV1, type SkillActionPortV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import type { PromptLibraryArtifactStore } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { SkillRulesActionPortV1 } from '@happier-dev/protocol/prompts/library/skillRulesActionsV1';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { RegistrySkillMachineFallbackV1 } from '@happier-dev/protocol/registries';
@@ -94,8 +95,9 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
             invocationServices: context.invocationServices,
             ...(context.approvedActionReplay ? { approvedActionReplay: context.approvedActionReplay } : {}),
             ...(context.defaultSessionId ? { sessionId: context.defaultSessionId } : {}) }, context.signal).catch(error => {
-            // This typed refusal comes from pinned reads, before an update can write.
-            if (updateOnMachine && error instanceof RegistrySkillMachineFallbackV1) {
+            // Only a pinned read can exceed the registry export limit, before an update writes.
+            if (updateOnMachine && (error instanceof RegistrySkillMachineFallbackV1
+                || (isActionExecuteFailure(error) && error.errorCode === 'too_large'))) {
                 return updateOnMachine();
             }
             throw error;

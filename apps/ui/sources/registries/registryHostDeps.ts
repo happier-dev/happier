@@ -509,9 +509,11 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                         itemId: request.itemId, version: request.version }, { serverId: account.serverId, signal: readSignal });
                     assertAccountStillCurrent(); readSignal?.throwIfAborted();
                     if (!downloaded.ok) {
-                        if ('errorCode' in downloaded && downloaded.errorCode === 'github_account_required') {
-                            return { op: 'error', status: { state: downloaded.errorCode } };
-                        }
+                        // Older daemons report this refusal in the message field alone.
+                        const code = ('errorCode' in downloaded ? downloaded.errorCode : undefined)
+                            ?? (downloaded.error === 'too_large' ? 'too_large' : undefined);
+                        if (code === 'github_account_required') return { op: 'error', status: { state: code } };
+                        if (code) throw createActionExecuteFailureError({ ok: false, errorCode: code, error: downloaded.error });
                         throw new Error(downloaded.error);
                     }
                     return { op: 'files', files: downloaded.payload };

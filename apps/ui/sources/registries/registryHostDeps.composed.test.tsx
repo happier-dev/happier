@@ -55,6 +55,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 
 const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
     chromeCategoryFailures: undefined as number | undefined,
+    rejectRegistryExport: undefined as undefined | ((payload: unknown) => { success: false; error: string; code?: string }),
     petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillList: undefined as undefined | readonly unknown[], skillRead: undefined as unknown, themeRead: undefined as unknown }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -62,6 +63,9 @@ vi.mock('socket.io-client', async importOriginal =>
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (request: ServerScopedMachineRpcParams<RegistryFetchRequestV1>) => {
         transport.calls.push(request);
+        if (request.method === 'daemon.directTransfer.export.prepare' && transport.rejectRegistryExport) {
+            return transport.rejectRegistryExport(request.payload);
+        }
         if (transport.registryMethodMissing) throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
         const input = RegistryFetchRequestV1Schema.parse(request.payload);
         if ('kind' in input && input.kind === 'pet' && transport.petFetch) return transport.petFetch(input);
@@ -1161,6 +1165,150 @@ it.each(['anonymous refusal', 'browser transport failure'])('previews a requeste
         version: input.source.version }, context)).toMatchObject({ ok: true, result: { item: fixture.item } });
     expect(await executor.execute('skills.install', input, context)).toMatchObject({ ok: false, errorCode: 'github_account_required' });
     expect(executions).toEqual(['registries.items.list', 'registries.items.read', 'skills.install']);
+});
+
+it('reviews and applies a four-file HTTPS Git Skill update on its computer when the export cannot fit', async () => {
+    const source: RegistrySourceV1 = { id: 'large-git-skill', title: 'Large Git Skill', format: 'git',
+        kinds: ['skill'], url: 'https://git.example.test/teams/skills.git', enabled: true, addedAt: 0 };
+    const accountId = 'large-skill-account', serverIdentityId = 'srv_large_skill', machineId = 'large-skill-machine';
+    const itemId = 'review', commit = 'a'.repeat(40);
+    const fixture = createPromptRegistrySkillFixture({ sourceId: source.id, itemId, title: 'Review', files: [
+        { path: 'SKILL.md', content: '---\nname: review\n---\nReview instructions' },
+        { path: 'references/large.txt', content: 'a'.repeat(5_550_000) },
+        { path: 'references/nested/update.txt', content: 'updated' },
+        { path: 'scripts/review.sh', content: '#!/bin/sh\n', unixMode: 0o755 },
+    ] });
+    const latest = { ...fixture.item.payload.skill.ref, repo: source.url };
+    const item = { ...fixture.item, payload: { ...fixture.item.payload, skill: { ...fixture.item.payload.skill, ref: latest } } };
+    expect(Buffer.byteLength(JSON.stringify(fixture.files))).toBeGreaterThan(2_500_000);
+    const exports: unknown[] = [];
+    transport.rejectRegistryExport = payload => {
+        exports.push(payload);
+        return { success: false, error: 'too_large', ...(exports.length > 1 ? { code: 'too_large' } : {}) };
+    };
+    transport.skillRead = item;
+
+    const features = createRootLayoutFeaturesResponse();
+    for (const id of ['machines.transfer', 'machines.transfer.directPeer', 'machines.peerMediation'] as const) {
+        expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+    }
+    const machine = createMachineFixture({ id: machineId, kind: 'persistent', activeAt: Date.now(), ...heldBy(accountId),
+        daemonState: { status: 'running', transfer: { supported: { import: true, export: true },
+            listenerClasses: { loopback_http: { enabled: true, configured: true, active: true },
+                tailscale_serve_https: { enabled: false, configured: false, active: false } },
+            lifecycle: { mode: 'lazy_idle_shutdown', version: 1 } } } });
+    const row = createPlainMachineRowFixture({ id: machineId, accountId, machine });
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const catalog = createPromptLibraryCatalogBoundary({ records: [
+        { key: 'registry-sources', value: { v: 2, sources: [source], disabledSourceIds: [] } },
+    ] });
+    const skillActions = ['skills.updates.diff', 'skills.updates.apply'] as const;
+    let remote: ((action: typeof skillActions[number], input: unknown) => Promise<ActionExecuteResult>) | undefined;
+    const executions: unknown[] = [];
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://large-git-skill.example.test',
+        accountId, serverIdentityId, currentAccount: true }], route: async request => {
+        if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+            return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId } } });
+        }
+        if (request.path === '/v1/machines') return Response.json([row]);
+        if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
+            return createMachineReadBatchResponseFixture(request.body, id => id === machineId ? row : null);
+        }
+        const actionId = skillActions.find(action => request.path === `/v1/actions/${action}`);
+        if (actionId) {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
+            executions.push({ actionId, input: envelope.input, accountId: request.accountId, target: envelope.target });
+            if (!remote) throw new Error('Skills on the computer must be ready');
+            const execution = await remote(actionId, envelope.input).catch((error: unknown) => {
+                expect.soft(error instanceof Error ? error.message.slice(0, 400) : String(error), actionId).toBeUndefined();
+                throw error;
+            });
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId, execution }));
+        }
+        const init = { method: request.method, headers: request.headers, body: JSON.stringify(request.body) };
+        return await catalog.handle(request.path, init) ?? await artifacts.handle(request.path, init) ?? undefined;
+    } });
+    onTestFinished(async () => {
+        transport.rejectRegistryExport = undefined; transport.skillRead = undefined;
+        await standardCleanup(); await homes.dispose();
+    });
+    const { Modal } = await import('@/modal');
+    const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    onTestFinished(() => confirmation.mockRestore());
+    await setServerProfileIdentityForUrl(homes.homes.home!.serverUrl, serverIdentityId);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const account = await captureLazyActionAccountContext(homes.homes.home!.id);
+    onTestFinished(() => account.dispose());
+    await storage.getState().activateSettingsScope({ serverId: account.serverId, accountId });
+    storage.getState().applySettingsForScope({ serverId: account.serverId, accountId }, storage.getState().settings, 1);
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+    const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
+    const provenance = { kind: 'registry' as const, registry: { sourceId: source.id, itemId, format: source.format,
+        sourceUrl: source.url, importedAt: 0, ref: { ...latest, commit: 'b'.repeat(40) } } };
+    const created = await store.create!({ header: PromptBundleArtifactHeaderV1Schema.parse({
+        v: 1, kind: 'prompt_bundle.v2', title: 'Review', bundleSchemaId: 'skills.skill_md_v1',
+        skillLock: { updatePolicy: 'manual', upstream: { state: 'update_available', latest }, provenance },
+    }), body: JSON.stringify(PromptBundleBodyV1Schema.parse({ v: 1, createdAtMs: 0, updatedAtMs: 0,
+        entries: [fixture.files[0]].map(file => ({ ...file, contentKind: 'utf8' })) })) });
+    if (typeof created === 'string') throw new Error('Expected the saved revision');
+    const skillId = created.artifactId;
+    onTestFinished(() => storage.getState().deleteArtifact(skillId));
+    const expectedRevision = encodeSkillRevisionV1(created.revision);
+    const { createSkillActionExecuteV1 } = await import('@happier-dev/protocol/prompts/library/skills/skillActionOperations');
+    if (!store.organization) throw new Error('Expected Account catalog');
+    const computer = createSkillActionExecuteV1({ store, skillRules: {
+        ...store.organization, listSkills: async () => [],
+        ruleWriteContext: () => ({ nowMs: Date.now(), newId: () => 'large-skill-rule' }),
+    }, includeInSession: async () => { throw new Error('Unexpected Session inclusion'); },
+        randomId: () => 'large-skill-operation',
+        readRegistryItem: async pointer => {
+            expect(pointer).toEqual({ sourceId: source.id, itemId, version: commit });
+            return item;
+        },
+        fetchRegistrySkillFiles: async pointer => {
+            expect(pointer).toEqual({ sourceId: source.id, itemId, version: commit });
+            return fixture.files.map(file => ({ path: file.path, unixMode: file.unixMode, bytes: Buffer.from(file.contentBase64, 'base64') }));
+        },
+    });
+    const refusal = { ok: false as const, errorCode: 'auth_failed', error: 'auth_failed',
+        details: { registryStatus: { state: 'auth_failed' } } };
+    let refuse = false;
+    remote = async (actionId, input) => {
+        if (refuse) return refusal;
+        const output = await computer(actionId, input, { surface: 'ui' });
+        if (output && typeof output === 'object' && 'ok' in output && output.ok === false) {
+            return { ok: false, errorCode: String('code' in output ? output.code : 'fixture_action_failed'), error: 'fixture_action_failed' };
+        }
+        return { ok: true, result: output };
+    };
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', authority: 'present_user', serverId: account.serverId } as const;
+    const diff = { skillId };
+    const apply = { skillId, expectedRevision, choices: { 'references/large.txt': 'theirs', 'references/nested/update.txt': 'theirs', 'scripts/review.sh': 'theirs' } };
+    const reviewed = await executor.execute('skills.updates.diff', diff, context);
+    expect.soft(reviewed, reviewed.ok ? undefined : JSON.stringify(reviewed)).toMatchObject({
+        ok: true, result: { revision: expectedRevision, files: expect.arrayContaining([
+            expect.objectContaining({ path: 'references/nested/update.txt', changed: true }),
+        ]) },
+    });
+    refuse = true;
+    expect.soft(await executor.execute('skills.updates.diff', diff, context)).toMatchObject(refusal);
+    refuse = false;
+    const applied = await executor.execute('skills.updates.apply', apply, context);
+    expect.soft(applied, applied.ok ? undefined : JSON.stringify(applied)).toMatchObject({
+        ok: true, result: { provenance: { registry: { ref: latest } } },
+    });
+    const target = { kind: 'machine', machineId };
+    expect.soft(executions).toEqual([
+        { actionId: 'skills.updates.diff', input: diff, accountId, target },
+        { actionId: 'skills.updates.diff', input: diff, accountId, target },
+        { actionId: 'skills.updates.apply', input: apply, accountId, target },
+    ]);
+    const saved = PromptBundleBodyV1Schema.parse(JSON.parse(artifacts.readPlainBody(skillId)!));
+    expect.soft(saved.entries).toEqual(fixture.files.map(file => expect.objectContaining(file)));
+    const exportRequest = { t: 'prompt_registry_download_v1', kind: 'skill', sourceId: source.id, itemId, version: commit };
+    expect(exports).toEqual([exportRequest, exportRequest, exportRequest]);
 });
 
 it('previews a public configured GitHub Skill without a Machine', async () => {

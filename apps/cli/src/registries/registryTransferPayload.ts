@@ -13,7 +13,7 @@ export async function resolveRegistryItemDownloadSource(input: Readonly<{
   host: ReturnType<typeof createRegistryHostV1>;
   request: RegistryDownloadRequestV1;
 }>): Promise<Readonly<
-  { success: true; source: DownloadTransferSource } | { success: false; error: string; code?: RegistryFetchErrorV1['code'] }
+  { success: true; source: DownloadTransferSource } | { success: false; error: string; code?: RegistryFetchErrorV1['code'] | 'too_large' }
 >> {
   let filePath: string | undefined;
   try {
@@ -24,7 +24,7 @@ export async function resolveRegistryItemDownloadSource(input: Readonly<{
       contentBase64: encodeBase64(file.bytes),
     })));
     if (estimateJsonUtf8BytesBounded(payload, configuration.promptTransferJsonMaxBytes) > configuration.promptTransferJsonMaxBytes) {
-      return { success: false, error: 'too_large' };
+      return { success: false, error: 'too_large', code: 'too_large' };
     }
 
     const body = JSON.stringify(payload);
