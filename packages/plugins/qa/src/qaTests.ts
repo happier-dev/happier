@@ -3,8 +3,8 @@ import {
     createWorkflowInvocationRoute, createWorkflowRunRoute, defineEntityFilterFieldV1,
     matchEntityFilterKnownV1, matchEntityFilterSetV1, resolveWorkflowRunOccurrenceTarget, type EntityFilterRegistryV1, type SetSelectionV1,
 } from '@happier-dev/plugin-ui';
-import { hasCompleteProjectCatalog, includeQaResults, isRed, qaCheckoutKey, qaCheckouts, qaRepositoryKey, savedTestKey,
-    type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdictRun } from './overview.js';
+import { hasCompleteProjectCatalog, includeQaResults, isFinishedQaRunState, isRed, qaCheckoutKey, qaCheckouts, qaRepositoryKey, savedTestKey,
+    type QaOutcome, type QaOverview, type QaPurpose, type QaSavedDefinition, type QaVerdict, type QaVerdicts, type QaVerdictRun } from './overview.js';
 
 type LastRun = NonNullable<QaSavedDefinition['lastRun']>;
 
@@ -29,7 +29,7 @@ export type QaTest = Readonly<{
     path?: string;
     duplicateTitleFile?: string;
     open: QaOpen;
-    /** Absent while nothing is known about its Runs. */
+    /** Absent while its result is unknown or a pass is still being confirmed. */
     status?: QaStatus;
     lastRun?: QaVerdictRun & Readonly<{ at: string }>;
     verdict?: QaVerdict;
@@ -48,12 +48,13 @@ export type QaTest = Readonly<{
 /** The group key of tests saved in the person's Workflows. A Project key is never empty. */
 export const QA_SAVED_GROUP = '';
 
-function statusOf(run: LastRun, outcome: QaOutcome | undefined): QaStatus {
+function statusOf(run: LastRun, outcome: QaOutcome | undefined): QaStatus | undefined {
     if (run.invocationAttentionRequired || run.state === 'waiting_for_review') return 'waiting';
-    if (outcome !== undefined) return outcome;
+    if (isFinishedQaRunState(run.state)) {
+        if (run.finishedAt === null) return;
+        return outcome ?? (run.state === 'succeeded' ? 'passed' : 'failed');
+    }
     switch (run.state) {
-        case 'succeeded': return 'passed';
-        case 'failed': return 'failed';
         case 'queued': case 'claimed': case 'running': case 'pause_requested': case 'paused': return 'running';
         default: return 'stopped';
     }
@@ -77,6 +78,23 @@ function compareQaTests(left: QaTest, right: QaTest): number {
     return rank(left) - rank(right) || left.title.localeCompare(right.title) || left.key.localeCompare(right.key);
 }
 
+type HistoryConfirmation = 'complete' | 'ordered';
+
+function ownHistoryConfirmation(history: QaVerdicts | undefined, key: string): HistoryConfirmation | undefined {
+    if (history?.complete) return 'complete';
+    const verdict = history?.byKey.get(key);
+    if (verdict && !verdict.outsideReadOrder) return 'ordered';
+}
+
+function canShowPass(test: QaTest, verdict: QaVerdict | undefined, own: HistoryConfirmation | undefined, otherPending: boolean, reading: boolean,
+    previousPass: string | undefined): boolean {
+    if (test.purpose !== 'test') return true;
+    const runId = verdict?.run.runId ?? test.lastRun?.runId;
+    if (runId !== undefined && runId === previousPass) return true;
+    // Once the read ends, complete own history is enough even if another group could only supply a fallback.
+    return own !== undefined && !otherPending && (!verdict?.outsideReadOrder || (!reading && own === 'complete'));
+}
+
 /** Every test and suite that has been read, those that need the person first. */
 export function listQaTests(overview: QaOverview): readonly QaTest[] {
     const library = overview.library?.value;
@@ -84,15 +102,29 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
     const needsYou = new Map(library?.needsYou.map(entry => [entry.definitionId, entry]));
     const titles = new Map(savedDefinitions.map(({ definitionId, metadata }) => [definitionId, metadata?.title]));
     const repository = new Map<string, QaTest>();
+    const confirmedRepositoryTests = new Map<string, HistoryConfirmation>();
+    const reading = overview.reading === true;
+    const savedSuitesPending = reading && (!library
+        || (!library.verdicts.complete && savedDefinitions.some(({ purpose }) => purpose === 'suite')));
+    let repositorySuitesPending = reading && (!overview.projects || overview.projects.incomplete === true);
     for (const project of qaCheckouts(overview)) {
         const checkoutKey = qaCheckoutKey(project);
-        const { definitions = [], source } = overview.tests.get(checkoutKey)?.value ?? {};
+        const catalog = overview.tests.get(checkoutKey);
+        const history = overview.repositoryVerdicts?.get(checkoutKey);
+        const { definitions = [], source } = catalog?.value ?? {};
+        repositorySuitesPending ||= reading && (!catalog || catalog.error !== undefined || catalog.value?.truncated === true
+            || (definitions.some(({ purpose }) => purpose === 'suite')
+                && history?.complete !== true));
         const titleCounts = new Map<string, number>();
         for (const { title } of definitions) {
             if (title !== undefined) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
         }
         for (const { workflow, purpose, title, path, consent } of definitions) {
             const key = qaRepositoryKey(checkoutKey, workflow, source, overview.serverId);
+            if (purpose === 'test' && confirmedRepositoryTests.get(key) !== 'complete') {
+                const confirmation = ownHistoryConfirmation(history, key);
+                if (confirmation) confirmedRepositoryTests.set(key, confirmation);
+            }
             const known = repository.get(key);
             if (known) {
                 repository.set(key, { ...known, checkoutIds: [...known.checkoutIds ?? [], project.workspaceId] });
@@ -146,7 +178,10 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
             unassigned.get(JSON.stringify([id, open.workflow])) ?? []) : [];
         const row = occurrences.length ? { ...test, unassignedResults: occurrences } : test;
         const verdict = results.get(test.key);
-        if (!verdict) return row;
+        const confirmPass = canShowPass(row, verdict,
+            test.project ? confirmedRepositoryTests.get(test.key) : ownHistoryConfirmation(library?.verdicts, test.key),
+            test.project ? savedSuitesPending : repositorySuitesPending, reading, overview.confirmedPasses?.get(test.key));
+        if (!verdict) return !confirmPass && row.status === 'passed' ? { ...row, status: undefined } : row;
         const latest = verdict;
         const { redTests } = latest;
         const failed = redTests.flatMap(({ key, outcome }) => {
@@ -158,10 +193,17 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
             && Date.parse(test.lastRun.at) >= Date.parse(latest.at);
         return {
             ...row, verdict,
-            ...(live ? {} : { status: latest.outcome, failedStepTitle: latest.failedStepTitle, lastRun: { ...latest.run, at: latest.at } }),
+            ...(live ? {} : { status: !confirmPass && latest.outcome === 'passed' ? undefined : latest.outcome,
+                failedStepTitle: latest.failedStepTitle, lastRun: { ...latest.run, at: latest.at } }),
             ...(failed.length === 0 ? {} : { failedTests: failed.map(({ key, title }) => ({ key, title })) }),
         };
     }).sort(compareQaTests);
+}
+
+/** A refresh can keep showing the passes this mount has already confirmed. */
+export function confirmedQaPasses(overview: QaOverview): ReadonlyMap<string, string> {
+    return new Map(listQaTests(overview).flatMap(({ key, purpose, status, lastRun }) =>
+        purpose === 'test' && status === 'passed' && lastRun ? [[key, lastRun.runId] as const] : []));
 }
 
 /** What didn't pass, each failure once: a suite counts only while none of the tests it failed through is red itself. */

@@ -86,8 +86,49 @@ describe('QA overview page', () => {
         for (const page of mounted.splice(0)) await page.dispose();
         await mount({ ...LEDGER_AND_STORE, needsYou: {}, runs: { ...LEDGER_AND_STORE.runs, signin: run('run-signin', 'succeeded', 5) },
             results: { ...LEDGER_AND_STORE.results, 'run-signin': { outcome: 'passed' } } });
-        await vi.waitFor(() => expect(text()).toContain('1 didn’t pass'));
-        expect(byId('qa.test.saved:signin')?.textContent).toContain('Passed');
+        await vi.waitFor(() => expect(byId('qa.test.saved:signin')?.textContent).toContain('Passed'));
+        expect(text()).toContain('1 didn’t pass');
+    });
+
+    it('keeps a confirmed pass visible during refresh until a newer suite verdict arrives', async () => {
+        const path = '/work/ledger';
+        const suite = fileRow('release', 'suite');
+        const histories = { [suite.workflow]: [run('suite-first', 'succeeded', 20)] };
+        const results: NonNullable<QaHostFixture['results']> & Record<string, { outcome: string; memberResults?: readonly object[] }> = {
+            'payment-green': { outcome: 'passed' }, 'suite-first': { outcome: 'passed' },
+        };
+        const release = Promise.withResolvers<void>();
+        const requested = Promise.withResolvers<void>();
+        let refreshing = false;
+        await mount({
+            projects: [projectRow('ledger', path)], branches: { [path]: 'main' }, files: { [path]: [suite] },
+            saved: [savedRow('payment', 'Payment', 'test')], runs: { payment: run('payment-green', 'succeeded', 12) },
+            fileRuns: { [path]: histories }, results,
+        }, {}, undefined, (action, input) => {
+            if (!input || typeof input !== 'object') return;
+            if (!refreshing && action === 'workflow.run.summaries' && 'sourceArtifactIds' in input) {
+                throw new Error('Saved source summary unavailable');
+            }
+            if (refreshing && action === 'workflow.run.list' && 'repositoryWorkflows' in input && 'order' in input) {
+                requested.resolve();
+                return release.promise;
+            }
+        });
+        const payment = () => byId('qa.test.saved:payment')?.textContent;
+        await vi.waitFor(() => expect(payment()).toContain('Passed'));
+        const retry = byId('qa.notice.results')?.querySelector<HTMLElement>('[role="button"],button');
+        expect(retry).toBeDefined();
+        refreshing = true;
+        histories[suite.workflow].unshift(run('suite-red', 'failed', 1));
+        results['suite-red'] = { outcome: 'failed', memberResults: [member('payment', 'failed', 1)] };
+        try {
+            await act(async () => retry!.click());
+            await requested.promise;
+            expect(payment()).toContain('Passed');
+        } finally {
+            await act(async () => release.resolve());
+        }
+        await vi.waitFor(() => expect(payment()).toContain('Didn’t pass'));
     });
 
     it('shows an empty result only once history is complete', async () => {
@@ -203,7 +244,8 @@ describe('QA overview page', () => {
             const releaseNextPage = Promise.withResolvers<void>();
             const { opened } = await mount({
                 saved: ['rename', 'filter', 'other'].map(id => savedRow(id, `Test ${id}`, 'test')),
-                runs: { rename: older, filter: newer, other: skipped },
+                // The stopped card has no verdict, so the first failure for rename arrives on the next page.
+                runs: { rename: [run('stopped-rename', 'cancelled', 0), older], filter: newer, other: skipped },
                 results: { older: red(10, saveFilter), newer: red(1, saveFilter),
                     ...Object.fromEntries(skipped.map(run => [run.runId, { outcome: 'skipped' }])) },
             }, {}, undefined, (action, input) => action === 'workflow.run.list' && (input as { cursor?: string }).cursor

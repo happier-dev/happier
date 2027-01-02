@@ -7,7 +7,7 @@ import { buildAppMap, type AppFeature } from './appMap.js';
 import { PictureInView } from './AppPicture.js';
 import { EMPTY_QA_OVERVIEW, readQaOverview, type QaOverview, type QaProject } from './overview.js';
 import { QaOverviewPage, testsPartialIn } from './QaOverviewPage.js';
-import { qaNewSuiteHref, qaRunHref, qaTestHref, type QaTest } from './qaTests.js';
+import { confirmedQaPasses, qaNewSuiteHref, qaRunHref, qaTestHref, type QaTest } from './qaTests.js';
 import { useAppMap } from './useAppMap.js';
 
 /** The agent's instruction. The person's own sentence follows it and stays theirs to change before they send it. */
@@ -81,7 +81,9 @@ function ScopedQaPage({ render: { subPath, signal }, inProject, checkoutId, bran
         const projectScope = inProject ? {
             ...(checkoutId === undefined ? {} : { workspaceId: checkoutId }), ...(branch === undefined ? {} : { branch }),
         } : undefined;
-        void readQaOverview({ hostApi, serverId, active, signal: controller.signal, previous: shown.current,
+        if (!active) return;
+        const previous = shown.current;
+        void readQaOverview({ hostApi, serverId, active, signal: controller.signal, previous, confirmedPasses: confirmedQaPasses(previous),
             ...(projectScope ? { projectScope } : {}), onChange: next => {
             shown.current = next;
             setOverview(next);

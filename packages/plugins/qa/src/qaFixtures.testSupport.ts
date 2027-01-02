@@ -121,12 +121,12 @@ export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unk
         const byId = new Map(histories.flatMap(runs => Object.values(runs ?? {}).flatMap(runsOf)).map(row => [row.runId, row]));
         return { runSummaries: runIds.map(runId => {
             const result = fixture.results?.[runId];
-            const at = result?.outcome === undefined ? undefined : result.at ?? byId.get(runId)?.finishedAt ?? undefined;
+            const at = result ? result.at ?? byId.get(runId)?.finishedAt ?? undefined : undefined;
             return { runId, ...result, ...(at ? { at } : {}) };
         }) };
     }
     if (action === 'workflow.run.summaries' && repositoryWorkflows) return { repositoryWorkflowSummaries: repositoryWorkflows.map(source => {
-        const lastRun = runsForFile(source).find(({ state }) => state === 'succeeded' || state === 'failed' || state === 'cancelled');
+        const lastRun = runsForFile(source).find(({ workflowCustodyState }) => workflowCustodyState === 'settled');
         if (!lastRun) return { ...source, lastRun: null };
         const { workflowCustodyState: _workflowCustodyState, ...summary } = lastRun;
         return { ...source, lastRun: { ...summary, errorCode: null } };
