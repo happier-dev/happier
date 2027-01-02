@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "Aplikacja open source dla Pi Coding Agent",
-    "description": "Pi przynosi twoje własne klucze API; Happier przynosi klienty na telefon, przeglądarkę i pulpit. Żadne nie trzyma kluczy na serwerze. Open source.",
+    "description": "Pi przynosi twoje własne klucze API; Happier przynosi klienty na telefon, przeglądarkę i pulpit. Pi łączy się bezpośrednio z twoim dostawcą. Open source.",
     "ogTitle": "Aplikacja open source dla Pi Coding Agent",
-    "ogDescription": "Pi przynosi własne klucze i żadnego własnego modelu. Happier przynosi telefon, przeglądarkę i aplikację desktopową, i żadnego serwera pośrodku.",
+    "ogDescription": "Pi przynosi własne klucze i żadnego własnego modelu. Happier przynosi telefon, przeglądarkę i aplikację desktopową.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/agents/grok": {

@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "Pi Coding Agent 的開源應用程式",
-    "description": "Pi 帶來你自己的 API 金鑰；Happier 帶來手機、瀏覽器和桌面用戶端。兩者都不會把金鑰放在伺服器上。開源應用程式，可自行架設。",
+    "description": "Pi 帶來你自己的 API 金鑰；Happier 帶來手機、瀏覽器和桌面用戶端。Pi 直接與你的供應商通訊。開源應用程式，可自行架設。",
     "ogTitle": "Pi Coding Agent 的開源應用程式",
-    "ogDescription": "Pi 自備金鑰，卻不自備模型。Happier 帶來手機、瀏覽器和桌面應用程式，中間沒有伺服器。",
+    "ogDescription": "Pi 自備金鑰，卻不自備模型。Happier 帶來手機、瀏覽器和桌面應用程式。",
     "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
   },
   "/agents/grok": {

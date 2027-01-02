@@ -351,13 +351,13 @@ export const UNLISTED_AGENTS: Record<string, string> = {
     customAcp:
         'Custom ACP is not a vendor integration, it is the door for the ones we have not built: any CLI that speaks the Agent Client Protocol can be added as a backend of your own. There is no page because what it can do is whatever your CLI implements, and a page about that would be a page about your code. The Happier docs cover the configuration.',
     agy:
-        'Antigravity runs through happier agy. The Happier docs explain its separate ACP-server login and the interactive CLI; this site does not have a dedicated marketing page for it yet.',
+        'Antigravity runs through happier agy. The Happier docs explain its separate ACP-server login and the interactive CLI; this site has no page of its own for it.',
     fx:
-        'FX CLI runs through happier fx. Its Happier docs guide covers installation, authentication, ACP sessions, and current limits; this site does not have a dedicated marketing page for it yet.',
+        'FX CLI runs through happier fx. Its Happier docs guide covers installation, authentication, ACP sessions, and current limits; this site has no page of its own for it.',
     droid:
         'The Happier docs cover Factory Droid ACP and Factory Cloud Sessions. A Factory Cloud Session can run through your Home without a computer of your own.',
     codebuddy:
-        'CodeBuddy Code runs through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site does not have a dedicated marketing page for it yet.',
+        'CodeBuddy Code runs through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site has no page of its own for it.',
     goose:
         'You add goose from the ACP Registry, and the permission level you choose in Happier sets the approval mode goose itself uses.',
 };
@@ -1036,7 +1036,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         },
         h1: 'Open-source app for the Pi Coding Agent',
         standfirst:
-            'Pi brings its own keys and no model of its own. Happier brings the phone, the browser and the desktop app, and no server in the middle.',
+            'Pi brings its own keys and no model of its own. Happier brings the phone, the browser and the desktop app.',
         // Same anchor as Kilo for the experimental label — the app's backend
         // picker renders "Pi CLI (experimental)"
         // (remote-dev/apps/ui/sources/text/translations/en.ts:9820, used by
@@ -1217,7 +1217,7 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     pi: {
         title: 'Open-source app for the Pi Coding Agent',
         description:
-            'Pi brings your own API keys; Happier brings the phone, browser and desktop clients. Neither holds your keys on a server. Open-source app, self-hostable.',
+            'Pi brings your own API keys; Happier brings the phone, browser and desktop clients. Pi talks to your provider directly. Open-source app, self-hostable.',
     },
     grok: {
         title: 'Grok Build CLI from your phone — Happier',

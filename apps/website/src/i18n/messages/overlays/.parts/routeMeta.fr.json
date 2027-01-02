@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "App open-source pour le Pi Coding Agent",
-    "description": "Pi apporte tes propres clés API ; Happier apporte les clients mobile, web et bureau. Aucun des deux ne garde tes clés sur un serveur. Open-source.",
+    "description": "Pi apporte tes propres clés API ; Happier apporte les clients mobile, web et bureau. Pi parle directement à ton fournisseur. Open-source.",
     "ogTitle": "App open-source pour le Pi Coding Agent — Happier",
-    "ogDescription": "Pi apporte ses propres clés et aucun modèle maison. Happier apporte le téléphone, le navigateur et l’app de bureau, et aucun serveur au milieu.",
+    "ogDescription": "Pi apporte ses propres clés et aucun modèle maison. Happier apporte le téléphone, le navigateur et l’app de bureau.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
   "/agents/grok": {

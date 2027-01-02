@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "面向 Pi Coding Agent 的开源应用",
-    "description": "Pi 用的是你自己的 API 密钥；Happier 带来手机、浏览器和桌面客户端。两者都不会把你的密钥放在服务器上。开源应用，可自托管。",
+    "description": "Pi 用的是你自己的 API 密钥；Happier 带来手机、浏览器和桌面客户端。Pi 直接与你的服务商通信。开源应用，可自托管。",
     "ogTitle": "面向 Pi Coding Agent 的开源应用",
-    "ogDescription": "Pi 走的是自带密钥的路子，本身不提供模型。Happier 带来手机、浏览器和桌面应用，中间不放服务器。",
+    "ogDescription": "Pi 走的是自带密钥的路子，本身不提供模型。Happier 带来手机、浏览器和桌面应用。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
   },
   "/agents/grok": {

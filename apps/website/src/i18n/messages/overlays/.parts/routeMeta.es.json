@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "App de código abierto para el Pi Coding Agent",
-    "description": "Pi trae tus claves de API; Happier trae clientes de móvil, navegador y escritorio. Ninguno guarda tus claves en un servidor. Código abierto, autoalojable.",
+    "description": "Pi trae tus claves de API; Happier trae clientes de móvil, navegador y escritorio. Pi habla directamente con tu proveedor. Código abierto, autoalojable.",
     "ogTitle": "App de código abierto para el Pi Coding Agent",
-    "ogDescription": "Pi trae sus propias claves y ningún modelo propio. Happier trae el teléfono, el navegador y la app de escritorio, y ningún servidor en medio.",
+    "ogDescription": "Pi trae sus propias claves y ningún modelo propio. Happier trae el teléfono, el navegador y la app de escritorio.",
     "ogImageAlt": "El logotipo de Happier sobre las palabras: Un cliente para cada agente de programación con IA."
   },
   "/agents/grok": {

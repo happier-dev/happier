@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "App open-source para o Pi Coding Agent",
-    "description": "O Pi usa as suas chaves de API; o Happier traz clientes de telemóvel, navegador e desktop. Nenhum guarda chaves num servidor. Open-source, auto-alojável.",
+    "description": "O Pi usa as suas chaves de API; o Happier traz clientes de telemóvel, navegador e desktop. O Pi fala com o fornecedor. Open-source, auto-alojável.",
     "ogTitle": "App open-source para o Pi Coding Agent",
-    "ogDescription": "O Pi traz as suas próprias chaves e nenhum modelo próprio. O Happier traz o telemóvel, o navegador e a app de desktop, e nenhum servidor pelo meio.",
+    "ogDescription": "O Pi traz as suas próprias chaves e nenhum modelo próprio. O Happier traz o telemóvel, o navegador e a app de desktop.",
     "ogImageAlt": "A marca nominativa do Happier sobre as palavras: Um cliente para todos os agentes de programação com IA."
   },
   "/agents/grok": {

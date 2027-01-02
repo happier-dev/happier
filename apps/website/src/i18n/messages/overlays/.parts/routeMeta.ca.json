@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "Aplicació de codi obert per al Pi Coding Agent",
-    "description": "Pi porta les teves claus d’API; Happier porta els clients de telèfon, navegador i escriptori. Cap dels dos les guarda en un servidor. Codi obert.",
+    "description": "Pi porta les teves claus d’API; Happier porta els clients de telèfon, navegador i escriptori. Pi parla directament amb el teu proveïdor. Codi obert.",
     "ogTitle": "Aplicació de codi obert per al Pi Coding Agent",
-    "ogDescription": "Pi porta les seves pròpies claus i cap model propi. Happier porta el telèfon, el navegador i l’aplicació d’escriptori, i cap servidor pel mig.",
+    "ogDescription": "Pi porta les seves pròpies claus i cap model propi. Happier porta el telèfon, el navegador i l’aplicació d’escriptori.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/agents/grok": {

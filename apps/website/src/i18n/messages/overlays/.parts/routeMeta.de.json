@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "Open-Source-App für den Pi Coding Agent",
-    "description": "Pi bringt deine eigenen API-Keys mit; Happier die Clients für Handy, Browser und Desktop. Keiner hält deine Keys auf einem Server. Open-Source-App.",
+    "description": "Pi bringt deine eigenen API-Keys mit; Happier die Clients für Handy, Browser und Desktop. Pi spricht direkt mit deinem Anbieter. Open-Source-App.",
     "ogTitle": "Open-Source-App für den Pi Coding Agent",
-    "ogDescription": "Pi bringt eigene Keys mit und kein eigenes Modell. Happier bringt Handy, Browser und Desktop-App – und keinen Server dazwischen.",
+    "ogDescription": "Pi bringt eigene Keys mit und kein eigenes Modell. Happier bringt Handy, Browser und Desktop-App.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
   },
   "/agents/grok": {

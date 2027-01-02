@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "App open source per il Pi Coding Agent",
-    "description": "Pi porta le tue chiavi API; Happier porta i client telefono, browser e desktop. Nessuno dei due tiene le chiavi su un server. Open source, self-hostabile.",
+    "description": "Pi porta le tue chiavi API; Happier porta i client telefono, browser e desktop. Pi parla direttamente con il tuo provider. Open source, self-hostabile.",
     "ogTitle": "App open source per il Pi Coding Agent",
-    "ogDescription": "Pi porta le proprie chiavi e nessun modello proprio. Happier porta il telefono, il browser e l’app desktop, e nessun server in mezzo.",
+    "ogDescription": "Pi porta le proprie chiavi e nessun modello proprio. Happier porta il telefono, il browser e l’app desktop.",
     "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
   },
   "/agents/grok": {

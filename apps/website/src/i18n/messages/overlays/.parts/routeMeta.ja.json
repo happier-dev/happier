@@ -85,9 +85,9 @@
   },
   "/agents/pi": {
     "title": "Pi Coding Agent のオープンソースアプリ",
-    "description": "Pi は自分の API キーを、Happier はスマートフォンとデスクトップのクライアントを。鍵はサーバーに置きません。",
+    "description": "Pi は自分の API キーを、Happier はスマートフォンとデスクトップのクライアントを。Pi はプロバイダーと直接やり取りします。",
     "ogTitle": "Pi Coding Agent のためのオープンソースアプリ",
-    "ogDescription": "Pi は自分の鍵を持ち込み、自前のモデルは持ちません。Happier はスマートフォン、ブラウザー、デスクトップアプリをもたらし、その間にサーバーは置きません。",
+    "ogDescription": "Pi は自分の鍵を持ち込み、自前のモデルは持ちません。Happier はスマートフォン、ブラウザー、デスクトップアプリをもたらします。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
   },
   "/agents/grok": {
