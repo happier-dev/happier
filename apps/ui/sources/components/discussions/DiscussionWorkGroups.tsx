@@ -84,13 +84,7 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         const seen = new Set<string>();
         return work.tasks.map(task => task.sessions.flatMap(({ address }) => seen.has(address.sessionId) ? [] : (seen.add(address.sessionId), [address])));
     }, [work.tasks]);
-    const statusSessions = React.useMemo(() => {
-        const ids = new Set(taskSessions.flatMap(sessions => sessions.map(({ sessionId }) => sessionId)));
-        for (const task of work.tasks) {
-            if (task.state === 'started' && task.claimedSessionId) ids.add(task.claimedSessionId);
-        }
-        return Array.from(ids, sessionId => ({ id: sessionId, sessionId }));
-    }, [taskSessions, work.tasks]);
+    const statusSessions = React.useMemo(() => work.sessionAddresses.map(({ sessionId }) => ({ id: sessionId, sessionId })), [work.sessionAddresses]);
     const groups = useClaimedTaskGroups(serverId, statusSessions);
     const viewerId = props.accountLifetime.scope.accountId;
     const { managedRuns } = work;

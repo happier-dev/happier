@@ -11,7 +11,6 @@ import { useShallow } from 'zustand/react/shallow';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
 import { useSessionApprovalArtifactDiscovery } from '@/sync/store/hooks';
 import { useAccountTaskInventory, type AccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
@@ -155,7 +154,6 @@ export function useDiscussionWork(input: WorkTarget & Readonly<{
             ? task.sessionIds : [...task.sessionIds, task.savedJobLeadSessionId]));
         return Array.from(sessionIds, sessionId => ({ serverId, sessionId }));
     }, [detailsPresented, enabled, linked.tasks, serverId]);
-    useSessionContentDemand(addresses, { tag: 'discussion.work.sessions', hydrate: 'unsettled', contentDemand: 'list-display' });
     const titles = useSessionDisplayNameProjections(addresses, useDiscussionSessionLabelProjection(true));
     const tasks = React.useMemo(() => {
         const admittedSessions = new Map(addresses.flatMap((address, index) => {
@@ -173,5 +171,6 @@ export function useDiscussionWork(input: WorkTarget & Readonly<{
             return { ...task, resultKept: resultKept[index] === true, sessions, statusSessionAddress, ...(claimed ? { claimedSessionId: claimed.address.sessionId } : {}) };
         });
     }, [addresses, linked.tasks, resultKept, titles]);
-    return { tasks, status: linked.status, workflowRuns: enabled && discussion ? managedRuns.runs : [], managedRuns };
+    // Details reads these Sessions once, through the owner of their live status.
+    return { tasks, sessionAddresses: addresses, status: linked.status, workflowRuns: enabled && discussion ? managedRuns.runs : [], managedRuns };
 }
