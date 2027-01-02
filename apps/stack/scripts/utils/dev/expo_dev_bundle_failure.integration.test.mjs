@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { ensureDevExpoServer, resolveExpoMetroCacheRoot } from './expo_dev.mjs';
@@ -13,6 +13,7 @@ import { getExpoStatePaths, writePidState } from '../expo/expo.mjs';
 import { killProcessTree } from '../proc/proc.mjs';
 import { sanitizeStackTestRunnerEnv } from '../test/test_env.mjs';
 import { retainBundledPluginUiArtifactsInventory } from '../../../../ui/scripts/generateBundledPluginUiArtifacts.mjs';
+import { resolveUiWorkspaceStartupOutputs } from '../../../../ui/scripts/ensureWorkspacePackagesBuilt.mjs';
 import { resolveSourceUiAssetsRecordPath } from '../../../../ui/scripts/prepareSourceUiAssets.mjs';
 
 test('disposable supervised Metro keeps serving healthy bundles across a broken mid-edit import', async t => {
@@ -48,6 +49,19 @@ test('disposable supervised Metro keeps serving healthy bundles across a broken 
     inputPaths: [], outputPaths: [], assetPaths: [], publications: [], groups: [],
   }));
   await writeFile(join(inventoryDir, 'fixture.js'), 'module.exports = "LAST_GREEN_PLUGIN_UI";');
+  // The disposable Metro only imports the inventory and its fixture module.
+  // Provide the remaining published files the real startup path asks for.
+  const startupOutputs = resolveUiWorkspaceStartupOutputs({
+    uiPackageDir: uiDir,
+    env: { HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventory },
+  });
+  const retainedOutputs = new Set([inventory, resolveSourceUiAssetsRecordPath(inventory), join(inventoryDir, 'fixture.js')]);
+  for (const output of startupOutputs) {
+    if (retainedOutputs.has(output)) continue;
+    assert.ok(output.startsWith(uiDir + sep), 'startup output must belong to the disposable UI');
+    await mkdir(dirname(output), { recursive: true });
+    await writeFile(output, 'export {};\n', { flag: 'wx' });
+  }
   const warnings = [];
   t.mock.method(console, 'warn', message => warnings.push(message));
   const brokenPath = join(uiDir, 'broken.js');
