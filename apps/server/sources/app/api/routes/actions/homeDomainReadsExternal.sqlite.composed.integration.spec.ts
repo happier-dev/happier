@@ -2565,6 +2565,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'explains a signed agent’s queued message when the agent cannot wake Cursor', branch: 'wake_refusal' },
         { name: 'takes up a running Cursor turn after a new Home publisher starts', branch: 'take_up' },
+        { name: 'takes up a running Cursor turn after a new Home publisher starts without reported usage', branch: 'take_up_without_usage' },
         { name: 'keeps the Cursor opening across Home restart with vendor replay', branch: 'take_up_replay' },
         { name: 'keeps the Cursor opening across Home restart without vendor replay', branch: 'take_up_no_replay' },
         { name: 'keeps Cursor words and tools ordered across Home restart with vendor replay', branch: 'take_up_tools_replay' },
@@ -2839,7 +2840,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const closing = branch === 'take_up_tool_last' || cancelsRunningTool ? '' : 'All tests pass.';
         const toolSequence = ['list_directory', opening, 'read_file', 'grep'];
         let streamsOpened = 0;
-        const takesUp = restartsDuringReply || restartsAfterTools || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails || takeUpBeginWriteFails;
+        const checksRecoveredUsage = branch === 'take_up' || branch === 'take_up_without_usage';
+        const takesUp = restartsDuringReply || restartsAfterTools || pictures || checksRecoveredUsage || branch === 'take_up_withdrawn' || takeUpFails || takeUpBeginWriteFails;
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
             ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' || branch === 'turn_begin_write_encrypted' || refreshEncryptedAnswer ? await createRotatedE2eeAccount() : null);
@@ -2907,6 +2909,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         let sendCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
         let terminalCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
         let usageCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
+        const recoveredUsageActors: Array<string | null> = [];
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
@@ -2993,6 +2996,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             if (takesUp && url.pathname === agentPath + '/runs/run-1') {
                 if (holdTakeUpRead) await releaseTakeUpRead.promise;
+                if (checksRecoveredUsage && firstRunFinished) terminalCredentialUses = await readCursorCredentialUses();
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
                     ...(firstRunFinished && cancelsRunningTool ? { status: 'CANCELLED' } : firstRunFinished ? {
                         status: takeUpFails ? 'ERROR' : 'FINISHED', result: restartsAfterTools ? opening + closing : 'reply from run-1',
@@ -3159,12 +3163,19 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await releaseCursorUsage.promise;
                     init?.signal?.throwIfAborted();
                 }
+                const recoveredRun = checksRecoveredUsage && runId === 'run-1';
+                if (recoveredRun) {
+                    const priorUses = new Set(terminalCredentialUses.map(({ id }) => id));
+                    const uses = (await readCursorCredentialUses()).filter(({ id }) => !priorUses.has(id));
+                    recoveredUsageActors.push(...uses.map(({ actorAccountId }) => actorAccountId));
+                }
                 const reportsUsage = branch === 'startup' || isWatchedRun || branch === 'take_up'
-                    || (branch === 'reopen' && runId === 'run-2');
+                    || ((branch === 'reopen' || branch === 'take_up_without_usage') && runId === 'run-2');
+                const inputTokens = recoveredRun ? 13 : 7;
                 return Response.json({
                     runs: reportsUsage ? [{
                         id: runId,
-                        usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10 },
+                        usage: { inputTokens, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: inputTokens + 3 },
                     }] : [],
                 });
             }
@@ -5057,6 +5068,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 } else {
                     firstRunFinished = true;
                 }
+                const readUsage = () => db.usageEvent.findMany({
+                    where: { sessionId }, orderBy: { inputTokens: 'asc' },
+                    select: { turnId: true, inputTokens: true, outputTokens: true, totalTokens: true },
+                });
                 const firstStatus = takeUpFails ? 'failed' : 'completed';
                 await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
                     { agentTurnId: 'run-1', status: firstStatus },
@@ -5067,18 +5082,40 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }
                 expect(vendorSubmissions).toHaveLength(1);
 
+                const firstTurn = branch === 'take_up'
+                    ? await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-1' } })
+                    : undefined;
+                const recoveredUsage = firstTurn
+                    ? [{ turnId: firstTurn.turnId, inputTokens: 13, outputTokens: 3, totalTokens: 16 }]
+                    : [];
+                if (checksRecoveredUsage) {
+                    await vi.waitFor(async () => {
+                        expect(vendorUsageRuns).toEqual(['run-1']);
+                        expect(recoveredUsageActors).toEqual([owner.id]);
+                        expect(await readUsage()).toEqual(recoveredUsage);
+                    });
+                    for (let restart = 0; restart < 2; restart++) {
+                        await restartHomeCloud();
+                        await homeCloud.takeUpRunningTurns([sessionId]);
+                        const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders);
+                        expect(reopened.json(), reopened.body).toMatchObject({ execution: { ok: true } });
+                        expect(await readUsage()).toEqual(recoveredUsage);
+                    }
+                }
                 const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, reopenHeaders);
                 expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
                 await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
                     { agentTurnId: 'run-1', status: firstStatus }, { agentTurnId: 'run-2', status: 'completed' },
                 ]), { timeout: 30_000 });
-                if (branch === 'take_up') {
+                if (checksRecoveredUsage) {
                     const nextTurn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-2' } });
                     await vi.waitFor(async () => {
-                        await expect(db.usageEvent.findMany({ where: { sessionId }, select: { turnId: true } }))
-                            .resolves.toEqual([{ turnId: nextTurn.turnId }]);
+                        expect(await readUsage()).toEqual([
+                            { turnId: nextTurn.turnId, inputTokens: 7, outputTokens: 3, totalTokens: 10 },
+                            ...recoveredUsage,
+                        ]);
                     });
-                    expect(vendorUsageRuns).toEqual(['run-2']);
+                    expect(vendorUsageRuns).toEqual(['run-1', 'run-2']);
                 }
                 const expectedReplies = ['"reply from run-1"', ...(takeUpFails ? [pullRequestUrl] : []), '"reply from run-2"'];
                 await vi.waitFor(async () => expect((await readReplies()).map(reply => JSON.stringify(reply)))

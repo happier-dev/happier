@@ -43,6 +43,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     signal: AbortSignal;
     openSignal: AbortSignal;
     resumedStopRequestId?: string;
+    onlyToStop?: true;
     operations: NativePublisherOptions['operations'];
     features: AgentSessionHostServices['features'];
     logSink: PluginInvocationLogSink;
@@ -144,7 +145,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                         invocationServices.notifyProviderStopAccepted();
                         return metadataPublication.recordProviderStopAccepted(turnId);
                     },
-                    usagePublisher: {
+                    usagePublisher: params.onlyToStop ? undefined : {
                         observe: isCurrent => (event, attribution) => {
                             if (!isCurrent() || event.scope !== 'turn_delta' || !event.turnId || !event.tokens) return;
                             void ingestUsageEvent(authority.accountId, {

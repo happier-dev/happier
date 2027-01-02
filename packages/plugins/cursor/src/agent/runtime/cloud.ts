@@ -479,8 +479,10 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const observation = { stream: new AbortController(), lastReadTextLength: observed.text.length };
       latestRun = observed;
       running = observation;
+      const selectedCredential = selectPoolCredential(signal);
+      observed.readUsage = bindTurnUsage?.(async () => readRunUsage(observed, await selectedCredential));
       emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
-      void selectPoolCredential(signal).then(credential => followRun(observed, signal, observation.stream, credential))
+      void selectedCredential.then(credential => followRun(observed, signal, observation.stream, credential))
         .catch(() => {
           if (!signal.aborted) logger?.warn('Cursor Cloud run observation is unavailable.');
         }).finally(() => {

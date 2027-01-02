@@ -64,7 +64,9 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         }));
         // The native Open now owns prepared plugin cleanup, including partial Open failure.
         openOwnsCleanup = true;
-        const opened = await openAdmittedHomeCloudPublisher({ ...open, authority, signal });
+        const opened = await openAdmittedHomeCloudPublisher({
+            ...open, authority, signal, onlyToStop: runningTurn?.onlyToStop,
+        });
         const publisher = authority;
         let closing: Promise<Awaited<ReturnType<Presence['closeHomePublisher']>>> | undefined;
         function close(
