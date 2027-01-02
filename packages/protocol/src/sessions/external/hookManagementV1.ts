@@ -1,4 +1,5 @@
 import * as zMini from '../../zodRuntimePolicy.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -365,7 +366,8 @@ export type PluginSessionHookInstallationStatusV1 = z.infer<
 >;
 
 export const PluginSessionHookStatusInventoryRowV1Schema = lazyZodSchema(() => z.strictObject({
-  agent: BoundedPluginContributionIdentityV1Schema,
+  // The App submits this identity whole in hook management requests.
+  agent: exactAnswerPart(BoundedPluginContributionIdentityV1Schema),
   status: PluginSessionHookInstallationStatusV1Schema,
 }));
 export type PluginSessionHookStatusInventoryRowV1 = z.infer<
@@ -409,6 +411,8 @@ const PluginSessionHookManagementFailureV1Schema = lazyZodSchema(() => z.strictO
 
 export const ExternalSessionsAutoLinkSourceRowV1Schema = lazyZodSchema(() => z.strictObject({
   ...ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema.shape,
+  // This qualified identity is submitted whole when the source preference changes.
+  qualifiedIdentity: exactAnswerPart(ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema.shape.qualifiedIdentity),
   agent: BoundedPluginContributionIdentityV1Schema,
   sourceDisplayLabel: z.string().check(z.minLength(1)),
   enabled: z.boolean(),

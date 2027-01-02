@@ -21,7 +21,7 @@ type Reader = { module: string; name: string };
 export type SchemaPart = { field: string } | { option: number } | 'element' | 'innerType';
 export type Transport = 'http' | 'push' | 'ack' | 'call to a computer' | 'Action result';
 export type Use = { reader?: Reader; wrapped: boolean; file: string; member?: number; parts?: readonly SchemaPart[]; transport: Transport | 'definition' };
-export type Answer = { name: string; module: string; uses: Use[]; actionOutput?: { specs: string; id: string } };
+export type Answer = { name: string; module: string; uses: Use[]; actionOutput?: { specs: string; id: string; map?: true } };
 
 type Definition = { module: string; name: string; schema: string };
 
@@ -75,7 +75,7 @@ function terminalName(node: ts.Expression): string | undefined {
     return undefined;
 }
 
-function sourceUses(root: string, file: string, source: ts.SourceFile, known: ReadonlyMap<string, Definition[]>, schemaMaps: ReadonlyMap<string, readonly string[]>): Map<string, Use[]> {
+function sourceUses(root: string, file: string, source: ts.SourceFile, known: ReadonlyMap<string, Definition[]>, schemaMaps: ReadonlyMap<string, readonly string[]>, rpcReadActionSchemas: ReadonlyMap<string, string>, homeReadPages: ReadonlySet<string>): Map<string, Use[]> {
     const bindings = new Map<string, string>();
     const protocolFiles = new Map<string, string>();
     const protocolMapImports = new Map<string, string>();
@@ -83,6 +83,8 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
     const relativeImport = (from: string) => resolve(dirname(file), from.replace(/\.js$/, '.ts'));
     const namespaces = new Set<string>();
     const coreParsers = new Set<string>();
+    const actionSpecLookups = new Set<string>();
+    const teamActionRunners = new Set<string>();
     for (const stmt of source.statements) {
         if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier) || stmt.importClause?.isTypeOnly) continue;
         const from = stmt.moduleSpecifier.text;
@@ -93,6 +95,8 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
             for (const entry of named.elements) {
                 const exported = (entry.propertyName ?? entry.name).text;
                 if (entry.isTypeOnly) continue;
+                if (protocol && exported === 'getActionSpec') actionSpecLookups.add(entry.name.text);
+                if (exported === 'runTeamAction' && /(?:^|\/)teamActionClient(?:\.js)?$/.test(from)) teamActionRunners.add(entry.name.text);
                 if (from.startsWith('.') && schemaMaps.has(`${relativeImport(from)}\0${exported}`)) {
                     protocolMapImports.set(entry.name.text, `${relativeImport(from)}\0${exported}`);
                 }
@@ -107,7 +111,7 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
             if (zod) coreParsers.add(named.name.text);
         }
     }
-    if (!protocolFile && bindings.size === 0 && namespaces.size === 0) return new Map();
+    if (!protocolFile && bindings.size === 0 && namespaces.size === 0 && actionSpecLookups.size === 0) return new Map();
     const locals = new Map<string, (ts.VariableDeclaration | ts.BindingElement)[]>();
     const writes: ts.BinaryExpression[] = [];
     const assignments = new Map<ts.VariableDeclaration, ts.Expression[]>();
@@ -263,6 +267,18 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
                 if (ts.isPropertyAccessExpression(call.expression) && /^(?:then|map|flatMap|forEach|filter|find|some|every)$/.test(name)) {
                     return origin(call.expression.expression, seen, context);
                 }
+                // A direct paging loader can pass its response parser through an Action adapter.
+                // Require a registered Home read before treating that callback as a wire reader.
+                const paging = call.parent;
+                if (teamActionRunners.has(name) && ts.isPropertyAssignment(owner)
+                    && owner.name.getText(source) === 'parse' && ts.isObjectLiteralExpression(callback)
+                    && ts.isArrowFunction(paging) && ts.isPropertyAssignment(paging.parent)
+                    && paging.parent.name.getText(source) === 'loadPage') {
+                    const id = callback.properties.find(property => ts.isPropertyAssignment(property)
+                        && property.name.getText(source) === 'actionId');
+                    if (id && ts.isPropertyAssignment(id) && ts.isStringLiteral(id.initializer)
+                        && homeReadPages.has(id.initializer.text)) return 'Action result';
+                }
                 if (name === 'queryHomeGovernanceAction' && ts.isPropertyAssignment(owner) && owner.name.getText(source) === 'parse') return 'Action result';
                 if (ts.isPropertyAssignment(owner) && !/^(?:parse|read|result|response)$/.test(owner.name.getText(source))) return;
                 if (name === 'dispatchAction' && /\badapter\./.test(call.expression.getText(source))) return;
@@ -301,6 +317,23 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
             }
         }
     }
+    // A parser can be passed by reference to a local callback that owns a HTTP JSON read.
+    function readsHttpJsonThroughCallback(call: ts.CallExpression, argument: ts.Expression): boolean {
+        if (!ts.isIdentifier(call.expression)) return false;
+        const fn = functions.get(call.expression.text);
+        const binding = fn?.parameters[call.arguments.indexOf(argument)]?.name;
+        if (!fn || !binding || !ts.isIdentifier(binding)) return false;
+        return (calls.get(binding.text) ?? []).some(invoke => {
+            if (!ts.isIdentifier(invoke.expression) || parameter(invoke.expression)?.fn !== fn) return false;
+            const input = invoke.arguments[0];
+            if (!input || !ts.isAwaitExpression(input) || !ts.isCallExpression(input.expression)) return false;
+            const read = input.expression.expression;
+            if (!ts.isPropertyAccessExpression(read) || read.name.text !== 'json' || !ts.isIdentifier(read.expression)) return false;
+            const receiver = parameter(read.expression);
+            return receiver?.fn.parameters[receiver.index].type?.getText(source) === 'Response';
+        });
+    }
+
     // These shared entry points pass the reply into the caller's schema or callback.
     function helperTransport(call: ts.CallExpression, seen = new Set<ts.Node>()): Transport | undefined {
         const direct = transportOfCall(call);
@@ -369,6 +402,23 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
             record(expression.name.text, context ?? site, received, member, wrapped, parts);
         } else if (ts.isPropertyAccessExpression(expression)) {
             const owner = expression.expression;
+            if (expression.name.text === 'outputSchema' && ts.isIdentifier(owner) && received() === 'call to a computer') {
+                const lookup = initializer(owner.text, owner);
+                if (lookup && ts.isCallExpression(lookup) && ts.isIdentifier(lookup.expression)
+                    && actionSpecLookups.has(lookup.expression.text)) {
+                    const id = lookup.arguments[0];
+                    const entry = id && ts.isIdentifier(id) ? parameter(id) : undefined;
+                    const fnName = entry && functionName(entry.fn);
+                    const ids = entry && fnName && functions.get(fnName) === entry.fn
+                        ? (calls.get(fnName) ?? []).map(call => call.arguments[entry.index])
+                        : [id];
+                    for (const candidate of ids) {
+                        if (!candidate || !ts.isStringLiteral(candidate)) continue;
+                        const schema = rpcReadActionSchemas.get(candidate.text);
+                        if (schema) record(schema, context ?? site, received, member, wrapped, parts);
+                    }
+                }
+            }
             if (ts.isPropertyAccessExpression(owner) && owner.name.text === 'shape') {
                 part(owner.expression, { field: expression.name.text });
             } else if (expression.name.text === 'element') {
@@ -394,7 +444,16 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
             next(expression.expression);
         } else if (ts.isConditionalExpression(expression)) {
             next(expression.whenTrue);
-            next(expression.whenFalse);
+            const { condition, whenFalse } = expression;
+            // RPC ActionSpec discovery only enumerates read actions. Its write branch
+            // cannot be the reader for a reply in that enumeration.
+            if (received() === 'call to a computer' && ts.isBinaryExpression(condition)
+                && condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+                && ts.isPropertyAccessExpression(condition.left) && condition.left.name.text === 'sideEffectClass'
+                && ts.isIdentifier(condition.left.expression) && ts.isStringLiteral(condition.right) && condition.right.text === 'read'
+                && ts.isPropertyAccessExpression(whenFalse) && whenFalse.name.text === 'outputSchema'
+                && ts.isIdentifier(whenFalse.expression) && whenFalse.expression.text === condition.left.expression.text) return;
+            next(whenFalse);
         }
     }
 
@@ -420,7 +479,7 @@ function sourceUses(root: string, file: string, source: ts.SourceFile, known: Re
             && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
             const call = ts.isPropertyAssignment(node.parent) ? node.parent.parent.parent : node.parent;
             if (ts.isCallExpression(call)) {
-                add(node.expression, node, () => helperTransport(call));
+                add(node.expression, node, () => readsHttpJsonThroughCallback(call, node) ? 'http' : helperTransport(call));
             }
         }
     }
@@ -442,6 +501,8 @@ export async function discoverHomeAnswers(
     const protocolConsumers: [string, string][] = [];
     const registeredOutputs: Answer[] = [];
     const schemaMaps = new Map<string, string[]>();
+    const rpcReadActionSchemas = new Map<string, string>();
+    const homeReadPages = new Set<string>();
     for await (const [module, text] of readSources(join(root, 'packages/protocol/src'))) {
         if (/\/(?:todos\/taskResourceClientV1|providers\/executeProviderActionV1|actions\/executor\/machine\/managed)\.ts$/.test(module)) {
             protocolConsumers.push([module, text]);
@@ -449,6 +510,29 @@ export async function discoverHomeAnswers(
         if (!text.includes('export const') || !/Schema|answerReader|storedReadSchema/.test(text)) continue;
         const source = parseFile(module, text);
         const file = relative(root, module);
+        if (file.startsWith('packages/protocol/src/actions/specs/')) walk(source, node => {
+            if (!ts.isObjectLiteralExpression(node)) return;
+            const properties = new Map(node.properties.flatMap(property => ts.isPropertyAssignment(property)
+                && ts.isIdentifier(property.name) ? [[property.name.text, property.initializer] as const] : []));
+            const id = properties.get('id');
+            const sideEffect = properties.get('sideEffectClass');
+            const output = properties.get('outputSchema');
+            const bindings = properties.get('bindings');
+            const path = properties.get('path');
+            if (id && ts.isStringLiteral(id) && sideEffect && ts.isStringLiteral(sideEffect) && sideEffect.text === 'read'
+                && output && ts.isIdentifier(output) && /PageV\d+Schema$/.test(output.text)
+                && path && ts.isStringLiteral(path) && ts.isCallExpression(node.parent)
+                && terminalName(node.parent.expression) === 'homeDomainActionRow') {
+                homeReadPages.add(id.text);
+            }
+
+            if (!id || !ts.isStringLiteral(id) || !sideEffect || !ts.isStringLiteral(sideEffect) || sideEffect.text !== 'read'
+                || !output || !ts.isIdentifier(output) || !bindings || !ts.isObjectLiteralExpression(bindings)) return;
+            if (bindings.properties.some(property => ts.isPropertyAssignment(property)
+                && ts.isIdentifier(property.name) && property.name.text === 'rpcMethod')) {
+                rpcReadActionSchemas.set(id.text, output.text);
+            }
+        });
         // These registries are selected by a transport reply's action id. Read
         // their declarations so new entries are picked up by the same reader.
         if (file === 'packages/protocol/src/providers/providerActionsV1.ts') {
@@ -463,6 +547,36 @@ export async function discoverHomeAnswers(
                 }
             }
         }
+        // A registry can compose named reply contracts in an anonymous union.
+        // The individual definitions cannot test how these contracts compose.
+        if (text.includes('_ACTION_OUTPUT_SCHEMAS')) walk(source, node => {
+            if (!ts.isVariableDeclaration(node) || !node.initializer || !ts.isIdentifier(node.name)
+                || !/_ACTION_OUTPUT_SCHEMAS(?:_V\d+)?$/.test(node.name.text)) return;
+            let value = unwrap(node.initializer);
+            if (ts.isCallExpression(value) && terminalName(value.expression) === 'lazyDefinition') {
+                const factory = value.arguments[0];
+                if (!factory || !ts.isArrowFunction(factory) || ts.isBlock(factory.body)) return;
+                value = unwrap(factory.body);
+            }
+            if (ts.isCallExpression(value) && value.expression.getText(source) === 'Object.freeze' && value.arguments[0]) {
+                value = unwrap(value.arguments[0]);
+            }
+            if (!ts.isObjectLiteralExpression(value)) return;
+            for (const property of value.properties) {
+                if (!ts.isPropertyAssignment(property) || !ts.isStringLiteral(property.name)) continue;
+                const initializer = unwrap(property.initializer);
+                const schema = ts.isCallExpression(initializer) && terminalName(initializer.expression) === 'createAnswerReadSchema'
+                    && initializer.arguments[0] ? unwrap(initializer.arguments[0]) : initializer;
+                if (!ts.isCallExpression(schema) || !/^(?:union|discriminatedUnion)$/.test(terminalName(schema.expression) ?? '')) continue;
+                const members = schema.arguments[terminalName(schema.expression) === 'union' ? 0 : 1];
+                if (!members || !ts.isArrayLiteralExpression(members) || !members.elements.every(ts.isIdentifier)) continue;
+                const id = property.name.text;
+                const line = source.getLineAndCharacterOfPosition(schema.getStart(source)).line + 1;
+                registeredOutputs.push({ module, name: `${id}.outputSchema`,
+                    actionOutput: { specs: node.name.text, id, map: true },
+                    uses: [{ wrapped: false, transport: 'Action result', file: `${file}:${line}` }] });
+            }
+        });
         if (file === 'packages/protocol/src/actions/specs/session/control.ts') {
             walk(source, node => {
                 if (!ts.isObjectLiteralExpression(node)) return;
@@ -575,7 +689,7 @@ export async function discoverHomeAnswers(
     const uses = new Map<string, Use[]>();
     function collect(file: string, text: string): void {
         const source = parseFile(file, text);
-        for (const [key, incoming] of sourceUses(root, file, source, definitions, schemaMaps)) {
+        for (const [key, incoming] of sourceUses(root, file, source, definitions, schemaMaps, rpcReadActionSchemas, homeReadPages)) {
             const existing = uses.get(key) ?? [];
             for (const use of incoming) if (!existing.some(prior => prior.file === use.file && prior.reader?.name === use.reader?.name
                 && prior.wrapped === use.wrapped && prior.member === use.member
@@ -594,7 +708,7 @@ export async function discoverHomeAnswers(
                     break;
                 }
             }
-            if (!referencesSchema) continue;
+            if (!referencesSchema && !text.includes('getActionSpec')) continue;
             collect(file, text);
         }
     }

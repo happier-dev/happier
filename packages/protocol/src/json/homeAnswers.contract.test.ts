@@ -215,10 +215,10 @@ async function checkAnswers(
             const namedExact = use.parts?.length ? undefined : registeredExact;
             const problems = new Set<string>();
             try {
-                const candidate = actionOutput
-                    ? (await exported(module, actionOutput.specs) as readonly { id: string; outputSchema: unknown }[])
-                        .find(spec => spec.id === actionOutput.id)?.outputSchema
-                    : await exported(module, name);
+                const candidate = !actionOutput ? await exported(module, name) : actionOutput.map
+                    ? (await exported(module, actionOutput.specs) as Readonly<Record<string, unknown>>)[actionOutput.id]
+                    : (await exported(module, actionOutput.specs) as readonly { id: string; outputSchema: unknown }[])
+                        .find(spec => spec.id === actionOutput.id)?.outputSchema;
                 const native = isZod(candidate);
                 const neutral = !native && hasReader(candidate) && 'jsonSchema' in candidate ? candidate : undefined;
                 if (!native && !neutral) throw new Error('export has no recognized schema definition');

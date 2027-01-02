@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -170,10 +171,10 @@ export const TeamsListInputV1Schema = lazyZodSchema(() => z.strictObject({
 export type TeamsListInputV1 = z.infer<typeof TeamsListInputV1Schema>;
 
 /** The repository's public page convention; no generic pagination framework. */
-export const TeamsPageV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamsPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   items: z.array(TeamSummaryV1Schema),
   nextCursor: z.nullable(z.string()),
-}));
+})));
 export type TeamsPageV1 = z.infer<typeof TeamsPageV1Schema>;
 
 /**

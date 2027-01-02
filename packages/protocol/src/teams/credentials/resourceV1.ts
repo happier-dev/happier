@@ -1,4 +1,4 @@
-import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { TeamComputePermissionSourceV1Schema } from '../../machines/managed/homeComputeV1.js';
 import { ConnectedAccountDirectExportProjectionV1Schema } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -28,6 +28,7 @@ import { ProviderBrokerSourceApplicationBindingV1Schema } from '../../providers/
 import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { ProviderModelIdSchema } from '../../providers/ids.js';
 import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from './providerModelSelectionV1.js';
 import { TeamCredentialProviderApplicationQueryV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
 export { TeamCredentialProviderModelCatalogEntryV1Schema } from './providerModelCatalogV1.js';
 export { TeamCredentialProviderModelSelectionV1Schema } from './providerModelSelectionV1.js';
@@ -714,10 +715,22 @@ export const TeamCredentialResourcePageV1Schema = createAnswerReadSchema(lazyZod
   nextCursor: z._default(z.nullable(TeamCredentialResourcesCursorSchema), null),
 })));
 
-export const TeamCredentialResourceEntitledPageV1Schema = lazyZodSchema(() => z.strictObject({
-  resources: z.array(TeamCredentialResourceCatalogEntryV1Schema).check(z.maxLength(100)),
+// The Home offers these selections for submission in Session requests. Keep
+// their shape exact here without changing the existing Provider projection reader.
+const TeamCredentialResourceEntitledCatalogEntryV1Schema = lazyZodSchema(() => z.safeExtend(
+  TeamCredentialResourceCatalogEntryV1Schema,
+  {
+    connectedServiceSelections: exactAnswerPart(TeamCredentialResourceCatalogEntryV1Schema.shape.connectedServiceSelections),
+    providerModels: z.array(z.safeExtend(TeamCredentialProviderModelCatalogEntryV1Schema, {
+      selection: exactAnswerPart(TeamCredentialProviderModelSelectionV1Schema),
+    })),
+  },
+));
+
+export const TeamCredentialResourceEntitledPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  resources: z.array(TeamCredentialResourceEntitledCatalogEntryV1Schema).check(z.maxLength(100)),
   nextCursor: z._default(z.nullable(TeamCredentialResourcesCursorSchema), null),
-}));
+})));
 
 export const TeamCredentialResourceMutationResultV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string(), revision: z.number().check(z.int(), z.nonnegative()),
@@ -791,8 +804,8 @@ export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type TeamCredentialErrorCodeV1 = z.infer<typeof TeamCredentialErrorCodeV1Schema>;
 
-export const TeamCredentialResourceDiscoveryPageV1Schema = lazyZodSchema(() => z.strictObject({
-  resources: z.array(TeamCredentialResourceCatalogEntryV1Schema).check(z.maxLength(100)),
+export const TeamCredentialResourceDiscoveryPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  resources: z.array(TeamCredentialResourceEntitledCatalogEntryV1Schema).check(z.maxLength(100)),
   /** In request application order. All pages share the same candidate cursor. */
   applicationPages: z.optional(z.array(TeamCredentialResourceEntitledPageV1Schema)),
   nextCursor: z.nullable(TeamCredentialResourcesCursorSchema),
@@ -807,7 +820,7 @@ export const TeamCredentialResourceDiscoveryPageV1Schema = lazyZodSchema(() => z
       error: z.literal('model_not_allowed'),
     }),
   ])),
-}));
+})));
 export type TeamCredentialResourceDiscoveryPageV1 = z.infer<typeof TeamCredentialResourceDiscoveryPageV1Schema>;
 
 export const TeamCredentialResourceErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({

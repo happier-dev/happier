@@ -14,7 +14,7 @@ import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { connectedMetadataSourceNeedsCleanupV1, loadConnectedMetadataCatalogV1, type ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import {
     CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
-    ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgementsRowReadResponseV1Schema,
+    ConnectedPresentationRowReadResponseV1AnswerSchema, ConnectedAcknowledgementsRowReadResponseV1AnswerSchema,
     ConnectedPresentationRowMutationV1Schema, ConnectedAcknowledgementsRowMutationV1Schema,
     ConnectedMetadataRowMutationResponseV1Schema, sealConnectedPresentationContentV1, sealConnectedAcknowledgementsContentV1,
     applyConnectedPresentationMutationV1, applyConnectedSubscriptionPriceMutationV1, applyConnectedAcknowledgementMutationV1, removeConnectedMetadataSubjectV1,
@@ -59,8 +59,8 @@ type CapturedRead = Pick<CapturedAccountSettingsRequest, 'request' | 'isCurrent'
     credentials?: AuthCredentials;
     endpointUrl?: string | null;
 }>;
-const presentationRowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedPresentationRowReadResponseV1Schema.parse>>();
-const acknowledgementRowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedAcknowledgementsRowReadResponseV1Schema.parse>>();
+const presentationRowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedPresentationRowReadResponseV1AnswerSchema.parse>>();
+const acknowledgementRowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedAcknowledgementsRowReadResponseV1AnswerSchema.parse>>();
 type MutationResult = ReturnType<typeof ConnectedMetadataRowMutationResponseV1Schema.parse>;
 export class ConnectedMetadataRowOperationError extends Error {
     constructor(readonly code: string, readonly cause?: unknown) { super(code); this.name = 'ConnectedMetadataRowOperationError'; }
@@ -196,10 +196,10 @@ async function rawRead<T>(captured: CapturedRead, route: string, parse: (value: 
 }
 /** Conversion borrows its initiating Home request; these readers never recapture ambient state. */
 export async function apiReadConnectedPresentationRow(captured: CapturedRead, signal?: AbortSignal) {
-    return rawRead(captured, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRowReadResponseV1Schema.parse, presentationRowReads, signal);
+    return rawRead(captured, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRowReadResponseV1AnswerSchema.parse, presentationRowReads, signal);
 }
 export async function apiReadConnectedAcknowledgementsRow(captured: CapturedRead, signal?: AbortSignal) {
-    return rawRead(captured, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, ConnectedAcknowledgementsRowReadResponseV1Schema.parse, acknowledgementRowReads, signal);
+    return rawRead(captured, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, ConnectedAcknowledgementsRowReadResponseV1AnswerSchema.parse, acknowledgementRowReads, signal);
 }
 type CatalogStorage = AccountScopedStorageContext;
 async function readCatalogStorage(context: ConnectedMetadataAccountContext, usage: AccountEncryptionReadUsage,

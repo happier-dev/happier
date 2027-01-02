@@ -1,4 +1,5 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
 import type { PrivateLabelRecipientCensusOwnerV1 } from '../../crypto/privateLabelRecipientCensusV1.js';
@@ -261,7 +262,10 @@ export const TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1 = lazyDefinition(() => ({
   'teams.credentials.requestPolicySupport.get': TeamCredentialRequestPolicySupportOutputV1Schema,
   'teams.credentials.sourceResources.list': TeamCredentialSourceResourceListOutputV1Schema,
   'teams.credentials.get': TeamCredentialResourceSummaryV1Schema,
-  'teams.credentials.entitled.list': z.union([TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceDiscoveryPageV1Schema]),
+  'teams.credentials.entitled.list': createAnswerReadSchema(z.union([
+    TeamCredentialResourceDiscoveryPageV1Schema,
+    TeamCredentialResourceEntitledPageV1Schema,
+  ])),
   'teams.credentials.create': TeamCredentialCreateActionOutputV1Schema,
   'teams.credentials.update': TeamCredentialResourceMutationResultV1Schema,
   'teams.credentials.audience.set': TeamCredentialResourceMutationResultV1Schema,

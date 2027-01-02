@@ -11,7 +11,7 @@ describe('machinePluginSessionHooks', () => {
         machineRpcWithServerScope.mockReset();
     });
 
-    it('executes the canonical status ActionSpec through its existing server-scoped machine RPC', async () => {
+    it('keeps Session defaults readable when the computer adds inventory fields', async () => {
         const installPreview = {
             previewId: `hook-install-preview:v1:${'a'.repeat(64)}`,
             targets: [{
@@ -40,10 +40,12 @@ describe('machinePluginSessionHooks', () => {
                     pluginId: 'com.example.external-agent',
                     localId: 'assistant',
                 },
-                status: { state: 'not_installed', installPreview },
+                status: { state: 'not_installed', installPreview, newStatusField: true },
+                newRowField: true,
             }],
             nextCursor: null,
-            diagnostics: [],
+            diagnostics: [{ code: 'installation_record_invalid', retryable: false, newDiagnosticField: true }],
+            newInventoryField: true,
         });
         const { machinePluginSessionHookStatusGet } = await import('./machinePluginSessionHooks');
 
@@ -66,7 +68,7 @@ describe('machinePluginSessionHooks', () => {
                 status: { state: 'not_installed', installPreview },
             }],
             nextCursor: null,
-            diagnostics: [],
+            diagnostics: [{ code: 'installation_record_invalid', retryable: false }],
         });
         expect(machineRpcWithServerScope).toHaveBeenCalledWith({
             machineId: 'machine-1',
@@ -83,6 +85,49 @@ describe('machinePluginSessionHooks', () => {
             },
             readAdmission: expect.any(Object),
         });
+    });
+
+    it('keeps AutoLink controls and actionable diagnostics readable with added fields', async () => {
+        const { machinePluginSessionHookStatusGet } = await import('./machinePluginSessionHooks');
+        const request = { machineId: 'machine-1', intent: 'passive_inventory', includeAutoLinkSources: true } as const;
+        const agent = { pluginId: 'com.example.external-agent', localId: 'assistant' };
+        const qualifiedIdentity = { v: 1, agent, source: { kind: 'codexHome', contractVersion: 1 } };
+        const source = {
+            machineId: 'machine-1', qualifiedIdentity, agent, sourcePolicyId: `es-source-policy:v1:${'d'.repeat(64)}`,
+            sourceDisplayLabel: 'Work account', enabled: false, canChange: true,
+        };
+        const page = { ok: true, rows: [], diagnostics: [], nextCursor: null };
+        machineRpcWithServerScope.mockResolvedValueOnce({
+            ...page, autoLinkSourceResult: { ok: true, rows: [
+                { ...source, agent: { ...agent, newAgentLabel: true }, newSourceField: true },
+            ] },
+        });
+        await expect(machinePluginSessionHookStatusGet(request)).resolves.toEqual({
+            ...page, autoLinkSourceResult: { ok: true, rows: [source] },
+        });
+
+        const diagnostic = { code: 'permission_denied', retryable: false };
+        const failure = { ok: false, diagnostic };
+        machineRpcWithServerScope.mockResolvedValueOnce({
+            ...page, autoLinkSourceResult: { ...failure, diagnostic: { ...diagnostic, newField: true } },
+        }).mockResolvedValueOnce({ ...failure, diagnostic: { ...diagnostic, newField: true } });
+        await expect(machinePluginSessionHookStatusGet(request)).resolves.toEqual({ ...page, autoLinkSourceResult: failure });
+        await expect(machinePluginSessionHookStatusGet(request)).resolves.toEqual(failure);
+
+        machineRpcWithServerScope.mockResolvedValueOnce({
+            ...page, autoLinkSourceResult: { ok: true, rows: [
+                { ...source, qualifiedIdentity: { ...qualifiedIdentity, newIdentityField: true } },
+            ] },
+        }).mockResolvedValueOnce({
+            ...page, rows: [{ agent: { ...agent, newIdentityField: true }, status: { state: 'not_installed' } }],
+        }).mockResolvedValueOnce({
+            ...page, rows: [{ agent, status: { state: 'future_state' } }],
+        }).mockResolvedValueOnce({
+            ...page, diagnostics: [{ code: 'future_diagnostic', retryable: false }],
+        });
+        for (let index = 0; index < 4; index += 1) {
+            await expect(machinePluginSessionHookStatusGet(request)).rejects.toThrow();
+        }
     });
 
     it('uses the exact current installation id for state-changing ActionSpecs', async () => {

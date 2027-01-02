@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { DaemonProviderModelProjectionResponseV1Schema } from '../../rpc/providers.js';
+import { TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1 } from './actionsV1.js';
 import { TeamResourceConnectedServiceSelectionV2Schema } from '../../connect/connectedServiceBindings.js';
 
 import {
@@ -623,8 +625,9 @@ describe('TeamCredentialResourcePageV1Schema', () => {
     expect(TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [], nextCursor: null,
       failures: [{ teamId: 'team-2', error: 'team_authentication_required' }] }).failures)
       .toEqual([{ teamId: 'team-2', error: 'team_authentication_required' }]);
-    expect(TeamCredentialResourceDiscoveryPageV1Schema.safeParse({ resources: [], nextCursor: null,
-      failures: [{ teamId: 'team-2', error: 'forbidden', authority: 'owner' }] }).success).toBe(false);
+    expect(TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [], nextCursor: null,
+      failures: [{ teamId: 'team-2', error: 'forbidden', futureExplanation: 'Contact the Team' }] }).failures)
+      .toEqual([{ teamId: 'team-2', error: 'forbidden' }]);
   });
 
   it('adds bounded selected and batched discovery to the same strict V1 envelopes', () => {
@@ -644,6 +647,59 @@ describe('TeamCredentialResourcePageV1Schema', () => {
       resources: [], failures: [], nextCursor: null,
       applicationPages: applications.map(() => ({ resources: [], nextCursor: null })),
     }).applicationPages).toHaveLength(2);
+  });
+
+  it('keeps Workflow credential choices and per-Team failures on the discovery answer', () => {
+    const reader = TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1['teams.credentials.entitled.list'];
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const model = {
+      selection: {
+        kind: 'team_credential_provider_model', resourceId: 'resource-1', teamId: 'team-1',
+        expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey, modelId: 'model-1',
+      },
+      descriptor: { id: 'model-1', name: 'Model 1' },
+      application: { agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.test', localId: 'test' },
+        endpointTemplateId: 'responses', protocol: 'openai-responses' },
+      sourceRevision: 'opaque-source-revision',
+      availability: 'available',
+    };
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: 'resource-1', teamId: 'team-1', displayName: plainReadLabel('Shared account'), resourceRevision: 7,
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true,
+      directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', providerModels: [model],
+      sourcePresentation: { kind: 'connected_service', service },
+      connectedServiceSelections: [{
+        source: 'team_resource', resourceId: 'resource-1', deliveryMode: 'direct',
+        disclosedMember: { service, accountId: 'source-account' },
+      }],
+    });
+    const legacy = { resources: [resource], nextCursor: null };
+    const failure = { teamId: 'team-2', error: 'team_authentication_required' };
+    const discovery = { ...legacy, applicationPages: [legacy], failures: [failure] };
+    expect(reader.parse({ ...legacy, newPageField: true })).toEqual(legacy);
+    expect(reader.parse({
+      ...discovery,
+      resources: [{ ...resource, newResourceField: true }],
+      failures: [{ ...failure, newFailureField: true }],
+      applicationPages: [{ ...legacy, newPageField: true }],
+      newResponseField: true,
+    })).toEqual(discovery);
+    for (const failures of [[{ ...failure, error: 'future_restriction' }], [{ teamId: 'team-2' }]]) {
+      expect(reader.safeParse({ ...discovery, failures, newResponseField: true }).success).toBe(false);
+    }
+    const addedConnectedServiceField = { ...resource, connectedServiceSelections: [
+      { ...resource.connectedServiceSelections[0], newSelectionField: true },
+    ] };
+    const addedModelSelectionField = { ...resource, providerModels: [
+      { ...model, selection: { ...model.selection, newSelectionField: true } },
+    ] };
+    const daemon = { status: 'success', agentTargetKey, groups: [] };
+    const cleanDaemon = DaemonProviderModelProjectionResponseV1Schema.parse({ ...daemon, teamCredentialResources: [resource] });
+    for (const candidate of [addedConnectedServiceField, addedModelSelectionField]) {
+      expect(reader.safeParse({ ...discovery, resources: [candidate] }).success).toBe(false);
+      expect(DaemonProviderModelProjectionResponseV1Schema.parse({ ...daemon, teamCredentialResources: [candidate] }))
+        .toEqual(cleanDaemon);
+    }
   });
 
   it('keeps a corrupt recipient row visible when no source identity can be parsed safely', () => {

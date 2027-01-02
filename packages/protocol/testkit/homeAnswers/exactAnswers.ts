@@ -265,10 +265,6 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/machines/managed/managedMachinePresetV1.ts',
         reason: 'Recipient bindings for a managed Machine preset.',
     },
-    ManagedMachineSignInOccurrencesV1Schema: {
-        file: 'packages/protocol/src/machines/managed/actionsV1.ts',
-        reason: 'Sign-in grant bindings for a managed Machine.',
-    },
     MembershipSessionDataKeyEnvelopePageV1Schema: {
         file: 'packages/protocol/src/sessions/encryption/membershipSessionDataKeyEnvelopes.ts',
         reason: 'Names each Session and its key envelope for membership history preparation.',

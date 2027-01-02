@@ -953,9 +953,9 @@ export const ManagedMachineSignInOccurrenceReportResultV1Schema = lazyZodSchema(
   observed: z.literal(true),
 }));
 export const MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1 = '/v1/machines/managed/sign-in-occurrences';
-export const ManagedMachineSignInOccurrencesV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedMachineSignInOccurrencesV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   occurrences: z.array(ManagedMachineSignInOccurrenceV1Schema),
-}));
+})));
 export const MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 = 'managed-sign-in:';
 
 export const ManagedControllerCurrentInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ManagedControllerCurrentnessV1Schema, { nativeRole: z.optional(z.literal('inspect')) })));

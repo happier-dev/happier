@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowRunIdV1Schema, workflowRunWorkerUpdateLocalIdPartsV1 } from './workflowIdsV1.js';
@@ -31,11 +32,11 @@ export const ScopedWorkflowOriginReportEnvelopeSchema = lazyZodSchema(() => z.st
   t: z.literal('encrypted'), c: z.string().check(z.minLength(1)),
 }));
 
-export const ScopedWorkflowOriginReportResponseSchema = lazyZodSchema(() => z.strictObject({
+export const ScopedWorkflowOriginReportResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   report: z.optional(z.strictObject({
     runId: WorkflowRunIdV1Schema, revision: z.int().check(z.positive()),
     content: ScopedWorkflowOriginReportEnvelopeSchema,
   })),
   nextCursor: z.optional(WorkflowRunIdV1Schema),
   current: z.optional(z.boolean()),
-}));
+})));

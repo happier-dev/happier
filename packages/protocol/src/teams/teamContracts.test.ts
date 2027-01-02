@@ -16,6 +16,7 @@ import {
   resolveTeamAdmissionProjectionV1,
   teamDirectoryQueryKeyV1,
   TeamsListInputV1Schema,
+  TeamsPageV1Schema,
   TeamSummaryV1Schema,
 } from './projections.js';
 import {
@@ -243,6 +244,21 @@ describe('Team summary projection', () => {
     expect(TeamSummaryV1Schema.safeParse({
       ...summary, directoryMembership: { ...directoryMembership, sourceId: 'private-source-id' },
     }).success).toBe(false);
+  });
+
+  it('keeps the Teams directory visible when Home adds a row field', () => {
+    const page = { items: [summary], nextCursor: null };
+    expect(TeamsPageV1Schema.parse({
+      ...page, items: [{ ...summary, newPresentation: true }],
+    })).toEqual(page);
+    for (const viewerRole of ['future_role', undefined]) {
+      expect(TeamsPageV1Schema.safeParse({
+        ...page, items: [{ ...summary, viewerRole, newPresentation: true }],
+      }).success).toBe(false);
+    }
+    const request = { v: 1, scope: 'member', archived: 'active' };
+    expect(TeamsListInputV1Schema.parse(request)).toEqual(request);
+    expect(TeamsListInputV1Schema.safeParse({ ...request, newPresentation: true }).success).toBe(false);
   });
 
   it('carries viewer-qualified Overview counts as a closed object', () => {

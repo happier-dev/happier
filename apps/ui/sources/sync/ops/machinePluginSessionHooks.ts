@@ -1,4 +1,5 @@
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { demoUnavailableError, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import type {
     PluginSessionHookInstallInputV1,
@@ -82,7 +83,10 @@ async function executeMachinePluginSessionHookAction<
     });
     // The Demo's refusal is no hook-status result: it reaches the caller as the typed cause.
     if (isDemoUnavailable(response)) throw demoUnavailableError(actionId);
-    return spec.outputSchema.parse(response) as TOutput;
+    const schema = spec.sideEffectClass === 'read'
+        ? createAnswerReadSchema(spec.outputSchema)
+        : spec.outputSchema;
+    return schema.parse(response) as TOutput;
 }
 
 export function machinePluginSessionHookStatusGet(
