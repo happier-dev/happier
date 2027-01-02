@@ -350,6 +350,12 @@ type PendingRunOperation = Readonly<{
     kind: WorkflowRunOperationKind;
     contentIdentity: string;
     controller?: AbortController;
+    retryInvocationId?: string;
+}>;
+
+type RunInvocationSelection = Readonly<{
+    kind: 'opening' | 'step' | 'attempt';
+    invocationId: string;
 }>;
 
 /**
@@ -534,11 +540,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const sidePanesAvailable = useDetailsPaneAvailable();
     const detailsPaneAvailable = sidePanesAvailable && props.embedded !== true;
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
-        invocationAttempt?: string | string[]; editFailedStep?: string | string[]; try?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
+        invocationAttempt?: string | string[]; followStep?: string | string[]; editFailedStep?: string | string[]; try?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
     const runId = props.runId ?? readWorkflowRunId(firstParam(params.runId));
     const routeTarget = props.routeTarget ?? runId;
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
     const requestedInvocationAttempt = readWorkflowInvocationAttempt(params.invocationAttempt);
+    const requestedSelectionKind = requestedInvocationAttempt === null && firstParam(params.followStep) === '1' ? 'step' : 'attempt';
     const editFailedStep = readWorkflowFailedStepEditIntent(params);
     const reviewOverview = readWorkflowReviewOverviewIntent(params);
     const exactServerId = firstParam(params.serverId);
@@ -646,21 +653,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const summaryInvalidationRef = React.useRef<number | null | 'refresh' | undefined>(undefined);
     const [view, setView] = React.useState<WorkflowRunDetailView>('flow');
     // Undefined has not chosen a step yet; null is the person's explicit close.
-    const [invocationSelection, setSelectedInvocationId] = React.useState<string | null | undefined>(requestedInvocationId ?? undefined);
-    const followedOpeningIdRef = React.useRef<string | undefined>(undefined);
+    const [invocationSelection, setInvocationSelection] = React.useState<RunInvocationSelection | null | undefined>(
+        requestedInvocationId === null ? undefined : { kind: requestedSelectionKind, invocationId: requestedInvocationId },
+    );
     const routeServerId = exactServerId ?? activeAccountScope?.serverId;
     const [reviewInPlaceId, setReviewInPlaceId] = React.useState<string | null>(null);
-    const selectInvocation = useEventCallback((invocationId: string) => {
-        followedOpeningIdRef.current = undefined;
-        setSelectedInvocationId(invocationId);
+    const openInvocation = useEventCallback((invocationId: string, kind: 'step' | 'attempt') => {
+        setInvocationSelection({ kind, invocationId });
         if (detailsPaneAvailable || requestedInvocationId !== null || routeTarget === null) return;
         // What a hold asks fits in a tray over this page; a step with more to read has a page of its own.
         const held = [...visibleAttentionInvocations, ...allInvocations].find(({ id }) => id === invocationId);
         const inPlace = phone && held?.lifecycle === 'waiting_for_review' && held.waitDateOnly !== true && progressByInvocationId.get(invocationId)?.blockKind === 'wait';
         setReviewInPlaceId(inPlace ? invocationId : null);
-        if (!inPlace) router.push(createWorkflowInvocationRoute(routeTarget, invocationId, routeServerId) as never);
+        if (!inPlace) {
+            const route = createWorkflowInvocationRoute(routeTarget, invocationId, routeServerId);
+            router.push((kind === 'step' ? `${route}&followStep=1` : route) as never);
+        }
     });
-    const selectedInvocationId = invocationSelection ?? null;
+    const selectInvocation = React.useCallback((id: string) => openInvocation(id, 'attempt'), [openInvocation]);
+    const selectStep = React.useCallback((id: string) => openInvocation(id, 'step'), [openInvocation]);
     const [pendingOperation, setPendingOperation] = React.useState<PendingRunOperation | null>(null);
     /**
      * The issuing authority for the mutex. Two presses can land in one frame,
@@ -792,7 +803,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setRunAgainValues({});
         setRunAgainRawTextValues({});
         setAcknowledgedUncertainInvocation(null);
-        setSelectedInvocationId(requestedInvocationId ?? undefined);
+        setInvocationSelection(requestedInvocationId === null ? undefined
+            : { kind: requestedSelectionKind, invocationId: requestedInvocationId });
         setView('flow');
         setLoadState('loading');
         setFirstFailedInvocationResolution('loading');
@@ -1586,9 +1598,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     React.useEffect(() => {
         const previousRequested = requestedInvocationIdRef.current;
         requestedInvocationIdRef.current = requestedInvocationId;
-        if (requestedInvocationId !== null) setSelectedInvocationId(requestedInvocationId);
-        else if (previousRequested !== null) setSelectedInvocationId(null);
-    }, [requestedInvocationId]);
+        if (requestedInvocationId !== null) setInvocationSelection({ kind: requestedSelectionKind, invocationId: requestedInvocationId });
+        else if (previousRequested !== null) setInvocationSelection(null);
+    }, [requestedInvocationId, requestedSelectionKind]);
     // One navigable identity map for Activity, Flow and the exact selection, so
     // a row that has never been opened still knows which authored node and
     // occurrence it is without decrypting anything.
@@ -1637,6 +1649,15 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const visibleAttentionInvocations = React.useMemo(() => selectWorkflowRunWindowInvocations(visibleInvocations, 'attention')
         .filter(entry => isWorkflowAttentionInvocation(entry, invocationStructure.get(entry.id)?.coverageKind, summary?.state)),
     [invocationStructure, visibleInvocations, summary?.state]);
+    const newestAttemptId = React.useCallback((invocationId: string) => {
+        const anchor = allInvocations.find(row => row.id === invocationId);
+        return anchor === undefined ? invocationId : resolveCurrentWorkflowAttempt(allInvocations, anchor,
+            (left, right) => isSameWorkflowOccurrence(invocationStructure.get(left.id), invocationStructure.get(right.id)))?.id ?? invocationId;
+    }, [allInvocations, invocationStructure]);
+    const selectedInvocationId = invocationSelection?.kind === 'step' ? newestAttemptId(invocationSelection.invocationId)
+        : invocationSelection?.invocationId ?? null;
+    const pendingRetryInvocationId = pendingOperation?.retryInvocationId === undefined ? null
+        : newestAttemptId(pendingOperation.retryInvocationId);
     const selectedInvocation = selectedInvocationId === null
         ? null
         : allInvocations.find((entry) => entry.id === selectedInvocationId) ?? null;
@@ -1778,29 +1799,23 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return () => { controller.abort(); retirement.dispose(); };
     }, [accountLifetime, canCheckExperimentSteps, experimentRecoveryKey, foregroundRecoveryPending, runId, runMachineId, runMachineReachable,
         summary?.revision, workflowRunDetailActions]);
-    const currentAttemptOfSelectionId = React.useMemo(() => {
-        const selected = allInvocations.find(row => row.id === invocationSelection);
-        return selected === undefined ? null : resolveCurrentWorkflowAttempt(allInvocations, selected,
-            (left, right) => isSameWorkflowOccurrence(invocationStructure.get(left.id), invocationStructure.get(right.id)))?.id ?? null;
-    }, [allInvocations, invocationSelection, invocationStructure]);
-    // The opening selection follows the Run (a hold, a resumed step's next attempt, then its final output or last step) until the person
-    // picks a row themselves; a deliberate choice, closing the pane included, is never moved.
+    // The opening selection follows the Run's hold or result. A step the person
+    // opened follows its own occurrence, and an exact attempt keeps its address.
     React.useEffect(() => {
-        if (!activelyViewed || !detailsPaneAvailable) return;
-        // The hold the page followed is over and its result is on the page: nothing stays open beside it.
-        if (openingInvocationId === null) {
-            if (invocationSelection == null || invocationSelection !== followedOpeningIdRef.current) return;
-            if (resultOnPage) setSelectedInvocationId(undefined);
-            else if (currentAttemptOfSelectionId !== null && currentAttemptOfSelectionId !== invocationSelection) {
-                followedOpeningIdRef.current = currentAttemptOfSelectionId;
-                setSelectedInvocationId(currentAttemptOfSelectionId);
+        if (!activelyViewed || !detailsPaneAvailable || (invocationSelection !== undefined && invocationSelection?.kind !== 'opening')) return;
+        if (openingInvocationId !== null) {
+            if (openingInvocationId !== invocationSelection?.invocationId) {
+                setInvocationSelection({ kind: 'opening', invocationId: openingInvocationId });
             }
-            return;
+        } else if (invocationSelection !== undefined) {
+            if (resultOnPage) {
+                setInvocationSelection(undefined);
+            } else {
+                const invocationId = newestAttemptId(invocationSelection.invocationId);
+                if (invocationId !== invocationSelection.invocationId) setInvocationSelection({ kind: 'opening', invocationId });
+            }
         }
-        if (invocationSelection !== undefined && invocationSelection !== followedOpeningIdRef.current) return;
-        followedOpeningIdRef.current = openingInvocationId;
-        setSelectedInvocationId(openingInvocationId);
-    }, [activelyViewed, detailsPaneAvailable, openingInvocationId, invocationSelection, currentAttemptOfSelectionId, resultOnPage]);
+    }, [activelyViewed, detailsPaneAvailable, openingInvocationId, invocationSelection, newestAttemptId, resultOnPage]);
 
     const announcementState = React.useMemo(() => ({
         blockIds: announcementProjection?.nodes.map((node) => node.nodeId) ?? [],
@@ -1973,13 +1988,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
      * operation whose result is not a Run (deletion).
      */
     const issueRunOperation = React.useCallback(async <T,>(
-        kind: WorkflowRunOperationKind,
+        intent: Exclude<WorkflowRunOperationKind, 'retry'> | Readonly<{ kind: 'retry'; invocationId: string }>,
         operation: (current: WorkflowRunSummaryV1, owns: () => boolean, dispatch: Readonly<{
             signal?: AbortSignal;
             onTransportIssued: () => void;
         }>) => Promise<T>,
         settle: (result: T) => void,
     ): Promise<void> => {
+        const kind = typeof intent === 'string' ? intent : intent.kind;
         const allowed = kind === 'delete' ? canDelete : kind === 'cancel' ? canStop : canEdit;
         if (runId === null || !allowed) return;
         if (pendingOperationRef.current !== null) return;
@@ -1989,7 +2005,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         const current = getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.summary;
         if (current == null) return;
         const controller = kind === 'delete' ? new AbortController() : undefined;
-        const token: PendingRunOperation = { kind, contentIdentity: requestIdentity, ...(controller ? { controller } : {}) };
+        const token: PendingRunOperation = {
+            kind, contentIdentity: requestIdentity, ...(controller ? { controller } : {}),
+            ...(typeof intent === 'string' ? {} : { retryInvocationId: intent.invocationId }),
+        };
         pendingOperationRef.current = token;
         if (kind !== 'delete') setPendingOperation(token);
         setControlError(null);
@@ -2029,6 +2048,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             });
         }
         settleRun(result);
+        if (result.disposition !== 'accepted') {
+            const code = result.disposition === 'conflict' ? 'currentness_conflict' : 'ineligible_state';
+            setControlError(resolveWorkflowProblemPresentation(new WorkflowActionError({ rawCode: code, message: code }), 'run'));
+        }
     }, [activeAccountScope, settleRun]);
 
     /**
@@ -2513,7 +2536,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         // An attempt whose prior effects are unknown is not retried until this
         // exact attempt has been acknowledged. The Action owner revalidates.
         if (uncertaintyAcknowledgementRequired && !uncertaintyAcknowledged) return;
-        await issueRunOperation('retry', (current) => workflowRunDetailActions.retryInvocation({
+        await issueRunOperation({ kind: 'retry', invocationId: selectedInvocationId }, (current) => workflowRunDetailActions.retryInvocation({
             runId,
             expectedRevision: current.revision,
             invocation: { recordId: selectedInvocationId },
@@ -2534,7 +2557,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         if (!interrupted) { setRetryWhenAwake(null); return; }
         if (retryAsked || !runMachineReachable || interruptedComputerAway || runId === null || runMachineId === null || failureInvocationId === null) return;
         setRetryWhenAwake({ run: contentIdentity, asked: true });
-        void issueRunOperation('retry', async (current) => {
+        void issueRunOperation({ kind: 'retry', invocationId: failureInvocationId }, async (current) => {
             const { invocation } = await workflowRunDetailActions.getInvocation({ runId, invocationId: failureInvocationId }, undefined,
                 { externalActionTarget: { kind: 'machine', machineId: runMachineId } });
             const recovery = projectWorkflowInvocationRecovery({ run: current, invocation: invocation.index, progress: invocation.progress,
@@ -3425,14 +3448,15 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 invocationHistoryComplete={(invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null}
                 selectedInvocationId={selectedInvocationId}
                 onSelectInvocation={selectInvocation}
+                onSelectStep={selectStep}
                 onDeselectInvocation={() => {
                     if (requestedInvocationId !== null) props.onCloseInvocation();
-                    else setSelectedInvocationId(null);
+                    else setInvocationSelection(null);
                 }}
                 active={activelyViewed}
                 serverId={activeAccountScope?.serverId ?? null}
                 invocationPage={requestedInvocationId !== null}
-                reviewInPlace={reviewInPlaceId !== null && reviewInPlaceId === selectedInvocationId}
+                reviewInPlace={reviewInPlaceId !== null && reviewInPlaceId === invocationSelection?.invocationId}
                 selectedTitle={asksAfterTry ? t('tools.names.question') : undefined}
                 reviewOffersRunStop={stopFromSelectedWait !== undefined}
                 renderReviewCard={!dateOnlySelectedWait && selectedInvocation && selectedReviewProgress && selectedInvocationContentRevision !== null
@@ -3481,6 +3505,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 view={view}
                 onChangeView={setView}
                 pendingControl={pendingOperation?.kind ?? null}
+                pendingRetryInvocationId={pendingRetryInvocationId}
                 onPause={canEdit ? () => { void submitControl('pause'); } : undefined}
                 onResume={canEdit ? () => { void submitControl('resume'); } : undefined}
                 onCancel={canStop ? () => { void submitControl('cancel'); } : undefined}

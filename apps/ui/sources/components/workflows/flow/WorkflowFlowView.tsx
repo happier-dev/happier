@@ -120,6 +120,7 @@ export function WorkflowFlowView(props: Readonly<{
     selectedInvocationId?: string | null;
     /** The press event travels so the caller can return focus to this node later. */
     onSelectOccurrence?: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
+    onSelectStep?: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
     testIDPrefix?: string;
     /** `compact`: the live mini-map under a Work row — structure and state only. */
     density?: HappierWorkMapDensity;
@@ -172,7 +173,7 @@ export function WorkflowFlowView(props: Readonly<{
         runStates: props.runStates,
         selectedInvocationId: props.selectedInvocationId ?? null,
         invocationStatusContext: props.invocationStatusContext,
-        onSelectOccurrence: props.onSelectOccurrence,
+        onSelectOccurrence: props.onSelectStep ?? props.onSelectOccurrence,
     });
     const runStates = loopScope.runStates;
     const reusedNodes = React.useMemo(() =>
@@ -323,7 +324,7 @@ export function WorkflowFlowView(props: Readonly<{
                 const occurrences = runStates?.get(node.nodeId) ?? EMPTY_OCCURRENCES;
                 const onlyOccurrence = occurrences[0];
                 if (occurrences.length === 1 && onlyOccurrence !== undefined) {
-                    props.onSelectOccurrence?.(onlyOccurrence.invocationId, event);
+                    (props.onSelectStep ?? props.onSelectOccurrence)?.(onlyOccurrence.invocationId, event);
                 }
                 return;
             }

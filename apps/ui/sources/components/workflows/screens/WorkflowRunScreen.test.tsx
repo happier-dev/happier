@@ -15,6 +15,7 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartResultV1} from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowInvocationRetryResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowAcceptedSnapshotV1Schema,
     type WorkflowAcceptedSnapshotV1, type WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, WorkflowFinalResultV1Schema, type WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -784,12 +785,12 @@ describe('wide Run opening selection', () => {
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(final.id));
     });
 
-    it.each(['follow', 'row', 'closed'] as const)('moves the opening selection to the attempt a Resume started, never an explicit choice (%s)', async explicitChoice => {
+    it.each(['follow', 'map', 'steps', 'row', 'link', 'closed'] as const)('follows the newest attempt after Resume for an open step (%s)', async explicitChoice => {
         Object.assign(platformViewport, { width: 1440, height: 900 });
-        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', revision: 2 });
+        const run = createWorkflowRunSummaryFixture({ state: (explicitChoice === 'map' || explicitChoice === 'steps') ? 'running' : 'waiting_for_review', revision: 2 });
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
         const first = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
-            parentRecordId: root.id, sequence: '1', lifecycle: 'waiting_for_review' });
+            parentRecordId: root.id, sequence: '1', lifecycle: (explicitChoice === 'map' || explicitChoice === 'steps') ? 'running' : 'waiting_for_review' });
         const detail = { index: first, parentRevision: 2, progress: WorkflowProgressEnvelopeV1Schema.parse({
             kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: first.attempt,
             logicalInvocationRecordId: first.id, invocationPath: { blockId: 'analyze', scope: [] },
@@ -805,7 +806,20 @@ describe('wide Run opening selection', () => {
         keyInvocationReads([root, first, nextRoot, next], new Map([
             replacement(nextRoot, root.id, 'root', '$root'), replacement(next, first.id, 'step', 'analyze'),
         ]));
-        await renderRunScreen({ run, invocations: [root, first], invocationDetails: [detail] });
+        if (explicitChoice === 'link') {
+            routeState.invocationId = first.id;
+            routeState.invocationAttempt = first.attempt;
+        }
+        const screen = await renderRunScreen({ run, invocations: [root, first], invocationDetails: [detail] });
+        if (explicitChoice === 'steps') {
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-view:steps') !== null).toBe(true));
+            await screen.pressByTestIdAsync('workflow-run-view:steps');
+            await screen.pressByTestIdAsync(`workflow-run-steps-occurrence-${first.id}`);
+        }
+        if (explicitChoice === 'map') {
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-flow-node-analyze')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflow-run-flow-node-analyze');
+        }
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(first.id));
         if (explicitChoice === 'row') await act(async () => readContentProps()?.onSelectInvocation(first.id));
         if (explicitChoice === 'closed') await act(async () => readContentProps()?.onDeselectInvocation?.());
@@ -820,8 +834,8 @@ describe('wide Run opening selection', () => {
         await act(async () => publishHomeAccountChange('server-a', [`workflow-run:${run.id}`]));
         await vi.waitFor(() => expect(readContentProps()?.invocations.some(row => row.id === next.id)).toBe(true));
         await act(async () => {});
-        expect(readContentProps()?.selectedInvocationId).toBe(explicitChoice === 'follow' ? next.id
-            : explicitChoice === 'row' ? first.id : null);
+        expect(readContentProps()?.selectedInvocationId).toBe(explicitChoice === 'row' || explicitChoice === 'link' ? first.id
+            : explicitChoice === 'closed' ? null : next.id);
     });
 
     it.each(['follow', 'row', 'closed'] as const)('selects a hold arriving after mount without replacing an explicit choice (%s)', async explicitChoice => {
@@ -6833,7 +6847,7 @@ describe('WorkflowRunScreen', () => {
         expect(routerSpy.push).not.toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/new' }));
     });
 
-    it('shows a Resume in progress while the accepted attempt is ahead of the history read', async () => {
+    it.each(['accepted', 'conflict', 'ineligible'] as const)('shows a Resume in progress from the press until the Home answers (%s)', async disposition => {
         Object.assign(platformViewport, { width: 1440, height: 900 });
         const run = createWorkflowRunSummaryFixture({
             id: routeState.runId, state: 'interrupted', origin: { kind: 'direct' },
@@ -6876,7 +6890,8 @@ describe('WorkflowRunScreen', () => {
             ...run, state: 'queued' as const, revision: run.revision + 1,
             attentionRequired: false, invocationAttentionRequired: false,
         };
-        detailActions.retryInvocation.mockResolvedValue({ run: queued, invocation: accepted, disposition: 'accepted' });
+        const answer = createDeferred<WorkflowInvocationRetryResultV1>();
+        detailActions.retryInvocation.mockReturnValue(answer.promise);
         const screen = await renderRunScreen({ run, invocations: [root, prior], invocationDetails: [detail] });
         await act(async () => readContentProps()?.onSelectInvocation(prior.id));
         await vi.waitFor(() => expect(readContentProps()?.onAcknowledgeUncertainPriorEffects).toBeTypeOf('function'));
@@ -6884,13 +6899,38 @@ describe('WorkflowRunScreen', () => {
             readContentProps()?.onAcknowledgeUncertainPriorEffects,
             'Expected an uncertain-effects acknowledgement handler',
         )());
-        await act(async () => requireDefined(
-            readContentProps()?.onRetrySameConversation,
-            'Expected a same-conversation retry handler',
-        )());
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-retry-same')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-run-retry-same');
+        await vi.waitFor(() => expect(detailActions.retryInvocation).toHaveBeenCalledOnce());
         expect(detailActions.retryInvocation.mock.calls[0]?.[0]).toMatchObject({
             acknowledgeUncertainPriorEffects: true, conversation: 'same_conversation',
         });
+        expect(storeState.state.workflowRunsById[workflowRunStoreKey(run.id)]?.summary?.state).toBe('interrupted');
+        const resuming = t('session.resuming');
+        const textAt = (id: string) => screen.getTextContent(requireDefined(screen.findByTestId(id) ?? undefined, id));
+        expect.soft(textAt('workflow-run-outcome')).toContain(resuming);
+        expect.soft(textAt('workflow-run-flow-node-analyze')).toContain(resuming);
+        const paneSubtitle = () => screen.findAllByTestId('workflow-run-selected-header').concat(screen.findAllByTestId('details-pane.header'))
+            .find(node => typeof node.props.subtitle === 'string')?.props.subtitle;
+        expect.soft(paneSubtitle()).toContain(resuming);
+        expect.soft(screen.findByTestId('workflow-run-needs-you') === null).toBe(true);
+        await screen.pressByTestIdAsync('workflow-run-view:steps');
+        expect.soft(textAt('workflow-run-steps-analyze-block')).toContain(resuming);
+        await screen.pressByTestIdAsync('workflow-run-view:flow');
+
+        await act(async () => answer.resolve(disposition === 'accepted'
+            ? { run: queued, invocation: accepted, disposition }
+            : { run, invocation: prior, disposition }));
+        if (disposition !== 'accepted') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(
+                disposition === 'conflict' ? 'workflows.problem.runMovedOn' : 'workflows.problem.ineligible',
+            )));
+            expect(textAt('workflow-run-outcome')).not.toContain(resuming);
+            expect(textAt('workflow-run-flow-node-analyze')).not.toContain(resuming);
+            expect(paneSubtitle()).not.toContain(resuming);
+            expect(screen.findByTestId('workflow-run-needs-you') !== null).toBe(true);
+            return;
+        }
         await vi.waitFor(() => expect(readContentProps()?.run).toMatchObject({ state: 'queued' }));
 
         expect.soft(screen.getTextContent()).not.toContain(t('workflows.runState.waiting_for_review'));

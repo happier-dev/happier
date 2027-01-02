@@ -177,6 +177,7 @@ export function WorkflowRunSteps(props: Readonly<{
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
     selectedInvocationId: string | null;
     onSelectInvocation: (invocationId: string) => void;
+    onSelectStep?: (invocationId: string) => void;
     occurrenceLabel: (entry: WorkflowInvocationStructureEntry) => string | null;
     testIDPrefix: string;
 }>): React.ReactElement {
@@ -205,6 +206,7 @@ export function WorkflowRunSteps(props: Readonly<{
     const validation = EMPTY_WORKFLOW_VALIDATION;
     const preferredLanguage = usePreferredLanguage();
     const selectInvocation = useEventCallback(props.onSelectInvocation);
+    const selectStep = useEventCallback(props.onSelectStep ?? props.onSelectInvocation);
     // A container consumes its descendants' live slots; a sibling does not.
     const ancestorsByBlock = React.useMemo(() => {
         const result = new Map<string, string[]>();
@@ -382,7 +384,7 @@ export function WorkflowRunSteps(props: Readonly<{
                 accessibilityRole="button"
                 selected={only.id === props.selectedInvocationId}
                 current={only.id === props.selectedInvocationId ? 'page' : undefined}
-                onPress={() => selectInvocation(only.id)}
+                onPress={() => selectStep(only.id)}
                 style={({ pressed }) => [styles.actionTarget, pressed ? styles.pressed : null]}
             >
                 <Text style={onlyNeedsYou ? styles.action : styles.quietAction}>{[
@@ -453,7 +455,9 @@ export function WorkflowRunSteps(props: Readonly<{
     }), [presentationContext, factsByBlock, notTaken, props.inputs, props.selectedInvocationId, presentationNote]);
     const selectBlock = useEventCallback((blockId: string | null) => {
         const occurrences = blockId === null ? NO_INVOCATIONS : byBlock.get(blockId) ?? NO_INVOCATIONS;
-        if (occurrences.length === 1) selectInvocation(occurrences[0]!.id);
+        const invocation = resolveCurrentWorkflowAttempt(occurrences, undefined,
+            (left, right) => isSameWorkflowOccurrence(props.structure.get(left.id), props.structure.get(right.id)));
+        if (invocation !== undefined) selectStep(invocation.id);
     });
     return <WorkflowBlockListEditor
         draft={draft} list={ROOT_BLOCK_LIST} blocks={draft.blocks} depth={0}
