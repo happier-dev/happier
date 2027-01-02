@@ -137,6 +137,10 @@ function getTargetSubtitle(
     if (controlState.kind === 'approval' && controlState.value === 'default' && controlState.spokenDefault) {
         return t(controlState.spokenDefault === 'reads_back' ? 'settingsActions.voiceReadsBack' : 'settingsActions.voiceRunsAtOnce');
     }
+    if (controlState.kind === 'approval' && controlState.value === 'default' && controlState.approvalWaivable
+        && controlState.approvalSurface === 'agent' && controlState.approvalAskedForInput === true) {
+        return `${withReason} ${t('settingsActions.agentDefaultByRequest')}`;
+    }
     // Default reads as "inherit", so name the Source Control preference that makes the inherited default ask.
     if (controlState.kind === 'approval' && controlState.value === 'default' && controlState.approvalAskedBySourceControl) {
         return `${withReason} ${t('settingsActions.sourceControlAsks', {

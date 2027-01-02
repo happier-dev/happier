@@ -15812,6 +15812,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Chiede prima perché “${setting}” è attivo nelle impostazioni del controllo del codice sorgente.`,
         voiceReadsBack: 'Quando lo chiedi, l’agente vocale lo rilegge ad alta voce, poi lo fa. Ciò che avvia da solo chiede prima.',
+        agentDefaultByRequest: 'Per impostazione predefinita, un agente chiede prima solo quando la richiesta lo rende necessario.',
         voiceRunsAtOnce: 'Quando lo chiedi, l’agente vocale lo fa subito. Ciò che avvia da solo chiede prima.',
         managedTargetPlacementAsks: 'Gli agenti chiedono prima di collocare una sessione in uno dei tuoi container. Scegli Consentito per farlo senza chiedere.',
         loosening: {

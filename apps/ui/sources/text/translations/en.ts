@@ -16594,6 +16594,7 @@ const enSettingsActions = {
   sourceControlAsks: ({ setting }: { setting: string }) =>
     `Asks first because “${setting}” is on in Source Control settings.`,
   voiceReadsBack: 'When you ask, the voice agent reads it back, then does it. What it starts by itself asks first.',
+  agentDefaultByRequest: 'By default, an agent asks first only when the request needs it.',
   voiceRunsAtOnce: 'When you ask, the voice agent does it at once. What it starts by itself asks first.',
   managedTargetPlacementAsks: 'Agents ask first before placing a session in one of your containers. Choose Allowed to let them do it without asking.',
   loosening: {

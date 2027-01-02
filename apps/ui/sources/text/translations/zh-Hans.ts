@@ -15222,6 +15222,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `因为源代码管理设置中开启了“${setting}”，所以会先询问。`,
         voiceReadsBack: '当你提出要求时，语音代理会先念出来，然后执行。它自行发起的操作会先询问。',
+        agentDefaultByRequest: '默认情况下，代理仅在请求需要时才会先询问。',
         voiceRunsAtOnce: '当你提出要求时，语音代理会立即执行。它自行发起的操作会先询问。',
         managedTargetPlacementAsks: '代理在把会话放进你的容器之前会先询问。选择“允许”即可让它们无需询问直接执行。',
         loosening: {

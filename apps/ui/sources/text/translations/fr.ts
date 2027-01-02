@@ -15417,6 +15417,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Demande d’abord, car « ${setting} » est activé dans les réglages du contrôle de code source.`,
         voiceReadsBack: 'Quand vous le demandez, l’agent vocal le relit, puis le fait. Ce qu’il lance de lui-même demande d’abord.',
+        agentDefaultByRequest: 'Par défaut, un agent ne demande d’abord que si la demande le nécessite.',
         voiceRunsAtOnce: 'Quand vous le demandez, l’agent vocal le fait aussitôt. Ce qu’il lance de lui-même demande d’abord.',
         managedTargetPlacementAsks: 'Les agents demandent d’abord avant de placer une session dans l’un de vos conteneurs. Choisissez Autorisé pour qu’ils le fassent sans demander.',
         loosening: {

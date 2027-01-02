@@ -14797,6 +14797,7 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Demana primer perquè «${setting}» està activat a la configuració de control de codi.`,
         voiceReadsBack: 'Quan ho demanes, l’agent de veu ho llegeix en veu alta i després ho fa. El que inicia pel seu compte demana primer.',
+        agentDefaultByRequest: 'Per defecte, un agent només demana primer quan la petició ho necessita.',
         voiceRunsAtOnce: 'Quan ho demanes, l’agent de veu ho fa de seguida. El que inicia pel seu compte demana primer.',
         managedTargetPlacementAsks: 'Els agents demanen primer abans de col·locar una sessió en un dels teus contenidors. Tria Permès perquè ho facin sense demanar-ho.',
         loosening: {

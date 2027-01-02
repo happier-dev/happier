@@ -15580,6 +15580,7 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Pregunta primero porque “${setting}” está activado en los ajustes de control de código.`,
         voiceReadsBack: 'Cuando lo pides, el agente de voz lo lee en voz alta y luego lo hace. Lo que inicia por su cuenta pregunta primero.',
+        agentDefaultByRequest: 'De forma predeterminada, un agente solo pregunta primero cuando la petición lo necesita.',
         voiceRunsAtOnce: 'Cuando lo pides, el agente de voz lo hace enseguida. Lo que inicia por su cuenta pregunta primero.',
         managedTargetPlacementAsks: 'Los agentes preguntan primero antes de colocar una sesión en uno de tus contenedores. Elige Permitido para que lo hagan sin preguntar.',
         loosening: {

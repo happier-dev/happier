@@ -15887,6 +15887,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
       sourceControlAsks: ({ setting }: { setting: string }) =>
         `ソース管理の設定で「${setting}」がオンのため、先に確認します。`,
       voiceReadsBack: 'あなたが頼むと、音声エージェントは内容を読み上げてから実行します。自分から始めることは、先に確認します。',
+      agentDefaultByRequest: '既定では、エージェントは確認が必要な依頼のときだけ先に確認します。',
       voiceRunsAtOnce: 'あなたが頼むと、音声エージェントはすぐに実行します。自分から始めることは、先に確認します。',
       managedTargetPlacementAsks: 'エージェントは、あなたのコンテナにセッションを配置する前に確認します。確認なしで行わせるには「許可」を選んでください。',
       loosening: {

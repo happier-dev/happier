@@ -790,6 +790,17 @@ describe('ActionSettingsDetailView', () => {
         ]);
     });
 
+    it('says what the Agent default does where it depends on the request', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const subtitleOf = async (actionId: 'artifact.publish_from_file' | 'prompt_doc.update') => {
+            await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+            return renderedProps(Item).find((item) => item.testID === `settings-actions:action:${actionId}:target:agent`)?.subtitle;
+        };
+
+        expect(await subtitleOf('artifact.publish_from_file')).toContain('settingsActions.agentDefaultByRequest');
+        expect(await subtitleOf('prompt_doc.update')).not.toContain('settingsActions.agentDefaultByRequest');
+    });
+
     it('shows resource safety and automation facts without creating an automation approval control', async () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
         await renderScreen(<ActionSettingsDetailContent actionId="machines.storage.trash.move" />);

@@ -15690,6 +15690,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Pergunta primeiro porque “${setting}” está ativado nas configurações de controle de código.`,
         voiceReadsBack: 'Quando você pede, o agente de voz lê em voz alta e depois faz. O que ele inicia por conta própria pergunta primeiro.',
+        agentDefaultByRequest: 'Por padrão, um agente só pergunta primeiro quando o pedido precisa.',
         voiceRunsAtOnce: 'Quando você pede, o agente de voz faz na hora. O que ele inicia por conta própria pergunta primeiro.',
         managedTargetPlacementAsks: 'Os agentes perguntam primeiro antes de colocar uma sessão num dos seus contêineres. Escolha Permitido para que façam isso sem perguntar.',
         loosening: {

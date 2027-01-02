@@ -13282,6 +13282,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `因為原始碼控制設定中開啟了「${setting}」，所以會先詢問。`,
         voiceReadsBack: '當你提出要求時，語音代理會先唸出來，然後執行。它自行發起的操作會先詢問。',
+        agentDefaultByRequest: '預設情況下，代理只有在請求需要時才會先詢問。',
         voiceRunsAtOnce: '當你提出要求時，語音代理會立即執行。它自行發起的操作會先詢問。',
         managedTargetPlacementAsks: '代理程式在把工作階段放進你的容器之前會先詢問。選擇「允許」即可讓它們不經詢問直接執行。',
         loosening: {

@@ -15495,6 +15495,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Fragt zuerst, weil „${setting}“ in den Quellcodeverwaltungs-Einstellungen aktiv ist.`,
         voiceReadsBack: 'Wenn du es verlangst, liest der Voice-Agent es vor und führt es dann aus. Was er von sich aus beginnt, fragt zuerst.',
+        agentDefaultByRequest: 'Standardmäßig fragt ein Agent nur dann zuerst, wenn die Anfrage es braucht.',
         voiceRunsAtOnce: 'Wenn du es verlangst, macht der Voice-Agent es sofort. Was er von sich aus beginnt, fragt zuerst.',
         managedTargetPlacementAsks: 'Agents fragen zuerst, bevor sie eine Session in einem deiner Container platzieren. Wähle „Erlaubt“, damit sie es ohne Nachfrage tun.',
         loosening: {

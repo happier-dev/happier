@@ -15411,6 +15411,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
         sourceControlAsks: ({ setting }: { setting: string }) =>
           `Najpierw pyta, bo w ustawieniach kontroli wersji włączono „${setting}”.`,
         voiceReadsBack: 'Gdy o to prosisz, agent głosowy odczytuje to na głos, a potem wykonuje. Gdy zaczyna coś sam, najpierw pyta.',
+        agentDefaultByRequest: 'Domyślnie agent pyta najpierw tylko wtedy, gdy prośba tego wymaga.',
         voiceRunsAtOnce: 'Gdy o to prosisz, agent głosowy robi to od razu. Gdy zaczyna coś sam, najpierw pyta.',
         managedTargetPlacementAsks: 'Agenci najpierw pytają, zanim umieszczą sesję w jednym z Twoich kontenerów. Wybierz „Dozwolone”, aby robili to bez pytania.',
         loosening: {
