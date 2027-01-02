@@ -30,9 +30,13 @@ export const DesignProposalDiscussionReceiptSchema: z.ZodUnion<[
     DesignProposalCreateResultSchema, DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema,
 ]);
 
-export const DesignProposalDecisionResultSchema = z.intersection(DocEditDecisionResultV1Schema, z.object({
+const decisionFacts = z.object({
     builtSettlement: z.discriminatedUnion('state', [
         z.object({ state: z.literal('settled') }),
         z.object({ state: z.literal('failed'), code: z.string(), message: z.string().optional(), historyIncomplete: z.literal(true).optional() }),
     ]).optional(),
-}));
+});
+
+export const DesignProposalDecisionResultSchema: z.ZodIntersection<
+    typeof DocEditDecisionResultV1Schema, typeof decisionFacts
+> = z.intersection(DocEditDecisionResultV1Schema, decisionFacts);
