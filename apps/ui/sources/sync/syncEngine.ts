@@ -545,6 +545,7 @@ import { retireLeavingSessions } from './domains/session/retention/leavingSessio
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchChanges, fetchCurrentChangesCursor, type ChangesReadError } from './api/session/apiChanges';
 import { InitialChangesCursor } from './runtime/orchestration/initialChangesCursor';
+import { publishActivePluginCollectionHomeReadRecovery } from './api/plugins/data/pluginCollectionChangeWatch';
 import {
     publishActivePluginCollectionUiQueryChanges,
     captureActivePluginCollectionUiQueryReset,
@@ -16972,11 +16973,13 @@ class Sync {
                   if (offer && this.offerPushedChangesPage === offer) this.offerPushedChangesPage = undefined;
               }
           };
+          let readAccountChangesOverHttp = false;
           const readChanges = async <Result extends { status: 'ok' | 'cursor-gone' } | ChangesReadError>(
               read: () => Promise<Result>,
           ): Promise<Result> => {
               if (!canReadChanges()) throw new SupersededOperationError();
               const result = await read();
+              if (result.status === 'ok') readAccountChangesOverHttp = true;
               if (result.status === 'error' && result.failure) {
                   paceChangesRetry(result.failure.kind === 'rate-limited' ? result.failure.retryAfterMs ?? 0 : 0);
               }
@@ -17652,6 +17655,11 @@ class Sync {
           if (coveredOutageSinceMs !== null && this.liveRevisionsMissedSinceMs === coveredOutageSinceMs) {
               this.liveRevisionsMissedSinceMs = null;
               this.announceRequestsMissedInOutage(sessionRecordChangeScope);
+              // The socket woke the readers already. Only an authenticated HTTP
+              // answer proves the reads that failed on that wake can try again.
+              if (!embedScope && readAccountChangesOverHttp && sessionRecordChangeScope) {
+                  publishActivePluginCollectionHomeReadRecovery(sessionRecordChangeScope);
+              }
           }
 
           if (catchUp.shouldPersistCursor) {

@@ -228,6 +228,7 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
             await waitForHomeGovernance(() => expect(connected).toHaveBeenCalled());
         } finally { unsubscribe(); }
     };
+    const allowCollectionRequests = () => { collectionFaultEnabled = false; };
     const invalidatePinsDuringOutage = async () => {
         const collectionId = 'user-marks';
         const contract = declaration.collectionContracts.find(entry => entry.collectionId === collectionId);
@@ -242,7 +243,7 @@ async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Pr
             }], undefined, scope);
         });
     };
-    return { reconnectHome, invalidatePinsDuringOutage, rosterQuery, pinsQuery, screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
+    return { reconnectHome, allowCollectionRequests, invalidatePinsDuringOutage, rosterQuery, pinsQuery, screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
 }
 
 const listFailure = 'The list could not be read';
@@ -316,6 +317,71 @@ it('rereads the mounted Tasks after a second Home return during the first recove
     const recovered = rosterQuery.mock.calls.length;
     await reconnectHome();
     expect(rosterQuery).toHaveBeenCalledTimes(recovered);
+});
+
+it.each(['with HTTP', 'before HTTP'] as const)('recovers the opening Tasks list when its socket returns %s', async order => {
+    const { screen, rosterQuery, reconnectHome, allowCollectionRequests, diagnostic } = await mountTasksWithHomeFailure(
+        undefined, undefined, { kind: 'transport' });
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(listFailure));
+    expect(screen.findHostByTestId('triage-tasks-first-run')).toBeNull();
+    const requests = () => rosterQuery.mock.calls.map(([request]) => JSON.stringify(request)).sort();
+    const openingReads = requests();
+    // The source controls and the list window each request their own roster page.
+    expect(new Set(openingReads).size).toBe(2);
+    rosterQuery.mockClear();
+
+    if (order === 'with HTTP') {
+        await reconnectHome();
+    } else {
+        const { CHANGES_AFTER_CURSOR_HTTP_HEADER } = await import('@happier-dev/protocol/changes');
+        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const reconnects = vi.fn();
+        onTestFinished(subscribeHomeAccountChange(event => {
+            if (event.source === 'connected' && event.changesCatchUp) reconnects();
+        }, { serverIds: [account.serverId], reconnect: { readNotCurrent: () => true } }));
+
+        let answerHome!: () => void;
+        const homeAnswer = new Promise<void>(resolve => { answerHome = resolve; });
+        onTestFinished(answerHome);
+        const catchUp = vi.fn();
+        account.home.answer(account.serverId, 'GET /v2/changes', { select: (_input, request) => {
+            catchUp();
+            const after = Number(new Headers(request.init?.headers).get(CHANGES_AFTER_CURSOR_HTTP_HEADER)
+                ?? new URL(request.url).searchParams.get('after') ?? 0);
+            return { body: { changes: [], nextCursor: after }, respondAfter: homeAnswer };
+        } });
+        account.home.answer(account.serverId, 'GET /v2/cursor', { select: () => {
+            catchUp();
+            return { body: { cursor: 1 }, respondAfter: homeAnswer };
+        } });
+
+        let failRereads!: () => void;
+        const rereadAnswers = new Promise<void>(resolve => { failRereads = resolve; });
+        onTestFinished(failRereads);
+        await reconnectHome(rereadAnswers);
+        await waitForHomeGovernance(() => expect(rosterQuery).toHaveBeenCalledOnce());
+        await act(async () => { failRereads(); });
+        await waitForHomeGovernance(() => {
+            expect(catchUp, diagnostic()).toHaveBeenCalled();
+            expect(requests()).toEqual(openingReads);
+            expect(screen.getTextContent(), diagnostic()).toContain(listFailure);
+        });
+        expect(screen.findHostByTestId('triage-tasks-first-run')).toBeNull();
+
+        const beforeCatchUp = storage.getState().lastSyncAt;
+        rosterQuery.mockClear();
+        allowCollectionRequests();
+        await act(async () => { answerHome(); });
+        await waitForHomeGovernance(() => expect(storage.getState().lastSyncAt, diagnostic()).not.toBe(beforeCatchUp));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('triage-tasks-first-run'), diagnostic()).not.toBeNull());
+        expect(reconnects).toHaveBeenCalledOnce();
+    }
+
+    await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId('triage-tasks-first-run'), diagnostic()).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain(listFailure);
+        expect(requests()).toEqual(openingReads);
+    });
 });
 
 it.each([false, true])('repeats the mounted Collection read once when Home returns (already away at open: %s)', async whileOpening => {

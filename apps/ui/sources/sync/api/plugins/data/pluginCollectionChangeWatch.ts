@@ -93,8 +93,7 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
             // and reconnects. On the primary Home the feed covers changes, and
             // the reconnect only wakes a read the observation missed.
             if (event.source === 'connected' && event.changesCatchUp) {
-                watch.reconnectRevision++;
-                if (watch.pendingInvalidation === 'reconnect') notifyWatches([watch]);
+                wakeUnavailableCollectionRead(watch);
                 return;
             }
             if ((event.source !== 'socket' && event.source !== 'connected') || event.changesCatchUp) return;
@@ -111,6 +110,18 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
     retirement = input.lifetime.onRetire(dispose);
     if (!input.lifetime.isCurrent()) dispose();
     return Object.freeze({ dispose });
+}
+
+function wakeUnavailableCollectionRead(watch: ActivePluginCollectionChangeWatch): void {
+    watch.reconnectRevision++;
+    if (watch.pendingInvalidation === 'reconnect') notifyWatches([watch]);
+}
+
+/** A socket may reconnect before the Home can answer Account reads. */
+export function publishActivePluginCollectionHomeReadRecovery(scope: ServerAccountScope): void {
+    for (const watch of watchesForAccount(scope)) {
+        if (watch.collectionId !== undefined) wakeUnavailableCollectionRead(watch);
+    }
 }
 
 type CollectionReadSelection =
