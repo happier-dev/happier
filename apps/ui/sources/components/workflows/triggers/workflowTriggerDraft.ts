@@ -1,6 +1,12 @@
+import { resolveAutomationEventPayloadSchemaPathV1 } from '@happier-dev/protocol/automations/automationEventV1';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { createWorkflowReferenceMapper, rewriteWorkflowBlockReferences, rewriteWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
-import { createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { createWorkflowActionTriggerEventDeclarationV1, formatWorkflowTriggerEventIdentityV1, readWorkflowSessionAttentionEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AutomationTriggerDefinition, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -385,15 +391,78 @@ export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, dra
     return rows;
 }
 
+/** Preserve operands whose source still exists and move the ones the replacement can supply. */
+export function rebindWorkflowTriggerEventValues(
+    definition: WorkflowEditorDraft,
+    set: WorkflowTriggerSetV1 | null,
+    before: WorkflowTriggerDraft,
+    after: WorkflowTriggerDraft,
+): WorkflowEditorDraft {
+    if (!set || !Object.values(after.updates).some(update => update.trigger?.kind === 'pluginEvent')) return definition;
+    const changes = new Map<string, { event: PluginContributionIdentityV1; before: PluginJsonSchemaV2; after: PluginJsonSchemaV2 } | null>();
+    const nextRows = projectWorkflowTriggerRows(set, after);
+    const previousRows = new Map(projectWorkflowTriggerRows(set, before).map(row => [row.key, row]));
+    const retainedEvents = new Set(nextRows.flatMap(row => row.trigger.kind === 'pluginEvent'
+        ? [formatWorkflowTriggerEventIdentityV1(row.trigger.eventRef)] : []));
+    for (const row of nextRows) {
+        const previous = previousRows.get(row.key);
+        if (row.kind !== 'saved' || row.trigger.kind !== 'pluginEvent' || previous?.trigger.kind !== 'pluginEvent') continue;
+        const key = formatWorkflowTriggerEventIdentityV1(previous.trigger.eventRef);
+        if (retainedEvents.has(key)) continue;
+        const event = row.trigger.eventRef;
+        const existing = changes.get(key);
+        if (!row.payloadSchema || !previous.payloadSchema || event.pluginId !== previous.trigger.eventRef.pluginId
+            || existing === null || (existing !== undefined && !sameStrictJsonValue(existing.event, event))) {
+            changes.set(key, null);
+        } else {
+            changes.set(key, { event, before: previous.payloadSchema, after: row.payloadSchema });
+        }
+    }
+    if (!Array.from(changes.values()).some(Boolean)) return definition;
+
+    const keep = <T>(value: T): T => value;
+    const reference = (value: WorkflowValueReference): WorkflowValueReference => {
+        if (value.kind !== 'trigger_event' || !value.path.length || value.path.some(segment => typeof segment !== 'string')) return value;
+        const change = changes.get(formatWorkflowTriggerEventIdentityV1(value.event));
+        if (!change) return value;
+        const pointer = '/' + value.path.map(segment => String(segment).replace(/~/gu, '~0').replace(/\//gu, '~1')).join('/');
+        const beforeField = resolveAutomationEventPayloadSchemaPathV1(change.before, pointer);
+        const afterField = resolveAutomationEventPayloadSchemaPathV1(change.after, pointer);
+        return beforeField.length > 0 && sameStrictJsonValue(beforeField, afterField) ? { ...value, event: change.event } : value;
+    };
+    const next = rewriteWorkflowBlocks(definition, block => {
+        let changed = false;
+        const rewritten = rewriteWorkflowBlockReferences(block, {
+            producer: keep, inputName: keep, child: keep,
+            reference: value => {
+                const replacement = reference(value);
+                changed ||= replacement !== value;
+                return replacement;
+            },
+        });
+        return changed ? rewritten : block;
+    });
+    const observation = definition.observationFingerprint;
+    if (observation === undefined) return next;
+    const mapped = createWorkflowReferenceMapper({ reference, producer: keep }).reference(observation);
+    return mapped === observation ? next : { ...next, observationFingerprint: mapped };
+}
+
 /** One draft membership projection supplies both editor validation and save intent. */
 export function projectWorkflowTriggerEvents(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): Readonly<{
     triggerEvents: readonly WorkflowTriggerEventDeclarationV1[];
     intendedTriggers: readonly WorkflowIntendedTriggerV1[];
+    replacedTriggerEvents: readonly PluginContributionIdentityV1[];
 }> {
     const triggerEvents: WorkflowTriggerEventDeclarationV1[] = [];
     const intendedTriggers: WorkflowIntendedTriggerV1[] = [];
+    const replacedTriggerEvents: PluginContributionIdentityV1[] = [];
     for (const row of projectWorkflowTriggerRows(set, draft)) {
         const trigger = row.trigger;
+        if (row.kind === 'saved' && row.savedTrigger.kind === 'pluginEvent'
+            && (trigger.kind !== 'pluginEvent' || !sameStrictJsonValue(row.savedTrigger.eventRef, trigger.eventRef))) {
+            replacedTriggerEvents.push(row.savedTrigger.eventRef);
+        }
         if (trigger.kind === 'action' && 'phase' in trigger) {
             triggerEvents.push(createWorkflowActionTriggerEventDeclarationV1(trigger.phase));
             intendedTriggers.push({ kind: trigger.kind, phase: trigger.phase, actionIds: trigger.actionIds });
@@ -417,7 +486,7 @@ export function projectWorkflowTriggerEvents(set: WorkflowTriggerSetV1 | null, d
             intendedTriggers.push({ kind: 'pluginEvent', automationId: set.automationId, triggerId: row.triggerId, eventRef: trigger.eventRef });
         }
     }
-    return { triggerEvents, intendedTriggers };
+    return { triggerEvents, intendedTriggers, replacedTriggerEvents };
 }
 
 export type WorkflowTriggerWriter = Readonly<{

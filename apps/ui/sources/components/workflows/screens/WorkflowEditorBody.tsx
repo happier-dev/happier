@@ -468,6 +468,7 @@ type WorkflowFirstCardId = typeof WORKFLOW_WHEN_CARD_ID | typeof WORKFLOW_HOW_WH
 export type WorkflowEditorBodyProps = Readonly<{
     saveStepIssues?: Readonly<{ draft: WorkflowEditorDraft; issues: readonly WorkflowValidationIssue[] }>;
     triggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['triggerEvents'];
+    replacedTriggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['replacedTriggerEvents'];
     /** How the workflow starts, so each step can say which approval profile it really gets. */
     approvals?: WorkflowStepPlace['approvals'];
     accountLifetime?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScopeLifetime | null;
@@ -740,6 +741,7 @@ export function validateWorkflowEditorPage(draft: WorkflowEditorDraft, input: Re
     stagedAttachments: ReturnType<ReturnType<typeof useWorkflowEditorComposerCustody>['readStagedAttachments']>;
     authoringFacts: SessionAuthoringControlFacts | undefined;
     triggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['triggerEvents'];
+    replacedTriggerEvents?: NonNullable<Parameters<typeof validateWorkflowEditorDraft>[1]>['replacedTriggerEvents'];
 }>): WorkflowDraftValidation {
     const targetIssues: WorkflowValidationIssue[] = [];
     // Device-local staged bytes cannot reach a stored definition, and the
@@ -782,6 +784,7 @@ export function validateWorkflowEditorPage(draft: WorkflowEditorDraft, input: Re
     }
     return validateWorkflowEditorDraft(draft, {
         triggerEvents: input.triggerEvents,
+        replacedTriggerEvents: input.replacedTriggerEvents,
         targetValidation: input.authoringFacts === undefined ? 'unavailable' : 'checked',
         targetIssues,
     });
@@ -1346,13 +1349,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             if (last?.draft === draft) return last.validation;
             const validation = validateWorkflowEditorPage(draft, {
                 stagedAttachments: composerCustody.readStagedAttachments(), authoringFacts: props.authoringFacts,
-                triggerEvents: props.triggerEvents,
+                triggerEvents: props.triggerEvents, replacedTriggerEvents: props.replacedTriggerEvents,
             });
             last = { draft, validation };
             return validation;
         };
         // The staged key is the custody's change signal for `readStagedAttachments`.
-    }, [composerCustody, props.authoringFacts, props.triggerEvents, stagedAttachmentKey]);
+    }, [composerCustody, props.authoringFacts, props.triggerEvents, props.replacedTriggerEvents, stagedAttachmentKey]);
     const { saveStepIssues } = props;
     const hasSaveStepIssues = useWorkflowEditorSelector(draftStore, draft => saveStepIssues?.draft === draft);
     // A refusal informs the submitted draft's step displays. Retry still validates the current draft locally.
@@ -1363,7 +1366,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             return draft === saveStepIssues.draft ? { ...validation, issues: [...saveStepIssues.issues, ...validation.issues] } : validation;
         };
     }, [readLocalValidation, saveStepIssues]);
-    const revealIssues = !hasPageCommands || issuesRevealed || hasSaveStepIssues;
+    const hasMissingEventValues = useWorkflowEditorSelector(draftStore, draft => !!props.replacedTriggerEvents?.length
+        && readLocalValidation(draft).issues.some(issue => issue.code === 'missing_required_input' && issue.path.endsWith('/event')));
+    const revealIssues = !hasPageCommands || issuesRevealed || hasSaveStepIssues || hasMissingEventValues;
     const resolveBlockLabel = React.useCallback((blockId: string): string => {
         const block = findWorkflowBlock(readDraft(), blockId);
         return block === null ? blockId : workflowBlockReferenceLabel(block);

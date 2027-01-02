@@ -408,6 +408,7 @@ type WalkState = {
   readonly definition: WorkflowDefinitionV1;
   readonly allowOutsideServiceRecording?: boolean;
   readonly triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
+  readonly replacedTriggerEvents?: ValidateWorkflowDefinitionOptions['replacedTriggerEvents'];
   readonly issues: WorkflowValidationIssue[];
   readonly seenIds: Map<string, string>;
   readonly workflowInputByName: ReadonlyMap<string, WorkflowInputDefinition>;
@@ -551,7 +552,9 @@ function validateValueReference(
       // Stored reads are structural. Save passes the intended/current trigger set explicitly.
       if (state.triggerEvents === undefined) return;
       const declared = state.triggerEvents.find(candidate => sameStrictJsonValue(candidate.event, reference.event));
-      if (!declared || declared.payloadSchema === null) {
+      if (!declared && state.replacedTriggerEvents?.some(event => sameStrictJsonValue(event, reference.event))) {
+        state.issues.push(issue('missing_required_input', joinPath(path, 'event'), 'The replaced Event no longer supplies this value.', blockId));
+      } else if (!declared || declared.payloadSchema === null) {
         state.issues.push({ ...issue('missing_reference', path, 'The Event declaration is unavailable in this workflow trigger set.', blockId), severity: 'warning' });
       } else {
         const pointer = joinPath('', ...reference.path);
@@ -1712,6 +1715,8 @@ export type ValidateWorkflowDefinitionOptions = Readonly<{
   forStart?: true;
   allowOutsideServiceRecording?: boolean;
   triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
+  /** A saved Event replaced in this edit must no longer be the sole source of any operand. */
+  replacedTriggerEvents?: readonly WorkflowTriggerEventDeclarationV1['event'][];
   /** Trusted host context; used only when the definition supplies no effective value. */
   context?: WorkflowIngressContextV1;
   /**
@@ -1781,6 +1786,7 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, options: Valida
     definition,
     allowOutsideServiceRecording: options.allowOutsideServiceRecording,
     triggerEvents: options.triggerEvents,
+    replacedTriggerEvents: options.replacedTriggerEvents,
     issues: [],
     seenIds: new Map<string, string>(),
     workflowInputByName: new Map(definition.inputs.map((declared) => [declared.name, declared])),

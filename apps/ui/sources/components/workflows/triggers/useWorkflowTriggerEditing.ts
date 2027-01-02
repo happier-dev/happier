@@ -106,6 +106,7 @@ export type WorkflowTriggerEditing = Readonly<{
     draft: WorkflowTriggerDraft;
     readDraft: () => WorkflowTriggerDraft;
     triggerEvents: readonly WorkflowValueEventDeclaration[] | undefined;
+    replacedTriggerEvents: ReturnType<typeof projectWorkflowTriggerEvents>['replacedTriggerEvents'] | undefined;
     eventOptions: readonly WorkflowTriggerEventOption[];
     /** An Event or Action trigger on screen is not set up yet, so the values it will give are not declared. */
     valuesNeedSetup: boolean;
@@ -528,6 +529,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
     return { set, sessionRows, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents, eventOptions, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
+        replacedTriggerEvents: eventProjection?.replacedTriggerEvents,
         inputText, hasInvalidInputText, dirty: inputTextInvalid || !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, hasExpiredOnceTime, save };
 }

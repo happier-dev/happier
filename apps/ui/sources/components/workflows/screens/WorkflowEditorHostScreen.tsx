@@ -163,7 +163,7 @@ import { readWorkflowFolderWatchProject } from '../events/workflowFolderEventFac
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { useWorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
-import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, moveWorkflowTriggersWithWhere, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerAddPlacement, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
+import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, moveWorkflowTriggersWithWhere, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, rebindWorkflowTriggerEventValues, readWorkflowTriggerAddPlacement, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
 import { formatTriggerResultDecides } from '../triggers/formatTriggerSummary';
 import { useWorkflowEditorHistory, useWorkflowEditorHistoryLabels, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { useWorkflowDebugOccurrence } from '../editor/stepIo/useWorkflowDebugOccurrence';
@@ -1924,7 +1924,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return (async (): Promise<WorkflowDraftMutationResultV1 | ActionApprovalRequestCreatedResult> => {
             let persisted: WorkflowEditorSavedRevision | null = saved;
             let preparedDraft;
-            let eventProjection = { triggerEvents: triggers.triggerEvents, intendedTriggers: triggers.intendedTriggers };
+            let eventProjection = { triggerEvents: triggers.triggerEvents, intendedTriggers: triggers.intendedTriggers,
+                replacedTriggerEvents: canEditDefinition ? triggers.replacedTriggerEvents : undefined };
             try {
                 if (!caller && createOwner && (copying || !persisted) && !retainedCreate) {
                     const authored = buildWorkflowDefinitionCandidate(draft);
@@ -1981,11 +1982,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     draftRevision = history.getRevision();
                 }
                 const triggerDraft = preparedDraft ?? triggers.draft;
-                const validation = validateWorkflowEditorDraft(draft, { triggerEvents: eventProjection.triggerEvents });
+                const validation = validateWorkflowEditorDraft(draft, {
+                    triggerEvents: eventProjection.triggerEvents, replacedTriggerEvents: eventProjection.replacedTriggerEvents,
+                });
                 if (!validation.valid || validation.normalizedDefinition === undefined) {
                     const enablingTrigger = triggerDraft.adds.some(row => row.trigger.enabled)
                         || triggers.set?.triggers.some(row => !row.enabled && triggerDraft.updates[row.id]?.enabled === true);
-                    if (definitionChanged || enablingTrigger) {
+                    const missingEventValue = validation.issues.some(entry => entry.code === 'missing_required_input' && entry.path.endsWith('/event'));
+                    if (definitionChanged || enablingTrigger || missingEventValue) {
                         setSaveFailure(t('workflows.save.failedBody'));
                         return { status: 'refused', reason: 'invalid_workflow' };
                     }
@@ -3074,6 +3078,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const result = applyWorkflowDefinitionEditsV1(current.draft, edit.ops ?? []);
         if (!result.ok) return { status: 'refused', reason: result.issue.code, draftRevision: revision };
         let settings = edit.settings;
+        const previousTriggerDraft = triggers.readDraft();
         if (edit.triggerEdit !== undefined) {
             const { clientId } = edit.triggerEdit;
             const incomplete = current.incompleteTriggers;
@@ -3115,8 +3120,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             return { status: 'refused', reason: error instanceof WorkflowTriggerSnapshotRestoreError
                 ? error.code : 'invalid_trigger_snapshot', draftRevision: revision };
         }
-        const nextDraft = settings?.triggers === undefined ? result.draft
-            : bindWorkflowPullRequestReviewSourceEvent(result.draft, current.triggers, settings.triggers);
+        const rebound = edit.settings?.triggers !== undefined && canEditDefinition
+            ? rebindWorkflowTriggerEventValues(result.draft, triggers.set, previousTriggerDraft, triggers.readDraft()) : result.draft;
+        const nextDraft = settings?.triggers === undefined ? rebound
+            : bindWorkflowPullRequestReviewSourceEvent(rebound, current.triggers, settings.triggers);
         const resultSelected = edit.ops?.some(op => op.kind === 'set_final_output') === true;
         if (!changeSnapshot({ draft: nextDraft, ...settings }, label, committed, resultSelected)) {
             return { status: 'unchanged', draftRevision: revision };
@@ -3135,7 +3142,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             const current = snapshotRef.current;
             const scope = authoringHost.sessionBindingScope;
             if (!current || !scope) return null;
-            const validation = validateWorkflowEditorDraft(current.draft, { triggerEvents: triggers.triggerEvents });
+            const validation = validateWorkflowEditorDraft(current.draft, { triggerEvents: triggers.triggerEvents,
+                replacedTriggerEvents: canEditDefinition ? triggers.replacedTriggerEvents : undefined });
             return WorkflowMountedDraftV1Schema.parse({ scope, draftId: current.draft.draftId, name: current.draft.name,
                 definition: projectMountedWorkflowDraftDefinition(current.draft),
                 blockLabels: walkWorkflowBlocks(current.draft.blocks).map(block => ({ id: block.id, label: workflowBlockReferenceLabel(block) })),
@@ -3763,6 +3771,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             {scheduleNotice ? <Text>{scheduleNotice}</Text> : null}
             <WorkflowEditorBody
                 triggerEvents={triggers.triggerEvents}
+                replacedTriggerEvents={canEditDefinition ? triggers.replacedTriggerEvents : undefined}
                 createOwnerField={sourceKind === 'new' && saved === null && !hasStoreBundle && activeAccountScope ? <ArtifactCreateOwnerField
                     serverId={activeAccountScope.serverId} testID="workflow-editor:create-owner" owner={createOwner}
                     onChange={setCreateOwner} disabled={savePending} /> : undefined}

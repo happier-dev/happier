@@ -511,6 +511,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             title={props.status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading')}
             {...(props.status === 'failed' ? { action: { testID: `${props.testIDPrefix}-triggers-read-retry`, label: t('workflows.triggers.popover.tryAgain'), onPress: props.onRetry } } : {})} />
     );
+    const readsMcpDeclaration = !legacy && rows.some(row => row.kind === 'saved' && edits[row.key] === undefined
+        && row.trigger.kind === 'pluginEvent' && row.trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1);
+    const mcpCatalog = useMcpServerCatalogForServer(lifetime?.scope.serverId, readsMcpDeclaration, lifetime?.scope);
     if (legacy && props.set) {
         const set = props.set;
         const removedTriggerIds = new Set(props.draft.removes);
@@ -565,8 +568,12 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             return { ...current, edits: next === null ? { ...rest, [row.key]: when } : rest };
         };
         if (next !== null) change(next, update);
-        else if (row.kind === 'saved') change(editWorkflowTriggerDraft(props.draft, { kind: 'discardWhen', triggerId: row.triggerId,
-            wasSchedule: row.savedTrigger.kind === 'schedule' }), update);
+        else if (row.kind === 'saved') {
+            // Keep the last complete Event as the operand source until its replacement has a declaration.
+            change(row.trigger.kind === 'pluginEvent' ? props.draft
+                : editWorkflowTriggerDraft(props.draft, { kind: 'discardWhen', triggerId: row.triggerId,
+                    wasSchedule: row.savedTrigger.kind === 'schedule' }), update);
+        }
     };
     const editPending = (clientId: string, when: TriggerWhenValue) => {
         rememberScheduleMode(`new:${clientId}`, when);
@@ -657,9 +664,6 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             hold={set.enabled ? readTriggerScheduleHold(set, row.triggerId) : undefined}
             triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} />;
     };
-    const readsMcpDeclaration = rows.some(row => row.kind === 'saved' && edits[row.key] === undefined
-        && row.trigger.kind === 'pluginEvent' && row.trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1);
-    const mcpCatalog = useMcpServerCatalogForServer(lifetime?.scope.serverId, readsMcpDeclaration, lifetime?.scope);
     const eventSourceIssues = rows.map((row, index) => {
         const when = rowWhens[index];
         const removal = when?.kind === 'pluginEvent' ? formatAutomationSourceRemoval(when.sourceStatus) : null;
@@ -731,8 +735,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         savedScheduleHold: readTriggerScheduleHold(props.set, row.kind === 'saved' ? row.triggerId : null),
                         spentOnce: presentSpentOnceSchedule(row.trigger) } : {})}
                     {...(isViewOnlySubjectTrigger(row.trigger, when, edited !== undefined) ? { viewOnlySubject: true } : {})}
-                    {...(row.kind === 'saved' && props.set && row.trigger.kind === 'pluginEvent'
+                    {...(edited === undefined && row.kind === 'saved' && props.set && row.trigger === row.savedTrigger && row.trigger.kind === 'pluginEvent'
                         ? { eventEdit: { automationId: props.set.automationId, triggerId: row.triggerId } } : {})}
+                    initialEventSeed={edited === undefined ? undefined : repositoryEventSeed}
                     {...(props.onEditSeedApplied ? { onEditSeedApplied: props.onEditSeedApplied } : {})}
                     onChangeWhen={(next) => editRow(row, next)}
                     onRemove={() => removeRow(row)}

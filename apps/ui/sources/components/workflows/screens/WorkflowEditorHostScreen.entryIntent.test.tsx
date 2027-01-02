@@ -1,3 +1,4 @@
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import * as React from 'react';
@@ -2227,4 +2228,131 @@ it('collects only open issues assigned to the viewer from the visible connection
         { id: expect.any(String), sourceId: 'linear', label: 'SHOP-20', title: 'Issue 20' },
     ]);
     expect(collectAssignmentExamples([], sourceIds)).toEqual([]);
+});
+
+describe('changing a saved Event start', () => {
+    const created = { pluginId: 'happier.triage', localId: 'task-created' };
+    const labeled = { pluginId: 'happier.triage', localId: 'task-labeled' };
+    const ready = { pluginId: 'happier.triage', localId: 'task-ready' };
+    const assigned = { pluginId: 'happier.linear', localId: 'automation/issue-assigned-v1' };
+    const task: PluginJsonSchemaV2 = { type: 'object', properties: { ownerAccountId: { type: 'string' }, taskId: { type: 'string' } },
+        required: ['ownerAccountId', 'taskId'], additionalProperties: false };
+    const taskPayload: PluginJsonSchemaV2 = { type: 'object', properties: { task }, required: ['task'], additionalProperties: false };
+    const labeledPayload: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false, properties: { task, labels: { type: 'array', items: { type: 'string' } } },
+        required: ['task', 'labels'] };
+    const issuePayload: PluginJsonSchemaV2 = { type: 'object', properties: { issue: { type: 'object', properties: { id: { type: 'string' } } } } };
+    const reference = (event: typeof created, ...path: string[]) => ({ kind: 'trigger_event' as const, event, path });
+    const trigger = (eventRef: typeof created) => ({ kind: 'pluginEvent', enabled: true, eventRef,
+        sourceInstanceId: 'saved-source', sourceContractVersion: 1, displayLabel: 'Saved source', sourceConfig: { v: 1 },
+        maximumObservationAgeMs: null, filter: null, observationTransport: {
+            kind: 'checkpointedPull', watcherMaterializationRef: {
+                pluginId: eventRef.pluginId, machineId: 'machine-1', materializationId: 'installation',
+            },
+        } } as const);
+
+    async function open(events: typeof created[], references: ReturnType<typeof reference>[][]) {
+        const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { WorkflowTriggerSentenceLines } = await import('../triggers/WorkflowTriggerSentenceLines');
+        const { TriggerPluginEventRows } = await import('../triggers/TriggerPluginEventRows');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the editor Account');
+        const machine = createMachineFixture({ id: 'machine-1', accessClass: 'full', active: true, activeAt: Date.now() });
+        const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: lifetime.scope.accountId, machine });
+        home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine: machineRow } });
+        home.answer(serverId, `GET /v1/machines/${machine.id}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
+            machineId: machine.id, custodian: machineRow.access.custodian, access: machineRow.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        }) });
+        await publishMachineInventoryForTest(lifetime.scope, [machine]);
+        const automationId = '00000000-0000-4000-8000-000000000311';
+        const ids = events.map((_, i) => AutomationTriggerIdSchema.parse(`00000000-0000-4000-8000-00000000032${i}`));
+        const declarations = [
+            { event: created, payloadSchema: taskPayload }, { event: ready, payloadSchema: taskPayload },
+            { event: labeled, payloadSchema: labeledPayload }, { event: assigned, payloadSchema: issuePayload },
+        ];
+        const automation = createWorkflowAutomationHttpBoundary();
+        const initial = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, workflowDefinitionId: SECOND_DEFINITION_ID });
+        automation.rows.set(automationId, { ...initial,
+            triggers: events.map((event, i) => ({
+                ...createWorkflowAutomationTriggerDetailFixture(automationId, { triggerId: ids[i]!, trigger: trigger(event) }),
+                payloadSchema: declarations.find(declaration => declaration.event === event)?.payloadSchema ?? null,
+            })) });
+        for (const route of ['POST /v3/automations/query', 'GET /v3/automations', `GET /v3/automations/${automationId}`]) {
+            home.answer(serverId, route, { select: async (_input, request) => {
+                const response = await automation.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected an Automation HTTP request');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        await createWorkflowDefinition({ definitionId: SECOND_DEFINITION_ID, metadata: { title: 'Event change' },
+            definition: createWorkflowDefinitionFixture({ blocks: references.map((input, i) => ({
+                kind: 'code', id: `check-${i}`, code: 'return input[0]', input,
+            })) }) });
+        const screen = await renderScreen(<WorkflowEditorHostScreen accountLifetime={lifetime}
+            source={{ kind: 'saved', definitionId: SECOND_DEFINITION_ID }} />, { wrapper: EditorPaneWrapper });
+        onTestFinished(async () => { await screen.unmount(); });
+        const body = () => screen.findByType<typeof WorkflowEditorBody>(WorkflowEditorBody).props;
+        await waitForHomeGovernance(() => expect(body().draftStore.get().name).toBe('Event change'));
+        await act(async () => { body().onChangeView('sentence'); });
+        const rowKey = `saved:${ids[0]}`;
+        const detailId = `workflow-editor-sentence-trigger:${rowKey}-detail`;
+        const configId = `workflow-editor-trigger:${rowKey}-configure-event`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(detailId)).not.toBeNull());
+        await waitForHomeGovernance(() => expect(body().triggerEvents).toEqual(
+            declarations.filter(({ event }) => events.includes(event)),
+        ));
+        const select = async (event: typeof created) => {
+            const lines = screen.findAllByType(WorkflowTriggerSentenceLines).flatMap(node => node.props.lines);
+            const row = lines.find(line => line.key === rowKey);
+            if (!row) throw new Error('Expected the saved Event sentence');
+            await act(async () => { row.onSelectStart(`event:${event.pluginId}/${event.localId}`); });
+        };
+        const complete = async (event: typeof created, payloadSchema: PluginJsonSchemaV2) => {
+            const rows = screen.findAllByType(TriggerPluginEventRows).find(node => node.props.testID === `workflow-editor-trigger:${rowKey}`);
+            if (!rows) throw new Error('Expected the trigger detail to be open');
+            await act(async () => { rows.props.onChange({ kind: 'pluginEvent', value: trigger(event), payloadSchema }); });
+        };
+        return { body, screen, select, detailId, configId, complete };
+    }
+
+    it('moves Task values to Task ready and undoes the change with the other starts intact', async () => {
+        const { body, screen, select, detailId, complete } = await open([created, labeled, assigned], [
+            [reference(created, 'task', 'taskId')], [reference(labeled, 'labels')], [reference(assigned, 'issue', 'id')],
+        ]);
+        const inputs = () => body().draftStore.get().blocks.map(block => block.kind === 'code' ? block.input : null);
+        const before = inputs();
+        await select(ready);
+        await screen.pressByTestIdAsync(detailId);
+        await complete(ready, taskPayload);
+        expect(inputs()).toEqual([[reference(ready, 'task', 'taskId')], before[1], before[2]]);
+        await act(async () => { body().history?.undo(); });
+        expect(inputs()).toEqual(before);
+    });
+
+    it('marks a value the replacement Event does not provide before Save', async () => {
+        const { body, screen, select, detailId, complete } = await open([labeled], [
+            [reference(labeled, 'task', 'taskId')], [reference(labeled, 'labels')],
+        ]);
+        await select(ready);
+        await screen.pressByTestIdAsync(detailId);
+        await complete(ready, taskPayload);
+        await act(async () => { body().onChangeView('flow'); });
+        expect(screen.findByTestId('workflow-editor-flow-node-check-0-issue')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-flow-node-check-1-issue')?.props.accessibilityRole).toBe('alert');
+    });
+
+    it('opens fresh Source setup when a saved Event is replaced by another Event', async () => {
+        const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
+        const { screen, select, detailId, configId } = await open([created], [[reference(created, 'task', 'taskId')]]);
+        await select(ready);
+        await screen.pressByTestIdAsync(detailId);
+        await screen.pressByTestIdAsync(configId);
+        await waitForHomeGovernance(() => expect(screen.findAllByType(PluginEventAutomationEditor).map(node => ({
+            event: node.props.initialEventRef, seed: node.props.seed,
+        }))).toEqual([{ event: ready, seed: null }]));
+    });
 });
