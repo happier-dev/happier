@@ -34,11 +34,12 @@ import type {
  * (a reset Team model connection). `blocked`: a message the Agent couldn't take now. `behindBlocked`: a message that waits behind one whose delivery is unclear. `firstRefused` / `firstUnknown`: a new Session's first message that wasn't sent,
  * or whose delivery nobody confirmed. `answer`: another Session's answer, waiting for the next turn. `workerReturn` / `workerFailed` / `workerSilent`: a started Session or Workflow came back, with a result, failed, or without one. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
  * `signInNeeded` / `signInNeededTwice`: the Session needs its account signed in again, with the Session's step under the message; `longBlocked`: a long message folded so its step stays in view.
+ * `startRefused`: the computer couldn't start the stopped Session for the first message; the next one waits behind it.
  * `collecting`: messages from other Sessions wait two minutes for a resting Session.
  * `run` / `runCopy` / `runFailed` / `wake` / `ready`: the Session's machine run above its queued message
  * (machine-pick-1204 group G), from the creation and wake projections at fixture progress.
  */
-export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'behindBlocked', 'signInNeeded', 'signInNeededTwice', 'longBlocked', 'firstRefused', 'firstUnknown', 'answer', 'workerReturn', 'workerFailed', 'workerSilent', 'approvalResult',
+export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'behindBlocked', 'signInNeeded', 'signInNeededTwice', 'longBlocked', 'startRefused', 'firstRefused', 'firstUnknown', 'answer', 'workerReturn', 'workerFailed', 'workerSilent', 'approvalResult',
   'collecting', 'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
 export type PendingMessagesScene = (typeof PENDING_MESSAGES_SCENES)[number];
 
@@ -144,6 +145,10 @@ const SIGN_IN_NEEDED: readonly PendingMessage[] = ['Say hello and tell me the da
 const LONG_BLOCKED: readonly PendingMessage[] = [{
   ...BLOCKED[0]!, text: Array.from({ length: 12 }, (_, index) => `${index + 1}. Check the refund flow for order type ${index + 1}, note what the customer sees, and compare it with the policy page.`).join('\n'),
 }];
+const START_REFUSED: readonly PendingMessage[] = [{
+  ...queuedMessage('dev-start-refused-1', 'Run the integration suite and tell me which tests still fail.', 8),
+  pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable',
+}, queuedMessage('dev-start-refused-2', 'Then draft the release notes for the billing fix.', 9)];
 const STOPPED: readonly PendingMessage[] = MESSAGES.slice(0, 1);
 const RUN_MESSAGES: readonly PendingMessage[] = [
   queuedMessage('dev-pending-run', 'Fix the flaky checkout test and open a PR against main.', 6),
@@ -189,6 +194,7 @@ function sceneMessages(scene: PendingMessagesScene): readonly PendingMessage[] {
   if (scene === 'signInNeeded') return SIGN_IN_NEEDED.slice(0, 1);
   if (scene === 'signInNeededTwice') return SIGN_IN_NEEDED;
   if (scene === 'longBlocked') return LONG_BLOCKED;
+  if (scene === 'startRefused') return START_REFUSED;
   if (scene === 'answer') return ANSWER;
   if (scene === 'workerReturn' || scene === 'workerFailed' || scene === 'workerSilent') return workerReturn(WORKER_RETURNS[scene]);
   if (scene === 'collecting') return COLLECTING;
@@ -224,9 +230,12 @@ function useSeededSession(
       id: SESSION_ID,
       serverId,
       active: false,
-      metadata: (scene === 'stopped'
+      metadata: (scene === 'stopped' || scene === 'startRefused'
         ? writeSessionExplicitStopV1ToMetadata(metadata, { v: 1, cause: 'explicit_stop', requestId: 'dev-stop', requestedAtMs: 1 })
         : metadata) as Session['metadata'],
+      ...(scene === 'startRefused' ? { activeAt: 1,
+        pendingActivationAuthorization: { requestId: START_REFUSED[0]!.id, requestedAt: 2, status: 'failed', failureCode: 'runtime_start_failed' },
+        pendingActivationFailureDetails: { reason: 'identity-unavailable' } } as const : {}),
       ...(scene === 'collecting' ? { agentState: { collectUntilMs: Date.now() + 120_000 } } : {}),
     });
     const state = storage.getState();

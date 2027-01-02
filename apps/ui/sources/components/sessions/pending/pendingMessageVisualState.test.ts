@@ -679,19 +679,32 @@ describe('getPendingMessageVisualState', () => {
             .toBe('session.pendingMessages.deliveryBlockedReasons.targetUnavailable');
     });
 
-    it('says that the computer keeps no start of this Session, and offers a new Session', () => {
+    it('keeps an exact retry for a bare identity refusal and keeps the repair for a known cause', () => {
         const blocked = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' });
         const session = { active: false, activeAt: 1, pendingActivationFailureDetails: { reason: 'identity-unavailable' as const },
             pendingActivationAuthorization: { status: 'failed' as const, failureCode: 'runtime_start_failed' as const,
                 requestId: blocked.localId ?? blocked.id, requestedAt: 2 } };
-        const said = { message: t('session.pendingMessages.deliveryBlockedReasons.startNotPossible'), recovery: 'new_session' };
-        expect(resolveSessionDeliveryFailure([blocked], session, false)).toEqual(said);
-        expect(getPendingMessageVisualState(blocked, { session }).deliveryBlockedPresentation).toMatchObject(said);
+        expect(resolveSessionDeliveryFailure([blocked], session, false)).toBeNull();
+        // The row itself says both ways on: try again, or take the words to a new Session.
+        const refused = getPendingMessageVisualState(blocked, { session });
+        expect(refused.deliveryBlockedPresentation?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.startNotPossible'));
+        expect(pendingMessageStatesBlockedReason(refused)).toBe(true);
+        // Once the Session runs again, that start is over.
+        expect(getPendingMessageVisualState(blocked, { session: { ...session, active: true } }).deliveryBlockedPresentation)
+            .toEqual({ labelKey: 'session.pendingMessages.discarded.failedTitle', isUnknown: false });
+        const typed = { ...session, pendingActivationFailureDetails: { ...session.pendingActivationFailureDetails,
+            runtimeReason: 'saved_secret_unavailable' as const } };
+        expect(resolveSessionDeliveryFailure([blocked], typed, false)).toMatchObject({ recovery: 'new_session' });
         // Another message's refusal, or one with its own cause, keeps the words it had.
         for (const other of [
             { ...session, pendingActivationAuthorization: { ...session.pendingActivationAuthorization, requestId: 'earlier' } },
             { ...session, pendingActivationFailureDetails: { reason: 'identity-unavailable' as const, runtimeReason: 'encryption_material_unavailable' as const } },
-        ]) expect(getPendingMessageVisualState(blocked, { session: other }).deliveryBlockedPresentation?.recovery).toBeUndefined();
+            { ...session, pendingActivationFailureDetails: { reason: 'identity-unavailable' as const, spawnErrorCode: 'SPAWN_VALIDATION_FAILED' as const } },
+        ]) {
+            const kept = getPendingMessageVisualState(blocked, { session: other }).deliveryBlockedPresentation;
+            expect(kept?.recovery).toBeUndefined();
+            expect(kept?.message).toBeUndefined();
+        }
         expect(getPendingMessageVisualState(blocked, { session, machineAccessRemoved: true }).deliveryBlockedPresentation)
             .toMatchObject({ message: t('session.accessWithdrawn') });
     });

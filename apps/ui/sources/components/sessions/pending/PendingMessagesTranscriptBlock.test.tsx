@@ -2209,6 +2209,44 @@ describe('PendingMessagesTranscriptBlock', () => {
             await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
         });
 
+        it.each([false, true])('recovers the exact blocked guest input with the Session active=%s', async active => {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            const machineId = 'guest-input-machine';
+            waitingInputMachine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: 'machine-owner',
+                machine: createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), access: {
+                    custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                    role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped',
+                } }),
+            });
+            sessionValue = { active, presence: active ? 'online' : 'offline', thinking: false, activeAt: active ? Date.now() : 1,
+                latestTurnStatus: 'completed', access: createSessionAccessFixture('owner'),
+                metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo', machineId, host: 'machine', flavor: 'claude' },
+                    { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 2 }),
+                pendingActivationAuthorization: active
+                    ? { requestId: 'second', requestedAt: Date.now(), status: 'waiting' }
+                    : { requestId: 'first', requestedAt: 4, status: 'failed', failureCode: 'runtime_start_failed' },
+                pendingActivationFailureDetails: active ? null : { reason: 'identity-unavailable' },
+            };
+            const first = refused('first', { createdAt: 3, updatedAt: 5, pendingDeliveryBlockedReason: 'session_input_target_unavailable',
+                pendingRecovery: { canSendAsNew: false } });
+            const second = queuedMessage('second', 6);
+            const screen = await renderScreen(<PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA}
+                pendingMessages={[first, second]} discardedMessages={[]} />);
+            try {
+                expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:first')?.props.children).toBe(t(active
+                    ? 'session.pendingMessages.discarded.failedTitle' : 'session.pendingMessages.deliveryBlockedReasons.startNotPossible'));
+                expect(screen.getTextContent()).toContain(t('session.pendingMessages.queuedReasons.waitingForBlockedPredecessor'));
+                const retry = active ? 'sendNow' : 'deliverAndResume';
+                await screen.pressByTestIdAsync(`pendingMessages.${retry}:first`);
+                await vi.waitFor(() => expect(pendingWrites.map(({ home, accountId, method, path, body }) =>
+                    ({ home, accountId, method, path, body }))).toEqual([{
+                    home: 'a', accountId: 'account-a', method: 'PATCH', path: `${pendingPath('first')}/action`,
+                    body: active ? { requestedAction: { v: 1, kind: 'send_now' } }
+                        : { requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true },
+                }]));
+            } finally { await screen.unmount(); }
+        });
+
         it('states the Session failure once, under the message that carries it, with the step that helps', async () => {
             const onPress = vi.fn();
             const config = { pendingDeliveryBlockedReason: 'runtime_config_blocked' as const };

@@ -514,6 +514,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const startRecovery = !startFailure ? refusedStart?.recovery : null;
     const startRepair = startRecovery === 'new_session' || startRecovery === 'continue_with_history' || startRecovery === 'agent_setup'
         ? startRecovery : null;
+    // The row's own retry is the step, so the row says it; once the Session runs again that start is over.
+    const startMayBeTriedAgain = startRecovery === 'try_again' && session?.active !== true ? refusedStart : null;
     const startNeedsModel = !startFailure && refusedStart?.recovery === 'choose_model' ? refusedStart : null;
     const sharedModelAccessRemoved = startNeedsModel && isSessionSharedModelAccessRemoved(
         readOwnStartFailure(message, session)?.runtimeReason, readStartIssue(message, session));
@@ -549,13 +551,14 @@ export function getPendingDeliveryBlockedReasonPresentation(
                 message: startupDiagnosticText || providerRefusal?.cause || t('session.startFailure.phase.client_start'),
             } : {}),
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
+            ...(startMayBeTriedAgain ? { message: startMayBeTriedAgain.message } : {}),
             ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
             ...(startRepair ? { message: refusedStart?.message } : {}),
             ...(startNeedsModel ? { message: startNeedsModel.message,
                 ...(sharedModelAccessRemoved ? { recovery: 'choose_model' as const } : { chooseModel: true as const }) }
                 : startRepair ? { recovery: startRepair }
                     : continuation ? { recovery: 'new_session' as const }
-                    : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
+                    : reason === 'runtime_config_blocked' && !machineAccessRemoved && !startMayBeTriedAgain ? { recovery: 'choose_account' as const } : {}),
         }),
         ...(reason === 'payload_too_large' || reason === 'invalid_prompt_text' ? { revise: true as const } : {}),
         isUnknown:

@@ -890,7 +890,7 @@ export function presentExecutionRunResultFailure(result: unknown): string | null
 }
 
 /** The one next step for queued input whose Session's Agent account or Provider refused it; all reuse existing recovery owners. */
-export type SessionActivationFailureRecovery = 'sign_in_again' | 'choose_account' | 'new_session' | 'continue_with_history' | 'agent_setup' | 'review_connection' | 'choose_model' | 'restart';
+export type SessionActivationFailureRecovery = 'try_again' | 'sign_in_again' | 'choose_account' | 'new_session' | 'continue_with_history' | 'agent_setup' | 'review_connection' | 'choose_model' | 'restart';
 
 /** Refusals the person answers by turning the connection on, or by picking a model where the connection or model is gone. */
 const PROVIDER_REFUSAL_RECOVERIES: Readonly<Partial<Record<string, 'review_connection' | 'choose_model'>>> = {
@@ -1013,9 +1013,10 @@ export function presentSessionActivationFailure(
     };
     if (reason === 'saved_secret_unavailable') return {
         message: t('session.pendingMessages.deliveryBlockedReasons.savedSecretUnavailable'), recovery: 'new_session' };
-    // The computer keeps nothing to start this Session with; asking it again can't recover it.
-    if (!reason && details?.reason === 'identity-unavailable') return {
-        message: t('session.pendingMessages.deliveryBlockedReasons.startNotPossible'), recovery: 'new_session' };
+    // Access was away for a moment, or the computer keeps nothing to start this Session with. Both arrive as this bare
+    // refusal, so the message itself is tried again and the sentence names the new Session as the other way on.
+    if (!reason && !details?.spawnErrorCode && details?.reason === 'identity-unavailable') return {
+        message: t('session.pendingMessages.deliveryBlockedReasons.startNotPossible'), recovery: 'try_again' };
     if (!reason && details?.reason === 'takeover-required') return {
         message: t('session.pendingMessages.admissionRejected.takeoverRequired'), recovery: null };
     const modelTransition = readSessionModelTransitionFailureStatus(reason);

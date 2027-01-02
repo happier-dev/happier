@@ -11207,7 +11207,7 @@ export const zhHans: TranslationStructure = {
           runtimeDisposedBeforeDelivery: '会话在确认送达前已停止。请检查代理是否收到了消息。',
           hostRetiredBeforeDispatch: '尚未发送：会话当前未运行。如果它没有自动重新启动，请恢复会话。',
           targetUnavailable: '未发送：代理对话不可用。如果会话已停止，请继续该会话。',
-          startNotPossible: '未发送：此会话无法再在那台电脑上启动。请复制你的消息并开始新会话。',
+          startNotPossible: '未发送：此会话未能在那台电脑上启动。请重试。如果仍然无法启动，请将你的消息复制到新会话。',
           savedSecretUnavailable: '未发送：此会话使用的已保存机密已更改或删除。请复制你的消息并开始新会话。',
           authorMustResend: '更新后未发送。作者可以重新发送，会话所有者也可以将其移除。',
           runtimeConfigBlocked: '未发送：会话设置阻止了送达。请检查设置后再试。',

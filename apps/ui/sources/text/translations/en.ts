@@ -12260,7 +12260,7 @@ const enSession = {
       hostRetiredBeforeDispatch: 'Not sent yet: the session isn’t running. Resume it if it doesn’t restart by itself.',
       targetUnavailable:
         'Not sent: the agent conversation isn’t available. If the session has stopped, resume it.',
-      startNotPossible: 'Not sent: this session can’t be started on that computer any more. Copy your message and start a new session.',
+      startNotPossible: 'Not sent: this session couldn’t be started on that computer. Try again. If it still doesn’t start, copy your message to a new session.',
       savedSecretUnavailable: 'Not sent: a saved secret this session uses changed or was deleted. Copy your message and start a new session.',
       authorMustResend: 'Not sent after an update. The person who wrote it can send it again, or the session owner can remove it.',
       runtimeConfigBlocked: 'Not sent: the session’s settings prevented delivery. Check the settings before trying again.',
