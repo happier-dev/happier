@@ -252,7 +252,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       if (usesAcceptedTeamProvider) {
         const oldRecordOfSameResource = accepted.resourceId === retainedTeamModel?.resourceId && accepted.teamId === retainedTeamModel.teamId;
         const selection = accepted.providerModelSelection ?? (oldRecordOfSameResource ? retainedTeamModel : undefined);
-        if (!accepted.teamId || !selection || (retainedTarget && selection.agentTargetKey !== retainedTarget)) return unavailable();
+        if (accepted.teamId === undefined || !selection || (retainedTarget && selection.agentTargetKey !== retainedTarget)) return unavailable();
         admittedRequester = projectScopedSessionRequesterProvider(scopedSessionReopen.requester, undefined);
         admittedOptions = { ...options,
           scopedSessionReopen: { ...scopedSessionReopen, requester: admittedRequester },

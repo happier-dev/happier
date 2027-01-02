@@ -9,6 +9,7 @@ import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmation
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
@@ -18,10 +19,12 @@ import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/mes
 import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
-import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
+import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectProviderConnectionBrokerApplication } from '../../../../apps/cli/src/providers/broker/providerConnectionBrokerApplication';
 import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred';
@@ -34,6 +37,7 @@ import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'providers-team-guest-restricted' });
@@ -56,13 +60,16 @@ async function filesContaining(directory: string, values: readonly string[]) {
 }
 
 it.each([
-  { deliveryMode: 'brokered', accountMode: 'encrypted', accessClass: 'restricted' },
-  { deliveryMode: 'direct', accountMode: 'encrypted', accessClass: 'restricted' },
-  { deliveryMode: 'direct', accountMode: 'encrypted', accessClass: 'full' },
-] as const)("runs an $accountMode member's $deliveryMode Team model on a $accessClass computer of somebody outside the Team", async ({ deliveryMode, accessClass }) => {
+  { deliveryMode: 'brokered', accessClass: 'restricted', loan: 'Team', exercise: 'restart' },
+  { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'reopen' },
+  { deliveryMode: 'direct', accessClass: 'restricted', loan: 'personal', exercise: 'reopen' },
+  { deliveryMode: 'direct', accessClass: 'restricted', loan: 'Team', exercise: 'switch' },
+  { deliveryMode: 'direct', accessClass: 'full', loan: 'Team', exercise: 'switch' },
+] as const)("runs an encrypted member's $deliveryMode $loan model on a $accessClass computer of somebody outside the Team ($exercise)", async ({ deliveryMode, accessClass, loan, exercise }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(`${deliveryMode}-${accessClass}`);
+  const personal = loan === 'personal';
+  const testDir = run.testDir(`${deliveryMode}-${accessClass}-${loan}-${exercise}`);
   // A key that goes to the member's device needs a declared Provider. OpenAI's is offered over Chat, which OpenCode speaks.
   const direct = deliveryMode === 'direct';
   const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[direct ? 'opencode' : 'codex'] } as const;
@@ -76,6 +83,17 @@ it.each([
   const misdirected: string[] = [];
   const upstream = createServer(async (request, response) => {
     // OpenCode speaks both forms, and its own order decides which one a start takes.
+    if (exercise === 'reopen' && request.method === 'GET' && request.url === '/v1/models') {
+      if (request.headers.authorization !== `Bearer ${providerKey}`) {
+        misdirected.push('unexpected credential for model discovery');
+        response.writeHead(401).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        object: 'list', data: [{ id: modelId, object: 'model', created: 0, owned_by: 'openai' }],
+      }));
+      return;
+    }
     const chat = request.url === '/v1/chat/completions';
     if (request.method !== 'POST' || (!chat && request.url !== '/v1/responses')) {
       misdirected.push(`${request.method} ${request.url}`);
@@ -94,7 +112,7 @@ it.each([
       return;
     }
     const answered = answeredModels.push(model);
-    if (direct && accessClass === 'restricted' && answered === 1) await releaseFirstAnswer.promise;
+    if (exercise === 'switch' && accessClass === 'restricted' && answered === 1) await releaseFirstAnswer.promise;
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(chat
       ? { choices: [{ message: { role: 'assistant', content: `Team answer ${answered}.` } }] } : {
       id: `resp_team_guest_${answered}`, object: 'response', status: 'completed', model,
@@ -133,11 +151,17 @@ it.each([
   await setUsername(baseUrl, guest.auth.token, 'team_member');
   await addFriend(baseUrl, host.auth.token, guestId);
   await addFriend(baseUrl, guest.auth.token, hostId);
+  if (personal) {
+    await setUsername(baseUrl, custodian.auth.token, 'model_lender');
+    await addFriend(baseUrl, custodian.auth.token, guestId);
+    await addFriend(baseUrl, guest.auth.token, custodianId);
+  }
   expect((await fixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
-  const team = TeamSummaryV1Schema.parse(await action(custodian, 'teams.create', {
+  const team = personal ? null : TeamSummaryV1Schema.parse(await action(custodian, 'teams.create', {
     v: 1, name: 'Team model fixture', initialOwnerAccountId: custodianId, requestKey: randomUUID() }));
-  TeamMembershipV1Schema.parse(await action(custodian, 'teams.members.add', {
+  if (team) TeamMembershipV1Schema.parse(await action(custodian, 'teams.members.add', {
     v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' }));
+  const teamId = team?.id ?? null;
 
   const executable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'native-requests.jsonl'),
     answerFromConfiguredResponses: true });
@@ -193,19 +217,32 @@ it.each([
     await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, ...onSource });
     const offer = (await describe()).teamCredentialSourceOffer;
     if (!offer) throw new Error('Missing custodian Provider offer');
+    const resourceId = randomUUID();
+    const name = 'Shared Responses fixture';
+    const displayName = personal ? await prepareCliPrivateLabel({
+      endpoint: custodian.serverHttpBaseUrl, token: custodian.auth.token, accountId: custodianId,
+      accountMode: custodian.accountEncryptionMode,
+      owner: { kind: 'account_audience', resourceId, accountIds: [guestId] },
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(custodian.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+      binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: name,
+    }) : name;
     return TeamCredentialCreateActionOutputV1Schema.parse(await action(custodian, 'teams.credentials.create', {
-      teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
+      teamId, resourceId, displayName,
       source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
         credentialSlotId: offer.credentialSlotId },
       deliveryPolicy: { preferredAllowedModes: [deliveryMode] },
       brokerPlacement: deliveryMode === 'brokered' ? { kind: 'machine', machineId: source.target.machineId } : null, sessionUsePolicy: 'personal_allowed',
-      requestPolicy: null, allMembersAllowedRoutes: [deliveryMode], groupGrants: [], memberGrants: [], usageLimits: [] }));
+      requestPolicy: null, allMembersAllowedRoutes: personal ? null : [deliveryMode], groupGrants: [], memberGrants: [], usageLimits: [],
+      ...(personal ? { accountGrants: [{ accountId: guestId, allowedRoutes: [deliveryMode] }] } : {}) }));
   };
   const pickModel = async (resourceId: string, modelId: string) => {
     let selection;
     await waitFor(async () => {
-      const offered = TeamCredentialResourceEntitledPageV1Schema.parse(await action(guest, 'teams.credentials.entitled.list', {
-        teamId: team.id, resourceId, executionMachineId: machine.target.machineId, application })).resources[0];
+      const catalog = personal ? TeamCredentialResourceDiscoveryPageV1Schema : TeamCredentialResourceEntitledPageV1Schema;
+      const offered = catalog.parse(await action(guest, 'teams.credentials.entitled.list', {
+        ...(personal ? { teamIds: [], resourceIds: [resourceId], includeAccountShares: true } : { teamId, resourceId }),
+        executionMachineId: machine.target.machineId, application })).resources[0];
       const selected = offered?.providerModels.find(row => row.selection.modelId === modelId && row.selection.deliveryMode === deliveryMode
         && row.availability === 'available');
       if (!selected) throw new Error(`Offer unavailable: ${JSON.stringify({ readiness: offered?.readiness, material: offered?.directMaterialState,
@@ -229,9 +266,10 @@ it.each([
   }
   const initialSelection = accessClass === 'full' ? await pickModel(initialResource.id, modelId) : preparedSelection;
   if (accessClass === 'full') expect(initialSelection.expectedResourceRevision).toBeGreaterThan(preparedSelection.expectedResourceRevision);
+  expect(initialSelection.teamId).toBe(teamId);
   const { kind: _kind, ...picked } = initialSelection;
   const modelSelection: SessionModelSelectionV2 = { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...picked } };
-  const replacement = direct && accessClass === 'restricted'
+  const replacement = exercise === 'switch' && accessClass === 'restricted'
     ? await pickModel((await shareModel('pc_team_guest_replacement', replacementModelId, replacementKey)).id, replacementModelId)
     : null;
 
@@ -303,6 +341,56 @@ it.each([
       await act('session.stop', { sessionId: started.sessionId });
     });
     await keepsNoKey();
+    return;
+  }
+
+  if (exercise === 'reopen') {
+    const sessionId = await asGuest(async ({ act, start, say, openSession }) => {
+      const sessionId = await start();
+      await openSession(sessionId);
+      await say(sessionId, modelId);
+      await say(sessionId, modelId);
+      const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
+        { timeoutMs: 60_000, context: 'the second turn completed' });
+      await act('session.stop', { sessionId, stopIntent: 'explicit_stop' });
+      await waitFor(async () => !(await readSession()).active,
+        { timeoutMs: 60_000, context: 'the original Session is stopped' });
+      await act('session.open', { sessionId, intent: 'resume' });
+      await waitFor(async () => (await readSession()).active,
+        { timeoutMs: 60_000, context: 'the same Session is open again' });
+      await say(sessionId, modelId);
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
+        { timeoutMs: 60_000, context: 'the reopened turn completed' });
+      expect(answeredModels).toEqual([modelId, modelId, modelId]);
+      expect(misdirected).toEqual([]);
+      await keepsNoKey();
+      return sessionId;
+    });
+    if (personal) {
+      await action(custodian, 'teams.credentials.audience.set', {
+        resourceId: initialResource.id, expectedRevision: initialSelection.expectedResourceRevision,
+        allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], accountGrants: [],
+      });
+      await asGuest(async ({ act, openSession }) => {
+        await openSession(sessionId);
+        const result = SessionMessageSendActionResultV1Schema.parse(await act('session.message.send', {
+          sessionId, message: 'A request after the lender withdrew the loan', reply: 'none',
+        }));
+        if (!('status' in result) || result.status !== 'accepted') throw new Error('Expected the input to enter Pending');
+        await waitFor(async () => {
+          const { status, data } = await fetchJson<{ pending: { localId: string; deliveryStatus: PendingDeliveryStatusV1 }[] }>(
+            `${baseUrl}/v2/sessions/${encodeURIComponent(sessionId)}/pending`, { headers: { Authorization: `Bearer ${guest.auth.token}` } });
+          expect(status).toBe(200);
+          const delivery = data.pending.find(input => input.localId === result.localId)?.deliveryStatus;
+          if (delivery?.status !== 'blocked') return false;
+          expect(delivery).toMatchObject({ reason: 'team_access_removed',
+            runtimeIssueV1: { failureCause: { providerErrorCode: 'access_removed' } } });
+          return true;
+        }, { timeoutMs: 60_000, context: 'the withdrawn loan is refused before the model is called' });
+        expect(answeredModels).toEqual([modelId, modelId, modelId]);
+      });
+    }
     return;
   }
 

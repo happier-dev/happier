@@ -4564,7 +4564,7 @@ async function runHostedSessionRuntime(
       && (currentLifecycleSession.getLastObservedMessageSeq?.() ?? 0) > 0 },
     readAcceptedTeamModelSelection: () => {
       const binding = currentLifecycleSession.getAcceptedScopedTeamCredentialBinding?.();
-      if (binding?.slot.kind !== 'provider_model' || binding.resourceId === null || !binding.teamId
+      if (binding?.slot.kind !== 'provider_model' || binding.resourceId === null || binding.teamId === undefined
         || !binding.providerModelSelection
         || (binding.deliveryMode !== 'direct' && binding.deliveryMode !== 'brokered')) return null;
       const { agentTargetKey, modelId } = binding.providerModelSelection;

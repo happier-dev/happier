@@ -926,7 +926,8 @@ export function resolvePublicSessionModelSelection(params: Readonly<{
         // open only the Team binding accepted by its launch/attach handoff.
         const revision = accepted?.slot.kind === 'provider_model' && accepted.resourceId !== null
             ? resolveRetainedTeamProviderBindingRevisionV1(requested, {
-                ...accepted, teamId: accepted.teamId ?? params.sessionInput.primaryTeamId,
+                // Null is a share from one person to another, not a missing Team.
+                ...accepted, teamId: accepted.teamId === undefined ? params.sessionInput.primaryTeamId : accepted.teamId,
             })
             : null;
         if (revision === null) {

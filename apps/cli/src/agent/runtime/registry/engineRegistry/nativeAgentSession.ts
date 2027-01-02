@@ -3221,7 +3221,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             // (`teams-lane-10/PLAN.md` §2.3), never a later re-derivation.
             let liveTeamCredentialOpen: Readonly<{
                 resourceId: string;
-                teamId?: string;
+                teamId?: string | null;
                 expectedResourceRevision: number;
                 deliveryMode: NonNullable<AgentSessionOpenRequest['providerBindingDeliveryMode']>;
                 agentTargetKey: string;
@@ -3249,7 +3249,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 const openedSource = teamBinding.providerBinding.source;
                 liveTeamCredentialOpen = Object.freeze({
                     resourceId: teamCredentialBinding.resourceId,
-                    ...(teamCredentialBinding.teamId ? { teamId: teamCredentialBinding.teamId } : {}),
+                    ...(teamCredentialBinding.teamId !== undefined ? { teamId: teamCredentialBinding.teamId } : {}),
                     expectedResourceRevision: openedSource?.kind === 'team_resource'
                         ? openedSource.resourceRevision
                         : teamCredentialBinding.expectedResourceRevision,

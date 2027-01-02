@@ -571,7 +571,7 @@ export function mergeSessionMetadataForStartup(opts: {
         && currentModel?.updatedAt === capturedModel.updatedAt
         && JSON.stringify(currentModel.selection) === JSON.stringify(capturedModel.selection)
         && capturedBinding?.slot.kind === 'provider_model' && capturedBinding.resourceId !== null
-        && capturedBinding.teamId && acceptedBinding?.slot.kind === 'provider_model' && acceptedBinding.resourceId !== null
+        && capturedBinding.teamId !== undefined && acceptedBinding?.slot.kind === 'provider_model' && acceptedBinding.resourceId !== null
         && acceptedBinding.resourceId === capturedBinding.resourceId && acceptedBinding.teamId === capturedBinding.teamId
         && acceptedBinding.deliveryMode === capturedBinding.deliveryMode
         ? SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: capturedModel.updatedAt, ref: {

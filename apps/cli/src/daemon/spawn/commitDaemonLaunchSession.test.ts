@@ -423,6 +423,8 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'plain', fixture: 'former signed Provider with deleted key', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'former signed Provider with current key', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'stopped Team model', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'stopped personally lent model', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'stopped personally lent model', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'stopped Team model', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Automatic after stopped Team model', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'Automatic after stopped Team model', machine: 'signed Restricted' },
@@ -977,10 +979,10 @@ describe('commitDaemonLaunchSession', () => {
             expect(providerPrompt.endsWith('Go on')).toBe(true);
             return;
           }
-          if (hasSignedProvider || fixture === 'stopped Team model' || fixture === 'Automatic after stopped Team model') {
+          if (hasSignedProvider || fixture === 'stopped Team model' || fixture === 'stopped personally lent model' || fixture === 'Automatic after stopped Team model') {
             if (!result.ok || !bornSession) throw new Error('Expected the committed Session');
             const team = {
-              v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: 'team',
+              v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: fixture === 'stopped personally lent model' ? null : 'team',
               resourceId: 'team-model', expectedResourceRevision: 3, deliveryMode: 'brokered' as const,
               providerModelSelection: { agentTargetKey, modelId: 'team-model' },
             };
@@ -1073,6 +1075,12 @@ describe('commitDaemonLaunchSession', () => {
               bornSession = { ...bornSession!, acceptedTeamCredentialBinding: team };
               personMessageAt = 3;
               expect(await reopen(message(shared))).toMatchObject({ ok: true, session: { options: { modelSelection: shared } } });
+              if (fixture === 'stopped personally lent model') {
+                expect(await reopen(SESSION_OPEN_REQUEST_V1)).toMatchObject({
+                  ok: true, session: { sessionId, created: false, options: { modelSelection: shared } },
+                });
+                return;
+              }
 
               delete bornSession!.acceptedTeamCredentialBinding;
               await refuse(SESSION_OPEN_REQUEST_V1);

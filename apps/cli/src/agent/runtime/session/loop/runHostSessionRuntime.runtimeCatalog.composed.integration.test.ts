@@ -14519,7 +14519,8 @@ describe('runHostSessionRuntime', () => {
     expect(answered).toEqual(names(reason === 'Agent process exit' ? [chosen] : [chosen, next]));
   });
 
-  it.each(['brokered', 'direct', 'deleted', 'deleted, own model next', 'next model did not open', 'retry the same message'] as const)('sends through the accepted Team route after a direct model change (%s)', async scenario => {
+  it.each(['brokered', 'direct', 'personally lent model', 'deleted', 'deleted, own model next', 'next model did not open', 'retry the same message'] as const)('sends through the accepted Team route after a direct model change (%s)', async scenario => {
+    const personal = scenario === 'personally lent model';
     const picksOwnModel = scenario === 'deleted, own model next';
     const deleted = scenario === 'deleted' || picksOwnModel;
     const retries = scenario === 'retry the same message';
@@ -14537,7 +14538,7 @@ describe('runHostSessionRuntime', () => {
     const agentTargetKey = buildBackendTargetKeyV2(target);
     const first = { source: 'team_resource', resourceId: 'credential-a', teamId: 'team',
       expectedResourceRevision: 3, deliveryMode: 'direct', agentTargetKey, modelId: 'shared-model' } as const;
-    const second = { ...first, resourceId: 'credential-b', deliveryMode,
+    const second = { ...first, resourceId: 'credential-b', deliveryMode, teamId: personal ? null : first.teamId,
       modelId: deleted ? 'replacement-model' : first.modelId };
     const third = { ...first, resourceId: 'credential-c' };
     const own = { source: 'native', agentTargetKey, modelId: 'own-model' } as const;
@@ -14671,6 +14672,7 @@ describe('runHostSessionRuntime', () => {
           ? sessionModelSelectionV2TeamBindingIntent({ v: 2, ref, updatedAt: index + 1 })
           : { v: 1, slot: { kind: 'provider_model' }, resourceId: null });
         if (ref === null) priorModelDeleted = true;
+        if (personal && index === 1) expect(params.readArmedModelSelection?.()).toEqual(second);
         enqueueMessage(ownModel);
       };
       enqueue();

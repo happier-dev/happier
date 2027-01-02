@@ -561,10 +561,14 @@ describe('native accepted-open applied selection', () => {
             expect(published[2]).not.toHaveProperty('attribution');
         } finally { await created.operations.resetOrDisposeRuntime(); }
     });
-    it.each(['direct', 'brokered'] as const)('reads the opened %s Team identity without pending intent or private material', async (deliveryMode) => {
+    it.each([
+        { deliveryMode: 'direct', teamId: 'opened-team' },
+        { deliveryMode: 'brokered', teamId: 'opened-team' },
+        { deliveryMode: 'brokered', teamId: null },
+    ] as const)('reads the opened $deliveryMode loan from $teamId without pending intent or private material', async ({ deliveryMode, teamId }) => {
         const { created, hookRuntime, session, agentId } = await openSession({
             v: 1, slot: { kind: 'provider_model' }, resourceId: 'opened-resource',
-            expectedResourceRevision: 3, deliveryMode, teamId: 'opened-team',
+            expectedResourceRevision: 3, deliveryMode, teamId,
         });
         try {
             expect.soft(hookRuntime.openedWithoutConnectedServices?.()).toBe(true);
@@ -573,7 +577,7 @@ describe('native accepted-open applied selection', () => {
                 expectedResourceRevision: 4, deliveryMode, agentTargetKey: `backend:${agentId}`, modelId: 'pending-model',
             } }));
             expect(hookRuntime.readAppliedTeamCredentialModel?.()).toEqual({
-                kind: 'team_credential_provider_model', resourceId: 'opened-resource', teamId: 'opened-team',
+                kind: 'team_credential_provider_model', resourceId: 'opened-resource', teamId,
                 expectedResourceRevision: 3, deliveryMode, agentTargetKey: `backend:${agentId}`, modelId: 'team-model',
             });
         } finally { await created.operations.resetOrDisposeRuntime(); }

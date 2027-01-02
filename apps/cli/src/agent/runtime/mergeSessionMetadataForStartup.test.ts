@@ -587,6 +587,28 @@ describe('mergeSessionMetadataForStartup', () => {
         expect((merged as any).modelOverrideV1).toEqual({ v: 1, updatedAt: 200, modelId: 'default' });
     });
 
+    it.each(['team-1', null, undefined])('qualifies the captured model only with a recorded loan scope (%s)', teamId => {
+        const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'lent-model' };
+        const intent = { v: 1 as const, updatedAt: 100, selection };
+        const capturedBinding = { v: 1, slot: { kind: 'provider_model' }, resourceId: 'shared-model',
+            teamId, expectedResourceRevision: 3, deliveryMode: 'brokered' } as const;
+        const merged = mergeSessionMetadataForStartup({
+            current: createTestMetadata({ modelSelectionIntentV1: intent }), next: createTestMetadata(), nowMs: 200, mode: 'attach',
+            modelOverride: intent, capturedTeamCredentialBinding: capturedBinding,
+            acceptedTeamCredentialBinding: { ...capturedBinding, expectedResourceRevision: 4 },
+        });
+        if (teamId === undefined) {
+            expect(merged.modelSelectionIntentV2).toBeUndefined();
+            expect(merged.modelSelectionIntentV1).toEqual(intent);
+        } else {
+            expect(merged.modelSelectionIntentV1).toBeUndefined();
+            expect(merged.modelSelectionIntentV2).toEqual({
+                v: 2, updatedAt: 100, ref: { source: 'team_resource', resourceId: 'shared-model', teamId,
+                    expectedResourceRevision: 4, deliveryMode: 'brokered', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId },
+            });
+        }
+    });
+
     it.each([99, 100])('does not turn a captured model choice at %s into a newer intent', updatedAt => {
         const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'retained' } as const;
         const modelSelectionIntentV1 = { v: 1 as const, updatedAt: 100, selection };

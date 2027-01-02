@@ -59,6 +59,18 @@ describe('plugin session launch binding', () => {
     });
   });
 
+  it.each([undefined, 'team-1'])('retains the Home-accepted personal share in a new Session of Team %s', primaryTeamId => {
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 7, ref: {
+      source: 'team_resource', teamId: null, resourceId: 'personal-fixture', expectedResourceRevision: 0,
+      deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture',
+    } });
+    const input = buildPluginSessionBindingInput({
+      credentials, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      modelSelection: selection, teamCredentialBindings: [sessionModelSelectionV2TeamBindingIntent(selection)],
+    });
+    expect(resolvePublicSessionModelSelection({ sessionInput: { ...input, primaryTeamId }, metadata: {} })).toEqual(selection);
+  });
+
   it.each(['brokered', 'direct', 'vendor-native'] as const)('reconciles restored Team model intent for %s delivery', deliveryMode => {
     const retained = SessionModelSelectionV2Schema.parse({
       v: 2, updatedAt: 7, ref: {
