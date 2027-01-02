@@ -598,6 +598,18 @@ export type VisitorVersionsCopy = Readonly<{
     comesFrom: string;
     comesTypedIn: string;
     comesFromCampaign: string;
+    scopedPeople: string;
+    scopedPhones: string;
+    scopedComputers: string;
+    scopedShare: string;
+    scopedWith: string;
+    scopedInGroup: string;
+    scopedAlsoInGroup: string;
+    scopedOnPhones: string;
+    scopedOnComputers: string;
+    scopedFrom: string;
+    scopedTypedIn: string;
+    scopedFromCampaign: string;
     moreSources: string;
     moreCampaigns: string;
     appGroup: string;
@@ -875,6 +887,12 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             peopleFromCampaign: fillTranslation<{ campaign: string }>(copy.peopleFromCampaign),
             comesFrom: fillTranslation<{ source: string }>(copy.comesFrom),
             comesFromCampaign: fillTranslation<{ campaign: string }>(copy.comesFromCampaign),
+            scopedShare: fillTranslation<{ count: number }>(copy.scopedShare),
+            scopedWith: fillTranslation<{ who: string; condition: string }>(copy.scopedWith),
+            scopedInGroup: fillTranslation<{ group: string }>(copy.scopedInGroup),
+            scopedAlsoInGroup: fillTranslation<{ group: string }>(copy.scopedAlsoInGroup),
+            scopedFrom: fillTranslation<{ source: string }>(copy.scopedFrom),
+            scopedFromCampaign: fillTranslation<{ campaign: string }>(copy.scopedFromCampaign),
             goalSentenceAmount: fillTranslation<{ thing: string; most: string; number: string; goal: string; time: string }>(copy.goalSentenceAmount),
             countedIn: fillTranslation<{ unit: string }>(copy.countedIn),
             untilAndResult: fillTranslation<{ last: string; result: string }>(copy.untilAndResult),

@@ -1,3 +1,6 @@
+import { auth } from '@/app/auth/auth';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { buildApiTokenDeploymentVersionAnswerGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -1605,7 +1608,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         return collector;
     }
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private amount unit', 'count an amount in euros', 'reject a private filter value', 'keep the winner', 'record a missing page event', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner at outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
+    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private amount unit', 'count an amount in euros', 'reject a private filter value', 'keep the winner', 'keep the winner for phones in a Group', 'record a missing page event', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner at outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const lateWinner = mode === 'record a winner after outer expiry';
@@ -1615,7 +1618,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const rollback = mode === 'record a rollback gap' || mode === 'record repeated rollback gaps' || signedActivation;
         const retryClose = mode === 'recover after a failed read' || mode === 'stop before the retry' || mode === 'stop during the retry';
         const missingPageEvent = mode === 'record a missing page event';
-        const autoKeep = mode === 'keep the winner' || missingPageEvent || extendedWinner || exactWinner || lateWinner || rollback || retryClose;
+        const scopedWinner = mode === 'keep the winner for phones in a Group';
+        const autoKeep = scopedWinner || mode === 'keep the winner' || missingPageEvent || extendedWinner || exactWinner || lateWinner || rollback || retryClose;
         const keepsWinner = autoKeep && !missingPageEvent && !lateWinner && !exactWinner && !rollback;
         if (missingPageEvent) await useSqliteCollector();
         const emptyPeriod = mode === 'stop as enrollment starts';
@@ -1657,10 +1661,17 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const content = artifact ? { artifactId: artifact.id, headerVersion: artifact.headerVersion,
             bodyVersion: artifact.bodyVersion } : undefined;
         let updatedDraftContent: typeof content;
+        const groups = [{ id: 'group-a', name: 'Group A' }];
+        const answerToken = scopedWinner ? (await auth.createApiToken({
+            accountId: f.ownerId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(f.ownerId, 'Flag answers'),
+            grant: buildApiTokenDeploymentVersionAnswerGrantV1(f.environmentId),
+        })).token : undefined;
         const saved = await write('save', { expectedRevision: null, serving: {
             versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
                 { id: 'b', value: rollback ? { kind: 'branch', name: 'alternative' } : { kind: 'text', text: 'Alternative' } }],
-            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+            originalVersionId: 'a', rules: scopedWinner
+                ? [{ id: 'rollout', kind: 'group', groupIds: [groups[0]!.id], versionId: 'a', off: false }]
+                : [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
             allowedOrigins: [],
         }, ...(content ? { content } : early ? {} : { draft: { title, sentence: 'Research notes', choices: [] } }) });
         expect(saved.statusCode, saved.body).toBe(200);
@@ -1669,6 +1680,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const reweights = mode === 'reweight with prior visitors';
         const visitorsPerVersion = autoKeep ? 12 : reweights ? 5 : 1;
         const startRequest = { expectedRevision: 1, ruleId: 'rollout',
+            ...(scopedWinner ? { visitors: { device: 'phones' } } : {}),
             shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
             newVisitorsUntilMs: enrollmentEndsAt, resultOnMs: evidenceEndsAt,
             ...(lateWinner ? { endsAtMs: evidenceEndsAt + 1 } : extendedWinner ? { endsAtMs: evidenceEndsAt + 1 } : exactWinner ? { endsAtMs: evidenceEndsAt } : {}),
@@ -1753,8 +1765,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(JSON.stringify(internal.serving)).not.toContain(privateValue);
         }
         type Assignment = { testId: string; versionId: string; visitorId: string; allocationRevision: number; untilMs: number };
-        const answer = (visitorId: string, pins: readonly Assignment[] = []) => app.inject({ method: 'POST', url: `${base}/answer`,
-            payload: { path: '/', consent: 'allowed', visitorId, pins } });
+        const answer = (visitorId: string, pins: readonly Assignment[] = [], member = true, device = 'phones') =>
+            app.inject({ method: 'POST', url: `${base}/answer`,
+                ...(answerToken && member ? { headers: { authorization: `Bearer ${answerToken}` } } : {}),
+                payload: { path: '/', consent: 'allowed', visitorId, pins,
+                    ...(scopedWinner ? { facts: { device }, ...(member ? { audience: { groups } } : {}) } : {}) } });
+        if (scopedWinner) {
+            for (const [member, device] of [[false, 'phones'], [true, 'computers']] as const) {
+                const outside = await answer('outside', [], member, device);
+                expect(outside.statusCode, outside.body).toBe(200);
+                expect(outside.json().versions[0]).toMatchObject({ versionId: 'a' });
+                expect(outside.json().versions[0]).not.toHaveProperty('assignment');
+            }
+        }
         const versions = new Map<string, Assignment[]>([['a', []], ['b', []]]);
         const visitorIds = new Map<string, string>();
         const revisit = (pin: Assignment) => answer(visitorIds.get(pin.visitorId)!, [pin]);
@@ -2273,13 +2296,21 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                             environment: { serverId, projectSourceId: f.sourceId, environmentId: asking.environmentId } },
                     }]);
                 }
-                expect(item.serving.rules[0]).toMatchObject(keepsWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
+                if (!scopedWinner) {
+                    expect(item.serving.rules[0]).toMatchObject(keepsWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
+                }
                 await executeHostedDeploymentVersionClose(deserted, {
                     workerId: 'counted-before-restart', signal: new AbortController().signal,
                 });
                 const again = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
                     headers, payload: { serverId, projectSourceId: f.sourceId } });
                 expect(again.json()).toEqual(reopened.json());
+                if (scopedWinner) {
+                    const outside = await answer('outside', [], false);
+                    expect(outside.statusCode, outside.body).toBe(200);
+                    expect.soft(outside.json().versions[0]).toMatchObject({ versionId: 'a' });
+                    expect.soft((await answer('desktop', [], true, 'computers')).json().versions[0]).toMatchObject({ versionId: 'a' });
+                }
                 if (retryClose) {
                     const stored = await db.deploymentVersion.findUniqueOrThrow({ where: versionWhere });
                     expect(stored.countedResults).toHaveLength(1);

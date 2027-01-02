@@ -2,7 +2,8 @@ import { useReducer } from 'react';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { PageEditorSessionError, type PreparePageEditorDraft } from '@/sync/domains/browser/pageEdits/sessionBinding';
-import type { PageEditorRecord, PageEditorRecordDraft } from '@/sync/domains/browser/pageEdits/record';
+import { conditionWords } from '@/components/projects/deployments/versions/versionWords';
+import type { PageEditorRecord, PageEditorRecordDraft, PageEditorRecordSnapshot } from '@/sync/domains/browser/pageEdits/record';
 import type { PageEditorOperationResult, PageEditorPublishInput, PageEditorPublishResult, PageEditorPublishState, PageEditorWhere } from '@/sync/domains/browser/pageEdits/types';
 import type { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 
@@ -10,7 +11,7 @@ export type PageEditorRecordBinding = Readonly<{ key: string; pageAddress: strin
 
 type DraftSource = ReturnType<typeof createPageEditorVersions>;
 type Snapshot = ReturnType<DraftSource['getSnapshot']>;
-type Publication = Readonly<{
+type Publication = Readonly<NonNullable<PageEditorRecordSnapshot['publication']> & {
     revision: number;
     audience: Exclude<PageEditorPublishState, 'never'>['audience'];
     share?: number | null;
@@ -60,7 +61,7 @@ export function usePageEditorRecord(source: DraftSource | undefined, binding: Pa
         revision: current.publication.revision,
         audience: current.publication.audience,
         share: current.publication.share ?? null,
-        named: current.publication.named ?? noNames,
+        named: [...(current.publication.named ?? noNames), ...conditionWords(current.publication)],
         changedSince: !isSameVersions(source.getSnapshot().versions, current.publication.versions) || !isSameWhere(where, current.publication.where),
     } : 'never' as const;
 

@@ -1,11 +1,11 @@
 import type { DeploymentVersionRuleV1, DeploymentVersionServingV1 } from '@happier-dev/protocol';
 
-const isWide = (rule: DeploymentVersionRuleV1) => rule.kind === 'everyone' || rule.kind === 'share';
+const isWide = (rule: DeploymentVersionRuleV1) => !rule.within && (rule.kind === 'everyone' || rule.kind === 'share');
 
 /** The rule a test runs on when nobody chose: the one that reaches most visitors. */
 export function widestRule(rules: readonly DeploymentVersionRuleV1[]): DeploymentVersionRuleV1 | null {
-    return rules.find((rule) => rule.kind === 'share' && rule.percent === 100) ?? rules.find((rule) => rule.kind === 'everyone')
-        ?? rules.find((rule) => rule.kind === 'share') ?? rules[0] ?? null;
+    return rules.find((rule) => !rule.within && rule.kind === 'share' && rule.percent === 100) ?? rules.find((rule) => !rule.within && rule.kind === 'everyone')
+        ?? rules.find((rule) => !rule.within && rule.kind === 'share') ?? rules[0] ?? null;
 }
 
 /** Everybody whom another rule than the tested one gives the new version: they see it anyway and aren't counted. */
@@ -15,6 +15,7 @@ export function rulesBesideTest({ rules, originalVersionId }: Pick<DeploymentVer
 
 /** Of 100 general visitors, those who get another version than the original during the test. Named rules have no general estimate. */
 export function shareDuringTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null, newShare: number, continuedShareRuleId: string | undefined, participation = 100): number | null {
+    if (rules.some((rule) => rule.within)) return null;
     if (continuedShareRuleId !== undefined && participation === 100) return newShare;
     const tested = rules.find((rule) => rule.id === ruleId) ?? null;
     if (tested && !isWide(tested)) return null;

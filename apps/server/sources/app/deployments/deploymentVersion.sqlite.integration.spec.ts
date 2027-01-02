@@ -108,6 +108,86 @@ describe('Deployment wording versions through the Home', () => {
         });
     });
 
+    it.each(['phones on a Group', 'Group on everyone', 'phones on everyone'] as const)('keeps the tested audience: %s', async mode => {
+        const groupRule = mode === 'phones on a Group';
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name: 'Checkout audience', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error(source.error);
+            const { id: environmentId } = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: owner.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const key = 'checkout-audience';
+            const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            let expectedRevision: number | null = null;
+            const write = async (id: DeploymentVersionWriteActionIdV1, input: object) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, environmentId, key, expectedRevision, ...input });
+                const response = await app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${token}` }, payload: bound.body as object });
+                expect(response.statusCode, response.body).toBe(200);
+                expectedRevision = DeploymentVersionWriteResultV1Schema.parse(response.json()).revision;
+            };
+            const group = { id: 'group-a', name: 'Group A' };
+            await db.deploymentVersionAudienceGroup.create({ data: { environmentId, ...group } });
+            await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { serving: {
+                originalVersionId: 'original', allowedOrigins: [],
+                versions: ['original', 'group-version', 'kept'].map(id => ({ id, value: { kind: 'text', text: id } })),
+                rules: [
+                    ...(groupRule ? [{ id: 'group-rule', kind: 'group', groupIds: [group.id], versionId: 'group-version', off: false }] : []),
+                    { id: 'original', kind: 'everyone', versionId: 'original', off: false },
+                ],
+            } });
+            const read = async () => {
+                const row = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId, key } } });
+                return { key, revision: row.revision, serving: DeploymentVersionServingV1Schema.parse(row.serving) };
+            };
+            const visits = [
+                { visitorId: 'inside-phone', device: 'phones', groups: [group] },
+                { visitorId: 'outside-phone', device: 'phones', groups: [] },
+                { visitorId: 'inside-computer', device: 'computers', groups: [group] },
+            ] as const;
+            const answers = (row: Awaited<ReturnType<typeof read>>) => visits.map(({ visitorId, device, groups }) =>
+                decideDeploymentVersionV1(row, { path: '/', consent: 'allowed', visitorId, pins: [], facts: { device } },
+                    Date.now(), { groups: [...groups] })!);
+            const start = (ruleId: string, scope: object) => write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                ruleId, shares: [{ versionId: 'original', percent: 50 }, { versionId: 'kept', percent: 50 }],
+                newVisitorsUntilMs: null, resultOnMs: null, ...scope,
+            });
+
+            const scope = mode === 'Group on everyone' ? { groupIds: [group.id] } : { visitors: { device: 'phones' } };
+            const assignments = [true, mode === 'phones on everyone', mode === 'Group on everyone'];
+            const before = groupRule ? ['group-version', 'original', 'group-version'] : ['original', 'original', 'original'];
+            expect(answers(await read()).map(a => a.versionId)).toEqual(before);
+            await start(groupRule ? 'group-rule' : 'original', scope);
+            expect(answers(await read()).map(a => !!a.assignment)).toEqual(assignments);
+            await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { versionId: 'kept' });
+            const kept = await read();
+            expect(answers(kept).map(a => a.versionId)).toEqual(before.map((prior, index) => assignments[index] ? 'kept' : prior));
+            if (!groupRule) return;
+
+            const explain = async (groupIds: string[]) => {
+                const response = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${environmentId}/versions/explanation`,
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { serverId, key, path: '/', groupIds } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            expect(await explain([group.id])).toMatchObject({ versionId: 'group-version' });
+            await db.deploymentVersionAudienceGroup.create({ data: { environmentId, id: 'group-b', name: 'Group B' } });
+            await start('group-rule', { groupIds: ['group-b'] });
+            await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { versionId: 'kept' });
+            expect(await explain([group.id, 'group-b'])).toMatchObject({ versionId: 'kept', ruleId: (await read()).serving.test!.ruleId });
+            expect(await explain([group.id])).not.toHaveProperty('ruleId');
+            expect(await explain([])).toMatchObject({ versionId: 'original' });
+            await start(kept.serving.test!.ruleId, {});
+            expect(answers(await read()).map(a => !!a.assignment)).toEqual([true, false, false]);
+        }, { authentication: 'real' });
+    });
+
     it('serves the admitted test scope through reweight, Stop, Keep, and another round', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -236,7 +316,8 @@ describe('Deployment wording versions through the Home', () => {
             const groupKept = await read();
             expect((await answer(ordinaryOriginal, true)).versionId).toBe('c');
             expect((await answer(ordinaryOriginal)).versionId).toBe('a');
-            expect(groupKept.serving.rules.find(rule => rule.kind === 'group')).toMatchObject({ groupIds: ['trade'], kept: true });
+            expect(groupKept.serving.rules.find(rule => rule.id === groupKept.serving.test?.ruleId))
+                .toMatchObject({ within: { scopes: [{ groupIds: ['trade'] }] }, kept: true });
             await start({ visitors: { campaign: 'launch' } }, afterKeepShares);
             const campaignTest = await read();
             expect(campaignTest.serving.test).toMatchObject({ visitors: { campaign: 'launch' } });

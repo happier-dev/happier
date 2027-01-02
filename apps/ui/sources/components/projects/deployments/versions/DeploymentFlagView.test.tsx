@@ -175,6 +175,15 @@ it('answers why only for somebody who is named, by ID or by group', async () => 
     expect(screen.findByTestId('visitor-why.answer')).not.toBeNull();
 });
 
+it('says a rule with two conditions in words when that rule decided', async () => {
+    const trade = { id: 'trade', name: 'Trade customers' }, testers = { id: 'testers', name: 'Testers' };
+    const rule = { id: 'kept', kind: 'group' as const, versionId: 'a', off: false, groupIds: [trade.id], within: { scopes: [{ groupIds: [testers.id] }] } };
+    const version = createVisitorVersion({ audience: { us: false, people: [], groups: [], share: 0, restricted: [{ rule, groups: [trade, testers] }] } });
+    const screen = await renderScreen(<FlagWhy version={version} groups={[trade, testers]} visitor={{ personId: '', groupIds: [trade.id, testers.id], path: '/' }} onVisitorChange={() => {}} status="ready" nowMs={VISITOR_VERSIONS_NOW} onRetry={() => {}}
+        answer={{ versionId: 'a', reason: 'group', groupName: trade.name, ruleId: rule.id, ranAtMs: VISITOR_VERSIONS_NOW }} />);
+    expect(screen.getTextContent()).toContain('Because there is a rule for people in Trade customers who also belong to Testers.');
+});
+
 it('names the visitors whose rule decided, and only those', async () => {
     const version = createVisitorVersion({ audience: { us: false, people: [], groups: [], share: 0, visitors: [{ device: 'phones' }, { campaign: 'launch' }] } });
     const screen = await renderScreen(<FlagWhy version={version} groups={[]} visitor={{ personId: null, groupIds: [], path: '/' }} onVisitorChange={() => {}} status="ready" nowMs={VISITOR_VERSIONS_NOW} onRetry={() => {}}
@@ -485,4 +494,28 @@ it('says why a step waits, and what got worse once it went back by itself', asyn
     expect(text('visitor-flag.history')).not.toContain('Nora');
     await screen.pressByTestIdAsync('visitor-flag.went-back.look');
     expect(looks).toHaveLength(2);
+});
+
+it('takes a rule with two conditions out like a group, and offers it again once it is off', async () => {
+    const trade = { id: 'trade', name: 'Trade customers' };
+    const entry = { rule: { id: 'kept', kind: 'group' as const, versionId: 'a', off: false, groupIds: [trade.id], within: { scopes: [{ visitors: { device: 'phones' as const } }] } }, groups: [trade] };
+    const none = { us: false, people: [], groups: [], share: 0 };
+    const setAudience = vi.fn<DeploymentVersionActions['setAudience']>(async () => ({ status: 'done' }));
+    const show = (input: Parameters<typeof createVisitorVersion>[0]) => {
+        const version = createVisitorVersion(input);
+        return renderScreen(<DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW}
+            actions={{ ...createVisitorVersionActions(), setAudience }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />);
+    };
+    const on = await show({ audience: { ...none, visitors: [{ device: 'computers' }], restricted: [entry] } });
+    await on.pressByTestIdAsync('visitor-flag.chosen.kept');
+    expect(setAudience).toHaveBeenLastCalledWith(expect.objectContaining({ audience: { ...none, visitors: [{ device: 'computers' }], restricted: [] } }));
+    await on.pressByTestIdAsync('visitor-flag.chosen.device:computers');
+    expect(setAudience).toHaveBeenLastCalledWith(expect.objectContaining({ audience: { ...none, visitors: [], restricted: [entry] } }));
+    standardCleanup();
+
+    const off = await show({ off: true, audience: none, offFor: { ...none, restricted: [entry] } });
+    const menu = off.tree.findAllByType(DropdownMenu).find((candidate) => candidate.props.testID === 'visitor-flag.people')!;
+    expect(menu.props.items).toContainEqual(expect.objectContaining({ id: 'restricted:kept', title: 'Phones in Trade customers' }));
+    await act(async () => { menu.props.onSelect('restricted:kept'); });
+    expect(setAudience).toHaveBeenLastCalledWith(expect.objectContaining({ audience: { ...none, restricted: [entry] } }));
 });

@@ -9,7 +9,7 @@ export type FlagPlace = (typeof FLAG_PLACES)[number];
 const SHARES: Readonly<Record<FlagPlace, number>> = { nobody: 0, us: 0, ten: 10, half: 50, everybody: 100 };
 
 export function hasNames(audience: DeploymentVersionAudienceView): boolean {
-    return audience.people.length > 0 || audience.groups.length > 0 || !!audience.visitors?.length;
+    return audience.people.length > 0 || audience.groups.length > 0 || !!audience.visitors?.length || !!audience.restricted?.length;
 }
 
 /** Anybody before the first share of visitors. */
@@ -53,8 +53,9 @@ export function flagPlaceEffect(place: FlagPlace, audience: DeploymentVersionAud
         case 'nobody': return { button: t('visitorVersions.giveNobody'), sentence: t('visitorVersions.pullNobody') };
         case 'us': {
             const [first, ...more] = [...audience.people.map((person) => person.name ?? person.id), ...audience.groups.map((group) => group.name)];
-            return first === undefined ? { button: t('visitorVersions.giveUs'), sentence: t('visitorVersions.pullUs') }
-                : { button: more.length > 0 ? t('visitorVersions.giveChosen') : t('visitorVersions.giveUsAnd', { name: first }), sentence: t('visitorVersions.pullUsChosen') };
+            const conditions = (audience.visitors?.length ?? 0) + (audience.restricted?.length ?? 0);
+            return first === undefined && conditions === 0 ? { button: t('visitorVersions.giveUs'), sentence: t('visitorVersions.pullUs') }
+                : { button: first === undefined || more.length + conditions > 0 ? t('visitorVersions.giveChosen') : t('visitorVersions.giveUsAnd', { name: first }), sentence: t('visitorVersions.pullUsChosen') };
         }
         case 'everybody': return { button: t('visitorVersions.giveEverybody'), sentence: t('visitorVersions.pullEverybody') };
         default: return { button: t('visitorVersions.giveTo', { count: SHARES[place] }), sentence: t('visitorVersions.pullShare', { count: SHARES[place] }) };

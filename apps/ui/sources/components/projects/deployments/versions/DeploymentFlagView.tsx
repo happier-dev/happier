@@ -23,7 +23,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { Crowd } from './Crowd';
 import { CrowdFaces, type FlagUs } from './CrowdFaces';
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionActions, DeploymentVersionAudienceView, DeploymentVersionHistoryView, DeploymentVersionView } from './deploymentVersionViews';
-import { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls, sameDeploymentVersionAudience } from './deploymentVersionAudienceRules';
+import { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls, sameDeploymentVersionAudience, visitorSelectionKey } from './deploymentVersionAudienceRules';
 import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasChosen, hasNames, type FlagPlace } from './flagPlaces';
 import { FlagAbout, type FlagCodeLine, type FlagPageChange } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
@@ -43,7 +43,7 @@ import { useVersionEffect, versionEffectNote } from './useVersionEffect';
 import { shareLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { audienceWords, backWords, changeTitle, chosenAudienceWords, chosenWords, offForWords, offInTest, ruleWords, sentenceStart, testLeavesSomeOut, versionLetter, versionName, versionTestHolds } from './versionWords';
+import { audienceWords, backWords, changeTitle, chosenAudienceWords, chosenWords, conditionWords, offForWords, offInTest, ruleWords, sentenceStart, testLeavesSomeOut, versionLetter, versionName, versionTestHolds } from './versionWords';
 
 /** When a step comes. On a phone the clock stands under the day, so two dates beside each other don't meet. */
 function stepMoment(atMs: number, phone: boolean): string {
@@ -138,6 +138,11 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         setDraft(FLAG_PLACES.indexOf(place) === position ? null : place);
     };
     const setChosen = (next: DeploymentVersionAudienceView) => void run('people', () => actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, audience: next }));
+    /** Visitors by condition for whom it is off; only their saved rule knows who they are, so they can only be given it again. */
+    const offConditions = [
+        ...(version.offFor?.visitors ?? []).map((visitors) => ({ id: `visitors:${visitorSelectionKey(visitors)}`, name: conditionWords({ visitors: [visitors] })[0]!, visitors, restricted: undefined })),
+        ...(version.offFor?.restricted ?? []).map((restricted) => ({ id: `restricted:${restricted.rule.id}`, name: conditionWords({ restricted: [restricted] })[0]!, visitors: undefined, restricted })),
+    ];
     const choose = async (id: string) => {
         if (id === 'setUpGroups') {
             onSetUpGroups?.();
@@ -153,12 +158,18 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
             setChosen({ ...base, groups: [...base.groups, group] });
             return;
         }
+        const again = offConditions.find((entry) => entry.id === id);
+        if (again) {
+            setChosen({ ...base, ...(again.visitors ? { visitors: [...(base.visitors ?? []), again.visitors] } : { restricted: [...(base.restricted ?? []), again.restricted] }) });
+            return;
+        }
         const entered = (await Modal.prompt(t('visitorVersions.somebody'), t('visitorVersions.somebodyBody'), { confirmText: t('visitorVersions.somebodyAdd') }))?.trim();
         if (entered && !base.people.some((person) => person.id === entered)) setChosen({ ...base, people: [...base.people, { id: entered, name: null }] });
     };
     const chooseItems: DropdownMenuItem[] = [
         { id: 'us', title: t('visitorVersions.us'), checked: audience.us && !version.off, icon: <Icon name="user-circle" size={16} color={theme.colors.text.secondary} /> },
         ...groups.filter((group) => !audience.groups.some((chosen) => chosen.id === group.id)).map((group) => ({ id: `group:${group.id}`, title: group.name, icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> })),
+        ...offConditions.map(({ id, name }) => ({ id, title: sentenceStart(name), icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> })),
         { id: 'person', title: t('visitorVersions.somebodyElse'), icon: <Icon name="user-plus" size={16} color={theme.colors.text.secondary} /> },
         ...(onSetUpGroups && groups.length === 0 ? [{ id: 'setUpGroups', title: t('visitorVersions.appGroups'), icon: <Icon name="users" size={16} color={theme.colors.text.secondary} /> }] : []),
     ];
@@ -209,7 +220,9 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, ...restore })) : null;
     const production = change.environments.find((candidate) => candidate.production && candidate.environmentId !== version.environmentId);
     const copyToProduction = async (to: DeploymentVersionView) => {
-        const sameChosen = sameDeploymentVersionAudience({ off: false, audience: { ...to.audience, share: 0 } }, { off: false, audience: { ...audience, share: 0 } });
+        const sameChosen = sameDeploymentVersionAudience(
+            { off: false, audience: { ...to.audience, share: 0 }, offFor: to.offFor },
+            { off: false, audience: { ...audience, share: 0 }, offFor: version.offFor });
         const who = sameChosen ? audienceWords : chosenAudienceWords;
         const confirmed = await Modal.confirm(t('visitorVersions.copyToProduction'), changeTitle(change), {
             confirmText: t('visitorVersions.copyToProduction'),
@@ -262,7 +275,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     };
     const shown = draft ? audienceAt(draft, audience) : audience;
     const names = [...(shown.us ? [t(named ? 'visitorVersions.us' : 'visitorVersions.onlyUs')] : []), ...shown.people.map((person) => person.name ?? person.id), ...shown.groups.map((group) => group.name)];
-    const people = (draft || !version.off) ? chosenWords(names, shown.visitors) || null : null;
+    const people = (draft || !version.off) ? chosenWords(names, shown) || null : null;
     // Before its first day a test changes nothing for anybody. Past its result date a test gives everybody the original until somebody chooses.
     const tests = !testRuns || version.test?.state === 'planned' ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
     const ofThoseInTest = tests !== null && version.test?.state !== 'decide' && testLeavesSomeOut(version);
@@ -336,7 +349,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                         </> }))}>
                             {testRuns ? null : <CrowdFaces us={us} end={shown.us && (draft !== null || !version.off) || share >= 100} gapPx={phone ? SIDE_GAP_PHONE_PX : SIDE_GAP_PX} phone={phone}>
                                 {draft || !version.off ? <FlagFaces audience={shown} disabled={busy !== null || draft !== null} phone={phone}
-                                    onRemove={(kind, id) => setChosen({ ...audience, [kind]: audience[kind].filter((entry) => entry.id !== id) })} /> : null}
+                                    onRemove={setChosen} /> : null}
                             </CrowdFaces>}
                             <Crowd count={sides[1]!.count} gapPx={phone ? SIDE_GAP_PHONE_PX : SIDE_GAP_PX} phone={phone} />
                             {testRuns ? null : (

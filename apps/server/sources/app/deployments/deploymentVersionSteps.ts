@@ -17,6 +17,7 @@ import { activeDeploymentVersionTest } from './deploymentVersionLifecycle';
 function readStepAudience(rules: DeploymentVersionRuleV1[], ruleId: string): DeploymentVersionStepAudienceV1 | undefined {
     const rule = rules.find(candidate => candidate.id === ruleId);
     if (!rule) return { kind: 'off' };
+    if (rule.within) return undefined;
     if (rule.kind === 'share') return { kind: rule.off ? 'off' : 'share', versionId: rule.versionId, percent: rule.percent };
     if (rule.kind === 'everyone') return { kind: rule.off ? 'off' : 'everyone', versionId: rule.versionId };
     return undefined;

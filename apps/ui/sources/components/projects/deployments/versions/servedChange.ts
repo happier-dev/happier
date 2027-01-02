@@ -7,7 +7,7 @@ export function servedChangeId({ rules, versions, originalVersionId, test }: Pic
     const changed = rules.filter((rule) => rule.versionId !== originalVersionId);
     const on = changed.filter((rule) => !rule.off);
     const given = on.length > 0 ? on : changed;
-    const wide = given.find((rule) => rule.kind === 'share' || rule.kind === 'everyone');
+    const wide = given.find((rule) => !rule.within && (rule.kind === 'share' || rule.kind === 'everyone'));
     const kept = test?.state === 'kept' && test.keptVersionId !== originalVersionId ? test.keptVersionId : null;
     return (wide ?? given[0])?.versionId ?? kept ?? versions.find((version) => version.id !== originalVersionId)?.id ?? null;
 }

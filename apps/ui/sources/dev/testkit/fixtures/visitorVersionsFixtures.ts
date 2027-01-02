@@ -29,6 +29,7 @@ function rulesOf({ audience, choices, off }: Pick<DeploymentVersionView, 'audien
         ...(audience.people.length > 0 ? [{ id: 'person', kind: 'person' as const, versionId, off, personIds: audience.people.map((person) => person.id) }] : []),
         ...(audience.groups.length > 0 ? [{ id: 'group', kind: 'group' as const, versionId, off, groupIds: audience.groups.map((group) => group.id) }] : []),
         ...(audience.visitors ?? []).map((visitors, index) => ({ id: `visitors-${index}`, kind: 'visitors' as const, versionId, off, visitors })),
+        ...(audience.restricted ?? []).map(({ rule }) => ({ ...rule, versionId, off })),
         ...(audience.share > 0 ? [{ id: 'share', kind: 'share' as const, versionId, off, percent: audience.share }] : []),
         { id: original, kind: 'everyone' as const, versionId: original, off: false },
     ];

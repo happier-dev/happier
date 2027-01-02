@@ -89,19 +89,25 @@ export function visitorsWords(visitors: DeploymentVersionVisitorSelectionV1): st
     return 'source' in visitors ? t('visitorVersions.peopleFrom', { source: visitors.source }) : t('visitorVersions.peopleFromCampaign', { campaign: visitors.campaign });
 }
 
+/** Visitors an audience has by what they use, where they come from or a group of theirs, each as it stands inside a sentence. */
+export function conditionWords({ visitors, restricted }: Pick<DeploymentVersionView['audience'], 'visitors' | 'restricted'>): string[] {
+    return [...(visitors ?? []).map(visitorsWords), ...(restricted ?? []).map(({ rule, groups }) => restrictedRuleWords(rule, groups))];
+}
+
 /** Names first, then chosen visitors, standing by themselves. */
-export function chosenWords(names: readonly string[], visitors: DeploymentVersionView['audience']['visitors']): string {
-    const words = [...names, ...(visitors ?? []).map(visitorsWords)].join(', ');
+export function chosenWords(names: readonly string[], audience: Pick<DeploymentVersionView['audience'], 'visitors' | 'restricted'>): string {
+    const words = [...names, ...conditionWords(audience)].join(', ');
     return names.length > 0 ? words : sentenceStart(words);
 }
 
 /** Who a rule reaches, in the fewest words. */
 export function whoWords(audience: DeploymentVersionView['audience']): string {
+    if (audience.restricted?.length) return audienceNames(audience, true) ?? '';
     const named = audience.people.length + audience.groups.length + (audience.visitors?.length ?? 0);
     if (audience.share >= 100) return t('visitorVersions.everybody');
     if (audience.share > 0) return t('visitorVersions.ofHundred', { count: audience.share });
     if (audience.us && named === 0) return t('visitorVersions.onlyUs');
-    if (!audience.us && audience.people.length === 0 && named > 0) return chosenWords(audience.groups.map((group) => group.name), audience.visitors);
+    if (!audience.us && audience.people.length === 0 && named > 0) return chosenWords(audience.groups.map((group) => group.name), audience);
     return t(named > 0 ? 'visitorVersions.byName' : 'visitorVersions.nobody');
 }
 
@@ -120,17 +126,48 @@ export function audienceWords(version: DeploymentVersionView): string {
 }
 
 /** Who one rule is for, inside a sentence. */
-export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<DeploymentVersionView, 'audience' | 'offFor' | 'serving'>): string {
+export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<DeploymentVersionView, 'audience' | 'offFor' | 'serving'>, otherGroups: DeploymentVersionView['audience']['groups'] = []): string {
     const known = [version.audience, ...(version.offFor ? [version.offFor] : [])];
-    const nameOf = (kind: 'people' | 'groups', id: string) => known.flatMap((audience) => audience[kind]).find((entry) => entry.id === id)?.name ?? id;
+    const groups = [...known.flatMap(audience => [...audience.groups, ...(audience.restricted?.flatMap(entry => entry.groups) ?? [])]), ...otherGroups];
+    const people = known.flatMap(audience => audience.people);
+    if (rule.within) return restrictedRuleWords(rule, groups, people);
+    const nameOf = (entries: typeof people, id: string) => entries.find(entry => entry.id === id)?.name ?? id;
     switch (rule.kind) {
         case 'team': return t('visitorVersions.us');
-        case 'person': return rule.personIds.map((id) => nameOf('people', id)).join(', ');
+        case 'person': return joinList(rule.personIds.map(id => nameOf(people, id)));
         case 'visitors': return visitorsWords(rule.visitors);
-        case 'group': return rule.groupIds.map((id) => nameOf('groups', id)).join(', ');
+        case 'group': return joinList(rule.groupIds.map(id => nameOf(groups, id)));
         case 'share': return t('visitorVersions.ofHundred', { count: rule.percent });
         case 'everyone': return t(version.serving.rules.length > 1 ? 'visitorVersions.everybodyElse' : 'visitorVersions.everybody');
     }
+}
+
+type Scope = NonNullable<DeploymentVersionRuleV1['within']>['scopes'][number];
+
+/** Who a rule with several conditions is for, as one phrase: "phones in Group A who came from the campaign spring". */
+function restrictedRuleWords(rule: DeploymentVersionRuleV1, groups: DeploymentVersionView['audience']['groups'], people: DeploymentVersionView['audience']['people'] = []): string {
+    const scopes: Scope[] = [...(rule.kind === 'group' ? [{ groupIds: rule.groupIds }] : rule.kind === 'visitors' ? [{ visitors: rule.visitors }] : []), ...(rule.within?.scopes ?? [])];
+    const groupNames = scopes.flatMap((scope) => 'groupIds' in scope ? [testGroupWords(scope.groupIds, groups)] : []);
+    const visitors = scopes.flatMap((scope) => 'visitors' in scope ? [scope.visitors] : []);
+    const device = visitors.flatMap((selection) => 'device' in selection ? [selection.device] : [])[0];
+    const origins = visitors.filter((selection) => !('device' in selection));
+    const named = rule.kind === 'team' ? t('visitorVersions.us')
+        : rule.kind === 'person' ? joinList(rule.personIds.map((id) => people.find((person) => person.id === id)?.name ?? id))
+        : rule.kind === 'share' && rule.percent < 100 ? t('visitorVersions.scopedShare', { count: rule.percent }) : null;
+    const who = named ?? (device === undefined ? t('visitorVersions.scopedPeople')
+        : groupNames.length === 0 ? visitorsWords({ device }) : t(device === 'phones' ? 'visitorVersions.scopedPhones' : 'visitorVersions.scopedComputers'));
+    const conditions = [
+        ...groupNames.map((group, index) => t(index === 0 ? 'visitorVersions.scopedInGroup' : 'visitorVersions.scopedAlsoInGroup', { group })),
+        ...(named !== null && device !== undefined ? [t(device === 'phones' ? 'visitorVersions.scopedOnPhones' : 'visitorVersions.scopedOnComputers')] : []),
+        ...(origins.length > 0 ? [joinList(origins.map(originWords))] : []),
+    ];
+    return conditions.reduce((words, condition) => t('visitorVersions.scopedWith', { who: words, condition }), who);
+}
+
+function originWords(visitors: DeploymentVersionVisitorSelectionV1): string {
+    if (directVisitors(visitors)) return t('visitorVersions.scopedTypedIn');
+    return 'source' in visitors ? t('visitorVersions.scopedFrom', { source: visitors.source })
+        : 'campaign' in visitors ? t('visitorVersions.scopedFromCampaign', { campaign: visitors.campaign }) : visitorsWords(visitors);
 }
 
 /** The groups of a test by name. An id says nothing to anybody, so without every name they are only groups of the app. */
@@ -155,13 +192,17 @@ export function testTakingPartWords(version: TestedVersion): string | null {
     const rule = serving.rules.find((candidate) => candidate.id === serving.test?.ruleId);
     const some = (reach: number) => takingPartWords({ participation: Math.ceil(participation * reach / 100) });
     const named = (group: string) => participation < 100 ? t('visitorVersions.takePartGroupOfHundred', { group, count: participation }) : t('visitorVersions.takePartGroup', { group });
+    if (rule?.within || (rule && rule.kind !== 'everyone' && (visitors || groupIds.length > 0))) {
+        const scopes: Scope[] = [...(rule.within?.scopes ?? []), ...(visitors ? [{ visitors }] : groupIds.length > 0 ? [{ groupIds: [...groupIds] }] : [])];
+        return named(ruleWords({ ...rule, within: { ...rule.within, scopes } }, version, test?.groups));
+    }
     if (visitors || groupIds.length > 0) return takingPartWords({ participation, groupIds, visitors }, test?.groups);
     switch (rule?.kind) {
         case undefined: return some(100);
         case 'share': return some(rule.percent);
         case 'everyone': {
             // Whoever gets a share of their own is asked first, unless the test goes on with that share.
-            const before = serving.rules.find((candidate) => candidate.kind === 'share' && candidate.id !== serving.test?.continuedShareRuleId);
+            const before = serving.rules.find((candidate) => !candidate.within && candidate.kind === 'share' && candidate.id !== serving.test?.continuedShareRuleId);
             return some(before?.kind === 'share' ? 100 - before.percent : 100);
         }
         case 'team': return participation < 100 ? some(100) : `${t('visitorVersions.onlyUs')}.`;
@@ -176,12 +217,14 @@ export function testLeavesSomeOut(version: TestedVersion): boolean {
     return testTakingPartWords(version) !== null;
 }
 
-/** Everybody an audience reaches, each by name. */
-function audienceNames({ us, people, groups, share, visitors }: DeploymentVersionView['audience']): string | null {
+/** Everybody an audience reaches, each by name. Standing by itself it starts like a sentence, but a given name stays as it was written. */
+function audienceNames(audience: DeploymentVersionView['audience'], alone = false): string | null {
+    const { us, people, groups, share } = audience;
     const names = [...(us ? [t('visitorVersions.us')] : []), ...people.map((person) => person.name ?? person.id), ...groups.map((group) => group.name),
-        ...(visitors ?? []).map(visitorsWords),
+        ...conditionWords(audience),
         ...(share >= 100 ? [t('visitorVersions.everybodyElse')] : share > 0 ? [t('visitorVersions.ofHundred', { count: share })] : [])];
-    return names.length > 0 ? names.join(', ') : null;
+    if (names.length === 0) return null;
+    return alone && !us && people.length + groups.length === 0 ? sentenceStart(names.join(', ')) : names.join(', ');
 }
 
 /** For whom it is off while others have it. */
@@ -192,6 +235,6 @@ export function offForWords(version: DeploymentVersionView): string | null {
 /** Who gets it with everybody who was chosen, where the share alone wouldn't tell two audiences apart. */
 export function chosenAudienceWords(version: DeploymentVersionView): string {
     const { off, audience } = version;
-    const names = off ? null : audienceNames(audience);
-    return !off && (hasNames(audience) || (audience.us && audience.share > 0 && audience.share < 100)) && names ? audience.us || audience.people.length + audience.groups.length > 0 ? names : sentenceStart(names) : audienceWords(version);
+    const names = off ? null : audienceNames(audience, true);
+    return !off && (hasNames(audience) || (audience.us && audience.share > 0 && audience.share < 100)) && names ? names : audienceWords(version);
 }

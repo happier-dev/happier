@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { decideDeploymentVersionV1, DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionDecisionAudienceV1, type DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { projectDeploymentVersionAudienceRules } from './deploymentVersionAudienceRules';
+import { decideDeploymentVersionV1, DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionAnswerInputV1, type DeploymentVersionDecisionAudienceV1, type DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionAudienceView } from './deploymentVersionViews';
+import { projectDeploymentVersionAudienceRules, sameDeploymentVersionAudience } from './deploymentVersionAudienceRules';
 
 const beta = { id: 'beta', name: 'Beta' };
 
-function decide(rules: DeploymentVersionRuleV1[], audience: DeploymentVersionDecisionAudienceV1) {
+function decide(rules: DeploymentVersionRuleV1[], audience: DeploymentVersionDecisionAudienceV1, facts?: DeploymentVersionAnswerInputV1['facts']) {
     return decideDeploymentVersionV1({ key: 'pricing', revision: 1, serving: {
         originalVersionId: 'original', rules, allowedOrigins: [], test: null,
         versions: ['original', 'b', 'c'].map(id => ({ id, value: { kind: 'text', text: id } })),
-    } }, { path: '/', consent: 'refused', pins: [] }, 1, audience)?.versionId;
+    } }, { path: '/', consent: 'refused', pins: [], facts }, 1, audience)?.versionId;
 }
 
 describe('editing a partly disabled flag', () => {
@@ -102,5 +103,58 @@ describe('editing a partly disabled flag', () => {
             group, ...kept,
             expect.objectContaining({ kind: 'share', versionId: 'b', off: false, percent: 10 }),
         ]));
+    });
+});
+
+describe('editing a kept rule with two conditions', () => {
+    const none: DeploymentVersionAudienceView = { us: false, people: [], groups: [], share: 0 };
+    const kept = { id: 'kept', kind: 'group', versionId: 'b', off: false, kept: true, groupIds: ['beta'],
+        within: { scopes: [{ visitors: { device: 'phones' } }] } } satisfies DeploymentVersionRuleV1;
+    const rest = { id: 'rest', kind: 'everyone', versionId: 'original', off: false } satisfies DeploymentVersionRuleV1;
+    const named = (rule: DeploymentVersionRuleV1) => ({ ...none, restricted: [{ rule, groups: [beta] }] });
+    const phoneInBeta = { groups: [beta] }, phones = { device: 'phones' } as const;
+
+    it('gives its people the original again once the audience no longer names it', () => {
+        expect(decide([kept, rest], phoneInBeta, phones)).toBe('b');
+        expect(decide(projectDeploymentVersionAudienceRules([kept, rest], 'b', none, 'original'), phoneInBeta, phones)).toBe('original');
+    });
+
+    it('stays while the share beside it changes', () => {
+        const edited = projectDeploymentVersionAudienceRules([kept, rest], 'b', { ...named(kept), share: 10 }, 'original');
+        expect(edited).toContainEqual(kept);
+        expect(edited).toContainEqual(expect.objectContaining({ kind: 'share', percent: 10, off: false }));
+    });
+
+    it.each([
+        ['two conditions', { ...kept, kept: undefined, off: true }, named],
+        ['one condition', { id: 'phones', kind: 'visitors', versionId: 'b', off: true, visitors: phones }, () => ({ ...none, visitors: [phones] })],
+    ] as const)('is given back after it was turned off: %s', (_name, off, naming) => {
+        const rule: DeploymentVersionRuleV1 = off;
+        const still = projectDeploymentVersionAudienceRules([rule, rest], 'b', none, 'original');
+        expect(still).toContainEqual(rule);
+        expect(decide(still, phoneInBeta, phones)).toBe('original');
+        expect(decide(projectDeploymentVersionAudienceRules([rule, rest], 'b', naming(rule), 'original'), phoneInBeta, phones)).toBe('b');
+    });
+
+    it('keeps the people a test left on the original there while others change', () => {
+        const group: DeploymentVersionRuleV1 = { id: 'beta', kind: 'group', versionId: 'b', off: false, groupIds: ['beta'] };
+        const edited = projectDeploymentVersionAudienceRules([{ ...kept, versionId: 'original' }, group, rest], 'b', { ...none, groups: [beta], share: 10 }, 'original');
+        expect(decide(edited, phoneInBeta, phones)).toBe('original');
+        expect(decide(edited, phoneInBeta, { device: 'computers' })).toBe('b');
+    });
+});
+
+describe('comparing a copied audience', () => {
+    it('compares a compound condition across Environments and includes scoped original overrides', () => {
+        const rule = { id: 'keep', kind: 'group', groupIds: ['beta'], versionId: 'staging-b', off: false, kept: true,
+            within: { scopes: [{ visitors: { device: 'phones' } }] } } satisfies DeploymentVersionRuleV1;
+        const audience: DeploymentVersionAudienceView = { us: false, people: [], groups: [], share: 0 };
+        const before = { off: false, audience: { ...audience, restricted: [{ rule, groups: [beta] }] } };
+        const copied = { off: false, audience: { ...audience, restricted: [{
+            rule: { ...rule, id: 'production-keep', versionId: 'production-b' }, groups: [{ ...beta, name: 'Production Beta' }],
+        }] } };
+        expect(sameDeploymentVersionAudience(before, copied)).toBe(true);
+        const offFor = { ...audience, restricted: [{ rule: { ...rule, versionId: 'original' }, groups: [beta] }] };
+        expect(sameDeploymentVersionAudience(before, { ...copied, offFor })).toBe(false);
     });
 });

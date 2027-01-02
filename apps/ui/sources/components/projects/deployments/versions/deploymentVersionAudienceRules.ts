@@ -1,5 +1,6 @@
 import { deploymentVersionVisitorSelectionEntryV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { findLastIndex } from '../../../../utils/findLast';
 
 import type { DeploymentVersionAudienceChange, DeploymentVersionAudienceView, DeploymentVersionView } from './deploymentVersionViews';
@@ -16,15 +17,29 @@ function sameAudienceIds(left: readonly { id: string }[], right: readonly { id: 
     return leftIds.size === rightIds.size && [...leftIds].every(id => rightIds.has(id));
 }
 
-function visitorAudienceKeys(audience: DeploymentVersionAudienceView) {
-    return new Set(audience.visitors?.map(selection => JSON.stringify(deploymentVersionVisitorSelectionEntryV1(selection))));
+export function visitorSelectionKey(selection: NonNullable<DeploymentVersionAudienceView['visitors']>[number]): string {
+    return deploymentVersionVisitorSelectionEntryV1(selection).join(':');
 }
 
-type AudienceOperands = Pick<DeploymentVersionView, 'off' | 'audience'>;
+function visitorAudienceKeys(audience: DeploymentVersionAudienceView) {
+    return new Set(audience.visitors?.map(visitorSelectionKey));
+}
+
+type AudienceOperands = Pick<DeploymentVersionView, 'off' | 'audience'> & Partial<Pick<DeploymentVersionView, 'offFor'>>;
+
+function restrictedAudiencePredicates(audience: DeploymentVersionAudienceView | null | undefined) {
+    return audience?.restricted?.map(({ rule }) => {
+        const { id, versionId: _versionId, kept: _kept, ...predicate } = rule;
+        if (rule.kind !== 'share' || rule.percent === 100) return predicate;
+        return { ...predicate, shareBucketId: rule.within?.shareBucketId ?? id };
+    }) ?? [];
+}
 
 export function sameDeploymentVersionAudience(left: AudienceOperands, right: AudienceOperands): boolean {
     const leftVisitors = visitorAudienceKeys(left.audience), rightVisitors = visitorAudienceKeys(right.audience);
     return leftVisitors.size === rightVisitors.size && [...leftVisitors].every(key => rightVisitors.has(key))
+        && sameStrictJsonValue(restrictedAudiencePredicates(left.audience), restrictedAudiencePredicates(right.audience))
+        && sameStrictJsonValue(restrictedAudiencePredicates(left.offFor), restrictedAudiencePredicates(right.offFor))
         && left.off === right.off && left.audience.us === right.audience.us && left.audience.share === right.audience.share
         && sameAudienceIds(left.audience.people, right.audience.people) && sameAudienceIds(left.audience.groups, right.audience.groups);
 }
@@ -39,8 +54,8 @@ export function planDeploymentVersionAudienceMove(
     if (audience.groups.length || audience.visitors?.length || !audienceLinePercents.includes(audience.share)) return { audience };
     const versionId = servedChangeId(serving);
     if (versionId === null) return { audience };
-    const rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
-    const rule = rules.find(rule => !rule.off && rule.versionId === versionId && (rule.kind === 'share' || rule.kind === 'everyone'));
+    const rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience, serving.originalVersionId);
+    const rule = rules.find(rule => !rule.off && !rule.within && rule.versionId === versionId && (rule.kind === 'share' || rule.kind === 'everyone'));
     if (!rule) return { rules };
     const guards = chosen.guards ?? saved?.guards ?? [];
     const steps = { ruleId: rule.id, versionId, percents: [...audienceLinePercents],
@@ -51,7 +66,7 @@ export function planDeploymentVersionAudienceMove(
 export function readDeploymentVersionStepControls({ serving, steps }: Pick<DeploymentVersionView, 'serving' | 'steps'>) {
     if (!steps) return { next: null, restore: null, hold: null };
     const { ruleId, versionId, percents, restore, hold } = steps;
-    const active = serving.rules.find(rule => rule.id === ruleId && rule.versionId === versionId && !rule.off);
+    const active = serving.rules.find(rule => rule.id === ruleId && rule.versionId === versionId && !rule.off && !rule.within);
     const percent = active?.kind === 'everyone' ? 100 : active?.kind === 'share' ? active.percent : 0;
     const next = percents.find(place => place > percent) ?? null;
     const restoreRules = restore && serving.rules.flatMap((rule): DeploymentVersionRuleV1[] => {
@@ -69,13 +84,16 @@ export function projectDeploymentVersionAudienceRules(
     existing: readonly DeploymentVersionRuleV1[],
     versionId: string,
     audience: DeploymentVersionAudienceView,
+    /** Part of an audience can be held at the original; such a rule stays until somebody gives those people the change. */
+    originalVersionId?: string,
 ): DeploymentVersionRuleV1[] {
     const people = new Set(audience.people.map(person => person.id));
     const groups = new Set(audience.groups.map(group => group.id));
     const visitors = visitorAudienceKeys(audience);
+    const restricted = new Set(audience.restricted?.map(({ rule }) => rule.id));
     const newPeople = new Set(people);
     const newGroups = new Set(groups);
-    const active = existing.filter(rule => !rule.off);
+    const active = existing.filter(rule => !rule.off && !rule.within);
     for (const rule of active) {
         if (rule.kind === 'person') for (const id of rule.personIds) newPeople.delete(id);
         if (rule.kind === 'group') for (const id of rule.groupIds) newGroups.delete(id);
@@ -83,8 +101,14 @@ export function projectDeploymentVersionAudienceRules(
     const selected = active.filter(rule => rule.versionId === versionId);
     const broadSlot = selected.find(rule => rule.kind === 'everyone' || rule.kind === 'share');
     const shareKind = audience.share === 100
-        && !existing.some(rule => rule.kind === 'share' && rule.versionId === versionId) ? 'everyone' : 'share';
+        && !existing.some(rule => !rule.within && rule.kind === 'share' && rule.versionId === versionId) ? 'everyone' : 'share';
     const retained = existing.flatMap((rule): DeploymentVersionRuleV1[] => {
+        if (rule.within || rule.kind === 'visitors') {
+            const givesNothing = rule.off || (rule.within !== undefined && rule.versionId === originalVersionId);
+            const named = rule.within ? restricted.has(rule.id) : rule.kind === 'visitors' && visitors.has(visitorSelectionKey(rule.visitors));
+            if (!named) return givesNothing ? [rule] : [];
+            return [givesNothing ? { ...rule, versionId, off: false } : rule];
+        }
         switch (rule.kind) {
             case 'team':
                 if (rule.off) return audience.us ? [] : [rule];
@@ -97,7 +121,6 @@ export function projectDeploymentVersionAudienceRules(
                 const groupIds = rule.groupIds.filter(id => groups.has(id) !== rule.off);
                 return groupIds.length ? [{ ...rule, groupIds }] : [];
             }
-            case 'visitors': return visitors.has(JSON.stringify(deploymentVersionVisitorSelectionEntryV1(rule.visitors))) !== rule.off ? [rule] : [];
             default:
                 if (rule === broadSlot) {
                     if (audience.share === 0) return [];
@@ -118,7 +141,7 @@ export function projectDeploymentVersionAudienceRules(
         return id;
     };
     const target = { versionId, off: false };
-    const firstBroad = retained.findIndex(rule => rule.kind === 'share' || rule.kind === 'everyone');
+    const firstBroad = retained.findIndex(rule => !rule.within && (rule.kind === 'share' || rule.kind === 'everyone'));
     const broadIndex = firstBroad === -1 ? retained.length : firstBroad;
     if (audience.share > 0 && !broadSlot) {
         retained.splice(broadIndex, 0, shareKind === 'everyone' ? { ...target, id: idFor('everyone'), kind: 'everyone' }

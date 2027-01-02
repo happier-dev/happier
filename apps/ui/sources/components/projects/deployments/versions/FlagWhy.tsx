@@ -16,15 +16,17 @@ import type { DeploymentVersionView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
 import { VersionPicture } from './VersionPicture';
 import { hasPicturePlace } from './versionPictureBinding';
-import { testTakingPartWords, versionName, versionTestRuns, visitorsWords } from './versionWords';
+import { ruleWords, testTakingPartWords, versionName, versionTestRuns, visitorsWords } from './versionWords';
 
 export type VersionReason = 'off' | 'team' | 'person' | 'group' | 'visitors' | 'share' | 'everyone' | 'test' | 'noRule';
-export type VersionExplanation = Readonly<{ versionId: string; reason: VersionReason; groupName: string | null; ranAtMs: number }>;
+export type VersionExplanation = Readonly<{ versionId: string; reason: VersionReason; groupName: string | null; ruleId?: string; ranAtMs: number }>;
 /** Whom the question is about. */
 export type VersionVisitor = Readonly<{ personId: string | null; groupIds: readonly string[]; path: string }>;
 type AppGroup = Readonly<{ id: string; name: string }>;
 
-function reasonWords({ reason, groupName }: VersionExplanation, version: DeploymentVersionView): string {
+function reasonWords({ reason, groupName, ruleId }: VersionExplanation, version: DeploymentVersionView): string {
+    const rule = ruleId === undefined ? undefined : version.serving.rules.find(candidate => candidate.id === ruleId);
+    if (rule?.within && reason !== 'off' && reason !== 'test') return t('visitorVersions.whyVisitors', { who: ruleWords(rule, version) });
     switch (reason) {
         case 'off':
             // The running test still decides for those who take part in it.

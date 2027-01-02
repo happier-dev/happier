@@ -12,7 +12,8 @@ type RecordTarget = Readonly<{ environmentId: string; key: string }>;
 type RecordMutation = Readonly<RecordTarget & { expectedRevision: number | null }>;
 type RecordRevision = Readonly<{ revision: number }>;
 type PublishedState = Exclude<PageEditorPublishState, 'never'>;
-type RecordPublication = Pick<PublishedState, 'revision' | 'audience'> & Partial<Pick<PublishedState, 'share' | 'named'>>;
+type RecordPublication = Pick<PublishedState, 'revision' | 'audience'> & Partial<Pick<PublishedState, 'share' | 'named'>>
+    & Pick<NonNullable<DeploymentVersionReadableItemV1['audience']>, 'visitors' | 'restricted'>;
 type PublishedRevision = RecordRevision & Readonly<{ publication?: RecordPublication | null }>;
 type PublicationRequest = RecordMutation & {
     draft: PageEditorRecordDraft;

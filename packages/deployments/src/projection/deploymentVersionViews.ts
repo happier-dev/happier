@@ -31,6 +31,7 @@ export type DeploymentVersionAudienceView = Readonly<{
     people: readonly Readonly<{ id: string; name: string | null }>[];
     groups: readonly Readonly<{ id: string; name: string }>[];
     visitors?: readonly DeploymentVersionVisitorSelectionV1[];
+    restricted?: Readonly<NonNullable<NonNullable<DeploymentVersionReadableItemV1['audience']>['restricted']>>;
     /** Of 100 visitors, those who get the changed version. */
     share: number;
 }>;

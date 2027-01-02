@@ -35,7 +35,7 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
     const now = off ? 0 : audience.share;
     const chosen = !off && hasChosen(audience);
     // An edited page replaces what they have, and then they are visitors like everybody else.
-    const chosenKeep = chosen && rulesBesideTest(version.serving, ruleId, continuedShareRuleId).some((rule) => rule.kind !== 'share' && rule.kind !== 'everyone');
+    const chosenKeep = chosen && rulesBesideTest(version.serving, ruleId, continuedShareRuleId).some((rule) => rule.within || (rule.kind !== 'share' && rule.kind !== 'everyone'));
     const then = newShare === null ? now : shareDuringTest(version.serving, ruleId, newShare, continuedShareRuleId, participation);
     const more = (then ?? now) - now;
     const difference = t(more > 0 ? 'visitorVersions.moreThanNow' : more < 0 ? 'visitorVersions.fewerThanNow' : 'visitorVersions.sameAsNow', { count: Math.abs(more) });

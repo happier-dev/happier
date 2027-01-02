@@ -122,7 +122,9 @@ function pagePublication(audience: Audience, serving: DeploymentVersionServingV1
     }
     const named = [...audience.people.map(person => person.name ?? person.id), ...audience.groups.map(group => group.name)];
     const share = audience.share || null;
-    if (named.length) return { revision, audience: null, share, named };
+    const { visitors, restricted } = audience;
+    if (named.length || visitors?.length || restricted?.length) return { revision, audience: null, share, named,
+        ...(visitors?.length ? { visitors } : {}), ...(restricted?.length ? { restricted } : {}) };
     if (share !== null) return { revision, audience: share === 100 ? 'everybody' : 'share', share, named };
     return audience.us ? { revision, audience: 'onlyUs', share, named } : null;
 }

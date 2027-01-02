@@ -267,6 +267,14 @@ it.each([
     expect(await editor.reopen()).toMatchObject({ kind: 'ok', value: { publication: expected } });
 });
 
+it('reopens an audience that only has conditions as one to keep', async () => {
+    const restricted = [{ rule: { id: 'kept', kind: 'group' as const, versionId: 'new', off: false, groupIds: ['group'], within: { scopes: [{ visitors: { device: 'phones' as const } }] } }, groups: [{ id: 'group', name: 'Support' }] }];
+    const { actions } = createHomeBoundary({ revision: 2, accountId: 'publisher', publishedAtMs: 54321 }, existing, { us: false, share: 0, people: [], groups: [], restricted });
+    expect(await createPageEditorRecordTransport(target, actions).reopen()).toMatchObject({
+        kind: 'ok', value: { publication: { revision: 2, audience: null, share: null, named: [], restricted } },
+    });
+});
+
 it('reopens the current named audience and share reported by Home', async () => {
     const { actions } = createHomeBoundary({ revision: 2, accountId: 'publisher', publishedAtMs: 54321 }, existing, {
         us: false, share: 35, people: [{ id: 'person', name: 'Taylor' }], groups: [{ id: 'group', name: 'Support' }],

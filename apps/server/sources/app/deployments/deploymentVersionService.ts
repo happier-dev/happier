@@ -1,5 +1,4 @@
 import { hasCurrentWorkflowStepRunInTx, type VerifiedWorkflowStepRun } from '@/app/workflows/workflowRunHeldByMachine';
-import { deploymentVersionVisitorSelectionEntryV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -12,7 +11,7 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1,
     DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encodePlainArtifactStoredContent,
-    decideDeploymentVersionV1, deploymentVersionOriginalRuleV1, deploymentVersionTargetsExistV1, DeploymentVersionServingV1Schema,
+    decideDeploymentVersionV1, deploymentVersionRuleGroupIdsV1, type DeploymentVersionRuleV1, deploymentVersionOriginalRuleV1, deploymentVersionTargetsExistV1, DeploymentVersionServingV1Schema,
     DeploymentVersionTestScopeV1Schema, sameStrictJsonValue,
     type DeploymentVersionAudienceFactsV1, type DeploymentVersionExplanationInputV1Schema,
     type DeploymentVersionAnswerInputV1, type DeploymentVersionAnswerV1, type DeploymentVersionListResultV1Schema, type DeploymentVersionServingV1,
@@ -297,30 +296,43 @@ function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: s
     const { enrollmentPaused: _previousPause, continuedShareRuleId, ...settled } = test;
     const kept = { versionId, off: false, kept: true as const };
     const { groupIds, visitors } = test;
-    const groupRule = groupIds && serving.rules.find(rule => rule.kind === 'group' && sameGroupIds(groupIds, rule.groupIds));
-    const visitorRule = visitors && serving.rules.find(rule => rule.kind === 'visitors' && sameStrictJsonValue(visitors, rule.visitors));
-    const rules = serving.rules.map(rule => (groupIds || visitors
-        ? rule.id === (groupRule ?? visitorRule)?.id : rule.id === test.ruleId || rule.id === continuedShareRuleId)
-        ? { ...rule, ...kept } : rule);
-    if (groupIds && !groupRule) {
-        const before = rules.findIndex(rule => rule.kind === 'everyone'
-            || rule.kind === 'visitors'
-            || (rule.kind === 'group' && rule.groupIds.some(id => groupIds.includes(id))));
-        rules.splice(before === -1 ? rules.length : before, 0, { id: randomUUID(), kind: 'group', groupIds, ...kept });
+    const scope: NonNullable<DeploymentVersionRuleV1['within']>['scopes'][number] | undefined = groupIds ? { groupIds } : visitors ? { visitors } : undefined;
+    const tested = serving.rules.find(rule => rule.id === test.ruleId);
+    if (!tested) return null;
+    const continued = serving.rules.find(rule => rule.id === continuedShareRuleId);
+    let keptRuleId = tested.id;
+    let rules = serving.rules;
+    if (!scope) {
+        rules = rules.map(rule => rule === tested || rule === continued ? { ...rule, ...kept } : rule);
+    } else {
+        const alreadyWithin = !continued && ((tested.kind === 'group' && groupIds && sameGroupIds(groupIds, tested.groupIds))
+            || (tested.kind === 'visitors' && visitors && sameStrictJsonValue(visitors, tested.visitors))
+            || tested.within?.scopes.some(previous => 'groupIds' in scope && 'groupIds' in previous
+                ? sameGroupIds(scope.groupIds, previous.groupIds) : sameStrictJsonValue(previous, scope)));
+        if (alreadyWithin) {
+            rules = rules.map(rule => rule === tested ? { ...rule, ...kept } : rule);
+        } else {
+            const source = continued ?? tested;
+            const id = randomUUID();
+            const scopes = [...(source.within?.scopes ?? []), scope];
+            const base = { ...kept, id };
+            // A continued share and its everyone rule form one testing lane ahead of other everyone rules.
+            // Named rules still win ahead of that lane; outside the scope the old share keeps its own bucket.
+            const restricted: DeploymentVersionRuleV1 = continued
+                ? { ...base, kind: 'share', percent: 100, within: { scopes } }
+                : tested.kind === 'share'
+                    ? { ...tested, ...base, within: { scopes, shareBucketId: tested.within?.shareBucketId ?? tested.id } }
+                    : { ...tested, ...base, within: { scopes } };
+            const ordinaryEveryone = tested.kind === 'everyone' && !tested.within && rules.length === 1;
+            const winner: DeploymentVersionRuleV1 = ordinaryEveryone
+                ? 'groupIds' in scope ? { ...base, kind: 'group', groupIds: scope.groupIds }
+                    : { ...base, kind: 'visitors', visitors: scope.visitors }
+                : restricted;
+            rules = rules.flatMap(rule => rule === source ? [winner, rule] : [rule]);
+            keptRuleId = id;
+        }
     }
-    let keptRuleId = visitorRule?.id;
-    if (visitors && !visitorRule) {
-        const [dimension, value] = deploymentVersionVisitorSelectionEntryV1(visitors);
-        const before = rules.findIndex(rule => {
-            if (rule.kind === 'everyone' || rule.kind === 'group') return true;
-            if (rule.kind !== 'visitors') return false;
-            const [otherDimension, otherValue] = deploymentVersionVisitorSelectionEntryV1(rule.visitors);
-            return dimension !== otherDimension || value === otherValue;
-        });
-        keptRuleId = randomUUID();
-        rules.splice(before === -1 ? rules.length : before, 0, { id: keptRuleId, kind: 'visitors', visitors, ...kept });
-    }
-    return { ...serving, rules, test: { ...settled, ...(keptRuleId && { ruleId: keptRuleId }), state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
+    return { ...serving, rules, test: { ...settled, ruleId: keptRuleId, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
 }
 
 type CountedRoundReading = Awaited<ReturnType<ReturnType<typeof createHostedAnalyticsService>['readAdmittedVersionComparison']>>;
@@ -476,7 +488,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
 
     const copyFrom = change.kind === 'setAudience' ? change.input.copyFromEnvironmentId : undefined;
     const copiedGroupIds = copyFrom && change.kind === 'setAudience'
-        ? [...new Set(change.input.rules.flatMap(rule => rule.kind === 'group' ? rule.groupIds : []))] : [];
+        ? [...new Set(change.input.rules.flatMap(deploymentVersionRuleGroupIdsV1))] : [];
     if (copyFrom && copyFrom !== environmentId && copiedGroupIds.length) {
         const source = await loadDeploymentEnvironmentInTx(tx, actor, serverId, copyFrom, authentication);
         if (!source.ok || source.row.deletedAt || source.row.projectSourceId !== loaded.row.projectSourceId
@@ -796,7 +808,7 @@ async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revis
 }) {
     const audience = kind === 'created' || kind === 'audience' || kind === 'started' || kind === 'kept'
         || DeploymentVersionStepHistoryKindV1Schema.safeParse(kind).success
-        ? projectDeploymentVersionAudiencesV1(serving, serving.rules.some(rule => rule.kind === 'group')
+        ? projectDeploymentVersionAudiencesV1(serving, serving.rules.some(rule => deploymentVersionRuleGroupIdsV1(rule).length > 0)
             ? new Map((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => [group.id, group.name]))
             : new Map()).audience
         : undefined;
@@ -1371,6 +1383,6 @@ export async function explainDeploymentVersionInTx(tx: Tx, environmentId: string
         path: input.path, visitorId: input.visitorId, consent: input.visitorId ? 'allowed' : 'refused', pins: [],
     }, nowMs, { team: input.team, personId: input.personId, groups });
     if (!selected) return deploymentFailure('deployment_content_unavailable');
-    const { versionId, reason, groupName, revision } = selected;
-    return { versionId, reason, groupName, ruleRevision: revision, ranAtMs: nowMs };
+    const { versionId, reason, groupName, revision, ruleId } = selected;
+    return { versionId, reason, groupName, ...(ruleId ? { ruleId } : {}), ruleRevision: revision, ranAtMs: nowMs };
 }

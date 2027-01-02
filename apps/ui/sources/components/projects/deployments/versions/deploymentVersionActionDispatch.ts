@@ -202,7 +202,15 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             if (audience) {
                 const versionId = servedChangeId(serving);
                 if (versionId === null) return refusal('invalid_parameters');
-                rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
+                const source = copyFromEnvironmentId ? current(copyFromEnvironmentId, key)?.serving : undefined;
+                if (copyFromEnvironmentId && !source) return refusal('deployment_content_unavailable');
+                if (source && (source.rules.some(rule => rule.within) || serving.rules.some(rule => rule.within))) {
+                    rules = source.rules.map(rule => ({ ...rule,
+                        versionId: rule.versionId === source.originalVersionId ? serving.originalVersionId : versionId,
+                    }));
+                } else {
+                    rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience, serving.originalVersionId);
+                }
             } else {
                 rules = exactRules;
             }
