@@ -14,6 +14,7 @@ export async function sendUserMessage(params: Readonly<{
   text: string;
   localId?: string;
   requestedAction?: PendingRequestedActionV1;
+  resumeWhenAvailable?: boolean;
 }>): Promise<void> {
   const { fixture, sessionId } = params;
   const { crypto } = await openSessionForRead({
@@ -25,6 +26,7 @@ export async function sendUserMessage(params: Readonly<{
   const sent = await enqueuePendingQueueV2({
     baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId,
     localId, messageRole: 'user', requestedAction: params.requestedAction ?? { v: 1, kind: 'send_now' },
+    resumeWhenAvailable: params.resumeWhenAvailable,
     ciphertext: encryptStoredSessionPayload({ ...crypto, payload: { role: 'user', content: { type: 'text', text: params.text }, localId,
       meta: { source: 'ui', sentFrom: 'e2e' } } }),
   });

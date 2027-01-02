@@ -22,6 +22,7 @@ export async function enqueuePendingQueueV2(params: {
   ciphertext: string;
   messageRole?: 'user' | 'agent' | 'event' | 'unknown';
   requestedAction?: PendingRequestedActionV1;
+  resumeWhenAvailable?: boolean;
   timeoutMs?: number;
 }): Promise<{ status: number; data: any }> {
   const sessionId = encodeURIComponent(params.sessionId);
@@ -33,6 +34,7 @@ export async function enqueuePendingQueueV2(params: {
       ciphertext: params.ciphertext,
       ...(params.messageRole ? { messageRole: params.messageRole } : {}),
       ...(params.requestedAction ? { requestedAction: params.requestedAction } : {}),
+      ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
     }),
     timeoutMs: params.timeoutMs ?? 20_000,
   });

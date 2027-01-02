@@ -188,7 +188,7 @@ import { startManagedProviderConsumerApplication } from '@/providers/broker/mana
 import { createProviderLaunchResourceScope, type ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { registerSessionSpawnResourceCleanup, retireUpstreamAuthorityBeforeProcessStop, type SpawnResourceCleanupByKey } from '../sessions/cleanupSessionResources';
 import { createSessionSecretRequestTargetResolver } from '../sessions/sessionSecretRequests';
-import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { retireExactTerminalControlServiceability, retireStoppedPlainRunnerControlServiceability } from '../sessions/retireTerminalControlServiceability';
 import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
 import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
@@ -322,7 +322,7 @@ async function createHarness(startupFailure?: Error,
   // One spawn at a time, so each report reaches the Session that spawn just tracked.
   let spawnQueue: Promise<unknown> = Promise.resolve();
   type LaunchFacts = Pick<Parameters<typeof spawnRegularProcessAndWaitForWebhook>[0],
-    'sessionHostLaunchAccount' | 'sessionHostRequesterSettings' | 'runnerAgentSessionBootstrapAuthorization'>;
+    'sessionHostLaunchAccount' | 'sessionHostRequesterSettings' | 'runnerAgentSessionBootstrapAuthorization' | 'revalidateBeforeCommit'>;
   const spawnSession = (sessionId: string, extraEnv: Record<string, string> = {}, launch: LaunchFacts = {}) => {
     const run = spawnQueue.then(() => spawnOneSession(sessionId, extraEnv, launch));
     spawnQueue = run.catch(() => undefined);
@@ -732,6 +732,35 @@ describe('session host launch', () => {
       intent.abort();
       allowReady.resolve();
       await Promise.all([held, cancelled, surviving]);
+      harness.releaseAll();
+    }
+  });
+
+  it('honors a retired launch admission after a cold Session host becomes ready', async () => {
+    const harness = await createHarness(new Error('Retired runner reached the host'));
+    const startHost = census.startHost!;
+    const allowReady = Promise.withResolvers<void>();
+    const hostStarting = Promise.withResolvers<void>();
+    const refusal = projectSpawnValidationFailure('intent_changed');
+    let retired = false;
+    census.startHost = async () => {
+      hostStarting.resolve();
+      await allowReady.promise;
+      return await startHost();
+    };
+    const pending = harness.startSpawn({}, {
+      revalidateBeforeCommit: async () => retired ? refusal : null,
+    }, 'stopped-session');
+    try {
+      await hostStarting.promise;
+      retired = true;
+      allowReady.resolve();
+      expect(await pending).toEqual(refusal);
+      expect(harness.hostedEnvironments).toEqual([]);
+      expect(harness.tracked.size).toBe(0);
+    } finally {
+      allowReady.resolve();
+      await pending;
       harness.releaseAll();
     }
   });

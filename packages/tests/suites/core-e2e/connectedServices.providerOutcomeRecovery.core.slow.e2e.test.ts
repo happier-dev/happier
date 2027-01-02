@@ -1568,10 +1568,11 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
 
   it.each([
     'pool switch', 'person chooses while automatic Continue is unread',
-    'a second refusal needs a new Continue',
+    'person stops while automatic Continue is unread', 'a second refusal needs a new Continue',
   ] as const)('moves an Anthropic API-key pool after one native refusal (%s)', async mode => {
     const chooses = mode !== 'pool switch';
     const refusesAgain = mode === 'a second refusal needs a new Continue';
+    const stops = mode === 'person stops while automatic Continue is unread';
     const finalProfileId = 'final-account';
     const finalKey = 'sk-ant' + '-synthetic-final';
     const chosenProfileId = 'chosen-account';
@@ -1679,8 +1680,51 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         }),
       });
       expect(switched.status, JSON.stringify(switched.data)).toBe(200);
-      expect(switched.data, JSON.stringify(switched.data)).toMatchObject({ ok: true, result: { ok: true } });
+      expect(switched.data, JSON.stringify(switched.data)).toMatchObject({
+        ok: true, result: { ok: true, ...(stops ? { action: 'metadata_updated' } : {}) },
+      });
     };
+    if (stops) {
+      const credentials: StoredCredentials = {
+        token: query.token, encryption: { type: 'legacy', secret: current.accountSecret },
+      };
+      const firstWaiting = { localId: randomUUID(), text: `WAITING_BEFORE_STOP_${randomUUID()}` };
+      const ordinary = { localId: randomUUID(), text: `ORDINARY_AFTER_STOP_${randomUUID()}` };
+      await sendUserMessage({ fixture: current, sessionId, ...firstWaiting, requestedAction: { v: 1, kind: 'enqueue' } });
+      expect(await runWithServerHttpBaseUrl(query.baseUrl, () => requestSessionStop({
+        credentials, idOrPrefix: sessionId, stopIntent: 'explicit_stop',
+      }))).toMatchObject({ ok: true, stopped: true });
+      await waitFor(async () => !(await readSession()).active,
+        { context: 'Home confirms the runner stopped while Continue is unread', timeoutMs: 45_000 });
+      const unread = (await pending()).filter(row => row.status === 'queued').map(row => row.localId);
+      expect(unread).toHaveLength(2);
+      expect(unread).toEqual(expect.arrayContaining([automaticLocalId, firstWaiting.localId]));
+      holdUnread = false;
+      await switchTo(chosenProfileId);
+      const stoppedSession = await openSessionForRead({ credentials, rawSession: await readSession(), accountEncryptionMode: 'e2ee' });
+      const service = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
+      const hold = readSessionExplicitStopV1FromMetadata(stoppedSession.ownerMetadata);
+      expect(hold && !('status' in hold)).toBe(true);
+      expect(stoppedSession.ownerMetadata?.connectedServices).toMatchObject({
+        bindingsByServiceId: { [service]: { source: 'connected', selection: 'profile', profileId: chosenProfileId } },
+      });
+      expect((await readSession()).active).toBe(false);
+      expect(submissions.filter(row => row.status === 200)).toEqual([]);
+      expect((await pending()).filter(row => row.status === 'queued').map(row => row.localId)).toEqual(unread);
+
+      await sendUserMessage({ fixture: current, sessionId, ...ordinary,
+        requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
+      await waitFor(async () => (await readSession()).latestTurnStatus === 'completed'
+        && submissions.some(row => row.userText.includes(ordinary.text)) && (await pending()).length === 0,
+      { context: 'the ordinary message opens and drains Continue and the earlier message', timeoutMs: 65_000 });
+      const messages = [refusedText, firstWaiting.text, ordinary.text];
+      expect(submissions.filter(row => row.status === 200).map(({ apiKey, userText }) => ({
+        apiKey, message: messages.find(text => userText.includes(text)),
+      }))).toEqual(messages.map(message => ({ apiKey: chosenKey, message })));
+      expect((await fetchMessagesSince({ ...query, afterSeq: 0 }))
+        .filter(row => isContinuationLocalId(row.localId)).map(row => row.localId)).toEqual([automaticLocalId]);
+      return;
+    }
     await switchTo(chosenProfileId);
 
     if (refusesAgain) {

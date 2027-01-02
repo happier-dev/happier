@@ -40,6 +40,7 @@ import type { HappyCliSubprocessLaunchOptions } from '@/utils/spawnHappyCLI';
 
 import { buildDaemonOwnedSpawnChildEnv } from '../spawn/daemonOwnedSpawnChildEnvironment';
 import { launchDetachedHappierProcess } from '../spawn/launchDetachedHappierProcess';
+import type { SpawnCommitRevalidation } from '../spawn/spawnCommitRevalidation';
 import { buildChildExitBeforeWebhookFailure } from '../spawn/childStderrDiagnostic';
 import type { ChildExit } from '../sessions/onChildExited';
 import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
@@ -100,6 +101,7 @@ export type DaemonSessionHost = Readonly<{
     source?: SessionHostAccountCurrentnessSource,
     signal?: AbortSignal,
     notifyInFlightCancellation?: NotifyInFlightHostLaunchCancellation,
+    revalidateBeforeCommit?: SpawnCommitRevalidation,
   ): Promise<
     | Readonly<{ status: 'added'; session: HostedSessionHandle }>
     | Readonly<{ status: 'failed' | 'refused' | 'cancelled'; result: SpawnSessionResult }>
@@ -592,7 +594,8 @@ export function createDaemonSessionHost(params: Readonly<{
       errorMessage: 'Session launch cancelled before admission to the daemon Session host' },
   } as const;
   const addToHost = async (request: SessionHostAddRequest, protectedSource: SessionHostAccountCurrentnessSource | undefined,
-    signal: AbortSignal | undefined, onAddSent: () => void): Promise<AddResult> => {
+    signal: AbortSignal | undefined, onAddSent: () => void,
+    revalidateBeforeCommit: SpawnCommitRevalidation | undefined): Promise<AddResult> => {
     if (signal?.aborted) return cancelled;
     const host = await ensureHost();
     if ('type' in host) return { status: 'failed', result: host };
@@ -668,6 +671,19 @@ export function createDaemonSessionHost(params: Readonly<{
       releaseProtectedCurrentness?.();
       return cancelled;
     }
+    // Host startup and observation admission can finish after the Session's Stop.
+    // Reuse the launch owner's fence just before sending Add.
+    let refusal: SpawnSessionResult | null = null;
+    try {
+      refusal = await revalidateBeforeCommit?.() ?? null;
+    } catch (error) {
+      releaseProtectedCurrentness?.();
+      throw error;
+    }
+    if (refusal || signal?.aborted) {
+      releaseProtectedCurrentness?.();
+      return refusal ? { status: 'refused', result: refusal } : cancelled;
+    }
     if (currentHost?.host !== host) {
       // Lent to a typed command before this Session was sent to it.
       releaseProtectedCurrentness?.();
@@ -715,11 +731,12 @@ export function createDaemonSessionHost(params: Readonly<{
   };
 
   const admitSession = async (request: SessionHostAddRequest, source: SessionHostAccountCurrentnessSource | undefined,
-    signal: AbortSignal | undefined, onAddSent: () => void): Promise<Awaited<ReturnType<DaemonSessionHost['addSession']>>> => {
-    const first = await addToHost(request, source, signal, onAddSent);
+    signal: AbortSignal | undefined, onAddSent: () => void,
+    revalidateBeforeCommit: SpawnCommitRevalidation | undefined): Promise<Awaited<ReturnType<DaemonSessionHost['addSession']>>> => {
+    const first = await addToHost(request, source, signal, onAddSent, revalidateBeforeCommit);
     if (first.status !== 'closing') return first;
     // The previous host did not admit the Session. Use the current host or launch one.
-    const second = await addToHost(request, source, signal, onAddSent);
+    const second = await addToHost(request, source, signal, onAddSent, revalidateBeforeCommit);
     return second.status === 'closing' ? { status: 'refused', result: second.result } : second;
   };
 
@@ -803,9 +820,9 @@ export function createDaemonSessionHost(params: Readonly<{
       const [, host] = await Promise.all([warmthWork, launch?.outcome]);
       if (host && !('type' in host)) await retireIdleHost(host);
     },
-    addSession: async (request, source, signal, notifyInFlightCancellation) => {
+    addSession: async (request, source, signal, notifyInFlightCancellation, revalidateBeforeCommit) => {
       let addSent = false;
-      const admission = admitSession(request, source, signal, () => { addSent = true; });
+      const admission = admitSession(request, source, signal, () => { addSent = true; }, revalidateBeforeCommit);
       try {
         return await raceWithAbort(admission, signal);
       } catch (error) {

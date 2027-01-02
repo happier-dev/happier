@@ -127,13 +127,6 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   try {
     if (params.sessionHost) {
       launchMode = params.sessionHost.isRunning?.() ? 'warm_host' : 'cold_host';
-      // Placement: this Session joins the daemon's session host; no process is started for it when
-      // the host already runs. The commit fence is the same as a runner launch's.
-      const commitRefusal = await params.revalidateBeforeCommit?.() ?? null;
-      if (commitRefusal) {
-        runnerStartStatus = 'refused';
-        return commitRefusal;
-      }
       const sessionEnvironment = buildSpawnChildProcessEnv({
         ...(params.normalizedExistingSessionId ? { processOwner: { kind: 'session' as const, sessionId: params.normalizedExistingSessionId } } : {}),
         ...(params.processEnv.HAPPIER_HOME_DIR ? { happierHomeDir: params.processEnv.HAPPIER_HOME_DIR } : {}),
@@ -160,7 +153,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
         lateCancellation = result;
         finishRunnerStart('cancelled', { launchMode });
         params.onInFlightHostLaunchCancellation?.(result);
-      });
+      }, params.revalidateBeforeCommit);
       try {
         params.releaseHostHold?.();
       } catch {
