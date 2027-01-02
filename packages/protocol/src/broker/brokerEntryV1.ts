@@ -94,9 +94,9 @@ export const BrokerEntryHeaderV1Schema = lazyZodSchema(() => z.strictObject(entr
     .check(z.refine(hasValidSavedSecretEntry)));
 export type BrokerEntryHeaderV1 = z.output<typeof BrokerEntryHeaderV1Schema>;
 
-export const BrokerSealedSecretV1Schema = lazyZodSchema(() => z.strictObject({
+export const BrokerSealedSecretV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
     keyId: id, ciphertext: z.string().check(base64url),
-}));
+})));
 export type BrokerSealedSecretV1 = z.output<typeof BrokerSealedSecretV1Schema>;
 export const BrokerEntryV1Schema = lazyZodSchema(() => z.strictObject({
     ...entryHeaderFields(),

@@ -1,4 +1,5 @@
-import { bindHomeDomainActionHttpRequestV1, type CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { bindHomeDomainActionHttpRequestV1, homeDomainActionOutputSchemaV1, type CommunityIndexPublisherDestinationV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import type { HomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { COMMUNITY_INDEX_ACTION_IDS_V1, isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -183,10 +184,10 @@ export type CommunityIndexReportTarget =
   | Readonly<{ kind: 'public'; catalogUrl: string }>;
 
 function projectPublisherFailure(status: number | undefined, body: unknown): CommunityIndexPublisherFailure | null {
-  const quota = ArtifactQuotaExceededV1Schema.safeParse(body);
+  const quota = createAnswerReadSchema(ArtifactQuotaExceededV1Schema).safeParse(body);
   if (quota.success)
     return { ok: false, code: 'quota_exceeded', quota: quota.data };
-  const known = CommunityIndexActionErrorV1Schema.safeParse(body);
+  const known = createAnswerReadSchema(CommunityIndexActionErrorV1Schema).safeParse(body);
   if (known.success) return { ok: false, code: known.data.error };
   // The feature gate and a missing listing both answer 404; an oversized body is refused before the route.
   if (status === 404) return { ok: false, code: 'not_found' };
@@ -334,7 +335,9 @@ export async function executeConnectedCommunityIndexPublisherAction(
   account.assertCurrent();
   const request = bindAccountServiceCommunityIndex(target, custody);
   const result = await request(bindHomeDomainActionHttpRequestV1(actionId, input), signal);
-  return result.ok ? result.value : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
+  return result.ok
+    ? createAnswerReadSchema(homeDomainActionOutputSchemaV1(actionId)).parse(result.value)
+    : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
 }
 
 /** Every publisher read and write enters through the Action front door with the destination's own linked identity. */
@@ -416,7 +419,7 @@ async function submitPublicCommunityIndexReport(
     }, { includeAuth: false, retry: 'none' });
     if (!response.ok) return projectPublisherFailure(response.status, await response.json().catch(() => undefined))
       ?? { ok: false, code: 'failed' };
-    const receipt = CommunityIndexReportReceiptV1Schema.safeParse(await response.json());
+    const receipt = createAnswerReadSchema(CommunityIndexReportReceiptV1Schema).safeParse(await response.json());
     return receipt.success ? { ok: true, value: receipt.data } : { ok: false, code: 'failed' };
   } catch {
     return { ok: false, code: 'failed' };

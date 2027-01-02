@@ -258,7 +258,18 @@ export const featureAnswers = [{
     features: {}, signInService: { v: 1, mode: 'self' },
 }];
 
+const keyId = '14595dcd-5ff5-401a-8c76-69311d0defbf';
+
 export const examples: Readonly<Record<string, readonly unknown[]>> = {
+    TeamCredentialExternalApiKeyCreateOutputV1Schema: [{
+        token: `hapek_v1_${keyId}_${'a'.repeat(43)}`,
+        key: {
+            keyId, resourceId: 'resource', teamMembershipId: 'member', displayPrefix: 'hapek_v1_14595dcd',
+            label: { content: { t: 'plain', v: 'Example key' }, recipientEnvelope: null },
+            createdAt: '2026-01-01T00:00:00.000Z', lastUsedAt: null, expiresAt: null,
+            authenticationStatus: 'satisfied', canAuthorize: false,
+        },
+    }],
     FeaturesResponseSchema: featureAnswers,
     ExternalActionExecutionAuthorizationV1Schema: [executionAuthorization],
     ExternalActionExecutionAuthorizationAnswerV1Schema: [

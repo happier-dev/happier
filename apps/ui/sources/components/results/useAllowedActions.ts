@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionForkVisualOriginV1Schema } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
 import { SessionMessagePageRowV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isSessionAllowedActionEventLocalId, TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -17,6 +18,8 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { openNamedSessionMessages } from '@/sync/runtime/readStoredSessionContent';
+
+const sessionReadBatchAnswer = answerReader(SessionReadBatchResponseV1Schema);
 
 export type AllowedActionsScope =
     | Readonly<{ kind: 'session'; serverId: string; sessionId: string }>
@@ -77,7 +80,7 @@ async function readPage(lifetime: ServerAccountScopeLifetime, sessionIds: readon
             body: JSON.stringify({ sessionIds, includeSnapshot: false, allowedActions: demand }),
         }, { retry: 'none' });
         if (!response.ok) throw new Error('Allowed Action read unavailable');
-        const { allowedActions: page } = SessionReadBatchResponseV1Schema.parse(await response.json());
+        const { allowedActions: page } = sessionReadBatchAnswer.parse(await response.json());
         if (!page) throw new Error('Missing Allowed Action page');
         check();
 

@@ -297,6 +297,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   ProjectSourcesFailureV1Schema,
   UnsplashMediaSourceErrorV1Schema,
 ] as const;
+const homeDomainErrorAnswer = createAnswerReadSchema(lazyZodSchema(() => z.union(HOME_DOMAIN_ERROR_SCHEMAS_V1)));
 
 /** Says what a person has to do and where, for a refusal whose code alone would leave them stuck. */
 export function describeHomeDomainRefusalV1(code: string): string {
@@ -311,9 +312,9 @@ export function describeHomeDomainRefusalV1(code: string): string {
 type HomeDomainActionObjectErrorV1 = z.infer<
   (typeof HOME_DOMAIN_ERROR_SCHEMAS_V1)[number]
 >;
-const communityIndexReadRefusalSchema = lazyZodSchema(() => z.union([
+const communityIndexReadRefusalSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema,
-]));
+])));
 
 /** Every code accepted by the canonical Home-domain error reader. */
 // Released Homes identify a missing route with all three fields. A business
@@ -353,21 +354,21 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   actionDetails?: ReturnType<typeof projectAccountErasureDeploymentActionDetailsV1>;
 }> | null {
   if (missingSupporterRoute.safeParse(value).success) return { code: 'supporter_action_route_missing', details: null };
-  const copiedStock = CopiedStockMediaHomeRefusalV1Schema.safeParse(value);
+  const copiedStock = createAnswerReadSchema(CopiedStockMediaHomeRefusalV1Schema).safeParse(value);
   if (copiedStock.success) return { code: copiedStock.data.code, details: copiedStock.data };
-  const hostedDataView = HostedDataViewActionFailureV1Schema.safeParse(value);
+  const hostedDataView = createAnswerReadSchema(HostedDataViewActionFailureV1Schema).safeParse(value);
   if (hostedDataView.success) return { code: hostedDataView.data.code, details: hostedDataView.data };
-  const hostedAnalytics = HostedAnalyticsQueryFailureV1Schema.safeParse(value);
+  const hostedAnalytics = createAnswerReadSchema(HostedAnalyticsQueryFailureV1Schema).safeParse(value);
   if (hostedAnalytics.success) return { code: hostedAnalytics.data.code, details: hostedAnalytics.data };
-  const machinePool = MachinePoolErrorV1Schema.safeParse(value);
+  const machinePool = createAnswerReadSchema(MachinePoolErrorV1Schema).safeParse(value);
   if (machinePool.success) return { code: machinePool.data.code, details: machinePool.data };
   const communityIndexRead = communityIndexReadRefusalSchema.safeParse(value);
   if (communityIndexRead.success) return { code: communityIndexRead.data.status, details: communityIndexRead.data };
-  const identityDisconnect = AccountIdentityDisconnectRefusalV1Schema.safeParse(value);
+  const identityDisconnect = createAnswerReadSchema(AccountIdentityDisconnectRefusalV1Schema).safeParse(value);
   if (identityDisconnect.success) return { code: identityDisconnect.data.reason, details: identityDisconnect.data };
-  for (const schema of HOME_DOMAIN_ERROR_SCHEMAS_V1) {
-    const parsed = schema.safeParse(value);
-    if (parsed.success) return {
+  const parsed = homeDomainErrorAnswer.safeParse(value);
+  if (parsed.success) {
+    return {
       code: parsed.data.error,
       details: (parsed.data.error === 'deployment_conflict' || parsed.data.error === 'broker_operation_unavailable')
         && 'details' in parsed.data ? parsed.data.details : parsed.data,
@@ -385,7 +386,7 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
         : 'session_delete_conflict',
     details: sessionDelete.data,
   };
-  const provider = ProviderErrorV1Schema.safeParse(value);
+  const provider = createAnswerReadSchema(ProviderErrorV1Schema).safeParse(value);
   return provider.success
     ? { code: provider.data.code, details: provider.data }
     : null;

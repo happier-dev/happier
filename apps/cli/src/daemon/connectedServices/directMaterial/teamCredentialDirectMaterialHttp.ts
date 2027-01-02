@@ -3,6 +3,7 @@ import type { ConnectedAccountActionOperationRequestHeaders } from '@happier-dev
 import { type AxiosResponse } from 'axios';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertRequestV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema, TeamCredentialDirectMaterialWithdrawRequestV1Schema, TeamCredentialDirectMaterialWithdrawResponseV1Schema, TeamCredentialDirectMaterialOpenRequestV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialDirectMaterialCensusOutputV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialCensusV1';
 import type { TeamCredentialDirectMaterialWithdrawRequestV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialDirectMaterialOpenRequestV1 } from '@happier-dev/protocol/teams';
@@ -131,7 +132,7 @@ export async function fetchTeamCredentialDirectMaterialPreparation(params: Reado
   const query = new URLSearchParams({ view: 'preparation', sourceMemberKey: params.sourceMemberKey });
   if (params.cursor) query.set('cursor', params.cursor);
   const response = await axios.get(`${route(params)}?${query.toString()}`, config(params.token, params.signal));
-  const result = TeamCredentialDirectMaterialPreparationResponseV1Schema.safeParse(response.data);
+  const result = createAnswerReadSchema(TeamCredentialDirectMaterialPreparationResponseV1Schema).safeParse(response.data);
   if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
   return result.data;
 }

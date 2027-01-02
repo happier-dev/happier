@@ -60,6 +60,30 @@ describe('Session access operation contracts', () => {
     }).success).toBe(false);
   });
 
+  it('reads an additive roster but refuses an added field in the recipient admission facts', () => {
+    const roster = {
+      visibility: 'complete', owner, primaryTeamId: null, grants: [grantRow],
+      effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'owner' }], capabilities },
+      recipientAccess: {
+        accountId: 'other',
+        effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'shared-grant' }], capabilities },
+      },
+    };
+    expect(access.SessionAccessGrantsListResponseV1Schema.parse({ ...roster, summary: 'informational' })).toEqual(
+      access.SessionAccessGrantsListResponseV1Schema.parse(roster),
+    );
+    expect(access.SessionAccessGrantsListResponseV1Schema.safeParse({
+      ...roster,
+      recipientAccess: {
+        ...roster.recipientAccess,
+        effectiveAccess: {
+          ...roster.recipientAccess.effectiveAccess,
+          capabilities: { ...capabilities, addedCapability: false },
+        },
+      },
+    }).success).toBe(false);
+  });
+
   it('requires complete desired state and subject identity rather than a persistence grant ID', () => {
     const request = { sessionId: 'session', subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'edit', canApprovePermissions: false };
     expect(access.SetSessionAccessGrantRequestV1Schema?.safeParse(request).success).toBe(true);

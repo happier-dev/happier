@@ -3,7 +3,7 @@ import { projectExternalActionIssuerFailure } from './externalActionIssuerRefusa
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { answerReader, createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { REVIEW_GET_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -74,7 +74,6 @@ import {
 import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWorkSpendingLimit';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
-import { PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
@@ -156,7 +155,6 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
-const publicProfileOwnerAnswer = answerReader(PublicProfileOwnerReadV1Schema);
 const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 const accountProfileAnswer = answerReader(AccountProfileResponseSchema);
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
@@ -224,6 +222,24 @@ const PublicShareDeleteHttpResponseSchema = z.looseObject({
 
 function accountHttpOutcomeUnknown(category: AccountActionHttpFailureDetailsV1['category']): ActionExecuteFailure {
   return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { category } };
+}
+
+export function settleAccountServerActionHttpOutput<TOutputSchema extends z.ZodMiniType>(params: Readonly<{
+  data: unknown;
+  outputSchema: TOutputSchema;
+  sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass'];
+  homeAnswer?: true;
+}>): z.output<TOutputSchema> | ActionExecuteFailure {
+  try {
+    const schema = params.homeAnswer ? createAnswerReadSchema(params.outputSchema) : params.outputSchema;
+    return schema.parse(params.data);
+  } catch (error) {
+    const mutation = params.sideEffectClass !== 'none' && params.sideEffectClass !== 'read';
+    if (!mutation) throw error;
+    // A 2xx response with an unusable acknowledgement cannot establish that
+    // a Home mutation settled without committing its effect.
+    return accountHttpOutcomeUnknown('acknowledgement_schema');
+  }
 }
 
 function accountHttpTransportOutcomeUnknown(error: unknown): ActionExecuteFailure {
@@ -487,21 +503,6 @@ export function createAccountServerActionDeps(input: Readonly<{
         return accountHttpTransportOutcomeUnknown(error);
       }
       return { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
-    }
-  };
-  const settleAccountServerActionHttpOutput = <TOutputSchema extends z.ZodMiniType>(params: Readonly<{
-    data: unknown;
-    outputSchema: TOutputSchema;
-    sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass'];
-  }>): z.output<TOutputSchema> | ActionExecuteFailure => {
-    try {
-      return params.outputSchema.parse(params.data);
-    } catch (error) {
-      const mutation = params.sideEffectClass !== 'none' && params.sideEffectClass !== 'read';
-      if (!mutation) throw error;
-      // A 2xx response with an unusable acknowledgement cannot establish that
-      // a Home mutation settled without committing its effect.
-      return accountHttpOutcomeUnknown('acknowledgement_schema');
     }
   };
   const executeAccountSignInsAction = async <TOutputSchema extends z.ZodMiniType>(params: Readonly<{
@@ -2157,7 +2158,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           });
           if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;
           return settleAccountServerActionHttpOutput({ data: result,
-            outputSchema: homeDomainActionOutputSchemaV1(actionId), sideEffectClass: getActionSpec(actionId).sideEffectClass });
+            outputSchema: homeDomainActionOutputSchemaV1(actionId), sideEffectClass: getActionSpec(actionId).sideEffectClass, homeAnswer: true });
         }
       }
       let certificateGateway: string | null = null;
@@ -2289,11 +2290,11 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           throw createHttpStatusError(response.status, `Failed to execute Home Action (${response.status})`);
         }
-        if (outputSchema === PublicProfileOwnerReadV1Schema) return publicProfileOwnerAnswer.parse(response.data);
         return settleAccountServerActionHttpOutput({
           data: response.data,
           outputSchema,
           sideEffectClass,
+          homeAnswer: true,
         });
       };
       const captureOrganizationDisplay = async () => {
@@ -2794,7 +2795,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         const removalResult = actionId === 'session.access.grant.remove'
           ? RemoveSessionAccessGrantResponseV1Schema.parse(response.data) : null;
-        const result = removalResult ?? spec.outputSchema?.parse(response.data) ?? response.data;
+        const result = removalResult ?? (spec.outputSchema ? createAnswerReadSchema(spec.outputSchema).parse(response.data) : response.data);
         if ((removalResult || actionId === 'session.access.context.set')
           && input.credentials?.token === input.token) {
           const removal = removalResult ? RemoveSessionAccessGrantRequestV1Schema.parse(actionInput) : null;

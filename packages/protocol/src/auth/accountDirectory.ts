@@ -684,9 +684,9 @@ export type AccountDirectoryErrorCodeV1 = z.infer<typeof AccountDirectoryErrorCo
  * Read exactly: a refusal here clears or renews a saved sign-in, and a gateway's own answer
  * with the same code must not count as one.
  */
-export const AccountDirectoryRouteErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryRouteErrorResponseV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   error: AccountDirectoryErrorCodeV1Schema,
-}));
+})));
 export type AccountDirectoryRouteErrorResponseV1 = z.infer<typeof AccountDirectoryRouteErrorResponseV1Schema>;
 
 /**

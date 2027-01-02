@@ -85,6 +85,11 @@ describe('teamMutationFailureLabel', () => {
             .toBe('teams.errors.outcomeUnknown');
     });
 
+    it('keeps the uncertainty message when approval settlement only carries the Action code', () => {
+        expect(teamMutationFailureLabel({ kind: 'unknown', retryable: false, code: 'outcome_unknown' }))
+            .toBe('teams.errors.outcomeUnknown');
+    });
+
     it('reports an operation this Home does not have as an update, not a domain failure', () => {
         // Relabelling a missing operation as, say, a mail-delivery problem sends
         // a manager to fix the wrong thing. It is a fact about the Home's age.

@@ -156,6 +156,11 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     },
     ArtifactOwedRecipientCensusPageV1Schema: { file: 'packages/protocol/src/artifacts/artifactAccessV1.ts', parts: ['$.items[].recipients[]'], letter: 'C', reason: 'Artifact and provenance keys are sealed for the validated recipient bindings.' },
     ArtifactAccessRecipientCensusResponseV1Schema: { file: 'packages/protocol/src/artifacts/artifactAccessV1.ts', parts: ['$.recipients[]'], letter: 'C', reason: 'Each recipient binding determines which key material the caller may seal for that Account.' },
+    BrokerSealedSecretV1Schema: {
+        file: 'packages/protocol/src/broker/brokerEntryV1.ts',
+        letter: 'A',
+        reason: 'The recipient opens this ciphertext using its bound key reference.',
+    },
     SignedBrokerEntryV1Schema: { file: 'packages/protocol/src/broker/brokerEntryV1.ts', letter: 'D', reason: 'The recipient verifies a signature over the complete broker entry.' },
     // Team Credential private labels carry the exact ciphertext and wrapped key for the reader.
     TeamCredentialResourcePageV1Schema: { file: 'packages/protocol/src/teams/credentials/resourceV1.ts', parts: ['$.teamComputePermissionSources[].entry.broker.signedEntry'], reason: 'The signed broker entry is verified as a whole before broker use.' },
@@ -363,6 +368,27 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         letter: 'A',
         reason: 'The runner state is also sent in the exact state-field mutation.',
     },
+    SessionAccessGrantsListResponseV1Schema: {
+        file: 'packages/protocol/src/sessions/access/sessionAccessOperationsV1.ts',
+        letter: 'B',
+        parts: ['$.effectiveAccess', '$.recipientAccess.effectiveAccess'],
+        reason: "Computers admit another person's request by this level and its capabilities; a restricting change raises `v`.",
+    },
+    PrepareSessionGrantRecipientResponseV1Schema: {
+        file: 'packages/protocol/src/sessions/access/sessionAccessOperationsV1.ts',
+        letter: 'C',
+        reason: 'The sharing client seals the Session key to the returned Account and its proven key binding.',
+    },
+    ManagedIdentityProviderTestStartResultV1Schema: {
+        file: 'packages/protocol/src/identity/providers.ts',
+        letter: 'A',
+        reason: 'The client opens this limited sign-in and uses its bound attempt to consume the result.',
+    },
+    TeamIdentityConnectionTestStartResultV1Schema: {
+        file: 'packages/protocol/src/teams/identity/connection.ts',
+        letter: 'A',
+        reason: 'The client opens this limited sign-in and uses its bound attempt to consume the result.',
+    },
     SessionSecretGrantResultV1Schema: {
         file: 'packages/protocol/src/deployments/machineSessionSecretGrantV1.ts',
         letter: 'D',
@@ -379,10 +405,17 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         letter: 'C',
         reason: 'Recipients of direct Team credential material.',
     },
+    TeamCredentialExternalApiKeyCreateOutputV1Schema: {
+        file: 'packages/protocol/src/teams/credentials/externalApiKeyV1.ts',
+        letter: 'A',
+        parts: ['$.key'],
+        reason: 'The result names the resource, membership and expiry of the resource-scoped bearer it issues.',
+    },
     TeamCredentialDirectMaterialPreparationResponseV1Schema: {
         file: 'packages/protocol/src/teams/credentials/directMaterialV1.ts',
         letter: 'C',
-        reason: "Returns the recipients and source binding used to seal a Team credential.",
+        parts: ['$.source', '$.sourceMember', '$.recipients[]'],
+        reason: 'These bindings and recipient proofs select the source material and where to seal it.',
     },
     TeamInvitationPostAuthContinuationV1Schema: {
         file: 'packages/protocol/src/teams/invitation.ts',
@@ -392,7 +425,8 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
     TeamLabelEnvelopeWorkV1Schema: {
         file: 'packages/protocol/src/teams/groupLabel.ts',
         letter: 'C',
-        reason: 'Recipient bindings for private Team labels.',
+        parts: ['$.teams[].labels[].binding', '$.teams[].labels[].label', '$.teams[].labels[].recipients[]'],
+        reason: 'The client reuses the storage binding and seals the label key for these recipients.',
     },
     V2SessionByIdNotFoundExactSchema: {
         file: 'packages/protocol/src/sessions/control/contract.ts',

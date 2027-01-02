@@ -1149,6 +1149,27 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.censusReads).toHaveLength(1);
     });
 
+    it('reports one plain Saved Secret created when the Home adds an answer field', async () => {
+        const account = await openAccount('plain');
+        const rows = new Map<string, ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>>();
+        account.setEffect((path, body) => {
+            expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']);
+            const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+            expect(input.encryptionMode).toBe('plain');
+            rows.set(input.resourceId, input);
+            return Response.json({ resourceId: input.resourceId, revision: 1, futureDisplayHint: true }, { status: 201 });
+        });
+        const result = await createSavedSecretResource({
+            scope: account.scope, name: 'Application token', kind: 'token', value: 'fixture-value',
+            accountGrants: [], teamGrants: [], groupGrants: [],
+        });
+        expect(rows.size).toBe(1);
+        expect(account.writes).toHaveLength(1);
+        expect(result).toMatchObject({
+            ok: true, revision: 1, resourceRef: expect.stringMatching(/^happier:shared-secret:v1:/),
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('stores an explicitly consented Home deploy token readable, with no envelope or grants, on a %s Account', async mode => {
         const account = await openAccount(mode);
         const consents = [{ service: 'always_on' as const, purpose: 'api_deploy' as const }];

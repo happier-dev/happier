@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { hmac } from '@noble/hashes/hmac.js';
@@ -296,12 +297,12 @@ export const TeamInvitationPreviewInputV1Schema = lazyZodSchema(() => z.strictOb
   token: TeamInvitationTokenV1Schema,
 }));
 
-export const TeamInvitationPostAuthContinuationV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamInvitationPostAuthContinuationV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   kind: z.literal('post_auth_invitation'),
   reference: z.string().check(z.trim(), z.minLength(8), z.maxLength(256)),
   teamId: TeamIdSchema,
-}));
+})));
 export type TeamInvitationPostAuthContinuationV1 = z.infer<
   typeof TeamInvitationPostAuthContinuationV1Schema
 >;

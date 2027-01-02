@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { TeamCreateInputV1Schema } from '@happier-dev/protocol/teams';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectRenderedTestIds, flushHookEffects, homeGovernanceProjectionFixture, homeAccountPickerRowFixture, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
@@ -95,6 +96,37 @@ afterEach(() => {
 });
 
 describe('TeamCreateScreen', () => {
+    it('keeps the same Team creation request when its acknowledgement is unreadable', async () => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: 'https://team-create.example',
+            accountId: 'owner', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
+        const teams = new Map<string, ReturnType<typeof teamSummaryFixture>>();
+        harness.answer(home, TEAM_CREATE_PATH, { select: raw => {
+            const { name, requestKey } = TeamCreateInputV1Schema.parse(raw);
+            const existing = teams.get(requestKey);
+            const team = existing ?? teamSummaryFixture({ id: `team-${teams.size + 1}`, name });
+            teams.set(requestKey, team);
+            return { status: 201, body: existing ? team : { id: team.id } };
+        } });
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-submit')).not.toBeNull());
+        act(() => screen.changeTextByTestId('teams-create-name', 'Platform'));
+        await screen.pressByTestIdAsync('teams-create-submit');
+        expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(1);
+        expect(teams.size).toBe(1);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.create.outcomeUnknown'));
+        expect(screen.getTextContent()).not.toContain('teams.errors.generic');
+        expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(1);
+
+        await screen.pressByTestIdAsync('teams-create-submit');
+        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalled());
+        const [first, second] = harness.requestsFor(TEAM_CREATE_PATH);
+        expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(2);
+        expect(second?.input).toEqual(first?.input);
+        expect(teams.size).toBe(1);
+    });
+
     it('retries the same Cloud Team creation only after the person accepts its specific Terms prompt', async () => {
         const home = await harness.addHome({ name: 'Cloud', serverUrl: 'https://api.happier.dev',
             accountId: 'member-cloud', teamsEnabled: true });

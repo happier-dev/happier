@@ -1,5 +1,6 @@
 import type { ActionExecutorDeps, ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol';
-import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { homeDomainActionOutputSchemaV1, bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -82,7 +83,9 @@ export function createScopedSessionTeamModelReads(input: Readonly<{
     const { path, body } = bindHomeDomainActionHttpRequestV1(actionId, offer.data);
     const headers = await authority.authorizeRequest({ method: 'POST', path, body }, signal);
     if (!headers) return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
-    return (await axios.post<unknown>(`${serverUrl}${path}`, body, { headers, signal, maxRedirects: 0, validateStatus: () => true })).data;
+    const response = await axios.post<unknown>(`${serverUrl}${path}`, body, { headers, signal, maxRedirects: 0, validateStatus: () => true });
+    return response.status >= 200 && response.status < 300
+      ? createAnswerReadSchema(homeDomainActionOutputSchemaV1(actionId)).parse(response.data) : response.data;
   };
   return {
     homeDomainAction,

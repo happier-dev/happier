@@ -392,6 +392,34 @@ describe('Session access exact Account transport', () => {
         expect(JSON.parse(String(call?.[1]?.body))).toEqual({ sessionId: 'same/id', primaryTeamId: 'team-1' });
     });
 
+    it('reports an unreadable grant acknowledgement without repeating the write', async () => {
+        const env = await setup();
+        const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
+        const { presentSessionAccessFailure } = await import('@/components/sessions/access/presentSessionAccessFailure');
+        const { t } = await import('@/text');
+        const grant = { subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'edit', canApprovePermissions: false };
+        const grants: unknown[] = [];
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v2/sessions/same%2Fid') {
+                return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'same/id' }) });
+            }
+            if (path === '/v2/sessions/access-grants/set') {
+                grants.push(JSON.parse(String(init?.body)));
+                return Response.json({ changed: true });
+            }
+            throw new Error(`Unexpected request: ${path}`);
+        });
+        const error: unknown = await executeSessionAccessHttpAction({
+            scope: { serverId: env.target.id, accountId: 'target-account' },
+            availability: 'available', actionId: 'session.access.grant.set', input: { sessionId: 'same/id', ...grant },
+        }).catch((failure: unknown) => failure);
+        expect(grants).toEqual([{ sessionId: 'same/id', ...grant }]);
+        expect(presentSessionAccessFailure(error)).toMatchObject({
+            code: 'outcome_unknown', message: t('session.access.outcomeUnknown'),
+        });
+    });
+
     it('uses the requested Account and descriptor transport, preserving the strict grant result', async () => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');

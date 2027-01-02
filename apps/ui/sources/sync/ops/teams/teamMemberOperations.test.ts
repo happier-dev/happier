@@ -261,7 +261,7 @@ describe('teamMemberOperations', () => {
 
         expect(outcome).toEqual({
             kind: 'failed',
-            failure: { kind: 'invalid', retryable: false, code: null, httpStatus: 200, requestId: expect.any(String) },
+            failure: { kind: 'outcome_unknown', retryable: false, code: 'outcome_unknown', requestId: expect.any(String) },
         });
         expect(harness.requestsFor('/v1/teams/get')).toHaveLength(0);
     });

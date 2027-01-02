@@ -1,3 +1,5 @@
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import type { ZodMiniType } from 'zod/mini';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
 import { withVerifiedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -84,7 +86,7 @@ function readTeamSummaryBatch(readTransport: CapturedServerReadTransport, teamId
                 const body = await readJsonBody(response);
                 const forAll = (answer: TeamBatchAnswer) => new Map(teamIds.map(id => [id, answer]));
                 if (!response.ok) return forAll({ status: response.status, body });
-                const batch = TeamSummariesReadBatchResultV1Schema.safeParse(body);
+                const batch = createAnswerReadSchema(TeamSummariesReadBatchResultV1Schema).safeParse(body);
                 const remaining = new Set(teamIds);
                 const rows = new Map<string, TeamBatchAnswer>();
                 for (const row of batch.success ? batch.data.results : []) {
@@ -128,7 +130,7 @@ async function readTeamGroupsBatch(
                 if (response.status === 404) return forAll(undefined);
                 const body = await readJsonBody(response);
                 if (!response.ok) return forAll({ status: response.status, body });
-                const batch = TeamGroupsListBatchResultV1Schema.safeParse(body);
+                const batch = createAnswerReadSchema(TeamGroupsListBatchResultV1Schema).safeParse(body);
                 if (!batch.success) return forAll({ status: 200, body: null });
                 const rows = batch.data.results;
                 if (rows.length !== items.length || rows.some((row, index) => row.teamId !== items[index]?.teamId)) {
@@ -171,7 +173,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     method?: string;
     /** The strict domain input. Home-local ids only; never a client Home id. */
     input: unknown;
-    schema: StrictDomainSchema<TValue>;
+    schema: ZodMiniType<TValue>;
     /** Additional bounded codes owned by the called domain family. */
     errorSchema?: StrictDomainSchema<TCode>;
     /** The row/domain's side-effect class; required so response loss is never guessed. */
@@ -218,7 +220,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 params.requestAuthority?.assertCurrent();
                 if (answer) {
                     if (answer.status !== 200) return classifyHomeDomainHttpFailure<TCode>(answer.status, answer.body, params.errorSchema);
-                    const parsed = params.schema.safeParse(answer.body);
+                    const parsed = createAnswerReadSchema(params.schema).safeParse(answer.body);
                     return parsed.success ? { ok: true as const, value: parsed.data } : homeDomainFailure('invalid', false);
                 }
             }
@@ -239,7 +241,10 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 if (params.effect === 'write') invalidateHomeAccountReadJoins(params.scope.serverId);
             } };
             const consume = async (response: Response): Promise<HomeDomainResult<TValue, TCode | HomeDomainErrorCode>> => {
-                const body = await readJsonBody(response, params.effect === 'write');
+                const body = await readJsonBody(response, params.effect === 'write').catch((error: unknown) => {
+                    if (params.signal?.aborted) throw error;
+                    return null;
+                });
                 // An Action's write acknowledgement settles to the original
                 // invoker. Reads still require custody through body completion.
                 if (!params.requestAuthority?.requestWithResponse || params.effect === 'read') {
@@ -248,9 +253,11 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 if (!response.ok) {
                     return classifyHomeDomainHttpFailure<TCode>(response.status, body, params.errorSchema, response.headers.get('x-request-id'));
                 }
-                const parsed = params.schema.safeParse(body);
+                const parsed = createAnswerReadSchema(params.schema).safeParse(body);
                 return parsed.success ? Object.freeze({ ok: true as const, value: parsed.data })
-                    : homeDomainFailure<HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
+                    : homeDomainFailure<HomeDomainErrorCode>(
+                        params.effect === 'write' ? 'outcome_unknown' : 'invalid', false, null, undefined, response.status,
+                    );
             };
             if (params.certificateEvidence) {
                 if (!requestAuthority?.credentials) return connectionRequired();

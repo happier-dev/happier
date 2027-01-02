@@ -393,13 +393,13 @@ export const TeamCredentialDirectMaterialPreparationResponseV1Schema = lazyZodSc
   teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
-  source: TeamCredentialSourceBindingV1Schema,
-  sourceMember: TeamCredentialSourceMemberV1Schema,
+  source: exactAnswerPart(TeamCredentialSourceBindingV1Schema),
+  sourceMember: exactAnswerPart(TeamCredentialSourceMemberV1Schema),
   /** Home-owned credential-row lifetime for Connected Account material. */
   sourceCredentialIncarnation: z.nullable(BoundedIdentitySchema),
   brokerSourceVersion: z.optional(SourceVersionSchema),
   publishedSourceVersion: z.nullable(SourceVersionSchema),
-  recipients: z.array(TeamCredentialDirectMaterialPreparationRecipientV1Schema).check(z.maxLength(100)),
+  recipients: z.array(exactAnswerPart(TeamCredentialDirectMaterialPreparationRecipientV1Schema)).check(z.maxLength(100)),
   nextCursor: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
 }));
 export type TeamCredentialDirectMaterialPreparationResponseV1 = z.infer<

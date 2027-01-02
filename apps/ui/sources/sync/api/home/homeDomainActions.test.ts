@@ -510,9 +510,9 @@ describe('createHomeDomainActionExecutorForScope', () => {
     it.each([
         { answer: () => new Response(new ReadableStream({ start(controller) {
             controller.error(new TypeError('response stream closed'));
-        } })), code: 'outcome_unknown' },
-        { answer: () => new Response('{'), code: 'home_invalid' },
-    ])('distinguishes a truncated write response from invalid JSON: $code', async ({ answer, code }) => {
+        } })), body: 'truncated' },
+        { answer: () => new Response('{'), body: 'invalid JSON' },
+    ])('reports an unknown write outcome for a $body answer', async ({ answer }) => {
         const { scope } = await scopeForNewHome('https://write-answer.example');
         runtimeFetchMock.mockResolvedValue(answer());
 
@@ -523,7 +523,8 @@ describe('createHomeDomainActionExecutorForScope', () => {
                 githubClientId: 'Iv1.client', secrets: { privateKey: 'fixture' },
             },
             context: { surface: 'ui', authority: 'present_user' },
-        })).resolves.toMatchObject({ ok: false, errorCode: code });
+        })).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+        expect(runtimeFetchMock).toHaveBeenCalledOnce();
     });
 
     it('reports a Home denial as a typed Action failure instead of throwing', async () => {

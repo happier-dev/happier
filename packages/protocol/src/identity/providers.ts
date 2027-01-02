@@ -1,5 +1,6 @@
 import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from './providersActionIdsV1.js';
 export { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from './providersActionIdsV1.js';
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { OidcBrokerCredentialV1Schema } from './oidcBrokerCredentialV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -210,10 +211,10 @@ export const ManagedIdentityProviderLifecycleInputV1Schema = lazyZodSchema(() =>
 }));
 
 export const ManagedIdentityProviderTestStartInputV1Schema = ManagedIdentityProviderLifecycleInputV1Schema;
-export const ManagedIdentityProviderTestStartResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const ManagedIdentityProviderTestStartResultV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   authorizeUrl: z.url(),
   attemptId: NonEmptyStringSchema,
-}));
+})));
 
 export const ManagedIdentityProviderTestConsumeInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,

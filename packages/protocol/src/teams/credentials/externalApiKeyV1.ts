@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import {
   PrivateLabelReadV1Schema,
@@ -61,7 +62,7 @@ export type TeamCredentialExternalApiKeyCreateInputV1 = z.infer<typeof TeamCrede
 /** The bearer is returned only by create; all later projections are summary-only. */
 export const TeamCredentialExternalApiKeyCreateOutputV1Schema = lazyZodSchema(() => z.strictObject({
   token: ExternalApiKeyBearerV1Schema,
-  key: TeamCredentialExternalApiKeySummaryV1Schema,
+  key: exactAnswerPart(TeamCredentialExternalApiKeySummaryV1Schema),
 }));
 export type TeamCredentialExternalApiKeyCreateOutputV1 = z.infer<typeof TeamCredentialExternalApiKeyCreateOutputV1Schema>;
 

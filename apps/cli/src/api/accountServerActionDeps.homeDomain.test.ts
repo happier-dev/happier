@@ -289,7 +289,7 @@ describe('Home family CLI adapter', () => {
       const output = actionId === 'secrets.shared.promote'
         ? { resourceId: 'secret-1', settingsVersion: 8 }
         : { resourceId: 'secret-1', revision: 3 };
-      let returned: unknown = output;
+      let returned: unknown = { ...output, value: 'unexpected-secret-plaintext' };
       const requests: unknown[] = [];
       app.post(getActionSpec(actionId).serverTransport!.path, async request => {
         expect(request.headers.authorization).toBe('Bearer bound');
@@ -337,15 +337,16 @@ describe('Home family CLI adapter', () => {
       expect(result.ok ? null : result.errorCode).toBeNull();
       expect(result).toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(requests).toEqual([getActionSpec(actionId).inputSchema.parse(input)]);
-      expect(JSON.stringify(result)).not.toContain(cipher);
-      expect(JSON.stringify(stored)).not.toContain(cipher);
-      expect(JSON.stringify(observations)).not.toContain(cipher);
+      for (const projected of [result, stored, observations]) {
+        expect(JSON.stringify(projected)).not.toContain(cipher);
+        expect(JSON.stringify(projected)).not.toContain('unexpected-secret-plaintext');
+      }
       const decided = ApprovalRequestV2Schema.parse(stored);
       expect(decided.execution).toMatchObject({ ok: true, result: output });
       expect(await deps.homeDomainAction!({ actionId, input, context: { ...context, serverId: 'another-home' } }))
         .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
       expect(requests).toHaveLength(1);
-      returned = { ...output, value: 'unexpected-secret-plaintext' };
+      returned = { ...output, resourceId: false, value: 'unexpected-secret-plaintext' };
       expect(await executor.execute(actionId, input, { ...context, actionRequestId: 'malformed-response-request' }))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const malformed = await executor.execute('approval.request.decide', { artifactId: 'secret-approval', decision: 'approve' },

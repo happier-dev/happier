@@ -13,6 +13,7 @@ const answers: ReadPolicy = { reads: new WeakMap(), answer: true };
 type CustomRead = () => z.core.$ZodType;
 const storedCustomReads = new WeakMap<z.core.$ZodType, { read: CustomRead; storedOnly?: true }>();
 const answerCustomReads = new WeakMap<z.core.$ZodType, CustomRead>();
+const answerWrappers = new WeakMap<z.core.$ZodType, z.core.$ZodType>();
 const answerSources = new WeakMap<z.core.$ZodType, z.core.$ZodType>();
 const exactRun = Symbol('exactAnswerRun');
 type AnswerParseContext = z.core.ParseContextInternal & { [exactRun]?: true };
@@ -117,6 +118,8 @@ export function projectAnswerReadSchema<T extends z.core.$ZodType>(schema: T): T
 
 /** Keeps the original schema for composition and reflection. Only a refused read needs a projection. */
 export function createAnswerReadSchema<T extends z.core.$ZodType>(schema: T): T {
+  const cached = answerWrappers.get(schema);
+  if (cached) return cached as T;
   if (getAnswerSource(schema)) return schema;
   const wrapped = lazyZodSchema(() => {
     // Resolve the source on use and keep the native definition, methods and checks.
@@ -149,6 +152,7 @@ export function createAnswerReadSchema<T extends z.core.$ZodType>(schema: T): T 
     if (metadata) z.globalRegistry.add(exact, metadata);
     return exact;
   });
+  answerWrappers.set(schema, wrapped);
   answerSources.set(wrapped, schema);
   return wrapped;
 }

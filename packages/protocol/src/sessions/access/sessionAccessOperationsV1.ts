@@ -219,12 +219,12 @@ export const PrepareInitialSessionGrantRecipientRequestV1Schema = lazyZodSchema(
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
 }));
 export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
+  exactAnswerPart(z.strictObject({
     kind: z.literal('other'),
     recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
     recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
     pqEnrollment: AccountPqCurrentBindingProofSchema,
-  }),
+  })),
   z.strictObject({
     kind: z.literal('unavailable'),
     recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
@@ -268,7 +268,7 @@ export const SessionAccessGrantsListResponseV1Schema = createAnswerReadSchema(la
     /** Current access without recipient credential evidence, never the manager's credential context. */
     recipientAccess: z.optional(z.strictObject({
       accountId: z.string().check(z.minLength(1)),
-      effectiveAccess: z.nullable(SessionEffectiveAccessV1Schema),
+      effectiveAccess: z.nullable(exactAnswerPart(SessionEffectiveAccessV1Schema)),
     })),
     // Manager-only, and absent on a Home that publishes no consequence preview.
     // A viewer who cannot manage access can neither remove a grant nor change

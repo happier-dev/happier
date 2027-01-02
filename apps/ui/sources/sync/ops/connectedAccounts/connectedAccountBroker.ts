@@ -41,7 +41,7 @@ import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialSh
 import { TeamCredentialResourceErrorV1Schema, TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams';
 import { prepareInstalledBrokerPersonPermissions, prepareInstalledBrokerPersonPress, prepareInstalledSealedResultBrokerPress } from '@/sync/ops/actions/actionBrokerSchedulePermission';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { answerReader, createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext, type LazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -403,7 +403,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         do {
             const query = new URLSearchParams({ view: 'preparation', sourceMemberKey });
             if (cursor) query.set('cursor', cursor);
-            const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(await material(`${path}?${query}`));
+            const page = createAnswerReadSchema(TeamCredentialDirectMaterialPreparationResponseV1Schema).parse(await material(`${path}?${query}`));
             if (page.resourceRevision !== input.giveValue.resourceRevision) return connectedAccountBrokerFailure('resource_changed');
             const sourceVersion = page.brokerSourceVersion;
             if (!sourceVersion || sourceVersion !== version) {

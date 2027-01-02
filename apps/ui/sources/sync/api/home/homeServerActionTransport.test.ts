@@ -458,12 +458,12 @@ describe('requestHomeDomain', () => {
         });
     });
 
-    it('rejects a body the strict domain schema does not accept instead of publishing it', async () => {
+    it('rejects an invalid known read field instead of publishing it', async () => {
         const homeA = await addHome('Home A', 'https://home-a.example');
         await focusHome(homeA);
         await plainCredentialsFor('account');
         runtimeFetchMock.mockResolvedValue(jsonResponse(
-            { ...projection(), unexpectedTopLevelField: true },
+            { ...projection(), activeOwnerCount: 'invalid' },
             200,
         ));
 

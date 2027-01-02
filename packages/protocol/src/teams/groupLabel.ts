@@ -1,5 +1,6 @@
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema } from '../crypto/privateLabelSchemaV1.js';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '../account/settings/savedSecretCatalogV1.js';
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -43,9 +44,9 @@ export const TeamLabelEnvelopeWorkV1Schema = lazyZodSchema(() => z.strictObject(
   teams: z.array(z.strictObject({
     teamId: z.string().check(z.minLength(1)),
     labels: z.array(z.strictObject({
-      binding: TeamLabelEnvelopeBindingV1Schema,
+      binding: exactAnswerPart(TeamLabelEnvelopeBindingV1Schema),
       label: PrivateLabelReadV1Schema,
-      recipients: z.array(SavedSecretResourceEnvelopeCensusRecipientV1Schema),
+      recipients: z.array(exactAnswerPart(SavedSecretResourceEnvelopeCensusRecipientV1Schema)),
     })),
   })),
   /** Teams whose list of usage names the caller's App must write again; sent only when it was asked for. */

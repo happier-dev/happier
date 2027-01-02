@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { BrokerPermissionRefV1Schema } from '../../broker/brokerPermissionV1.js';
 import { BrokerJobV1Schema, BrokerPressV1Schema } from '../../broker/brokerJobV1.js';
 import { WorkosBrokerConnectionV1Schema, WorkosBrokerOrganizationLinkV1Schema, WorkosBrokerSignInLinkV1Schema } from './workosBrokerV1.js';
@@ -343,10 +344,10 @@ export type TeamIdentityConnectionRemovalPreflightV1 = z.infer<typeof TeamIdenti
 export const TeamIdentityConnectionTestStartInputV1Schema = TeamIdentityConnectionRefInputV1Schema;
 export type TeamIdentityConnectionTestStartInputV1 = z.infer<typeof TeamIdentityConnectionTestStartInputV1Schema>;
 
-export const TeamIdentityConnectionTestStartResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamIdentityConnectionTestStartResultV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   authorizeUrl: z.url(),
   attemptId: ExactIdSchema,
-}));
+})));
 export type TeamIdentityConnectionTestStartResultV1 = z.infer<typeof TeamIdentityConnectionTestStartResultV1Schema>;
 
 export const TeamIdentityConnectionTestConsumeInputV1Schema = lazyZodSchema(() => z.strictObject({

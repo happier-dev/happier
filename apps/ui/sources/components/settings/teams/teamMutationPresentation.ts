@@ -1,4 +1,4 @@
-import { isActionApprovalDeclinedErrorCode, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TeamErrorV1Schema, isTeamFreeLimitRefusalV1, isTeamLegacyCredentialRefusalV1, isTeamSeatPriceConfirmationRequiredV1 } from '@happier-dev/protocol/teams';
 
 import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
@@ -83,7 +83,8 @@ export function teamMutationFailureLabel(failure: HomeDomainFailure<string>, con
 }
 
 function teamFailureLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string {
-    return teamRefusalLabel(failure, context) ?? teamFailureKindLabel(failure.kind);
+    const kind = isActionOutcomeUnknownErrorCodeV1(failure.code) ? 'outcome_unknown' : failure.kind;
+    return teamRefusalLabel(failure, context) ?? teamFailureKindLabel(kind);
 }
 
 function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMutationContext): string | undefined {

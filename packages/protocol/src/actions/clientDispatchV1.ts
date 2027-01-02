@@ -12,6 +12,8 @@ import { ActionExecuteResultSchema, type ActionExecuteFailure } from './actionEx
 import { ApiTokenGrantReadV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ApprovalExecutionOriginCallerV1Schema, ApprovalExecutionOriginV1Schema } from '../approvals/approvalRequestV1.js';
 import { ExternalActionApiTokenServerPrincipalV1Schema, ExternalActionTargetV1Schema } from './externalActionApi.js';
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { isHomeDomainActionIdV1 } from './homeDomainActionFamily.js';
 import { withClientActionInput } from './clientActionInput.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -354,6 +356,7 @@ export function parseClientActionDispatchResult(actionId: ActionId, raw: unknown
   if (!execution.ok) return execution;
   const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
   if (approval.success) return { ...execution, result: approval.data };
-  const output = getActionSpec(actionId).outputSchema?.safeParse(execution.result);
+  const schema = getActionSpec(actionId).outputSchema;
+  const output = schema && (isHomeDomainActionIdV1(actionId) ? createAnswerReadSchema(schema) : schema).safeParse(execution.result);
   return output?.success ? { ...execution, result: output.data } : null;
 }

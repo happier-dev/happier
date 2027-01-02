@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { TeamErrorV1Schema, TeamLabelEnvelopeWorkV1Schema, TeamLabelEnvelopeRepairsV1Schema, type TeamLabelEnvelopeRepairsV1 } from '@happier-dev/protocol/teams';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -22,7 +23,7 @@ export async function repairTeamLabelEnvelopes(scope: ServerAccountScope): Promi
             const failure = TeamErrorV1Schema.safeParse(await response.json().catch(() => null));
             throw new Error(failure.success ? failure.data.error : `team_label_envelope_read_http_${response.status}`);
         }
-        const work = TeamLabelEnvelopeWorkV1Schema.parse(await response.json());
+        const work = createAnswerReadSchema(TeamLabelEnvelopeWorkV1Schema).parse(await response.json());
         const client = createPrivateLabelClientForActionAccountContext(account);
         for (const team of work.teams) {
             const labels: TeamLabelEnvelopeRepairsV1['labels'] = [];
