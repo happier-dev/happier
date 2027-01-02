@@ -158,3 +158,56 @@ describe('Keep improving setup', () => {
         await act(async () => root.unmount());
     });
 });
+
+const READ_ONLY = 'This Agent can’t be limited to reading files. Choose another Agent.';
+const MIXED = [
+    { value: 'agent:happier.agent.gemini/gemini', label: 'Gemini', disabled: true, description: READ_ONLY },
+    { value: 'agent:happier.agent.claude/claude', label: 'Claude' },
+    { value: 'agent:happier.agent.cursor/cursor', label: 'Cursor', disabled: true, description: 'Not installed on dev-box-2' },
+    { value: 'agent:happier.agent.grok/grok', label: 'Grok', disabled: true, description: READ_ONLY },
+    { value: 'agent:happier.agent.codex/codex', label: 'Codex' },
+];
+const count = (text: string | null | undefined, part: string) => (text ?? '').split(part).length - 1;
+const namedBy = (group: Element | null) => document.getElementById(group?.getAttribute('aria-labelledby') ?? '')?.textContent;
+
+/** The Agents a person can choose come first; a reason several others share is said once, for the group it explains. */
+function expectTidy(list: Element, rows: string) {
+    const all = [...list.querySelectorAll<HTMLButtonElement>(rows)];
+    expect(all.map(row => [row.textContent, row.disabled])).toEqual([
+        ['Claude', false], ['Codex', false], ['CursorNot installed on dev-box-2', true], ['Gemini', true], ['Grok', true],
+    ]);
+    expect(count(list.textContent, READ_ONLY)).toBe(1);
+    const shared = all[3]!.closest('[role=group][aria-labelledby]');
+    expect(namedBy(shared)).toBe(READ_ONLY);
+    expect(shared?.contains(all[4]!)).toBe(true);
+    expect(shared?.contains(all[2]!)).toBe(false);
+}
+
+describe('Agents that can’t be chosen', () => {
+    it('follow the choices in Start a Design panel, with a shared reason said once', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        containers.push(container);
+        const root = createRoot(container);
+        await act(async () => root.render(<controls.DesignPanelStartSheet onClose={vi.fn()} panel={{
+            frames: [{ frameId: 'hero', title: 'Hero' }], listEngines: async () => MIXED, start: vi.fn(),
+        }} />));
+        expectTidy(container.querySelector('[role=group][aria-label=Models]')!, '[role=checkbox]');
+        await act(async () => root.unmount());
+    });
+
+    it('follow the choices in both Keep improving lists, with a shared reason said once', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        containers.push(container);
+        const root = createRoot(container);
+        await act(async () => root.render(<controls.DesignImproveSheet onClose={vi.fn()} models={{ engines: MIXED, failed: undefined, retry: vi.fn() }}
+            setup={{ name: 'Plan picker', start: vi.fn() }} />));
+        for (const field of ['Improve with', 'Review with']) {
+            await act(async () => button(`${field}: Claude`)!.click());
+            expectTidy(container.querySelector(`[role=menu][aria-label="${field}"]`)!, '[role=menuitemradio]');
+            await act(async () => button(`${field}: Claude`)!.click());
+        }
+        await act(async () => root.unmount());
+    });
+});

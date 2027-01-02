@@ -8,6 +8,7 @@ import { DEFAULT_DESIGN_EXPLORATION_MODE, type DesignExplorationMode, type Desig
 import {
   designAddedViewport,
   designEditedViewport,
+  designPanelEngineChoices,
   designPanelEngineFor,
   designPanelEngineInput,
   isDesignPanelEngineReady,
@@ -393,6 +394,39 @@ export function useDesignPanelEngines(
   return { engines, failed, setFailed, retry: () => setAttempt((n) => n + 1) };
 }
 
+/** The rows of a model list, in Start a Design panel and in Keep improving: the choices, then quietly what can't be chosen. */
+function EngineRows({ engines, role, isOn, onPick, detail }: Readonly<{
+  engines: readonly DesignPanelEngine[];
+  role: 'checkbox' | 'menuitemradio';
+  isOn(row: DesignPanelEngine): boolean;
+  onPick(row: DesignPanelEngine): void;
+  detail(row: DesignPanelEngine): string | undefined;
+}>) {
+  const ids = useId();
+  const { usable, alone, shared } = designPanelEngineChoices(engines);
+  const draw = (row: DesignPanelEngine, line?: string) => {
+    const on = isOn(row);
+    return (
+      <button key={row.value} type="button" role={role} aria-checked={on} disabled={row.disabled}
+        className={`dce-mi2${on ? ' on' : ''}`} onClick={() => onPick(row)}>
+        {line ? <span className="t dce-mit"><b>{row.label}</b><em>{line}</em></span> : <span className="t">{row.label}</span>}
+        {on ? <DesignIcon name="check" size={14} /> : null}
+      </button>
+    );
+  };
+  return (
+    <div className="dce-engines" role="presentation">
+      {[...usable, ...alone].map((row) => draw(row, detail(row)))}
+      {shared.map(({ reason, rows }, at) => (
+        <div key={reason} className="dce-engines-off" role="group" aria-labelledby={`${ids}-${at}`}>
+          <span className="dce-hint" id={`${ids}-${at}`}>{reason}</span>
+          <div role="presentation">{rows.map((row) => draw(row))}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** One read of the Session's models, as `useDesignPanelEngines` keeps it. */
 export type DesignPanelModels = Readonly<Pick<ReturnType<typeof useDesignPanelEngines>, 'engines' | 'failed' | 'retry'>>;
 
@@ -563,33 +597,9 @@ export function DesignPanelStartSheet({
               </span>
             ) : engines.length ? (
               <div className="dce-libparams" role="group" aria-label={say('plugins.design.ui.models', 'Models')}>
-                {engines.map((row) => {
-                  const on = chosen.includes(row.value);
-                  return (
-                    <button
-                      key={row.value}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={on}
-                      disabled={row.disabled}
-                      className={`dce-mi2${on ? ' on' : ''}`}
-                      title={row.description}
-                      onClick={() =>
-                        setChosen((current) =>
-                          on
-                            ? current.filter((value) => value !== row.value)
-                            : [...current, row.value],
-                        )
-                      }
-                    >
-                      <span className="t">{row.label}</span>
-                      {row.description ? (
-                        <span className="c">{row.description}</span>
-                      ) : null}
-                      {on ? <DesignIcon name="check" size={14} /> : null}
-                    </button>
-                  );
-                })}
+                <EngineRows engines={engines} role="checkbox" isOn={(row) => chosen.includes(row.value)} detail={(row) => row.description}
+                  onPick={({ value }) => setChosen((current) => current.includes(value)
+                    ? current.filter((other) => other !== value) : [...current, value])} />
               </div>
             ) : !failed ? (
               <span className="dce-fbox quiet">
@@ -717,16 +727,8 @@ function EngineField({ label, help, engines, value, onPick, detail, machine }: R
         {(close) => (
           <>
             {machine ? <div className="dce-sh" role="presentation">{say('plugins.design.ui.modelsOn', 'Models on {machine}', { machine })}</div> : null}
-            {engines.map((row) => {
-              const line = detail(row);
-              return (
-                <button key={row.value} type="button" role="menuitemradio" aria-checked={row.value === value} disabled={row.disabled}
-                  className="dce-mi2" onClick={() => { close(); onPick(row.value); }}>
-                  {line ? <span className="t dce-mit"><b>{row.label}</b><em>{line}</em></span> : <span className="t">{row.label}</span>}
-                  {row.value === value ? <DesignIcon name="check" size={14} /> : null}
-                </button>
-              );
-            })}
+            <EngineRows engines={engines} role="menuitemradio" isOn={(row) => row.value === value} detail={detail}
+              onPick={(row) => { close(); onPick(row.value); }} />
           </>
         )}
       </DesignMenu>
@@ -896,11 +898,21 @@ export const DESIGN_WORK_CONTROLS_CSS = `
 .dce-brief{height:auto;min-height:72px;padding:8px 12px;resize:vertical}
 .dce-fbox .v b{font-weight:var(--dce-medium)}
 .dce-fbox .v em{font-style:normal;color:var(--dce-text2)}
+/* a model list: the choices as rows, then the models that share one reason as names under it, quiet and compact */
+.dce-engines{display:flex;flex-direction:column;gap:1px}
+.dce-engines .dce-mit :is(b,em){white-space:normal;overflow-wrap:anywhere}
+/* quiet but readable: the name steps back, its reason keeps the reading grey */
+.dce-engines .dce-mi2:disabled{opacity:1;color:var(--dce-text3)}
+.dce-engines .dce-mi2:disabled em{color:var(--dce-text2)}
+.dce-engines-off{display:flex;flex-direction:column;gap:2px;margin-top:8px;padding-top:10px;border-top:1px solid var(--dce-divider)}
+.dce-engines-off .dce-hint{padding-inline:10px}
+.dce-engines-off > div{display:flex;flex-wrap:wrap}
+.dce-engines-off .dce-mi2{min-height:0;max-width:100%;height:24px}
 .dce-improve .dce-seg button{flex:1}
 .dce-improve .dce-libsave-foot .sp{flex:1}
+.dce-btn.dce-placement{height:auto;min-height:36px;max-width:100%;padding-block:8px;white-space:normal;overflow-wrap:anywhere;text-align:start;justify-content:flex-start}
 @media (max-width:520px){
 .dce-libmodal.dce-improve{place-items:end stretch;padding:0}
-.dce-btn.dce-placement{height:auto;min-height:36px;max-width:100%;padding-block:8px;white-space:normal;overflow-wrap:anywhere;text-align:start;justify-content:flex-start}
 .dce-improve > .dce-libsave{width:100%;border-radius:20px 20px 0 0}
 .dce-improve .dce-libsave-head{padding:20px 40px 4px}
 .dce-improve .dce-libsave-head h2{font-size:22px;line-height:28px}

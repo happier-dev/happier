@@ -461,6 +461,27 @@ export function isDesignPanelEngineReady(row: DesignPanelEngine): boolean {
   return !row.disabled && !row.description;
 }
 
+/**
+ * A model list as a person reads it: what they can choose first, then what they can't, together when the host gives the
+ * same reason, so the list says that reason once. One with a reason of its own comes before those that share one.
+ */
+export function designPanelEngineChoices(rows: readonly DesignPanelEngine[]): Readonly<{
+  usable: readonly DesignPanelEngine[];
+  alone: readonly DesignPanelEngine[];
+  shared: readonly Readonly<{ reason: string; rows: readonly DesignPanelEngine[] }>[];
+}> {
+  const off = rows.filter((row) => row.disabled);
+  const reasons = [...new Set(off.map((row) => row.description))].flatMap((reason) => {
+    const same = off.filter((row) => row.description === reason);
+    return reason && same.length > 1 ? [{ reason, rows: same }] : [];
+  });
+  return {
+    usable: rows.filter((row) => !row.disabled),
+    alone: off.filter((row) => !reasons.some(({ reason }) => reason === row.description)),
+    shared: reasons,
+  };
+}
+
 /** Read the Agents that can draw for the Panel’s Session or selected Machine; tools that only review can't. */
 export function designPanelEnginesRequest(
   placement: Readonly<{ sessionId: string }> | Readonly<{ machineId: string }>,
