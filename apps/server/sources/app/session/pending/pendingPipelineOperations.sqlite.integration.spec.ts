@@ -1153,11 +1153,13 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         if (full.result.status !== 200 || snapshot.result.status !== 200) throw new Error('Expected both detail reads to succeed');
         const { viewer: _viewer, lastViewedSessionSeq: _seq, unreadSince: _unread, hasOtherNamedCollaborator: _named,
             acceptedTeamCredentialBinding: _binding, receivedRuleCount: _rules,
-            pendingFromOthersCount: _others, primaryTeamId: _team, ...shared } = full.result.body.session;
+            pendingFromOthersCount: _others, primaryTeamId: _team, pendingDeliveringInputAt, ...shared } = full.result.body.session;
         // The runner's consumed state is identical; personal and launch facts are absent rather than defaulted.
         // It also learns whether a Workflow started this Session.
         expect(snapshot.result.body.session).toEqual({ ...shared, workflowOriginBound: false });
         expect(snapshot.result.body.session).not.toHaveProperty('viewer');
+        expect(pendingDeliveringInputAt).toBeNull();
+        expect(snapshot.result.body.session).not.toHaveProperty('pendingDeliveringInputAt');
         // RED (HEAD): the runner read loaded the viewer's rule KV, Discussions, failure sequence and named collaborators,
         // and the owner's launch bindings and activation (15 ops).
         expect(snapshot.operations.filter(operation => /^(UserKVStore|Discussion|SessionTeamCredentialBinding|SessionGrant)\./.test(operation)))
