@@ -2219,6 +2219,130 @@ it.each([
     },
 );
 
+
+it.each(['succeeded', 'failed'] as const)(
+    'rolls back a retained folder directly after a failed rejoin (activation %s)',
+    async expectedState => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        const link = environment.targetLinks[0].targetLink;
+        const survivor = { machineId: 'nl3', installationId: 'nl3-installation' };
+        const returning = { machineId: 'nl1', installationId: 'nl1-installation' };
+        link.machines = [survivor.machineId, returning.machineId];
+        link.members = [{ ...survivor, state: 'active' }, { ...returning, state: 'joining' }];
+        link.activeDeploymentId = 'v2';
+        const receipt = createDeploymentReceiptDetailV1();
+        receipt.deployment = { ...receipt.deployment, id: 'rollback-v1', targetLinkId: link.id, state: 'queued',
+            acceptedExecution: { v: 1, controller: returning, builder: returning } };
+        const v1Manifest = `sha256:${'1'.repeat(64)}`;
+        const v2Manifest = `sha256:${'2'.repeat(64)}`;
+        const source = { kind: 'folder' as const, workspaceId: 'editor-on-nl1', manifestFingerprint: v1Manifest,
+            fileCount: 1, totalBytes: 512, excludedPaths: [],
+            compose: { path: 'compose.yaml', profiles: [], services: ['app'] } };
+        const folderSnapshot = { holder: { serverId: 'home', ...returning, rootPath: '/owned/rollback-v1',
+            path: '/owned/rollback-v1/v1.tar' }, sha256: 'a'.repeat(64), sizeBytes: 599 };
+        const nativeBasis = { manifestFingerprint: v1Manifest, configInputDigests: [], physicalProjectName: 'qa-site',
+            toolVersion: '2.40.1', services: ['app'], profiles: [] };
+        receipt.content = DeploymentOwnServerContentV1Schema.parse({
+            ...receipt.content, machines: link.machines, buildMachineId: returning.machineId, sourceIntent: source,
+            folderSnapshot, onFailure: 'rollbackAll',
+            machineResults: link.members.map(({ machineId, installationId }) => ({
+                machineId, installationId, steps: [], activation: 'pending', health: 'unknown',
+                ...(machineId === survivor.machineId ? { currentDeploymentId: 'v2' } : {}),
+            })),
+            ownServer: { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
+                environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+                targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: source, ...nativeBasis,
+                members: [survivor, returning], bindings: [], ownServer: environment.content.ownServer, images: receipt.content.images,
+                runtimeProjections: [survivor, returning].map(member => ({ ...member, ...nativeBasis, platform: 'linux/amd64' })),
+            }) },
+        });
+        // V1, captured by the earlier successful join, has already been staged by rollback preparation.
+        // V2 ran only on nl3. The later add of nl1 failed and its v2 source archive is gone.
+        const serving = structuredClone(receipt);
+        serving.deployment = { ...serving.deployment, id: 'v2', predecessorDeploymentId: 'v1', state: 'running_unverified' };
+        serving.content.sourceIntent = { ...source, manifestFingerprint: v2Manifest };
+        serving.content.folderSnapshot = { ...folderSnapshot, holder: { ...folderSnapshot.holder, path: '/owned/v2/missing.tar' },
+            sha256: 'b'.repeat(64) };
+        serving.content.ownServer!.sources = [{ ...survivor, role: 'runtime', deploymentId: 'v2',
+            manifestFingerprint: v2Manifest, rootFingerprint: 'root', manifestEntries: [], sharedBinds: [] }];
+        const dispatches: string[] = [];
+        const running = new Map([[survivor.machineId, 'v2']]);
+        const outcome = () => ({ ok: true as const, environmentId: environment.environment.id, revision: environment.environment.revision,
+            deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state });
+        const host: OwnServerDeploymentTargetHostInput = {
+            credentials: { token: 'home-boundary', encryption: null }, machineId: returning.machineId,
+            serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+            async readEnvironment() { return structuredClone(environment); },
+            async readReceipt({ deploymentId }) {
+                expect(['v2', receipt.deployment.id]).toContain(deploymentId);
+                return structuredClone(deploymentId === 'v2' ? serving : receipt);
+            },
+            async writeTransition(input) {
+                expect(input.expectedRevision).toBe(receipt.deployment.revision);
+                receipt.content = DeploymentOwnServerContentV1Schema.parse(input.content);
+                receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
+                return outcome();
+            },
+            runtime: { async acquire() { throw new Error('Runtime runs at the member boundary'); } },
+            async enrollMemberRoutes() {
+                dispatches.push('enroll');
+                expect(running.get(returning.machineId)).toBe(receipt.deployment.id);
+                expect(running.get(survivor.machineId)).toBe(receipt.deployment.id);
+                return outcome();
+            },
+            async dispatchMember({ machineId, phase, selectedDeploymentId }) {
+                dispatches.push(`${phase}:${machineId}:${selectedDeploymentId}`);
+                if (phase === 'restore' && machineId === returning.machineId) {
+                    return { ok: false, errorCode: 'deployment_source_unavailable', error: 'deployment_source_unavailable', effectAttempted: false };
+                }
+                if (phase === 'activate' && machineId === returning.machineId && expectedState === 'failed') {
+                    return { ok: false, errorCode: 'deployment_image_unavailable', error: 'deployment_image_unavailable', effectAttempted: false };
+                }
+                if (phase === 'activate' || phase === 'restore') {
+                    running.set(machineId, selectedDeploymentId);
+                    receipt.content.machineResults = receipt.content.machineResults.map(row => row.machineId === machineId ? {
+                        ...row, currentDeploymentId: selectedDeploymentId, health: 'healthy',
+                        actionOperationId: receipt.deployment.actionOperationId,
+                        ...(phase === 'activate' ? { activation: 'succeeded' } : { restoration: 'succeeded' }),
+                    } : row);
+                    receipt.deployment.revision++;
+                }
+                return outcome();
+            },
+        };
+        const request: OwnServerDeploymentRequest = {
+            actionId: 'deployments.rollback',
+            input: { serverId: 'home', environmentId: environment.environment.id, deploymentId: 'v1',
+                expectedRevision: environment.environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+                requestKey: receipt.deployment.requestKey, contentArtifactId: receipt.deployment.contentArtifactId,
+                contentHeaderVersion: 1, contentBodyVersion: 1 },
+            receipt: { ...outcome(), state: 'queued' },
+            context: { surface: 'ui', runtimeAccountId: 'requester',
+                operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } },
+        };
+        const runRollback = () => executeOwnServerRollout(host, request, {
+            ...structuredClone({ environment, link, receipt, servingReceipt: serving }),
+            retainedSourceIntent: null, signal: new AbortController().signal,
+        });
+        await expect(runRollback()).resolves.toMatchObject({ ok: true, state: expectedState });
+        if (expectedState === 'succeeded') {
+            expect(dispatches).toEqual(['observe:nl3:v2', 'activate:nl3:rollback-v1', 'activate:nl1:rollback-v1', 'enroll']);
+            expect(readDeploymentUniformTargetLinkRevisionV1({ deploymentId: receipt.deployment.id,
+                actionOperationId: receipt.deployment.actionOperationId, targetLink: link, content: receipt.content }))
+                .toEqual({ expectedTargetLinkRevision: link.revision });
+        } else {
+            expect(receipt.content.failure).toMatchObject({ phase: 'activate', code: 'deployment_image_unavailable' });
+            expect(running).toEqual(new Map([[survivor.machineId, 'v2']]));
+            expect(dispatches).toContain('restore:nl3:v2');
+            expect(dispatches).not.toContain('restore:nl1:v2');
+            expect(dispatches).not.toContain('enroll');
+        }
+        const terminalDispatches = [...dispatches];
+        await expect(runRollback()).resolves.toMatchObject({ ok: true, state: expectedState });
+        expect(dispatches).toEqual(terminalDispatches);
+    },
+);
+
 function buildScenario() {
     const environment = createDeploymentEnvironmentDetailV1();
     environment.content.ownServer = OwnServerEnvironmentConfigurationV1Schema.parse({

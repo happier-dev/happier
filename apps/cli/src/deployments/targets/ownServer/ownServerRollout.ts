@@ -313,7 +313,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         }
         throw error;
     }
-    const { joining, servingMembers, enrollAfterActivate } = readOwnServerRolloutMembers(admitted.link, admitted.selected);
+    const { joining, servingMembers, enrollAfterActivate: replacesAllMembers } = readOwnServerRolloutMembers(admitted.link, admitted.selected);
     const joinOnly = admitted.retainedSourceIntent !== null && servingMembers.length > 0;
     if (joinOnly) {
         const requested = receipt.content.ownServer!.approvedInputBasis;
@@ -349,13 +349,21 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         && (versions ?? receipt.content.machineResults).some(row => row.currentDeploymentId !== undefined)) {
         return rejectBeforeEffects('rollback_image_unavailable');
     }
+    // A code rollback can start the selected folder release on a pending member
+    // that has no incumbent. The serving release only needs recovery on its own members.
+    const rollbackJoinsOnSelectedRelease = request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+        && !backupRecovery && receipt.content.sourceIntent.kind === 'folder' && joining.length > 0
+        && joining.every(target => !(versions ?? receipt.content.machineResults).some(row =>
+            row.machineId === target.machineId && row.installationId === target.installationId && row.currentDeploymentId));
+    const enrollAfterActivate = replacesAllMembers || rollbackJoinsOnSelectedRelease;
+    const recoveryMembers = rollbackJoinsOnSelectedRelease ? servingMembers : admitted.link.members;
     const accepted = receipt.deployment.acceptedExecution;
     const builder = accepted?.builder;
     const servingRelease = admitted.selected;
     let servingFolderSnapshot: OwnServerDeploymentReceipt['content']['servingFolderSnapshot'];
     if ((request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
         && servingRelease?.content.sourceIntent.kind === 'folder'
-        && admitted.link.members.some(member => !findOwnServerRetainedFolderSource(servingRelease.content, member))) {
+        && recoveryMembers.some(member => !findOwnServerRetainedFolderSource(servingRelease.content, member))) {
         try {
             if (isDeepStrictEqual(receipt.content.sourceIntent, servingRelease.content.sourceIntent)) {
                 servingFolderSnapshot = receipt.content.folderSnapshot;
@@ -443,12 +451,11 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         if (shouldRollbackActivation()) {
             const recovery = await readRecovery();
             if (recovery.selected) {
-                // A single-runtime no-migration rollout honors its
-                // reviewed manual-recovery choice. Fleet rollbackAll
-                // still converges every admitted member to uniform U.
+                // A single-runtime no-migration rollout honors its reviewed
+                // manual-recovery choice. Fleet rollbackAll restores the recovery members.
                 if (recovery.link.members.length > 1
                     || initial.environment.content.ownServer?.autoRestorePreviousRelease !== false) {
-                    for (const currentMember of recovery.link.members) {
+                    for (const currentMember of recoveryMembers) {
                         const retained = member(currentMember.machineId);
                         // The native receiver has already settled this member on the recovery version.
                         if (retained?.restoration === 'succeeded' && retained.incumbentStopped === false
@@ -534,8 +541,9 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 ownServer: { ...receipt.content.ownServer!, imageArchives: admitted.selected.content.ownServer?.imageArchives } });
         }
         // Observe can stage and write a signed member proof to this same receipt.
-        if (admitted.selected && !enrollAfterActivate) {
-            const observedBatch = await dispatchObserveBatch(admitted.link.members, admitted.selected.deployment.id);
+        const membersToObserve = enrollAfterActivate ? servingMembers : admitted.link.members;
+        if (admitted.selected && membersToObserve.length) {
+            const observedBatch = await dispatchObserveBatch(membersToObserve, admitted.selected.deployment.id);
             if (!current()) return finishChild(observedBatch.find(item => !item.ok && item.errorCode === 'outcome_unknown') ?? observedBatch[0]!);
             for (const observed of observedBatch) {
                 if (!observed.ok && observed.errorCode === 'outcome_unknown') return await write('outcome_unknown',
@@ -591,8 +599,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             }
         }
         if (enrollAfterActivate) {
-            // A replacement Link with zero active serving members enrolls
-            // routes against the newly activated containers before settling.
+            // Enroll joining members against their newly activated containers before settling.
             const enrolled = await host.enrollMemberRoutes!(request, { link: admitted.link, signal: initial.signal });
             await read();
             if (!current()) return finishChild(enrolled);

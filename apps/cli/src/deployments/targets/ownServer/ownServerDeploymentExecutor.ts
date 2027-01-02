@@ -1616,8 +1616,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             };
             const publishStageProvenance: NonNullable<Parameters<typeof openOwnServerDeploymentStageLog>[0]['onProvenance']> = provenance =>
                 enqueueWrite(() => publishContent(captureOwnServerDeploymentStageLog(receipt.content, { provenance })));
-            if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === host.machineId
-                && member.installationId === input.installationId)) refuse('target_mismatch');
+            const target = snapshot.link.members.find(member => member.machineId === host.machineId
+                && member.installationId === input.installationId);
+            if (input.machineId !== host.machineId || !target) refuse('target_mismatch');
             if (receipt.deployment.state !== 'running') return failure(receipt.deployment.cancelRequestedAtMs === undefined
                 ? 'outcome_unknown' : 'cancelled');
             const deploymentConfiguration = snapshot.environment.content.ownServer;
@@ -1769,9 +1770,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             };
             let privatePublicationSettlement: boolean | undefined;
             // An untouched member can settle against its running generation without opening the old inputs.
-            const activeMember = snapshot.link.members.find(member => member.machineId === host.machineId
-                && member.installationId === input.installationId);
-            if (input.phase === 'restore' && activeMember?.state === 'active' && !hasCandidateSource
+            if (input.phase === 'restore' && target.state === 'active' && !hasCandidateSource
                 && previous?.installationId === input.installationId && !previous.incumbentStopped
                 && previous.currentDeploymentId === selected.deployment.id && selectedBasis) {
                 const projection = selectedBasis.runtimeProjections?.find(value => value.machineId === host.machineId
@@ -1873,14 +1872,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const generation = expected ? expected.nativeGeneration : parentApproval.nativeGeneration;
                     if (!isDeepStrictEqual(rendered.basis.nativeGeneration, generation)) refuse('deployment_conflict');
                 }
-                // A fresh rollout carries the last serving release of each installation.
-                // After a partial rollout that release can differ from the link's active release.
-                const targetJoining = snapshot.link.members.some(member => member.machineId === host.machineId
-                    && member.installationId === input.installationId && member.state === 'joining');
+                // Each installation carries its own serving release, including a member
+                // placed on that release before enrollment. A pending member need not have one.
+                const targetJoining = target.state === 'joining';
                 const joiningCurrent = input.phase === 'restore' && (previous?.activation ?? 'pending') === 'pending' && targetJoining;
                 const incumbentDeploymentId = restored ? joiningCurrent
                     ? previous?.currentDeploymentId === selected.deployment.id ? undefined : previous?.currentDeploymentId
-                    : receipt.deployment.id : (previous?.currentDeploymentId ?? snapshot.link.activeDeploymentId);
+                    : receipt.deployment.id : previous?.currentDeploymentId ?? (targetJoining ? undefined : snapshot.link.activeDeploymentId);
                 const startFirst = parentApproval.ownServer?.rollout === 'startFirst';
                 if (!restored && startFirst || restored && selectedBasis?.ownServer?.rollout === 'startFirst') {
                     candidate = prepared.project.createStartFirstCandidate({ replacing: restored || incumbentDeploymentId !== undefined });
