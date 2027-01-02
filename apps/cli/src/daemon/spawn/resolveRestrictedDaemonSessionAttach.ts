@@ -117,6 +117,23 @@ export async function openKeptScopedSession(kept: StoppedScopedSession,
     sessionKeyDigest: requester.sessionKeyDigest, signal }) };
 }
 
+/** Opens this person's own retained Session using its scoped Start, in either Account mode. */
+export async function openOwnScopedSessionHere(input: Readonly<{
+  sessionId: string;
+  person: Pick<ScopedSessionRequester, 'attribution' | 'homeServerIdentityId'>;
+  home: Parameters<typeof readScopedSessionHomeAuthority>[0];
+  signal?: AbortSignal;
+}>) {
+  const { sessionId, person, home, signal } = input;
+  const kept = await readKeptScopedSession(sessionId);
+  const runsFor = kept?.scopedSessionRequester;
+  if (!kept || !runsFor || runsFor.homeServerIdentityId !== person.homeServerIdentityId
+    || runsFor.attribution.accountId !== person.attribution.accountId || runsFor.attribution.machineId !== person.attribution.machineId
+    || runsFor.attribution.installationId !== person.attribution.installationId) return undefined;
+  const opened = (await openKeptScopedSession(kept, home, signal))?.opened;
+  return opened ? { kept, opened } : undefined;
+}
+
 export type OwnSessionHere = Readonly<{
   material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>;
   stoppedByPerson: boolean;
@@ -133,21 +150,14 @@ export type OwnSessionHere = Readonly<{
  * It opens as that Session's own start here opens it. Undefined for everybody else's Session, and for one that isn't here.
  * The person's Stop stands in what doesn't open here, so the Machine's own mark says it.
  */
-export async function openOwnSessionHere(input: Readonly<{
-  sessionId: string;
-  person: Pick<ScopedSessionRequester, 'attribution' | 'homeServerIdentityId'>;
-  home: Parameters<typeof readScopedSessionHomeAuthority>[0];
-  signal?: AbortSignal;
-}>): Promise<OwnSessionHere | undefined> {
-  const { sessionId, person, home, signal } = input;
-  const kept = await readKeptScopedSession(sessionId);
-  const runsFor = kept?.scopedSessionRequester;
-  if (!kept || !runsFor || runsFor.homeServerIdentityId !== person.homeServerIdentityId
-    || runsFor.attribution.accountId !== person.attribution.accountId || runsFor.attribution.machineId !== person.attribution.machineId
-    || runsFor.attribution.installationId !== person.attribution.installationId) return undefined;
-  const opened = (await openKeptScopedSession(kept, home, signal))?.opened;
-  if (opened?.material.mode !== 'e2ee') return undefined;
-  return { material: opened.material, stoppedByPerson: kept.personStoppedAt !== undefined,
+export async function openOwnSessionHere(input: Parameters<typeof openOwnScopedSessionHere>[0]): Promise<OwnSessionHere | undefined> {
+  const { sessionId, home, signal } = input;
+  const own = await openOwnScopedSessionHere(input);
+  const material = own?.opened.material;
+  if (!own || material?.mode !== 'e2ee') return undefined;
+  const { kept } = own;
+  const runsFor = kept.scopedSessionRequester;
+  return { material, stoppedByPerson: kept.personStoppedAt !== undefined,
     directory: kept.respawn.directory, directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {
     const { directory, directoryKind } = kept.respawn;
     const { readScopedSessionStartProject } = await import('./readScopedSessionStartProject');

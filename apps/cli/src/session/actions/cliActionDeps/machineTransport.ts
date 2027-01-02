@@ -586,7 +586,16 @@ export function createCliMachineActionTransport(
       && input.effectActionId === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmSessionWorkspace !== undefined
       && Boolean(input.context?.executionRunWorkflowRunId) && runAdmission?.machineId === input.machineId
       && input.context?.requesterSessionBootstrap?.attribution.accountId === runAdmission.actorAccountId;
-    const requiresScmSessionIngress = input.authorization && !admittedLocalRequester && !retainedLocalRequester && !admittedRunComparison
+    const workflowCaller = input.context?.actionCaller;
+    const pressedStep = managedBinding?.enrolledWorkflowRunStep;
+    const admittedPressedComparison = boundToThisMachine && managedBinding && pressedStep?.pressed
+      && workflowCaller?.kind === 'workflowRun' && pressedStep.runId === workflowCaller.runId
+      && direct?.workflowRunId === workflowCaller.runId && managedBinding.installationId === params.externalActionMachineInstallationId
+      && input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.effectActionId === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
+      && isReviewScmPreparationEffectV1(managedBinding.actionId, input.effectActionId)
+      && input.scmSessionWorkspace?.access === 'owner';
+    const requiresScmSessionIngress = input.authorization && !admittedLocalRequester && !retainedLocalRequester
+      && !admittedRunComparison && !admittedPressedComparison
       && input.method.startsWith('scm.') && resolveSocketRpcSessionAuthorization(input.method) !== null;
     // Native command delegation retains its host-private receiving admission;
     // the installed receiver still owns target/currentness and execution identity.
@@ -594,7 +603,6 @@ export function createCliMachineActionTransport(
       && input.context?.machineAdmission?.machineId === input.machineId;
     // The Workflow executor admitted the leaf under its stored grant. Its
     // installed claim carries the requester to the native Machine owner.
-    const workflowCaller = input.context?.actionCaller;
     const admittedLocalWorkflowAction = boundToThisMachine && executionAuthorization !== undefined
       && workflowCaller?.kind === 'workflowRun' && workflowCaller.authorization.principal.kind === 'api'
       && direct?.workflowRunId === workflowCaller.runId && readAcceptedWorkflowRunId(executionAuthorization) === workflowCaller.runId
@@ -630,9 +638,9 @@ export function createCliMachineActionTransport(
     const canInvokeDirect = !requiresScmSessionIngress && !requiresWorkflowStopIngress
       && direct?.machineId === input.machineId && (!externalRequest || admittedWorkflowPreflight || retainedLocalRequester
         || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction
-        || admittedLocalWorkflowAction)
+        || admittedLocalWorkflowAction || admittedPressedComparison)
       && (!getAuthenticatedMachineIngressMethods(Boolean(params.credentials)).has(input.method) || admittedProcessRead || admittedLocalCommand
-        || admittedLocalDirectoryPreflight || admittedLocalDiscovery || admittedLocalAction || admittedLocalWorkflowAction);
+        || admittedLocalDirectoryPreflight || admittedLocalDiscovery || admittedLocalAction || admittedLocalWorkflowAction || admittedPressedComparison);
     const needsOwnAccountAdmission = canInvokeDirect && !externalRequest
       && (ownAccountAutomation || signedCustodianPreview)
       && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true
@@ -721,7 +729,7 @@ export function createCliMachineActionTransport(
         ...(input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmReviewReplayPlacement
           && input.scmReviewReplayPlacement.machineId === input.machineId
           ? { scmReviewReplayPlacement: input.scmReviewReplayPlacement } : {}),
-        ...(retainedLocalRequester && input.scmSessionWorkspace
+        ...((retainedLocalRequester || admittedPressedComparison) && input.scmSessionWorkspace
           ? { scmSessionWorkspace: input.scmSessionWorkspace } : {}),
         ...(admittedLocalPrComparisonRead && input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmPullRequestComparisonRead
           ? { scmPullRequestComparisonRead: input.scmPullRequestComparisonRead } : {}),
@@ -730,7 +738,7 @@ export function createCliMachineActionTransport(
           && typeof input.request === 'object' && 'type' in input.request && input.request.type === 'resume-session'
           ? { resumeActionContext: input.context } : {}),
         ...(input.context?.surface ? { surface: input.context.surface } : {}),
-        ...((retainedLocalRequester || admittedLocalRequester || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction) && localExecutionAuthorization
+        ...((retainedLocalRequester || admittedLocalRequester || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction || admittedPressedComparison) && localExecutionAuthorization
           ? { externalActionExecutionAuthorization: localExecutionAuthorization } : {}),
         ...((input.authority ?? input.context?.authority) ? { authority: input.authority ?? input.context?.authority } : {}),
         ...(input.context?.actionCaller ? { actionCaller: input.context.actionCaller } : {}),
@@ -782,7 +790,7 @@ export function createCliMachineActionTransport(
         callerInputAuthorization: (admittedLocalAction && admittedLocalSessionShell ? host.externalActionExecutionAuthorization : undefined)
           ?? unlistedOperationRequester ?? host.callerInputAuthorization
           ?? (retainedLocalRequester ? retainedRequester?.authorization : undefined)
-          ?? (admittedLocalDiscovery || admittedMoveStatusRead || admittedRequesterOperation && input.effectActionId !== ACTION_OPERATION_GET_ACTION_ID_V1
+          ?? (admittedPressedComparison || admittedLocalDiscovery || admittedMoveStatusRead || admittedRequesterOperation && input.effectActionId !== ACTION_OPERATION_GET_ACTION_ID_V1
             ? host.externalActionExecutionAuthorization : undefined),
         callerInputConstraints: host.callerInputConstraints,
         sessionActionOrigin: host.sessionActionOrigin,

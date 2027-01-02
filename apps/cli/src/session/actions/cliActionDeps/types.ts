@@ -262,6 +262,9 @@ export type CliActionDepsParams = Readonly<{
   /** The requester reviews the wake, and its signed controller owns the effect. */
   reviewManagedExecForRemoteDispatch?: true;
   /** Host-local read capability for the existing Workflow family. */
+  /** The active claimed Run's reader for the Action host's own invocation-scope reads. */
+  pressedWorkflowRunReadCustody?: Pick<import('@happier-dev/protocol').WorkflowAccountRunActionDeps, 'storage' | 'resolveEncryption'>
+    & Readonly<{ runId: string; accountId: string }>;
   readWorkflowApprovalRunCredentials?: (context: Pick<ActionExecutorContext, 'executionRunWorkflowRunId' | 'actionRequestId'>) => StoredCredentials | undefined;
   registerWorkflowTriggerList?: (list: import('../workflowFamily').CliWorkflowTriggerList) => void;
   /** This computer saves its own person's triggers again by itself: such a save follows stricter rules than a person's. */

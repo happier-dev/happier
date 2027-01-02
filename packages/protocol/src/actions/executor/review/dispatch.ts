@@ -1248,6 +1248,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ? { actionRequestId: signedReviewId } : {}),
         };
         const reviewGroupId = reviewRound.reviewId;
+        const reviewProject = (isEnrolledReviewStep ? ctx.workflowStartProject : undefined) ?? machineTarget?.project;
         const linkHandle = !creatingWorkflowRunId && admittedEngineSelections.length === 1
           && (reviewInput.reviewRoundSettlement ?? 'execution') === 'execution'
           && (admittedEngineSelections[0]?.engineInput.intent ?? 'review') === 'review'
@@ -1285,7 +1286,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 ...runSelection,
                 ...(engineInput.roleId ? { roleId: engineInput.roleId } : {}),
                 display: { groupId: reviewGroupId },
-                ...(machineTarget?.project ? { cwd: machineTarget.project.directory }
+                ...(reviewProject ? { cwd: reviewProject.directory }
                   : detached && typeof engineInput.cwd === 'string' ? { cwd: engineInput.cwd } : {}),
                 ...(notifyParentOnCompletion !== undefined ? { notifyParentOnCompletion } : {}),
                 instructions: selection.includeSessionTranscript === true && transcript?.ok

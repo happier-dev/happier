@@ -578,6 +578,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   confidentialActionInputs?: ActionExecutorDeps['confidentialActionInputs'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
   acquireWorkflowPlacement?: ActionExecutorDeps['acquireWorkflowPlacement'];
+  pressedWorkflowRunReadCustody?: Parameters<typeof createCliActionDeps>[0]['pressedWorkflowRunReadCustody'];
   readWorkflowApprovalRunCredentials?: Parameters<typeof createCliActionDeps>[0]['readWorkflowApprovalRunCredentials'];
   registerWorkflowTriggerList?: Parameters<typeof createCliActionDeps>[0]['registerWorkflowTriggerList'];
   managedMachineAction?: ActionExecutorDeps['managedMachineAction'];
@@ -1168,6 +1169,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.organizationPolicy ? { organizationPolicy: params.organizationPolicy } : {}),
       ...(params.workflowAction ? { workflowAction: params.workflowAction } : {}),
       ...(params.acquireWorkflowPlacement ? { acquireWorkflowPlacement: params.acquireWorkflowPlacement } : {}),
+      pressedWorkflowRunReadCustody: params.pressedWorkflowRunReadCustody,
       readWorkflowApprovalRunCredentials: params.readWorkflowApprovalRunCredentials,
       ...(params.registerWorkflowTriggerList ? { registerWorkflowTriggerList: params.registerWorkflowTriggerList } : {}),
       ...(params.restoreManagedWorkflowWorkspaceSource ? { restoreManagedWorkflowWorkspaceSource: params.restoreManagedWorkflowWorkspaceSource } : {}),

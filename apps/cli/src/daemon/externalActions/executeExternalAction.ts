@@ -1902,7 +1902,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : undefined;
   const workspaceWrites = resolveWorkspaceWritesV1(invocation?.workspaceWrites, workflowSessionLeaf?.workspaceWrites,
     sessionActionOrigin?.workspaceWrites);
+  const defaultSessionId = ownInvocation?.defaultSessionId ?? plainPressedStart?.workflowRunOriginSessionId;
   let context: RpcActionExecutorContext = {
+    ...(defaultSessionId ? { defaultSessionId } : {}),
     ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
     ...(keptReviewSession && root ? { openRequesterSessionHere: async (sessionId, signal) =>
       sessionId === keptReviewSession.sessionId ? await input.openRetainedSession?.(root, sessionId, signal) : undefined } : {}),
@@ -1986,7 +1988,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(!envelope.data.managedCreationCodec && invocation.presentUserConfirmation
         ? { presentUserConfirmation: invocation.presentUserConfirmation } : {}),
       ...(invocation.callerInputConstraints ? { callerInputConstraints: invocation.callerInputConstraints } : {}),
-      ...(ownInvocation?.defaultSessionId ? { defaultSessionId: ownInvocation.defaultSessionId } : {}),
       ...(sessionCreationDefaults ? { sessionCreationDefaults } : {}),
       ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && startInvocation?.caller.kind === 'host' && startInvocation.admittedSessionRolesV1?.startedCrewRow
         && startInvocation.approvalProfileId ? { approvalProfileId: startInvocation.approvalProfileId,

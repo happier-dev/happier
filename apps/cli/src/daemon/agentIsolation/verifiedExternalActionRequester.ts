@@ -1,5 +1,7 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { StoredCredentials } from '@/persistence';
+import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { matchesAccountKeyProofV1, verifyScopedWorkProofsV1, type ScopedWorkProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountKeyProofRequiredFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -83,6 +85,38 @@ type ScopedWorkIngress = Pick<RpcHandlerContext, 'callerInputAuthorization' | 'm
     & Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'runtimeRunId' | 'authority'>
     & Pick<NonNullable<RpcHandlerContext['localActionContext']>, 'executionRunWorkflowRunId'>;
 
+type WorkflowRunBootstrap = Readonly<{
+    credentials: Pick<StoredCredentials, 'heldWorkflowRun' | 'pressedWorkflowRun'>;
+    attribution: RequesterWorkAttributionV1;
+    homeServerIdentityId?: string;
+    reviewAuthorization?: ExternalActionExecutionAuthorizationV1;
+}>;
+
+const claimedWorkflowBootstrap = Symbol('claimedWorkflowBootstrap');
+type WorkflowRequesterAdmission = NonNullable<RpcHandlerContext['admittedHostWorkflowRequester']>;
+type ClaimedWorkflowRequester = WorkflowRequesterAdmission & {
+    [claimedWorkflowBootstrap]?: WorkflowRunBootstrap & { runId: string };
+};
+
+/** Carry the claim's Run material on the daemon's private admission. */
+export function bindClaimedWorkflowBootstrap(
+    admission: WorkflowRequesterAdmission,
+    runId: string,
+    bootstrap: WorkflowRunBootstrap,
+): WorkflowRequesterAdmission {
+    const bound: ClaimedWorkflowRequester = { ...admission };
+    Object.defineProperty(bound, claimedWorkflowBootstrap, { value: { ...bootstrap, runId } });
+    return bound;
+}
+
+export function readClaimedWorkflowBootstrap(
+    context: Pick<ScopedWorkIngress, 'admittedHostWorkflowRequester'> | undefined,
+    runId: string | undefined,
+): WorkflowRunBootstrap | undefined {
+    const claimed = (context?.admittedHostWorkflowRequester as ClaimedWorkflowRequester | undefined)?.[claimedWorkflowBootstrap];
+    return claimed && claimed.runId === runId ? claimed : undefined;
+}
+
 type ClaimedWorkflowWorkProof = Readonly<{ key: string | undefined }>;
 export type DetachedWorkProof = ScopedWorkProofV1 | ClaimedWorkflowWorkProof;
 
@@ -110,7 +144,8 @@ export function createRunSignInRequiredFailure() {
 export function readClaimedWorkflowWorkProof(context?: ScopedWorkIngress): ClaimedWorkflowWorkProof | undefined {
     const runId = context?.localActionContext?.executionRunWorkflowRunId ?? context?.executionRunWorkflowRunId;
     if (!context?.admittedHostWorkflowRequester || !runId) return undefined;
-    const held = context.requesterSessionBootstrap?.credentials.heldWorkflowRun;
+    const workflow = readClaimedWorkflowBootstrap(context, runId) ?? context.requesterSessionBootstrap;
+    const held = workflow?.credentials.heldWorkflowRun;
     return { key: held?.runId === runId ? held.birth.guestWorkKey : undefined };
 }
 

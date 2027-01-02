@@ -19,6 +19,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECU
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
+import { readClaimedWorkflowBootstrap, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewResultV1AnswerSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1, projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -408,8 +409,9 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     && params.hostSessionId !== undefined && context.authorization.sessionId === params.hostSessionId)
                 // A protected runner keeps its signed requester's verified root instead of
                 // that Account's credentials. The Run start reconciles it with the admission.
-                && !(typedActionId === 'execution.run.start' && (await import('@/daemon/agentIsolation/verifiedExternalActionRequester'))
-                    .readRetainedVerifiedExternalActionRequester(context.callerInputAuthorization))
+                && !(typedActionId === EXECUTION_RUN_START_ACTION_ID_V1
+                    && (readRetainedVerifiedExternalActionRequester(context.callerInputAuthorization)
+                        || readClaimedWorkflowBootstrap(context, context.localActionContext?.executionRunWorkflowRunId)))
                 // The admitted requester's own custody (e.g. a claimed Workflow Run)
                 // never borrows the custodian Account for any of these starts.
                 && !await (await import('@/daemon/sessionEncryption/requesterSessionCredentials'))

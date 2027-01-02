@@ -543,6 +543,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         if (held.kind !== 'available') throw new Error('workflow_account_encryption_unavailable');
         return held;
       };
+      const pressedRunStorage = pressed && createWorkflowRunStorageClient({
+        token: params.credentials.token, machineId: input.machineId, pressedRunId: pressed.runId,
+      });
       const fallbackActionSettingsProvider = savedSecretOperationContext || pressed
         ? null
         : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(params.credentials) });
@@ -562,7 +565,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             return snapshot;
           }, savedSecretOperationContext),
         } : {}),
-        ...(pressed ? { actionsSettingsProvider: { getActionsSettings: () => ({ v: 1 as const, actions: {} }) } } : {}),
+        ...(pressed && pressedRunStorage ? {
+          actionsSettingsProvider: { getActionsSettings: () => ({ v: 1 as const, actions: {} }) },
+          pressedWorkflowRunReadCustody: {
+            runId: pressed.runId, accountId: params.accountId, storage: pressedRunStorage, resolveEncryption: resolveRunEncryption,
+          },
+        } : {}),
         ...armedActionSettings,
         ...(requesterWorkAttributionV1 ? { workflowRequesterCustody: createWorkflowRequesterCustody({
           credentials: params.credentials, attribution: requesterWorkAttributionV1,
@@ -800,6 +808,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         },
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(notices),
         resolveAccountEncryption: resolveRunEncryption,
+        ...(pressedRunStorage ? { storage: pressedRunStorage } : {}),
         isAcceptedAuthorizationCurrent,
         ...(admissionDrain ? { admissionDrain, waitForNewWorkAdmission: (signal?: AbortSignal) =>
           waitForDaemonAdmission(admissionDrain, signal) } : {}),
@@ -1026,9 +1035,14 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 }
                 return readActionCompletionRunObservationV1(observed.data, run.observation);
               }
-              const waited = ExecutionRunWaitResultSchema.safeParse(await requestActionRun(actionExecutor, input, 'execution.run.wait',
-                { runId: run.runId }, observation.signal, run.sessionId));
-              if (!waited.success) return { kind: 'observation_pending', code: 'execution_run_observation_unavailable' };
+              const raw = await requestActionRun(actionExecutor, input, 'execution.run.wait',
+                { runId: run.runId }, observation.signal, run.sessionId);
+              const waited = ExecutionRunWaitResultSchema.safeParse(raw);
+              if (!waited.success) {
+                const code = parseActionExecuteFailure(raw)?.errorCode;
+                return code === 'execution_run_not_found' ? { kind: 'outcome_uncertain', code }
+                  : { kind: 'observation_pending', code: code ?? 'execution_run_observation_unavailable' };
+              }
               if (!waited.data.ok) return { kind: waited.data.code === 'execution_run_not_found' ? 'outcome_uncertain' : 'observation_pending',
                 code: waited.data.code };
               if ('disposition' in waited.data && waited.data.disposition === 'observation_timeout') {

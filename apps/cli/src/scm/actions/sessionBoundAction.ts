@@ -7,7 +7,7 @@ import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from '@
 import { readMachineActionProject } from '@/session/actions/cliActionDeps/readMachineActionProject';
 import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
-import { SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, isReviewScmPreparationEffectV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -426,6 +426,30 @@ export function createSessionBoundScmAction(
         ? readAcceptedReviewReplayScmTargetV1(context, capture.sessionId, capture.cwd) : undefined;
       const scmReviewReplayPlacement = acceptedReplay?.machineId === machineId && capture?.sessionId && typeof capture.cwd === 'string'
         ? { machineId, sessionId: capture.sessionId, cwd: capture.cwd } : undefined;
+      // A claimed Review step can open its source Session through that Session's own kept Start.
+      const binding = signedAuthorization?.binding;
+      const pressedStep = binding?.enrolledWorkflowRunStep;
+      let captureWorkspace = scmSessionWorkspace;
+      if (scmReviewReplayPlacement && binding?.installationId && pressedStep?.pressed
+        && context.actionCaller?.kind === 'workflowRun' && pressedStep.runId === context.actionCaller.runId
+        && machineId === binding.machineId && machineId === params.machineActionDirectTargetTransport?.machineId
+        && isReviewScmPreparationEffectV1(binding.actionId, actionId)) {
+        const serverId = params.serverId ?? configuration.activeServerId;
+        const { openOwnScopedSessionHere } = await import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach');
+        const own = await openOwnScopedSessionHere({
+          sessionId: scmReviewReplayPlacement.sessionId,
+          person: { homeServerIdentityId: binding.serverIdentityId, attribution: {
+            serverId, accountId: binding.accountId, machineId, installationId: binding.installationId,
+          } },
+          home: { serverId, token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() },
+          signal: context.signal,
+        });
+        if (own?.opened.material.mode === 'e2ee') own.opened.material.dataEncryptionKey.fill(0);
+        if (!own || own.kept.respawn.directory !== scmReviewReplayPlacement.cwd) {
+          return { ok: false, errorCode: 'scm_action_worktree_unavailable', error: 'scm_action_worktree_unavailable' };
+        }
+        captureWorkspace = { sessionId: scmReviewReplayPlacement.sessionId, access: 'owner' };
+      }
       const sourceAction = !capture?.comparisonId && capture?.source?.kind === 'pullRequest' ? capture.source.locator.sourceAction : undefined;
       const invoke = () => executeCapturedMachineAction({ actionId,
         assertCurrent: async () => {
@@ -437,7 +461,7 @@ export function createSessionBoundScmAction(
         invoke: options => callMachineAction({ machineId, serverId: context.serverId ?? undefined, method, request,
           ...(sessionAuthorization ? { authorization: sessionAuthorization } : {}),
           context, effectActionId: actionId,
-          ...(scmSessionWorkspace ? { scmSessionWorkspace } : {}),
+          ...(captureWorkspace ? { scmSessionWorkspace: captureWorkspace } : {}),
           ...(scmReviewReplayPlacement ? { scmReviewReplayPlacement } : {}),
           ...(sourceAction ? { scmPullRequestComparisonRead: { sourceAction, readPage: readPullRequestComparisonPage } } : {}),
           authority: context.authority, exactMachine: true,

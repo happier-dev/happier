@@ -1609,7 +1609,8 @@ export function registerExternalActionRoutes(
                 const restrictedReviewTarget = restrictedReviewStartCodec && readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass);
                 const enrolledStepSession = enrolledWorkflowRunStep !== undefined && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
                     && requesterMode?.mode === 'e2ee';
-                const scopedStartCodec = restrictedReviewStartCodec || enrolledStepSession || isScopedStartAction && requesterMode?.mode === 'e2ee'
+                const scopedStartCodec = restrictedReviewStartCodec || enrolledStepSession
+                    || !enrolledWorkflowRunStep && isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && withoutAccountKey
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);

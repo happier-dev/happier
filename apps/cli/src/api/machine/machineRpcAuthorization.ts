@@ -2199,16 +2199,20 @@ async function authorizeMachineRpcRoute(
   const method = machine && request.method.startsWith(`${machine.machineId}:`)
     ? request.method.slice(machine.machineId.length + 1) : undefined;
   const session = request.localActionContext?.scmSessionWorkspace;
-  const role = retainedRequester?.authorization.binding.admittedMachineRole;
+  // This private placement comes from opening the guest's own kept Session on this installation.
+  const pressedCapture = method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && session?.access === 'owner'
+    && request.localActionContext?.externalActionExecutionAuthorization?.binding.enrolledWorkflowRunStep?.pressed === true
+    ? request.machineAdmission : undefined;
+  const role = retainedRequester?.authorization.binding.admittedMachineRole ?? pressedCapture?.role;
   const ownedCapture = (role === 'use' || role === 'manage')
     && method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && session?.access === 'owner'
     ? session : undefined;
   // A relayed Action can carry its parent Machine stamp too. The retained
   // Action and its Home-resolved Session own this capture's placement.
-  if ((!request.machineAdmission || ownedCapture) && (retainedRequester || localRootCustody)) {
+  if ((!request.machineAdmission || ownedCapture) && (retainedRequester || localRootCustody || pressedCapture)) {
     if (!machine || !method) return forbidden('machine_target');
     const localRepositoryRead = isScmLocalRepositoryReadRpcMethod(method);
-    if ((retainedRequester || localRootCustody && canUseAuthenticatedLocalRequesterForScmRpc(method))
+    if ((retainedRequester || pressedCapture || localRootCustody && canUseAuthenticatedLocalRequesterForScmRpc(method))
       && resolveMachineRpcRoutePolicy(method).requesterExecutionIsolationRequired === true) {
       try {
         const installationId = machine.resolveInstallationId();
@@ -2220,7 +2224,8 @@ async function authorizeMachineRpcRoute(
           ...request.localActionContext,
           authority: request.callerAuthority,
           callerInputAuthorization: request.callerInputAuthorization,
-          verifyMachineAdmissionCurrent: retainedRequester?.isCurrent,
+          machineAdmission: pressedCapture,
+          verifyMachineAdmissionCurrent: retainedRequester?.isCurrent ?? (pressedCapture ? request.verifyMachineAdmissionCurrent : undefined),
           sessionActionOrigin: request.sessionActionOrigin,
           requesterSessionBootstrap: request.requesterSessionBootstrap,
           signal: request.signal,

@@ -100,7 +100,7 @@ import { projectExternalActionSessionPluginChildV1, projectExternalActionProject
 import { readExternalActionBindingAuthority, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
-import { readWorkflowStartRunsV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowFullReplayRequestV1, readWorkflowStartRunsV1, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readReviewStartProjectSourceIdInTx } from '@/app/projects/reviewStartProjectSource';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, readsOnlyNamedContentV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
@@ -1016,12 +1016,26 @@ class AuthModule {
             ? await inReadSnapshot(tx => readReviewStartProjectSourceIdInTx(tx, { accountId: input.accountId,
                 serverIdentityId: input.serverIdentityId, machineId: input.machineId, target: input.target, reviewInput: plainInput })) : undefined;
         // The Home reads a plain start itself. An encrypted one is sealed to the computer, so there the person's client names its Runs.
+        const plainWorkflowStart = input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && readsOnlyNamedContent
+            && context.requestEnvelope?.v === 1 ? readWorkflowStartRunsV1(plainInput) : undefined;
+        const continuedReviewId = workflowRequesterConfirmation?.reviewId;
+        const plainReviewReplay = continuedReviewId && plainWorkflowStart?.sourceRunId && !plainWorkflowStart.reviewId
+            ? WorkflowRunStartRequestV1Schema.safeParse(plainInput).data?.source : undefined;
+        const plainReplay = plainReviewReplay && readWorkflowFullReplayRequestV1(plainReviewReplay);
+        // A plain replay names its earlier Run. Its stored link admits that Review for the next round.
+        const continuedReview = plainReplay && plainReplay.intent === 'another_round' && continuedReviewId
+            ? await db.reviewMetadata.findFirst({ where: {
+                artifactId: continuedReviewId,
+                artifact: { accountId: input.accountId, deletedAt: null },
+                workflowRuns: { some: { OR: [{ runId: plainReplay.runId }, { composedWorkflowRunId: plainReplay.runId }] } },
+            }, select: { artifactId: true } }) : undefined;
         // A step keeps to what the start of its Run named.
         const workflowStartRuns = readsOnlyNamedContent && input.enrolledWorkflowRunStep
             ? selection?.pressedWorkflowStep?.workflowStartRuns ?? { runId: input.enrolledWorkflowRunStep.runId }
             : input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && readsOnlyNamedContent
-            ? context.requestEnvelope?.v === 1 ? readWorkflowStartRunsV1(context.requestEnvelope.input)
-                : workflowRequesterConfirmation && { runId: workflowRequesterConfirmation.runId, sourceRunId: workflowRequesterConfirmation.sourceRunId,
+            ? context.requestEnvelope?.v === 1 ? plainWorkflowStart && {
+                ...plainWorkflowStart, ...(continuedReview ? { reviewId: continuedReview.artifactId } : {}),
+            } : workflowRequesterConfirmation && { runId: workflowRequesterConfirmation.runId, sourceRunId: workflowRequesterConfirmation.sourceRunId,
                     reviewId: workflowRequesterConfirmation.reviewId }
             : undefined;
         const requesterBinding = input.requesterOperationRead

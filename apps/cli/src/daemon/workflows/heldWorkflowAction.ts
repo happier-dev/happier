@@ -12,9 +12,10 @@ import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@hap
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { doesRestrictedWorkflowStepNeedRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ActionIdSchema, isReviewRecordStepActionIdV1, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isReviewRecordStepActionIdV1, isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveArmedActionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
@@ -69,7 +70,14 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
   const pressed = deps.admission?.pressed;
   if ((!scope && !pressed) || !actionId) return null;
   const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? deps.credentials.pressedWorkflowRun?.launchFacts ?? {};
-  if (pressed && doesRestrictedWorkflowStepNeedRequesterAccountV1({ actionId, input, machineId: deps.machineId,
+  const reviewAuthorization = pressed?.reviewAuthorization;
+  const namedReviewId = reviewAuthorization?.binding.workflowStartRuns?.reviewId;
+  const reviewer = namedReviewId !== undefined && actionId === REVIEW_START_ACTION_ID_V1
+    ? ReviewStartInputSchema.safeParse(input).data : undefined;
+  const admittedReviewer = namedReviewId !== undefined && reviewer?.reviewRoundSettlement === 'workflow'
+    && reviewer.reviewReviewerId !== undefined && reviewer.reviewRound?.reviewId === namedReviewId;
+  // The Review Workflow already brought this round's reviewer and its sign-in.
+  if (pressed && !admittedReviewer && doesRestrictedWorkflowStepNeedRequesterAccountV1({ actionId, input, machineId: deps.machineId,
     machineRole: deps.admission?.machineAdmission.role, target: context.externalActionTarget })) {
     return { kind: 'settled', result: failed('requester_account_material_unavailable') };
   }
@@ -83,18 +91,21 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
     }
     const session = deps.prepareScopedSessionStart?.(context);
     if (session) return session.kind === 'ready' ? await session.invocation.run() : session.result;
-    const signed = await signEnrolledRunAction(deps, scope, actionId, actionKeySeed, input, context);
+    // Home's admitted start covers settlement in its named Review after the invocation is recorded.
+    const signed = actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && reviewAuthorization
+      ? { ...context, externalActionExecutionAuthorization: reviewAuthorization }
+      : await signEnrolledRunAction(deps, scope, actionId, actionKeySeed, input, context);
     if ('ok' in signed) return signed;
     const prepared = await deps.prepare(signed);
     return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
   };
   // The confidential question is the only confirmation. The admitted invocation opens it after it is recorded.
   if (actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1) return { kind: 'ready', invocation: { run: invoke } };
-  const reviewAuthorization = isReviewRecordStepActionIdV1(actionId) ? pressed?.reviewAuthorization : undefined;
+  const prepareWithReview = reviewAuthorization && (admittedReviewer || isReviewRecordStepActionIdV1(actionId));
   const approval = await prepareWorkflowRunActionApproval({
     runId: deps.runId, actionId, input, context, review, plain, pin, pressed: Boolean(pressed),
     // Preparation can read the Review before Home issues the recorded invocation's own step proof.
-    prepareAction: reviewAuthorization ? (preparation, options) => deps.prepare({
+    prepareAction: prepareWithReview ? (preparation, options) => deps.prepare({
       ...preparation, externalActionExecutionAuthorization: reviewAuthorization,
     }, options) : deps.prepare,
   });

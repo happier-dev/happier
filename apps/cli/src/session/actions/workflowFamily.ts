@@ -629,7 +629,7 @@ export function createCliWorkflowFamily(
 
   const createOwnedWorkflowExecutor = workflowDefinitions && params.credentials
     ? async (args: Pick<WorkflowActionArgs, 'actionId' | 'context' | 'pluginOrigin'>, combined?: WorkflowCombinedRunStartV1, retainedRequesterContext?: ActionExecutorContext,
-      approvalRunCredentials?: ApprovalRunCredentials) => {
+      approvalRunCredentials?: ApprovalRunCredentials, pressedRunRead?: CliActionDepsParams['pressedWorkflowRunReadCustody']) => {
       const { pluginOrigin } = args;
       const root = args.context.externalActionExecutionAuthorization;
       const pressed = root && isRestrictedWorkflowStartBindingV1(root.binding) ? root : undefined;
@@ -665,7 +665,7 @@ export function createCliWorkflowFamily(
       const readCombinedRunHost: ReadCombinedRunHostV1 = () => combinedRunHost ??= readCurrentMachineInstallation().then(installed =>
         installed && { machineId: installed.machineId, installationId: installed.identity.installationId,
           orchestrationDirectory: configuration.happyHomeDir });
-      const workflowRunStorage = createWorkflowRunStorage(combinedRun ? { ...combinedRun, context: args.context }
+      const workflowRunStorage = pressedRunRead?.storage ?? createWorkflowRunStorage(combinedRun ? { ...combinedRun, context: args.context }
         : combined ? { parent: combined.parent, context: args.context } : args, retainedRequesterContext, readCombinedRunHost, approvalRunCredentials?.token);
       const [{ createWorkflowActionExecutor }, { logger }, { createWorkflowRunActionOwner }, { createCommittedInputTypeDeps }, { doesWorkflowImmediateEligibleStepTargetSession }] = await Promise.all([import("./workflowActionExecutor"), import("@/ui/logger"), import("./workflowRunActions"), import("@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps"), import("@/daemon/workflows/coordinator")]);
       type AdmitProjectInput = Omit<
@@ -1026,7 +1026,7 @@ export function createCliWorkflowFamily(
           },
           doesImmediateEligibleStepTargetSession: doesWorkflowImmediateEligibleStepTargetSession,
           resolveAccountId: async (signal) => {
-            const boundAccountId = args.context.externalActionExecutionAuthorization?.binding.accountId;
+            const boundAccountId = pressedRunRead?.accountId ?? args.context.externalActionExecutionAuthorization?.binding.accountId;
             if (boundAccountId) return boundAccountId;
             const token = approvalRunCredentials?.token ?? params.token;
             const tokenAccountId = token ? readAccountIdFromToken(token) : null;
@@ -1042,7 +1042,7 @@ export function createCliWorkflowFamily(
           definitions,
           acquireWorkflowPlacement: params.acquireWorkflowPlacement,
           readPluginWorkflows: definitions.readPluginWorkflows,
-          resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials),
+          resolveEncryption: pressedRunRead?.resolveEncryption ?? (signal => resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials)),
           ...(readHeldRunCredentials ? { resolveAcceptedRunEncryption: async (runId, signal) =>
             resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials ?? await runCredentials(runId)),
           } : {}),
@@ -1254,15 +1254,17 @@ export function createCliWorkflowFamily(
       if (!combined && runId
         && (args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.invocations.list')
         && typeof args.input === 'object' && args.input !== null && 'runId' in args.input && args.input.runId === runId) {
-        const admittedReview = caller?.kind === 'workflowRun' && caller.runId === runId
-          && readAcceptedLimitedTokenReviewWorkflow(args.context);
+        const invocationScopeRead = caller?.kind === 'workflowRun' && caller.runId === runId;
+        const admittedReview = invocationScopeRead && readAcceptedLimitedTokenReviewWorkflow(args.context);
+        const pressedRunRead = invocationScopeRead && params.pressedWorkflowRunReadCustody?.runId === runId
+          ? params.pressedWorkflowRunReadCustody : undefined;
         const credentials = admittedReview ? params.installedCredentials ?? params.credentials
           : args.context.approvedActionReplay ? params.readWorkflowApprovalRunCredentials?.(args.context) : undefined;
-        if (credentials) {
+        if (credentials || pressedRunRead) {
           // The effect keeps its original proof. Internal scope reads open the exact accepted Run with its Account custody.
           const { externalActionExecutionAuthorization: _effect, externalActionTarget: _target, ...context } = args.context;
           const read = { ...args, context };
-          return (await createOwnedWorkflowExecutor(read, undefined, undefined, credentials))(read);
+          return (await createOwnedWorkflowExecutor(read, undefined, undefined, credentials, pressedRunRead))(read);
         }
       }
       return (await createOwnedWorkflowExecutor(args, combined))(args);

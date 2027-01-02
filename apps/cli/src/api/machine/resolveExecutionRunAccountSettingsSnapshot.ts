@@ -21,6 +21,7 @@ import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcp
 import { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import { readClaimedWorkflowBootstrap } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readRequesterAccountActionContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { bindDetachedMcpRequestAuth } from '@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -209,9 +210,15 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         const binding = authorization?.binding;
         const refuseRequester = async () => { throw authorizationChanged('requester_snapshot_unavailable'); };
         if (!requester || !ingress) {
-            const runSignIns = readScopedRunSignIns(authorization);
-            if (binding?.machineId === machineId && (runSignIns || isScopedDetachedRunAuthorization(authorization))) {
-                const readScopedRunProvider = createScopedRunProviderReader(runSignIns, binding.accountId,
+            const claimed = readClaimedWorkflowBootstrap(ingress,
+                ingress?.localActionContext?.executionRunWorkflowRunId);
+            const runSignIns = claimed
+                ? claimed.credentials.heldWorkflowRun?.birth.signIns ?? claimed.credentials.pressedWorkflowRun?.signIns
+                : readScopedRunSignIns(authorization);
+            const scopedAccountId = claimed?.attribution.accountId
+                ?? (binding?.machineId === machineId && (runSignIns || isScopedDetachedRunAuthorization(authorization)) ? binding.accountId : undefined);
+            if (scopedAccountId) {
+                const readScopedRunProvider = createScopedRunProviderReader(runSignIns, scopedAccountId,
                     async () => !disposed && input.isOwnerCurrent());
                 return Object.assign(() => refuseRequester(), { readScopedRunProvider });
             }

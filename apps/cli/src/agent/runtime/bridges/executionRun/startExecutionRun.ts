@@ -51,7 +51,10 @@ import { decidePickedReviewToolWritesV1 } from '@happier-dev/protocol/prompts/ro
 import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
-import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { bindAdmittedReviewRunPorts, bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { readClaimedWorkflowBootstrap } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { isScopedDetachedRunAuthorization } from './requesterScope';
 import { readRequesterAccountActionContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -577,12 +580,25 @@ async function startAdmittedExecutionRun(
   reviewChoicesReceipt?: string,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
+  let workflowReviewBootstrap: ReturnType<typeof readClaimedWorkflowBootstrap> = undefined;
   if (args.params.intent === 'review' || args.params.installedReviewCustody) {
     const launch = args.params.projectLaunchContext;
-    const requesterReviewPorts = args.params.requesterReviewPorts ?? bindRequesterReviewRunPorts({
-      authorization: args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? launch?.ingress?.callerInputAuthorization,
-      bootstrap: launch?.requester?.bootstrap ?? launch?.ingress?.requesterSessionBootstrap,
-    });
+    const ingress = launch?.ingress;
+    const step = (ingress?.localActionContext?.externalActionExecutionAuthorization
+      ?? readRunRequesterAuthorization(ingress))?.binding.enrolledWorkflowRunStep;
+    const claimed = step?.pressed ? readClaimedWorkflowBootstrap(ingress, step.runId) : undefined;
+    const authorization = claimed?.reviewAuthorization;
+    const round = authorization && ReviewRoundBindingV1Schema.safeParse(readRecord(args.params.intentInput)?.reviewRound).data;
+    // The verified step starts the reviewer; the claimed Workflow already holds its named Review.
+    workflowReviewBootstrap = round && authorization?.binding.workflowStartRuns?.reviewId === round.reviewId ? claimed : undefined;
+    const requesterReviewPorts = args.params.requesterReviewPorts
+      ?? (workflowReviewBootstrap && authorization
+        ? bindAdmittedReviewRunPorts(authorization,
+          projectRequesterReviewArtifactKey(workflowReviewBootstrap.credentials.heldWorkflowRun?.birth.reviewKey))
+        : bindRequesterReviewRunPorts({
+          authorization: args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? ingress?.callerInputAuthorization,
+          bootstrap: launch?.requester?.bootstrap ?? ingress?.requesterSessionBootstrap,
+        }));
     if (requesterReviewPorts) {
       args = { ...args, params: { ...args.params, requesterReviewPorts } };
     } else if (args.params.installedReviewCustody === 'refused') {
@@ -601,14 +617,15 @@ async function startAdmittedExecutionRun(
   return await (native?.memberIdentity
     ? runWithScmComparisonOperations(createMemberScmComparisonOperations({ native,
       signal: native.signal }),
-      () => startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization))
-    : startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization));
+      () => startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization, workflowReviewBootstrap))
+    : startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, reviewChoicesReceipt, admittedAuthorization, workflowReviewBootstrap));
 }
 
 async function startAdmittedExecutionRunInWorkspace(
   args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
   reviewChoicesReceipt?: string,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
+  workflowReviewBootstrap?: ReturnType<typeof readClaimedWorkflowBootstrap>,
 ): Promise<ExecutionRunStartResult> {
   const { launchProfileId } = args.params;
   let launchProfileRevision = args.params.launchProfileRevision;
@@ -623,7 +640,7 @@ async function startAdmittedExecutionRunInWorkspace(
     args = { ...args, params: { ...args.params, causalPermissionAuthority: authority.causalPermissionAuthority } };
   }
   const ingress = args.params.projectLaunchContext?.ingress;
-  const executionAuthorization = args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? ingress?.callerInputAuthorization;
+  const executionAuthorization = args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? readRunRequesterAuthorization(ingress);
   const requesterAccountId = executionAuthorization?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId
     ?? args.params.requesterWorkAttributionV1?.accountId;
   // The captured Session/Machine reader is the local requester's source only
@@ -647,28 +664,32 @@ async function startAdmittedExecutionRunInWorkspace(
     const frozenRole = args.params.resolvedRole ?? (roleId
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
     const readRequesterOperation = async () => {
-      if (requesterOperation || foreign || scoped || !resolveSnapshot?.readOperationContext) return requesterOperation;
+      if (requesterOperation || foreign || scoped || workflowReviewBootstrap || !resolveSnapshot?.readOperationContext) return requesterOperation;
       await readSessionAccountSnapshot();
       return resolveSnapshot.readOperationContext() ?? undefined;
     };
     let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
     if (roleId && !frozenRole) {
       // An encrypted Review or Workflow can use the Roles its requester brought to the computer.
-      const heldRun = requesterBootstrap?.credentials.heldWorkflowRun;
-      const heldRoles = heldRun ? heldRun.birth.roles : heldReviewRoles;
+      const workflowCredentials = workflowReviewBootstrap?.credentials ?? requesterBootstrap?.credentials;
+      const heldRun = workflowCredentials?.heldWorkflowRun;
+      const workflowRoles = heldRun?.birth.roles ?? workflowCredentials?.pressedWorkflowRun?.roles;
+      const heldRoles = workflowRoles ?? heldReviewRoles;
       const leftOut = heldRoles?.leftOut.find(entry => entry.roleId === roleId);
       if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
       const operation = await readRequesterOperation();
       // Withheld Settings hold stand-in rows, never this person's own changes: only what their start brought counts.
       const readableOperation = operation?.settingsWithheld ? undefined : operation;
-      const readAdmittedFacts = readableOperation || heldRun || heldReviewRoles || scoped ? undefined : resolveSnapshot?.readAdmittedFacts;
+      const readAdmittedFacts = readableOperation || heldRun || heldReviewRoles || scoped || workflowReviewBootstrap
+        ? undefined : resolveSnapshot?.readAdmittedFacts;
       const admittedOverrides = readAdmittedFacts
         ? await demandAdmittedRoleOverrides(readAdmittedFacts, requesterAccountId, args.params.signal) : undefined;
       accountRoleOverrides = heldReviewRoles
         ? readRequesterRoleOverridesV1(heldReviewRoles.own.status === 'ready' ? heldReviewRoles : undefined)
         : readableOperation ? await prepareActiveAccountRoleOverrides({ operationContext: readableOperation, signal: args.params.signal })
-        : heldRun ? readRequesterRoleOverridesV1(heldRoles)
-        : scoped && executionAuthorization?.binding.accountEncryptionMode === 'plain'
+        : heldRun || workflowRoles ? readRequesterRoleOverridesV1(heldRoles)
+        : (scoped || workflowReviewBootstrap?.credentials.pressedWorkflowRun)
+          && (workflowReviewBootstrap?.reviewAuthorization ?? executionAuthorization)?.binding.accountEncryptionMode === 'plain'
           && roleId === resolveExecutionRunImplicitRoleIdV1('review') && !args.params.roleId
           ? { status: 'ready', overrides: {} }
         : admittedOverrides ?? { status: 'unavailable', reason: foreign || scoped ? 'credentials-unavailable' : 'source-unavailable' };
@@ -1447,6 +1468,7 @@ async function startAdmittedExecutionRunInWorkspace(
         kind: 'backend',
         ...(args.params.workflowRunId && args.params.projectLaunchContext?.ingress?.requesterSessionBootstrap
           ? { requesterSessionBootstrap: args.params.projectLaunchContext.ingress.requesterSessionBootstrap } : {}),
+        ...(workflowReviewBootstrap ? { claimedWorkflowRequester: workflowReviewBootstrap } : {}),
         ...(args.profileCatalog ? { profileCatalog: args.profileCatalog } : {}),
         ...(args.params.workflowRunId ? { workflowRunId: args.params.workflowRunId } : {}),
         ...(args.params.workflowScope ? { workflowScope: args.params.workflowScope } : {}),

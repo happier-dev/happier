@@ -1028,6 +1028,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     machineServiceLogsGeneration: z.ZodMiniOptional<typeof MachineServiceLogsGenerationV1Schema>;
     registryThemeContent: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     startValues: z.ZodMiniOptional<typeof ReadableRestrictedSessionStartValuesV1Schema>;
+    workflowRunOriginSessionId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     workflowRunSources: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowRunSavedSourceV1Schema>>;
     workflowRunActionChoices: z.ZodMiniOptional<typeof ActionsSettingsV1Schema>;
     runManagedDefaults: z.ZodMiniOptional<typeof ManagedSessionDefaultsContextV1Schema>;
@@ -1056,6 +1057,8 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
   registryThemeContent: z.optional(z.literal(true)),
   /** The requester's start values when a scoped Session starts from a plain Account. */
   startValues: z.optional(ReadableRestrictedSessionStartValuesV1Schema),
+  /** The originating Session of a signed plain Workflow start. */
+  workflowRunOriginSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Named sources read by a plain requester starting on a Restricted installation. */
   workflowRunSources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
   workflowRunActionChoices: z.optional(ActionsSettingsV1Schema),
@@ -2073,7 +2076,7 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
   discussionId: z.optional(DiscussionIdSchema),
   /** The earlier Run an encrypted start of that kind repeats. The Home reads a plain start itself. */
   sourceRunId: z.optional(WorkflowRunIdV1Schema),
-  /** The Review an encrypted start of that kind belongs to. */
+  /** The Review an encrypted start names, or the stored Review link a plain replay resumes. */
   reviewId: z.optional(z.string().check(z.minLength(1))),
   requesterDisclosure: z.strictObject({
     custodianAccountId: ExternalActionTargetIdV1Schema,

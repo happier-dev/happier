@@ -79,7 +79,7 @@ import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/ba
 import { parseBackendTargetKeyV2, readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunApprovalProfileSetInputSchema, ExecutionRunScmDiffSummaryInputV1Schema, SessionTitleTaskInputV1Schema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { createRunSignInRequiredFailure, matchesScopedWorkProof, type DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { createRunSignInRequiredFailure, matchesScopedWorkProof, readClaimedWorkflowBootstrap, type DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -848,7 +848,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     isCurrent(): boolean;
   } & (
     { bootstrap: NonNullable<ExecutionRunBackendController['requesterSessionBootstrap']>; workflowRunId?: string; attribution?: never }
-    | { bootstrap?: never; workflowRunId?: never; attribution: NonNullable<ExecutionRunState['requesterWorkAttributionV1']> }
+    | { bootstrap?: never; workflowRunId?: string; attribution: NonNullable<ExecutionRunState['requesterWorkAttributionV1']> }
   )> | null> {
     const controller = this.controllers.get(runId);
     const run = this.runs.get(runId);
@@ -863,9 +863,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return attribution ? Object.freeze({ attribution, ...(runSignIns ? { runSignIns } : {}), isCurrent }) : null;
     }
     if (controller.workflowRunId) {
+      const claimed = controller.claimedWorkflowRequester;
+      const workflowRunId = controller.workflowRunId;
+      if (claimed) {
+        const runSignIns = claimed.credentials.heldWorkflowRun?.birth.signIns ?? claimed.credentials.pressedWorkflowRun?.signIns;
+        return Object.freeze({ attribution: claimed.attribution, workflowRunId, ...(runSignIns ? { runSignIns } : {}), isCurrent });
+      }
       const bootstrap = controller.requesterSessionBootstrap;
       const runSignIns = readRequesterAccountActionContext(run.executionAuthorization)?.runSignIns;
-      return bootstrap ? Object.freeze({ bootstrap, workflowRunId: controller.workflowRunId,
+      return bootstrap ? Object.freeze({ bootstrap, workflowRunId,
         ...(runSignIns ? { runSignIns } : {}), isCurrent }) : null;
     }
     const preparation = controller.requesterAccountBootstrap ??= this.prepareDetachedRequesterBootstrap(run, signal, isCurrent);
@@ -5228,7 +5234,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ? leadSession?.readAdmittedUsageLimitRecoveryPreference?.() : carriedUsageLimitRecoveryPreference ?? undefined;
     const admitsOwnUsageLimitRecoveryPreference = !retained && !ingress.resumeHandle && carriedUsageLimitRecoveryPreference === undefined;
     const launchIngress = ingress.projectLaunchContext?.ingress;
-    const workflow = launchIngress?.requesterSessionBootstrap;
+    const workflow = readClaimedWorkflowBootstrap(launchIngress, ingress.workflowRunId) ?? launchIngress?.requesterSessionBootstrap;
     const heldRun = workflow?.credentials.heldWorkflowRun;
     const pressedRun = workflow?.credentials.pressedWorkflowRun;
     let broughtContent: ExecutionRunBackendStartContext['broughtContent'];

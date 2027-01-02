@@ -1,5 +1,5 @@
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readDetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { readClaimedWorkflowBootstrap, readDetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { createExecutionRunNativeOperationOwner } from '@/daemon/agentRuntime/executionRunNativeOperation';
 import { randomUUID } from 'node:crypto';
@@ -713,7 +713,8 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     resolveProjectLaunchContext: async context => {
       if (!context.signal || !resolveProjectFiniteRuntime) return null;
       if (!context.requesterSessionBootstrap && !context.callerInputAuthorization
-        && !readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) return null;
+        && !readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
+        && !readClaimedWorkflowBootstrap(context, context.executionRunWorkflowRunId)) return null;
       const ingress: RpcHandlerContext = { ...context, signal: context.signal, callerAuthority: context.authority,
         localActionContext: { ...context } };
       const operation = context.operationProgress && context.operationOwnerUpdate ? {

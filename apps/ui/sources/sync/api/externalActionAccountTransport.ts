@@ -2855,6 +2855,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             throw error;
         }
     } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands,
+        ...(restrictedWorkflowCandidate && custody?.accountMode === 'plain' && params.invocation?.defaultSessionId
+            ? { workflowRunOriginSessionId: params.invocation.defaultSessionId } : {}),
         ...(sessionStartCopy ? { workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1(binding.actionId, input, binding.requestId)! } : {}),
         ...(!encryptedRestrictedSpawn && (restrictedStartValues || helperLoans) ? { startValues: { ...restrictedStartValues,
             ...(helperLoans ? { ...helperLoans.startValues, accountMode: 'plain' as const } : {}) } } : {}),
@@ -2910,6 +2912,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ? confirmedRun.data.origin?.discussion.discussionId ?? restrictedReplay?.discussionId : undefined;
         const startRuns = restrictedWorkflowCandidate && foreignGuest && custody?.accountMode === 'e2ee' && confirmedRun?.success
             ? readWorkflowStartRunsV1(confirmedRun.data) : undefined;
+        const continuesReview = restrictedWorkflowCandidate && confirmedRun?.success
+            && readWorkflowFullReplayRequestV1(confirmedRun.data.source)?.intent === 'another_round';
+        const startReviewId = startRuns?.reviewId ?? (continuesReview ? reviewDiscussionId : undefined);
         const readWorkflowStartLaunchSetup = async (
             sources: { request: WorkflowRunStartRequestV1; savedSources: NonNullable<typeof restrictedWorkflowSources> },
             replaySource: typeof restrictedReplay,
@@ -2938,7 +2943,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ) => {
             const choices = { ...readWorkflowReplaySignInChoicesV1(sources, replaySource), launchProfiles: selectedProfiles, originSelection };
             const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
-            const roles = await readUiRequesterRoles(account, params.signal, roleIds);
+            const roles = await readUiRequesterRoles(account, params.signal,
+                reviewDiscussionId ? new Set([...roleIds, 'reviewer']) : roleIds);
             // Unchanged built-ins normally have no row. Name only the ones the asking Session chose.
             if (roles.changes.status === 'ready') for (const id of originSelection?.roleIds ?? []) {
                 if (Object.hasOwn(BUILT_IN_ROLES_V1, id) && !roles.leftOut.some(entry => entry.roleId === id)) {
@@ -2984,7 +2990,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ...(restrictedWorkflowStepActionIds ? { stepActionIds: [...restrictedWorkflowStepActionIds] } : {}),
                 ...(runDiscussionId !== undefined ? { discussionId: runDiscussionId } : {}),
                 ...(startRuns?.sourceRunId !== undefined ? { sourceRunId: startRuns.sourceRunId } : {}),
-                ...(startRuns?.reviewId !== undefined ? { reviewId: startRuns.reviewId } : {}),
+                ...(startReviewId !== undefined ? { reviewId: startReviewId } : {}),
                 ...(lentTeamModels.length ? { lentTeamModels } : {}),
             } } : {}),
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),

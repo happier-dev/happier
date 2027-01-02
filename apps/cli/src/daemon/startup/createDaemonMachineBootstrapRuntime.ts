@@ -967,8 +967,16 @@ export function createDaemonMachineBootstrapRuntime(
       });
       const coordinateEnrolled = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
         enrolledRunAdmission: EnrolledAdmission, runCredentials: ReturnType<typeof makeEnrolledRunCredentials>,
-        options?: Pick<CoordinatorOptions, 'copyScheduledProjectFiles' | 'homeMadeOwnComputer'>) => {
+        options?: Pick<CoordinatorOptions, 'copyScheduledProjectFiles' | 'homeMadeOwnComputer'> & { homeServerIdentityId?: string }) => {
         if (!createCoordinator || !automationApiMachine || !isCurrent()) throw new Error('restricted_run_placement_unavailable');
+        const { bindClaimedWorkflowBootstrap } = await import('../agentIsolation/verifiedExternalActionRequester');
+        const { heldWorkflowRun, pressedWorkflowRun } = runCredentials.credentials;
+        const admittedHostWorkflowRequester = bindClaimedWorkflowBootstrap(enrolledRunAdmission.machineAdmission, claim.runId, {
+          credentials: { ...(heldWorkflowRun ? { heldWorkflowRun } : {}), ...(pressedWorkflowRun ? { pressedWorkflowRun } : {}) },
+          attribution: runCredentials.attribution,
+          homeServerIdentityId: options?.homeServerIdentityId,
+          reviewAuthorization: enrolledRunAdmission.pressed?.reviewAuthorization,
+        });
         const run = await createCoordinator({
           machineId: runtimeMachineId, requesterWorkAttributionV1: runCredentials.attribution, enrolledRunAdmission,
           homeReadConnection: automationApiMachine.homeReadConnection,
@@ -997,7 +1005,10 @@ export function createDaemonMachineBootstrapRuntime(
             invoke: (method, request, requestOptions) => automationApiMachine.invokeLocalMachineAction(method, request, {
               ...requestOptions,
               rpcContext: requestOptions?.rpcContext ?? { ...enrolledRunAdmission, callerAuthority: 'account_automation' as const },
-              admissionResult: requestOptions?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: enrolledRunAdmission.machineAdmission },
+              executionRunWorkflowRunId: requestOptions?.executionRunWorkflowRunId
+                ?? requestOptions?.localActionContext?.executionRunWorkflowRunId ?? claim.runId,
+              admissionResult: requestOptions?.admissionResult ?? (requestOptions?.localActionContext?.scmSessionWorkspace
+                ? undefined : { ok: true, admittedHostWorkflowRequester }),
             }),
           },
         });
@@ -1057,7 +1068,8 @@ export function createDaemonMachineBootstrapRuntime(
         };
         return await coordinateEnrolled(claim, enrolledRunAdmission, makeEnrolledRunCredentials(enrolledRunAdmission,
           kept ? bindKeptStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, kept, namedSessions)
-            : bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns, signIns)));
+            : bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns, signIns)),
+          { homeServerIdentityId: kept?.mode === 'e2ee' ? kept.homeId : undefined });
       };
       if (restrictedMachineScope !== undefined) {
         const scope = restrictedMachineScope;
@@ -1103,6 +1115,7 @@ export function createDaemonMachineBootstrapRuntime(
               } } : {}),
           });
           return await coordinateEnrolled(claim, enrolledRunAdmission, runCredentials, {
+            homeServerIdentityId: scope.homeId,
             ...(copyScheduledProjectFiles ? { copyScheduledProjectFiles } : {}),
             ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
           });

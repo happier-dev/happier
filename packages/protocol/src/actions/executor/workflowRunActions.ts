@@ -2986,9 +2986,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!requestSelection && !deferCheckout) readWorkspaceAdmission().catch(() => {});
       let agentStartContext: ReturnType<typeof resolveActionAgentStartContextV1> | undefined;
       const readAgentStartContext = () => agentStartContext ??= resolveActionAgentStartContextV1(deps, args.context);
+      // A repeated Review may be started from its detail page. Resolve its Session
+      // using the origin of the accepted Run that this requester opened above.
+      const materializationArgs = fullReplay?.intent === 'another_round' && replaySource && originSessionId
+        ? { context: { ...args.context, defaultSessionId: originSessionId } } : args;
       const resolveMaterialization = () => deps.resolveMaterializationContext
         ? measureActionStartPhaseV1(args.context, 'workflow_materialization_context',
-          () => deps.resolveMaterializationContext!(args, projectTarget, readAgentStartContext))
+          () => deps.resolveMaterializationContext!(materializationArgs, projectTarget, readAgentStartContext))
         : null;
       let materializationPromise = !requestSelection ? resolveMaterialization() : null;
       const repositoryFiles = new Map<string, Promise<WorkflowRepositoryDefinitionGetResultV1>>();
