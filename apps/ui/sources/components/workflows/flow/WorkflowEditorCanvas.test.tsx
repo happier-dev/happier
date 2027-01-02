@@ -63,6 +63,7 @@ async function renderCanvas(
   projectionOptions?: Parameters<typeof projectWorkflowFlow>[3],
   touchViewport = false,
   runShown?: React.ComponentProps<typeof WorkflowEditorCanvas>['runShown'],
+  move?: React.ComponentProps<typeof WorkflowEditorCanvas>['move'],
 ) {
   const store = createWorkflowEditorReadable<WorkflowEditorDraft>(
     buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition: authoredDefinition }),
@@ -72,6 +73,7 @@ async function renderCanvas(
     draft: WorkflowEditorDraft;
     label?: string;
     committed?: boolean;
+    edit?: unknown;
   }[] = [];
   const onCommitChange = vi.fn();
   const onSelectBlock = vi.fn();
@@ -81,14 +83,15 @@ async function renderCanvas(
   const screen = await renderScreen(
     <WorkflowEditorCanvas
       touchViewport={touchViewport}
-      editable={nativeCanvas.active && inspectedRun !== undefined ? false : undefined}
+      {...(move === undefined ? {} : { move })}
+      editable={move !== undefined ? false : nativeCanvas.active && inspectedRun !== undefined ? false : undefined}
       highlightedBlockIds={highlightedBlockIds}
       draftStore={store}
       projection={projectWorkflowFlow(draftDefinition, {}, {}, projectionOptions)}
       definition={draftDefinition}
-      onChange={(next, label, committed) => {
+      onChange={(next, label, committed, edit) => {
         store.set(next);
-          changes.push({ draft: next, label, committed });
+          changes.push({ draft: next, label, committed, ...(edit === undefined ? {} : { edit }) });
       }}
       onCommitChange={onCommitChange}
       onBlockRemoved={onBlockRemoved}
@@ -470,6 +473,33 @@ describe('workflow canvas authoring', () => {
     }
     await canvas.screen.pressByTestIdAsync('canvas-starts-roles');
     expect(canvas.onOpenSettings.mock.calls).toEqual([['roles']]);
+  });
+
+  it.each([false, true])('moves a step of a map that otherwise only reads, where the host still takes it (phone: %s)', async (phone) => {
+    const move = { dragScope, offers: (blockId: string) => blockId === 'fetch',
+      takes: (after: WorkflowEditorDraft, blockId: string) => blockId === 'fetch' && after.blocks.at(-1)?.id === 'fetch' };
+    const canvas = await renderCanvas(null, undefined, undefined, undefined, undefined, undefined, phone, undefined, move);
+    if (phone) {
+      const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+      expect(canvas.screen.findHostByTestId('canvas-node-post-actions')).toBeNull();
+      await canvas.screen.pressByTestIdAsync('canvas-node-fetch-actions');
+      const menu = canvas.screen.root.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'move'))!;
+      expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['move']);
+      await act(async () => menu.props.onSelect('move'));
+      expect(canvas.screen.findByTestId('canvas-slot-root-2')).toBeNull();
+      await canvas.screen.pressByTestIdAsync('canvas-slot-root-3');
+    } else {
+      const runtime = useEntityDragDropRuntime();
+      const unregister = runtime.registerSource({ id: 'test-source:own', scope: dragScope, isCurrent: () => true,
+        getItem: () => ({ kind: 'workflow-block', scope: dragScope, draftId: 'draft-1', blockId: 'fetch' }) });
+      const open = runtime.getDestinations('test-source:own').filter(({ admission }) => admission.status === 'allowed');
+      expect(open.map(({ targetId }) => targetId.split(':')[0])).toEqual(['canvas-slot-root-3']);
+      await act(async () => { await runtime.perform('test-source:own', open[0]!.targetId); });
+      unregister();
+    }
+    expect(canvas.ids()).toEqual(['group', 'post', 'fetch']);
+    expect(canvas.changes).toMatchObject([{ label: 'workflows.editor.history.moveStep', edit: { kind: 'reordered', blockId: 'fetch' } }]);
+    await canvas.screen.unmount();
   });
 
   it('drops a carried step on a connection as one "Move step" edit and refuses a step from another draft', async () => {

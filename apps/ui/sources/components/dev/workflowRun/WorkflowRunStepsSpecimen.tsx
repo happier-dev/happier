@@ -9,11 +9,11 @@ import { WorkflowRunStepsEditor } from '@/components/workflows/screens/WorkflowR
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
 import type { WorkflowActionExecute } from '@/sync/domains/workflows/callWorkflowAction';
-import { projectWorkflowRunStepEdits } from '@/sync/domains/workflows/workflowRunStepEdits';
+import { projectWorkflowRunStepEdits, readWorkflowRunMovedSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
-const SCENES = ['open', 'other', 'newStart', 'newer', 'away', 'view', 'ended', 'leftOut', 'leftOutSaved', 'stillUses', 'agent', 'added', 'addedRefused', 'addedFault', 'waiting', 'paused'] as const;
+const SCENES = ['open', 'other', 'newStart', 'newer', 'away', 'view', 'ended', 'leftOut', 'leftOutSaved', 'stillUses', 'agent', 'added', 'addedRefused', 'addedFault', 'moved', 'movedRefused', 'waiting', 'paused'] as const;
 export type WorkflowRunStepsScene = typeof SCENES[number];
 export const isWorkflowRunStepsScene = (scene: string | undefined): scene is WorkflowRunStepsScene => SCENES.some(known => known === scene);
 
@@ -36,13 +36,13 @@ const catalogue = (check: string, readsDescriptions = false) => WorkflowDefiniti
     ], repetition: { kind: 'items', items: { kind: 'literal', value: ['Berlin', 'Paris', 'Lyon'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' } },
 ] });
 
-/** Dev-only: the steps of a Run that is going on. Edit a step, or leave one out, and save to see the scene's answer; no RPC is issued. `stillUses` refuses to leave out the descriptions; `agent` is a Run an Agent began, `added` has a step somebody added, and `addedRefused`/`addedFault` refuse a new step. `waiting` asks a question and keeps the change for its answer; `paused` takes none until it goes on. */
+/** Dev-only: the steps of a Run that is going on. Edit a step, or leave one out, and save to see the scene's answer; no RPC is issued. `stillUses` refuses to leave out the descriptions; `agent` is a Run an Agent began, `added` has a step somebody added, and `addedRefused`/`addedFault` refuse a new step. `moved` has a step somebody moved, and `movedRefused` refuses the prices in front of the descriptions they read. `waiting` asks a question and keeps the change for its answer; `paused` takes none until it goes on. */
 export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunStepsScene }>) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const accountId = lifetime?.scope.accountId;
     const execute = React.useMemo((): WorkflowActionExecute => {
         let revision = 4;
-        const authored = catalogue('Compare each price with the price list and mark what differs.', props.scene === 'stillUses');
+        const authored = catalogue('Compare each price with the price list and mark what differs.', props.scene === 'stillUses' || props.scene === 'movedRefused');
         const without = (from: WorkflowDefinitionV1, blockIds: readonly string[]) => withoutWorkflowRunSteps(from, new Set(blockIds));
         const idsOf = (from: WorkflowDefinitionV1) => walkWorkflowBlocks(from.blocks).map(({ id }) => id);
         const remaining: Record<string, number | null> = { collect: 0, describe: 14, check: null, approve: 1, correct: null, tell: 3, order: 3 };
@@ -54,8 +54,11 @@ export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunSte
         let definition: WorkflowDefinitionV1 = added.length === 0 ? without(authored, leftOut)
             : { ...authored, blocks: authored.blocks.map(block => block.kind === 'loop' && block.id === 'shops'
                 ? { ...block, body: block.body.flatMap(step => step.id === 'tell' ? [step, ...check] : [step]) } : block) };
+        if (props.scene === 'moved') definition = { ...definition, blocks: definition.blocks.flatMap(block =>
+            block.id === 'check' ? [] : block.id === 'approve' ? [block, ...definition.blocks.filter(({ id }) => id === 'check')] : [block]) };
         const attribution = (ago: number) => ({ editorAccountId: accountId ?? 'nora', editedAtMs: Date.now() - ago });
         let history: NonNullable<WorkflowRunGetResultV1['definitionRevisionHistory']> = [{ revision: 3, blockIds: ['check'], attribution: attribution(720_000) },
+            ...(props.scene === 'moved' ? [{ revision: 4, blockIds: ['check'], movedBlockIds: ['check'], attribution: attribution(240_000) }] : []),
             ...(added.length === 0 ? [] : [{ revision: 4, blockIds: added, attribution: attribution(240_000) }]),
             ...(leftOut.length === 0 ? [] : [{ revision: 4, blockIds: leftOut, omittedBlockIds: leftOut, attribution: attribution(240_000) }])];
         const dispatch: WorkflowActionExecute['confirmed'] = async (actionId, input) => {
@@ -68,7 +71,7 @@ export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunSte
             if (actionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
                 const opened = createWorkflowRunStepsFixture({ runId: RUN_ID, title: 'Spring catalogue', revision, definition, history, remaining,
                 ...(props.scene === 'agent' ? { startedBy: 'agent' as const } : {}),
-                ...(leftOut.length === 0 && added.length === 0 ? {} : { authored, omitted: leftOut.map(blockId => ({ blockId, remainingPieces: remaining[blockId] ?? null })) }),
+                ...(leftOut.length === 0 && added.length === 0 && props.scene !== 'moved' ? {} : { authored, omitted: leftOut.map(blockId => ({ blockId, remainingPieces: remaining[blockId] ?? null })) }),
                 ownerAccountId: props.scene === 'other' ? 'nora' : accountId, ...(props.scene === 'other' ? { held: { describe: [{}, { roleId: 'reviewer' }] } } : {}),
                 ...(props.scene === 'view' ? { unavailable: 'run_access_denied' } : props.scene === 'ended' ? { unavailable: 'ineligible_state' } : {}) });
                 return { ok: true, result: props.scene === 'waiting' ? { ...opened, run: { ...opened.run, state: 'waiting_for_review' } }
@@ -85,15 +88,19 @@ export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunSte
             const reader = request.definition.blocks.findIndex(({ id }) => id === 'check');
             if (props.scene === 'stillUses' && reader !== -1 && !idsOf(request.definition).includes('describe')) return { ok: false, errorCode: 'invalid_input', error: 'invalid_input', details: { issues: [
                 { code: 'missing_reference', path: `/blocks/${reader}/input/0/producer/blockId`, message: 'No block named "describe" is available here.', blockId: 'check', severity: 'error' }] } };
+            if (props.scene === 'movedRefused' && reader !== -1 && reader < request.definition.blocks.findIndex(({ id }) => id === 'describe')) return { ok: false, errorCode: 'invalid_input', error: 'invalid_input', details: { issues: [
+                { code: 'missing_reference', path: `/blocks/${reader}/input/0/producer/blockId`, message: 'No block named "describe" is available here.', blockId: 'check', severity: 'error' }] } };
             const stale = props.scene === 'newer' && request.expectedRevision === 4;
             revision += 1;
             const omittedBlockIds = stale ? [] : idsOf(definition).filter(id => !idsOf(request.definition).includes(id));
-            const { blockIds } = projectWorkflowRunStepEdits(definition, request.definition);
+            const movedBlockIds = stale ? [] : [...readWorkflowRunMovedSteps(definition, request.definition, new Set())];
+            const { blockIds } = projectWorkflowRunStepEdits(definition, request.definition, definition, undefined, movedBlockIds);
             leftOut = [...leftOut, ...omittedBlockIds];
             added = [...added, ...newIds];
             for (const id of newIds) remaining[id] = 3;
             definition = stale ? catalogue('Compare each price with the price list and with last year’s catalogue.') : request.definition;
             history = [...history, { revision, blockIds: stale ? ['check'] : [...blockIds, ...omittedBlockIds],
+                ...(movedBlockIds.length === 0 ? {} : { movedBlockIds }),
                 ...(omittedBlockIds.length === 0 ? {} : { omittedBlockIds }), attribution: attribution(0) }];
             return { ok: true, result: { kind: stale ? 'stale_revision' : 'accepted', revision } };
         };

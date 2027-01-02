@@ -310,6 +310,8 @@ const runStepsRecordSchema = z.object({
     seen: z.string(),
     edited: z.string(),
     leftOut: z.array(z.string()),
+    // Absent where nothing was moved.
+    moved: z.optional(z.array(z.string())),
     question: z.optional(z.nullable(z.string())),
     omittedPrivateValues: z.boolean(),
 });
@@ -338,10 +340,10 @@ export function readWorkflowRunStepsDeviceDraft(scope: ServerAccountScope, runId
     try {
         const raw = getPersistenceStorage().getString(storageKeyFor({ scope }, runStepsSourceKey(runId)));
         if (raw === undefined) return null;
-        const { seen, edited, leftOut, question, omittedPrivateValues } = runStepsRecordSchema.parse(JSON.parse(raw));
+        const { seen, edited, leftOut, moved, question, omittedPrivateValues } = runStepsRecordSchema.parse(JSON.parse(raw));
         const [before, after] = [decode(seen), decode(edited)];
         return before === null || after === null ? null : {
-            change: { seen: buildWorkflowDefinitionCandidate(before.snapshot.draft), edited: buildWorkflowDefinitionCandidate(after.snapshot.draft), leftOut },
+            change: { seen: buildWorkflowDefinitionCandidate(before.snapshot.draft), edited: buildWorkflowDefinitionCandidate(after.snapshot.draft), leftOut, moved: moved ?? [] },
             ...(question === undefined ? {} : { question }),
             ...(omittedPrivateValues ? { omittedPrivateValues } : {}),
             recovered: after,
@@ -359,7 +361,7 @@ export function writeWorkflowRunStepsDeviceDraft(scope: ServerAccountScope, runI
             storage.delete(key);
             return;
         }
-        const { change: { seen, edited, leftOut }, question } = draft;
+        const { change: { seen, edited, leftOut, moved }, question } = draft;
         const before = definitionDraft(seen).snapshot.draft;
         // What a step of the Run already holds stays with the Run. Only a new step's private values are gone with this device's memory.
         const known = getWorkflowDraftBlockIndex(before).blocksById;
@@ -367,7 +369,7 @@ export function writeWorkflowRunStepsDeviceDraft(scope: ServerAccountScope, runI
         const omittedPrivateValues = draft.omittedPrivateValues === true
             || decode(encode(definitionDraft({ version: 1, inputs: [], defaults: {}, blocks: added }), null))?.omittedPrivateValues === true;
         storage.set(key, JSON.stringify({ version: 1, seen: encode(definitionDraft(seen), null), edited: encode(definitionDraft(edited), before),
-            leftOut: [...leftOut], question, omittedPrivateValues } satisfies z.infer<typeof runStepsRecordSchema>));
+            leftOut: [...leftOut], ...(moved.length === 0 ? {} : { moved: [...moved] }), question, omittedPrivateValues } satisfies z.infer<typeof runStepsRecordSchema>));
     } catch {
         // The change still waits in this window; only a reload would lose it.
     }

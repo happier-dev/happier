@@ -1040,7 +1040,7 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         // Held for as long as the App is open; these cases share one Run.
         afterEach(async () => dropHeldRunSteps(runId, await scopeOf()));
 
-        const onceMore = (seen: WorkflowDefinitionV1): WorkflowRunStepChange => ({ seen, leftOut: [], edited: { ...seen,
+        const onceMore = (seen: WorkflowDefinitionV1): WorkflowRunStepChange => ({ seen, leftOut: [], moved: [], edited: { ...seen,
             blocks: seen.blocks.map((block): WorkflowBlock => block.kind === 'step' ? { ...block, retry: { maxAttempts: 3, allowSideEffects: true } } : block) } });
         // First here: this window holds nothing of this Run yet.
         it('says so at the question also after the App started again, and sends in what this device kept', async () => {
@@ -1099,7 +1099,7 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             const h = await harness({ wait: true, fieldlessWait: true, stepBehind: true });
             const scope = await scopeOf();
             const seen = h.detail.authoredDefinition;
-            await act(async () => holdRunSteps(runId, scope, { seen, leftOut: [], edited: { ...seen,
+            await act(async () => holdRunSteps(runId, scope, { seen, leftOut: [], moved: [], edited: { ...seen,
                 blocks: [...seen.blocks, { kind: 'group', id: 'together', body: [{ kind: 'wait', id: 'agree', document: { text: 'Agree first', references: [], attachments: [] } }] }] } }));
             expect(goesAlong(h.screen)).toBe(true);
             await h.screen.pressByTestIdAsync('workflow-review-use');

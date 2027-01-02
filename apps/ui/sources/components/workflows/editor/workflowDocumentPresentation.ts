@@ -2,6 +2,8 @@ import type * as React from 'react';
 import type { WorkflowRunEditableStepFieldV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowRunStepEngine } from '@/sync/domains/workflows/workflowRunStepEdits';
 import type { ScopedAuthoringComposerProps } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 
@@ -34,6 +36,8 @@ export type WorkflowDocumentStepSlots = Readonly<{
     nestedDefinition?: WorkflowDefinitionV1 | null;
     /** The state word with its tone, in the block heading line. */
     state?: React.ReactNode;
+    /** The step stands in another place than before, and `state` says so; the map shows it as the List does. */
+    moved?: boolean;
     /** What a phone's step card says under the step instead of `state`, where a sentence would squeeze the step's name. */
     cardFoot?: React.ReactNode;
     /** The step's Run has settled: hints about what the step will do no longer apply. */
@@ -63,5 +67,13 @@ export type WorkflowDocumentPresentation = Readonly<{
     add?: Readonly<{
         offers: WorkflowAddBlockOffers;
         takes: (list: WorkflowBlockListRef, index: number) => boolean;
+    }>;
+    /** Steps that a document which otherwise only reads still lets go to another place, through the editor's own moves. */
+    move?: Readonly<{
+        dragScope: EntityDragScopeV1;
+        /** Whether the step may go anywhere at all. */
+        offers: (blockId: string) => boolean;
+        /** Whether it may stand where `after`, the document with it moved, has it. */
+        takes: (after: WorkflowEditorDraft, blockId: string) => boolean;
     }>;
 }>;

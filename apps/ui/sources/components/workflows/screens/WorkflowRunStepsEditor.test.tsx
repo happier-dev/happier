@@ -508,6 +508,20 @@ describe('WorkflowRunStepsEditor', () => {
         await screen.pressByTestIdAsync(`${P}-${kind}-${blockId}-actions-remove`);
         await vi.waitFor(() => expect(screen.findByTestId(`${P}-${blockId}-putBack`)).not.toBeNull());
     };
+    /** What a step's menu offers, and nothing where it has none. */
+    const stepMenu = async (screen: Screen, step: string): Promise<readonly string[]> => {
+        const menu = `${P}-${step}-actions`;
+        if (screen.findHostByTestId(menu) === null) return [];
+        const offers = () => ['moveUp', 'moveIn', 'moveDown', 'moveOut', 'remove'].filter(id => screen.findHostByTestId(`${menu}-${id}`) !== null);
+        await screen.pressByTestIdAsync(menu);
+        await vi.waitFor(() => expect(offers()).not.toEqual([]));
+        const offered = offers();
+        await screen.pressByTestIdAsync(menu);
+        await vi.waitFor(() => expect(offers()).toEqual([]));
+        return offered;
+    };
+    const stepOrder = (screen: Screen) => screen.findAll(node => typeof node.type === 'string' && /-step-[a-z]+-actions$/.test(String(node.props.testID)))
+        .map(node => String(node.props.testID));
     const idsOf = (input: Record<string, unknown>) => (input.definition as ReturnType<typeof definition>).blocks.map(block => block.id);
 
     it('offers to leave out only a step that has not begun and that the Run can do without', async () => {
@@ -517,11 +531,11 @@ describe('WorkflowRunStepsEditor', () => {
         serve({ run: { revision: 4, definition: WorkflowDefinitionV1Schema.parse({ ...definition(), blocks: [...definition().blocks, only], finalOutput: result('check') }) },
             remaining: { collect: 0, write: 3, check: 1, approve: 1, tell: 1, shop: 3 } });
         const screen = await open();
-        const offered = (kind: string, blockId: string) => screen.findHostByTestId(`${P}-${kind}-${blockId}-actions`) !== null;
-        expect({ write: offered('step', 'write'), approve: offered('wait', 'approve'), tell: offered('action', 'tell') })
+        const offered = async (kind: string, blockId: string) => (await stepMenu(screen, `${kind}-${blockId}`)).includes('remove');
+        expect({ write: await offered('step', 'write'), approve: await offered('wait', 'approve'), tell: await offered('action', 'tell') })
             .toEqual({ write: true, approve: true, tell: true });
         // Begun everywhere; what the Run returns; a container; the only step of a container.
-        expect({ collect: offered('step', 'collect'), check: offered('step', 'check'), shops: offered('loop', 'shops'), shop: offered('step', 'shop') })
+        expect({ collect: await offered('step', 'collect'), check: await offered('step', 'check'), shops: await offered('loop', 'shops'), shop: await offered('step', 'shop') })
             .toEqual({ collect: false, check: false, shops: false, shop: false });
         await screen.pressByTestIdAsync(`${P}-step-write-actions`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.run.stepsEdit.leaveOut')));
@@ -763,6 +777,114 @@ describe('WorkflowRunStepsEditor', () => {
         await save(screen);
         expect(newIds(sent()[0]!, authored)).toMatchObject([{ kind: 'step', input: [] }]);
         expect((sent()[0]!.definition as WorkflowDefinitionV1).blocks.map(({ id }) => id)).not.toContain('write');
+    });
+
+    const offeredMoves = async (screen: Screen, step: string) => (await stepMenu(screen, step)).filter(id => id !== 'remove');
+    const move = async (screen: Screen, step: string, direction: 'moveUp' | 'moveDown') => {
+        await screen.pressByTestIdAsync(`${P}-${step}-actions`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${P}-${step}-actions-${direction}`)).not.toBeNull());
+        const before = stepOrder(screen);
+        await screen.pressByTestIdAsync(`${P}-${step}-actions-${direction}`);
+        await vi.waitFor(() => expect(stepOrder(screen)).not.toEqual(before));
+    };
+
+    it('offers only the places the Run still takes a step to', async () => {
+        serve({ run: { revision: 4, definition: pieces(), ownerAccountId: 'account-nora' }, remaining: { ...piecesLeft, check: 1 } });
+        const screen = await open();
+        // Collect has begun for every piece, so nothing goes in front of it, and it stays where it is itself.
+        expect(await offeredMoves(screen, 'step-collect')).toEqual([]);
+        expect(await offeredMoves(screen, 'step-write')).toEqual(['moveDown']);
+        // The Run takes no step into or out of a repetition, only to another place in the same list.
+        expect(await offeredMoves(screen, 'step-check')).toEqual(['moveUp', 'moveDown']);
+        expect(await offeredMoves(screen, 'step-draft')).toEqual(['moveDown']);
+        expect(await offeredMoves(screen, 'step-send')).toEqual(['moveUp']);
+    });
+
+    it('offers no other place where the Run takes none', async () => {
+        serve({ run: { revision: 4, ownerAccountId: 'account-1', definition: WorkflowDefinitionV1Schema.parse({ ...pieces(),
+            alwaysAtEnd: [{ kind: 'step', id: 'tidy', name: 'Tidy up', document: { text: 'Tidy' } }] }) }, remaining: piecesLeft });
+        const screen = await open();
+        expect(await offeredMoves(screen, 'step-check')).toEqual([]);
+        expect(await offeredMoves(screen, 'step-draft')).toEqual(['moveDown']);
+    });
+
+    it.each([1440, 390])('shows a moved step in its new place for the pieces it still comes in time for, and says who moved it once the Run has it (%i)', async (width) => {
+        boundary.window = { width, height: 900 };
+        const authored = definition();
+        const state = { run: { revision: 4, definition: authored } as Opened, answer: (input: Record<string, unknown>): Answer => {
+            state.run = { revision: 5, definition: input.definition as Opened['definition'], authored,
+                history: [{ revision: 5, blockIds: ['write'], movedBlockIds: ['write'], attribution: { editorAccountId: 'account-1', editedAtMs: 1_790_000_000_000 } }] };
+            return { kind: 'accepted', revision: 5 };
+        } };
+        serve(state);
+        const screen = await open();
+        const order = () => screen.getTextContent().split('Collect changes').at(-1)!;
+        await move(screen, 'step-write', 'moveDown');
+        expect(order().indexOf('Check links')).toBeLessThan(order().indexOf('Write notes'));
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.movedFor', { count: 3 }));
+        // The step it changed places with was not moved by anybody.
+        expect(reach(screen, 'check')).toBeNull();
+        // Back in its old place there is nothing to save.
+        await move(screen, 'step-write', 'moveUp');
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 3 }));
+        expect(screen.findByTestId(`${P}-save`)).toBeNull();
+
+        await move(screen, 'step-write', 'moveDown');
+        if (width === 1440) {
+            await tryOnceMore(screen);
+            expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.movedChangedFor', { count: 3 }));
+        }
+        await save(screen);
+        expect(idsOf(sent()[0]!)).toEqual(['collect', 'check', 'write', 'approve', 'tell']);
+        expect(triesOf(sent()[0]!)).toBe(width === 1440 ? 3 : 2);
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-write-edited`)?.props.children)
+            .toBe(t('workflows.run.stepsEdit.movedByYou', { time: formatAsOfTime(1_790_000_000_000) })));
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 3 }));
+        expect(screen.findByTestId(`${P}-save`)).toBeNull();
+    });
+
+    it('puts a moved step on a newer version somebody else saved, and keeps what they changed', async () => {
+        const state = { run: { revision: 4, definition: definition() } as Opened, answer: (input: Record<string, unknown>): Answer => {
+            if (input.expectedRevision === 5) return { kind: 'accepted', revision: 6 };
+            state.run = { revision: 5, definition: definition(4, 'Check every link and picture') };
+            return { kind: 'stale_revision', revision: 5 };
+        } };
+        serve(state);
+        const screen = await open();
+        await move(screen, 'step-write', 'moveDown');
+        await save(screen);
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-keep-mine`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${P}-keep-mine`);
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.movedFor', { count: 3 }));
+        await save(screen);
+        expect(idsOf(sent()[1]!)).toEqual(['collect', 'check', 'write', 'approve', 'tell']);
+        expect(triesOf(sent()[1]!)).toBe(4);
+    });
+
+    it('says at the step that reads it why a step can\'t stand behind it, and keeps the new order', async () => {
+        const reading = WorkflowDefinitionV1Schema.parse({ ...definition(), blocks: definition().blocks.map(block => block.id !== 'check' ? block
+            : { ...block, input: [{ kind: 'result', producer: { blockId: 'write', scope: { kind: 'current' } }, path: [] }] }) });
+        serve({ run: { revision: 4, definition: reading }, answer: () => ({ ok: false, errorCode: 'invalid_input', error: 'invalid_input', details: { issues: [
+            { code: 'missing_reference', path: '/blocks/1/input/0/producer/blockId', message: 'No block named "write" is available here.', severity: 'error' },
+        ] } }) });
+        const screen = await open();
+        await move(screen, 'step-write', 'moveDown');
+        await save(screen);
+        expect(screen.findByTestId(`${P}-check-still-uses`)?.props.children).toBe(t('workflows.run.stepsEdit.usesLater', { step: 'Write notes' }));
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.movedFor', { count: 3 }));
+        await move(screen, 'step-check', 'moveDown');
+        expect(screen.findByTestId(`${P}-check-still-uses`)).toBeNull();
+    });
+
+    it('says at a moved step that began meanwhile what can still be done', async () => {
+        const state = { run: { revision: 4, definition: definition() } as Opened, answer: (): Answer => ({ kind: 'needs_new_start', blockId: 'write' } as Answer) };
+        serve(state);
+        const screen = await open();
+        await move(screen, 'step-write', 'moveDown');
+        await save(screen);
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.tooLate'));
+        expect(screen.findByTestId(`${P}-write-refused`)?.props.children).toBe(t('workflows.run.stepsEdit.needsNewStartBody'));
+        expect(screen.findByTestId(`${P}-save`)).not.toBeNull();
     });
 
     it('says at the step that its change needs a new start, and keeps the change', async () => {

@@ -27,6 +27,7 @@ const P = 'workflow-run-steps-editor';
 const definition: WorkflowDefinitionV1 = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
     { kind: 'wait', id: 'approve', name: 'Look it over', document: { text: 'Ready to write?' } },
     { kind: 'step', id: 'write', name: 'Write notes', document: { text: 'Write the release notes' }, retry: { maxAttempts: 2, allowSideEffects: true } },
+    { kind: 'step', id: 'tell', name: 'Tell the team', document: { text: 'Tell the team' } },
 ] });
 const triesOf = (update: Pick<WorkflowRunUpdateRequestV1, 'definition'> | null | undefined) => update?.definition.blocks
     .flatMap(block => block.kind === 'step' ? [block.retry?.maxAttempts] : [])[0];
@@ -64,7 +65,7 @@ async function startApp(accountId = 'account-1') {
         }
         if (actionId !== 'workflow.run.get') throw new Error(`Unexpected ${actionId}`);
         const opened = createWorkflowRunStepsFixture({ runId: RUN, title: 'Release notes', revision: run.revision, definition: run.definition, authored: definition,
-            remaining: { approve: 0, write: 1 }, ...(run.state === 'succeeded' ? { unavailable: 'ineligible_state' as const } : {}) });
+            remaining: { approve: 0, write: 1, tell: 1 }, ...(run.state === 'succeeded' ? { unavailable: 'ineligible_state' as const } : {}) });
         return WorkflowRunGetResultV1Schema.parse({ ...opened, run: { ...opened.run, state: run.state } });
     });
     const open = async () => {
@@ -94,6 +95,7 @@ async function startApp(accountId = 'account-1') {
         }),
         asksForPrivateValues: (screen: Screen) => screen.getTextContent().includes(t('workflows.save.deviceDraftPrivateValues')),
         saysKept: (screen: Screen) => screen.getTextContent().includes(t('workflows.run.stepsEdit.keptForAnswer')),
+        movedFor: (count: number) => t('workflows.run.stepsEdit.movedFor', { count }),
         answer: (question = 'question-1') => held.readHeldRunUpdate({ runId: RUN, key: `${RUN}:${question}:0`, scope }),
         stored: () => getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX)),
         runChanged: () => act(async () => publishHomeAccountChange('home-1', ['workflow-run:' + RUN])),
@@ -119,6 +121,23 @@ describe('a change kept for the answer, after the App started again', () => {
         expect(triesOf(update)).toBe(3);
         // It went with that answer, and no later one takes it along after another start.
         expect(await (await startApp()).answer('question-2')).toBeUndefined();
+    });
+
+    it('keeps a moved step in its new place', async () => {
+        const first = await startApp();
+        const before = await first.open();
+        await before.pressByTestIdAsync(`${P}-step-write-actions`);
+        await vi.waitFor(() => expect(before.findHostByTestId(`${P}-step-write-actions-moveDown`)).not.toBeNull());
+        await before.pressByTestIdAsync(`${P}-step-write-actions-moveDown`);
+        await vi.waitFor(() => expect(before.findByTestId(`${P}-save`)).not.toBeNull());
+        await before.pressByTestIdAsync(`${P}-save`);
+        await vi.waitFor(() => expect(first.saysKept(before)).toBe(true));
+        await before.unmount();
+        const again = await startApp();
+        const screen = await again.open();
+        expect(again.saysKept(screen)).toBe(true);
+        expect(screen.getTextContent()).toContain(again.movedFor(1));
+        expect((await again.answer())?.definition.blocks.map(({ id }) => id)).toEqual(['approve', 'tell', 'write']);
     });
 
     it('goes in with the answer also where nobody opened the steps again', async () => {

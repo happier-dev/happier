@@ -213,6 +213,14 @@ function modelSelect(model: ReturnType<typeof modelHistory>, through: number, ro
   });
 }
 
+it('says which steps a change put in another place, apart from the ones it took in or left out', () => {
+  const { definition, history } = modelHistory(['A', 'B', 'C', 'D'], [['C', 'A', 'B', 'D'], ['C', 'B', 'E', 'D']]);
+  expect(history.projectHistory(2, definition)).toEqual([
+    { revision: 1, blockIds: ['C'], movedBlockIds: ['C'] },
+    { revision: 2, blockIds: ['A', 'E'], omittedBlockIds: ['A'] },
+  ]);
+});
+
 it('leaves a skipped omitted member out of the first cursor', () => {
   const model = modelHistory(['b', 'a', 'h', 'd', 'e'], [['b', 'h', 'd', 'e'], ['b', 'h', 'e', 'd']]);
   const rows = modelRows(model.slots, ['b', 'a'], 'h', undefined, 'a');

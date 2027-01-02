@@ -523,7 +523,7 @@ describe('a change while it asks', () => {
         const home = serve({ asked: 'waiting' });
         const seen = home.definition;
         const edited = updateWorkflowBlock(seen, 'build', (block) => block.kind === 'step' ? { ...block, document: { ...block.document, text: 'Build it well' } } : block);
-        holdRunSteps(RUN, scope, { seen, edited, leftOut: [] });
+        holdRunSteps(RUN, scope, { seen, edited, leftOut: [], moved: [] });
         try {
             const screen = await open(undefined, asking, keepTrying);
             await shows(screen, t('workflows.run.stepsEdit.goesWithAnswer'));

@@ -482,7 +482,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     onEditWithAgent?: () => void;
     /** This workflow's agent chat is open beside it, so its button reads as on. */
     agentChatOpen?: boolean;
-    onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean) => void;
+    onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean, edit?: WorkflowStructuralEdit) => void;
     onBlockRemoved?: (removal: WorkflowBlockRemoval) => void;
     /** The Host commits the inserted definition, source trigger and placement in one history edit. */
     onUseExample?: (insertion: WorkflowStarterExampleInsertion) => void;
@@ -1199,7 +1199,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     }, []);
     const onChange: WorkflowBlockEditActionContext['onChange'] = useEventCallback((next, label, committed, edit) => {
         if (edit !== undefined) structuralEdit.current = edit;
-        props.onChange(completeWorkflowActionInputs(next, readActionInputHints, readDraft()), label, committed);
+        props.onChange(completeWorkflowActionInputs(next, readActionInputHints, readDraft()), label, committed, edit);
     });
     const completeOpenedDraft = useEventCallback(() => {
         const draft = readDraft();
@@ -2130,6 +2130,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 editable: documentEditable,
                 ...(props.documentPresentation?.step === undefined ? {} : { readStepSlots: props.documentPresentation.step }),
                 ...(props.documentPresentation?.add === undefined ? {} : { add: props.documentPresentation.add }),
+                ...(props.documentPresentation?.move === undefined ? {} : { move: props.documentPresentation.move }),
                 touchViewport: phoneNavigation,
                 keptView: canvasViewRef,
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }),

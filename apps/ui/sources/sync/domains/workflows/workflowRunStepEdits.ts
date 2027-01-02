@@ -25,28 +25,64 @@ const blocksByIdOf = (definition: WorkflowDefinitionV1): ReadonlyMap<string, Wor
 const blockIdsOf = (definition: WorkflowDefinitionV1): ReadonlySet<string> =>
     new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).map(({ id }) => id));
 
-/** `into` with the steps of `from` that `take` names, each in its list behind the nearest step before it that stands there. */
-function withStepsFrom(into: WorkflowDefinitionV1, from: WorkflowDefinitionV1, take: (blockId: string) => boolean): WorkflowDefinitionV1 {
+function listsOf(definition: WorkflowDefinitionV1): ReadonlyMap<string, readonly WorkflowBlock[]> {
     const lists = new Map<string, readonly WorkflowBlock[]>();
-    rewriteWorkflowBlocks(from, block => block, (list, key) => { lists.set(key, list); return list; });
+    rewriteWorkflowBlocks(definition, block => block, (list, key) => { lists.set(key, list); return list; });
+    return lists;
+}
+
+/**
+ * `into` with the steps of `from` that `take` names, each in its list behind the nearest step before it that stands there.
+ * One that `into` already has keeps what it says there and only changes its place.
+ */
+function withStepsFrom(into: WorkflowDefinitionV1, from: WorkflowDefinitionV1, take: (blockId: string) => boolean): WorkflowDefinitionV1 {
+    const lists = listsOf(from);
     return rewriteWorkflowBlocks(into, block => block, (list, key) => {
         const source = lists.get(key) ?? [];
-        if (!source.some(({ id }) => take(id))) return list;
-        const merged = [...list];
+        const taken = new Set(source.flatMap(({ id }) => take(id) ? [id] : []));
+        if (taken.size === 0) return list;
+        const merged = list.filter(({ id }) => !taken.has(id));
         source.forEach((block, index) => {
-            if (!take(block.id)) return;
+            if (!taken.has(block.id)) return;
             let before = index - 1;
             while (before >= 0 && !merged.some(({ id }) => id === source[before]!.id)) before -= 1;
-            merged.splice(before < 0 ? 0 : merged.findIndex(({ id }) => id === source[before]!.id) + 1, 0, block);
+            merged.splice(before < 0 ? 0 : merged.findIndex(({ id }) => id === source[before]!.id) + 1, 0, list.find(({ id }) => id === block.id) ?? block);
         });
         return merged;
     });
 }
 
-/** The steps a Run was started with, and in their places the ones added to it while it went on. */
-function withAddedWorkflowRunSteps(started: WorkflowDefinitionV1, current: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+/**
+ * Which steps of `edited` stand in another place of their list than in `base`, where steps in `ignored` don't count.
+ * Two steps that changed places could both be it: `touched` are the ones the person moved, the last one at the end.
+ */
+export function readWorkflowRunMovedSteps(
+    base: WorkflowDefinitionV1,
+    edited: WorkflowDefinitionV1,
+    ignored: ReadonlySet<string>,
+    touched: readonly string[] = [],
+): readonly string[] {
+    const now = listsOf(edited);
+    return [...listsOf(base)].flatMap(([key, list]) => {
+        const after = new Map((now.get(key) ?? []).map(({ id }, index) => [id, index]));
+        const before = list.map(({ id }) => id).filter(id => after.has(id) && !ignored.has(id));
+        const places = new Map(before.map((id, index) => [id, index]));
+        const kept: string[] = [];
+        const moved = new Set<string>();
+        for (const id of [...before.filter(id => !touched.includes(id)), ...touched.filter(id => places.has(id))]) {
+            const stays = kept.every(other => places.get(other)! < places.get(id)! === after.get(other)! < after.get(id)!);
+            if (stays) kept.push(id); else moved.add(id);
+        }
+        return before.filter(id => moved.has(id));
+    });
+}
+
+/** The steps a Run was started with, in the order they have now, and in their places the ones added to it while it went on. */
+function withCurrentWorkflowRunSteps(started: WorkflowDefinitionV1, current: WorkflowDefinitionV1): WorkflowDefinitionV1 {
     const known = blockIdsOf(started);
-    return [...blockIdsOf(current)].every(id => known.has(id)) ? started : withStepsFrom(started, current, id => !known.has(id));
+    const moved = new Set(readWorkflowRunMovedSteps(started, current, NOTHING_LEFT_OUT));
+    return moved.size === 0 && [...blockIdsOf(current)].every(id => known.has(id)) ? started
+        : withStepsFrom(started, current, id => !known.has(id) || moved.has(id));
 }
 
 /** The steps a Run was started with, each with the words and settings that hold in `current`. */
@@ -72,12 +108,12 @@ function withCurrentWorkflowRunSettings(started: WorkflowDefinitionV1, current: 
 }
 
 /**
- * The steps a Run's page shows, also after it ended: what it was started with, with the words and settings that hold now,
- * and the steps added to it since. A step left out of it keeps the words it had.
+ * The steps a Run's page shows, also after it ended: what it was started with, with the words, settings and order that
+ * hold now, and the steps added to it since. A step left out of it keeps the words it had.
  */
 export function readWorkflowRunShownSteps({ definition, authoredDefinition, editor, revisedDefinition }: Pick<WorkflowRunGetResultV1, 'definition' | 'authoredDefinition' | 'editor' | 'revisedDefinition'>): WorkflowDefinitionV1 {
     const shown = revisedDefinition === undefined ? definition : withCurrentWorkflowRunSettings(definition, revisedDefinition, authoredDefinition);
-    return withAddedWorkflowRunSteps(shown, revisedDefinition ?? (editor?.kind === 'available' ? editor.definition : definition));
+    return withCurrentWorkflowRunSteps(shown, revisedDefinition ?? (editor?.kind === 'available' ? editor.definition : definition));
 }
 
 type WorkflowRunLeaves = readonly WorkflowMaterializedLeafV1[];
@@ -119,13 +155,15 @@ export function readWorkflowRunPieceLeaves({ started, shown, history, progress, 
  * `onto` puts them on another revision of the same Run: each setting this person changed, and nothing else of the step.
  * The steps in `leftOut` are taken out of what is sent; `edited` still holds them, in their place.
  * A step that stands in neither `base` nor `onto` is this person's own new one (`added`): it goes along whole.
+ * The steps in `moved` go to the place they have in `edited`; every other one keeps the place it has in `onto`.
  */
 export function projectWorkflowRunStepEdits(
     base: WorkflowDefinitionV1,
     edited: WorkflowDefinitionV1,
     onto: WorkflowDefinitionV1 = base,
     leftOut: ReadonlySet<string> = NOTHING_LEFT_OUT,
-): Readonly<{ definition: WorkflowDefinitionV1; blockIds: readonly string[]; added: readonly string[] }> {
+    moved: readonly string[] = [],
+): Readonly<{ definition: WorkflowDefinitionV1; blockIds: readonly string[]; added: readonly string[]; settings: readonly string[] }> {
     const baseById = blocksByIdOf(base);
     const editedById = blocksByIdOf(edited);
     const blockIds: string[] = [];
@@ -150,8 +188,9 @@ export function projectWorkflowRunStepEdits(
     });
     const inRun = blockIdsOf(onto);
     const added = [...editedById.keys()].filter(blockId => !baseById.has(blockId) && !inRun.has(blockId));
-    return { definition: withoutWorkflowRunSteps(added.length === 0 ? definition : withStepsFrom(definition, edited, id => added.includes(id)), leftOut),
-        blockIds: [...blockIds.filter(blockId => !leftOut.has(blockId)), ...added, ...leftOut], added };
+    const placed = new Set([...added, ...moved.filter(blockId => inRun.has(blockId))]);
+    return { definition: withoutWorkflowRunSteps(placed.size === 0 ? definition : withStepsFrom(definition, edited, id => placed.has(id)), leftOut),
+        blockIds: [...new Set([...blockIds, ...placed])].filter(blockId => !leftOut.has(blockId)).concat([...leftOut]), added, settings: blockIds };
 }
 
 /** A Run's steps with the ones it left out back in their place, as the Run was started with them. */
@@ -183,19 +222,20 @@ export function readWorkflowRunStepsBase(
         restoreWorkflowRunLeftOutSteps(editor.definition, authoredDefinition, leftOut), settings) };
 }
 
-/** What a person made of a Run's steps: what they saw, what stands there now, and the steps they take out. */
-export type WorkflowRunStepChange = Readonly<{ seen: WorkflowDefinitionV1; edited: WorkflowDefinitionV1; leftOut: readonly string[] }>;
+/** What a person made of a Run's steps: what they saw, what stands there now, and the steps they take out or moved. */
+export type WorkflowRunStepChange = Readonly<{ seen: WorkflowDefinitionV1; edited: WorkflowDefinitionV1; leftOut: readonly string[]; moved: readonly string[] }>;
 
 /** That change on what the Run has now: what goes out, and what the page shows of it. Null where the Run has all of it. */
 export function putWorkflowRunStepChangeOn(change: WorkflowRunStepChange, now: WorkflowRunStepsBase): Readonly<{
-    definition: WorkflowDefinitionV1; shown: WorkflowDefinitionV1; leftOut: readonly string[]; blockIds: readonly string[]; added: readonly string[];
+    definition: WorkflowDefinitionV1; shown: WorkflowDefinitionV1; leftOut: readonly string[]; blockIds: readonly string[]; added: readonly string[]; moved: readonly string[]; settings: readonly string[];
 }> | null {
     const leftOut = change.leftOut.filter(blockId => !now.leftOut.has(blockId));
-    const shown = projectWorkflowRunStepEdits(change.seen, change.edited, now.displayDefinition);
-    const { definition } = projectWorkflowRunStepEdits(change.seen, change.edited, now.definition, new Set(leftOut));
+    const moved = change.moved.filter(blockId => !now.leftOut.has(blockId));
+    const shown = projectWorkflowRunStepEdits(change.seen, change.edited, now.displayDefinition, NOTHING_LEFT_OUT, moved);
+    const { definition } = projectWorkflowRunStepEdits(change.seen, change.edited, now.definition, new Set(leftOut), moved);
     const blockIds = [...shown.blockIds, ...leftOut];
     return blockIds.length === 0 || sameValue(definition, now.definition) ? null
-        : { definition, shown: shown.definition, leftOut, blockIds, added: shown.added };
+        : { definition, shown: shown.definition, leftOut, blockIds, added: shown.added, moved, settings: shown.settings };
 }
 
 /** Whether two changes of the same Run ask for the same steps, also when one was read back from this device. */
@@ -218,6 +258,25 @@ export function readWorkflowRunListsTakingSteps(definition: WorkflowDefinitionV1
         const answer = compareWorkflowRunDefinitionRevisionV1(definition, probed, [], started);
         const takes = answer.kind === 'settings' && answer.structure !== undefined;
         known.set(key, takes);
+        return takes;
+    };
+}
+
+/**
+ * Whether the Run takes a step in the place it has in `after` instead of the one in `before`. The Run's owner decides
+ * that by the list, so one answer about a list holds for its other steps. A place that changes nothing it has is free.
+ */
+export function readWorkflowRunMovesTaken(started: WorkflowDefinitionV1): (
+    before: () => WorkflowDefinitionV1, after: () => WorkflowDefinitionV1, lists: readonly [WorkflowBlockListRef, WorkflowBlockListRef],
+) => boolean {
+    const known = new Map<string, boolean>();
+    return (before, after, lists) => {
+        const key = JSON.stringify(lists);
+        const answered = known.get(key);
+        if (answered !== undefined) return answered;
+        const answer = compareWorkflowRunDefinitionRevisionV1(before(), after(), [], started);
+        const takes = answer.kind === 'settings';
+        if (!takes || answer.structure !== undefined) known.set(key, takes);
         return takes;
     };
 }
@@ -260,13 +319,14 @@ export function canLeaveOutWorkflowRunStep(definition: WorkflowDefinitionV1, blo
         || getWorkflowBlockList(definition, list)?.some(({ id }) => id !== blockId && !leftOut.has(id)) === true;
 }
 
-/** Which steps of `sent` still read from a step that is no longer in it: each with the step it misses. */
+/** Which steps of `sent` read from a step that is no longer in it, or that comes only `later`: each with that step. */
 export function readWorkflowRunMissedResults(
     sent: WorkflowDefinitionV1,
     issues: readonly Pick<WorkflowValidationIssue, 'code' | 'path' | 'blockId'>[],
-): ReadonlyMap<string, string> {
+): ReadonlyMap<string, Readonly<{ blockId: string; later: boolean }>> {
+    const order = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(sent)).map(({ id }) => id);
     return new Map(issues.flatMap(({ code, path, blockId }) => {
-        if (code !== 'missing_reference') return [];
+        if (code !== 'missing_reference' && code !== 'invalid_reference_scope') return [];
         let value: unknown = sent;
         let reader = blockId;
         for (const segment of path.split('/').slice(1)) {
@@ -274,7 +334,9 @@ export function readWorkflowRunMissedResults(
             const { id, kind } = Object(value) as Partial<WorkflowBlock>;
             if (blockId === undefined && id !== undefined && kind !== undefined) reader = id;
             const missed = readProducerBlockId(value);
-            if (reader !== undefined && missed !== undefined && findWorkflowBlock(sent, missed) === null) return [[reader, missed] as const];
+            if (reader === undefined || missed === undefined) continue;
+            const place = order.indexOf(missed);
+            if (place === -1 || place > order.indexOf(reader)) return [[reader, { blockId: missed, later: place !== -1 }] as const];
         }
         return [];
     }));

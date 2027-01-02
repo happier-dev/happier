@@ -432,6 +432,7 @@ function WorkflowBlockList(
       scopeLabel,
       listEditable: editable,
       offers: add?.offers,
+      takesMove: props.presentation?.move?.takes,
       stepsAsCards,
       revealInserters,
       revealIssues: props.revealIssues,
@@ -455,6 +456,7 @@ function WorkflowBlockList(
       scopeLabel,
       editable,
       add?.offers,
+      props.presentation?.move?.takes,
       stepsAsCards,
       revealInserters,
       props.revealIssues,
@@ -709,6 +711,7 @@ type WorkflowBlockListRowContext = Readonly<{
   scopeLabel: string;
   listEditable: boolean;
   offers: WorkflowAddBlockOffers | undefined;
+  takesMove: NonNullable<WorkflowDocumentPresentation['move']>['takes'] | undefined;
   stepsAsCards: boolean;
   revealInserters: boolean;
   revealIssues: boolean | undefined;
@@ -796,6 +799,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     scopeLabel,
     listEditable,
     offers,
+    takesMove,
     stepsAsCards,
     revealInserters,
     testIDPrefix,
@@ -841,7 +845,35 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     index: number,
   ): readonly WorkflowBlockAction[] => {
     const actions: WorkflowBlockAction[] = [];
-    if (!listEditable) return row.slots?.actions ?? actions;
+    const offerMove = (id: WorkflowBlockAction['id'], label: string, direction: Parameters<typeof moveWorkflowBlock>[2]) => {
+      // Only what the host still takes, where the document around the step reads.
+      if (!listEditable) {
+        const current = readDraft();
+        const after = moveWorkflowBlock(current, block.id, direction);
+        if (after === current || takesMove?.(after, block.id) !== true) return;
+      }
+      actions.push({
+        id,
+        label,
+        onSelect: () => {
+          const current = readDraft();
+          const next = moveWorkflowBlock(current, block.id, direction);
+          if (next !== current) onChange(next, undefined, undefined, { kind: 'reordered', blockId: block.id });
+        },
+      });
+    };
+    const offerMoves = () => {
+      if (index > 0) {
+        offerMove('moveUp', t('workflows.editor.moveUp'), 'up');
+        if (holdsSteps(blocks[index - 1])) offerMove('moveIn', t('workflows.editor.moveIn'), 'in');
+      }
+      if (index < blocks.length - 1) offerMove('moveDown', t('workflows.editor.moveDown'), 'down');
+      if (workflowListOwnerId(list) !== undefined) offerMove('moveOut', t('workflows.editor.moveOut'), 'out');
+    };
+    if (!listEditable) {
+      if (takesMove !== undefined) offerMoves();
+      return [...actions, ...row.slots?.actions ?? []];
+    }
     const editContext: WorkflowBlockEditActionContext = {
       readDraft,
       onChange,
@@ -853,43 +885,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     actions.push(duplicateWorkflowBlockAction(editContext, block));
     const copyBlockYaml = row.owner.current.onCopyBlockYaml;
     if (copyBlockYaml) actions.push(copyWorkflowBlockYamlAction(copyBlockYaml, block));
-    const move = (direction: Parameters<typeof moveWorkflowBlock>[2]) => {
-      const current = readDraft();
-      const next = moveWorkflowBlock(current, block.id, direction);
-      if (next !== current) onChange(next, undefined, undefined, { kind: 'reordered', blockId: block.id });
-    };
-    if (index > 0) {
-      actions.push({
-        id: 'moveUp',
-        label: t('workflows.editor.moveUp'),
-        onSelect: () =>
-          move('up'),
-      });
-      if (holdsSteps(blocks[index - 1])) {
-        actions.push({
-          id: 'moveIn',
-          label: t('workflows.editor.moveIn'),
-          onSelect: () =>
-            move('in'),
-        });
-      }
-    }
-    if (index < blocks.length - 1) {
-      actions.push({
-        id: 'moveDown',
-        label: t('workflows.editor.moveDown'),
-        onSelect: () =>
-          move('down'),
-      });
-    }
-    if (workflowListOwnerId(list) !== undefined) {
-      actions.push({
-        id: 'moveOut',
-        label: t('workflows.editor.moveOut'),
-        onSelect: () =>
-          move('out'),
-      });
-    }
+    offerMoves();
     actions.push(...addWorkflowFailureStepsActions(editContext, block));
     actions.push(removeWorkflowBlockAction(editContext, block));
     return actions;

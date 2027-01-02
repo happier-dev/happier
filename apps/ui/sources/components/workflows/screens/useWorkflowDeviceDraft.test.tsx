@@ -359,16 +359,16 @@ it('keeps changed steps of a Run without their private values, and says when a n
     const definitionOf = (...blocks: readonly unknown[]) => WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { environmentVariables: { TOKEN: secret } }, blocks });
     const seen = definitionOf(running);
     const edited = definitionOf({ ...running, document: { text: 'Write it well' } });
-    writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', { change: { seen, edited, leftOut: ['write'] }, question: 'asked' });
+    writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', { change: { seen, edited, leftOut: ['write'], moved: ['write'] }, question: 'asked' });
     expect(storedKeys().map(key => getPersistenceStorage().getString(key)).join()).not.toContain(secret);
     const kept = readWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1');
-    expect(kept).toMatchObject({ change: { edited: { blocks: [{ document: { text: 'Write it well' } }] }, leftOut: ['write'] }, question: 'asked' });
+    expect(kept).toMatchObject({ change: { edited: { blocks: [{ document: { text: 'Write it well' } }] }, leftOut: ['write'], moved: ['write'] }, question: 'asked' });
     // The Run still holds what its own steps lost here.
     expect(kept?.omittedPrivateValues).toBeUndefined();
     expect(readWorkflowRunStepsDeviceDraft({ ...lifetime.scope, accountId: 'somebody-else' }, 'run-1')).toBeNull();
 
     const added = { kind: 'action', id: 'post', actionId: 'example.unknown/post', input: { token: { kind: 'literal', value: secret } } };
-    writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', { change: { seen, edited: definitionOf(running, added), leftOut: [] } });
+    writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', { change: { seen, edited: definitionOf(running, added), leftOut: [], moved: [] } });
     expect(storedKeys().map(key => getPersistenceStorage().getString(key)).join()).not.toContain(secret);
     expect(readWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1')?.omittedPrivateValues).toBe(true);
     writeWorkflowRunStepsDeviceDraft(lifetime.scope, 'run-1', null);

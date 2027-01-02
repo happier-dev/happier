@@ -4,7 +4,7 @@ import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/work
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from './workflowAuthoring';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { projectWorkflowRunStepEdits, readWorkflowRunPieceLeaves, readWorkflowRunShownLeaves, readWorkflowRunShownSteps } from './workflowRunStepEdits';
+import { projectWorkflowRunStepEdits, putWorkflowRunStepChangeOn, readWorkflowRunMovedSteps, readWorkflowRunPieceLeaves, readWorkflowRunShownLeaves, readWorkflowRunShownSteps } from './workflowRunStepEdits';
 
 const definition = (write: string, check: string, extra: Record<string, unknown> = {}) => WorkflowDefinitionV1Schema.parse({
     version: 1, defaults: {}, blocks: [
@@ -66,6 +66,39 @@ describe('readWorkflowRunPieceLeaves', () => {
         expect(read(piece(1))).toBe('first');
         // Between two changes of the step nothing says which Agent it was.
         expect(read(piece(3))).toBeUndefined();
+    });
+});
+
+describe('steps that changed places in a Run', () => {
+    const wait = (id: string) => ({ kind: 'wait', id, document: { text: id } });
+    const run = (...ids: string[]) => WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: ids.map(wait) });
+    const none: ReadonlySet<string> = new Set();
+    const ids = (value: ReturnType<typeof run>) => value.blocks.map(({ id }) => id);
+
+    it('names the step the person moved, and none that is back in its place', () => {
+        expect(readWorkflowRunMovedSteps(run('a', 'b', 'c'), run('b', 'a', 'c'), none, ['a'])).toEqual(['a']);
+        expect(readWorkflowRunMovedSteps(run('a', 'b', 'c'), run('b', 'a', 'c'), none, ['b'])).toEqual(['b']);
+        expect(readWorkflowRunMovedSteps(run('a', 'b', 'c'), run('c', 'a', 'b'), none, ['a', 'c'])).toEqual(['c']);
+        expect(readWorkflowRunMovedSteps(run('a', 'b', 'c'), run('a', 'b', 'c'), none, ['c'])).toEqual([]);
+        // Passing a step the Run does without changes nothing about the Run.
+        expect(readWorkflowRunMovedSteps(run('a', 'b', 'c'), run('b', 'a', 'c'), new Set(['b']), ['a'])).toEqual([]);
+    });
+
+    it('shows a Run\'s page in the order it has now, with a step left out of it in its place', () => {
+        const started = run('a', 'b', 'c', 'd');
+        expect(ids(readWorkflowRunShownSteps({ definition: started, authoredDefinition: started, editor: { kind: 'available', revision: 3, definition: run('a', 'd', 'c'), steps: [] } })).filter(id => id !== 'b'))
+            .toEqual(['a', 'd', 'c']);
+        expect(ids(readWorkflowRunShownSteps({ definition: started, authoredDefinition: started, editor: { kind: 'unavailable', reason: 'ineligible_state' }, revisedDefinition: run('a', 'd', 'c') }))).toContain('b');
+    });
+
+    it('puts only the moved step in its new place on a version somebody else changed', () => {
+        const now = { revision: 5, definition: run('a', 'x', 'b', 'c'), leftOut: none, displayDefinition: run('a', 'x', 'b', 'c') };
+        const change = { seen: run('a', 'b', 'c'), edited: run('a', 'c', 'b'), leftOut: [], moved: ['c'] };
+        const put = putWorkflowRunStepChangeOn(change, now);
+        expect(put).toMatchObject({ blockIds: ['c'], moved: ['c'], added: [], settings: [] });
+        expect(ids(put!.definition)).toEqual(['a', 'c', 'x', 'b']);
+        // The Run has all of it by now.
+        expect(putWorkflowRunStepChangeOn(change, { ...now, definition: run('a', 'c', 'b'), displayDefinition: run('a', 'c', 'b') })).toBeNull();
     });
 });
 
