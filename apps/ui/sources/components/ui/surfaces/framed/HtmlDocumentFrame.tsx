@@ -67,6 +67,7 @@ export function HtmlDocumentFrame(
                 }
                 networkOrigins={networkPolicy?.networkOrigins}
                 testID={props.frameTestID}
+                endsAboveKeyboard={props.height === undefined}
                 sandbox={{
                   scripts: true,
                   sameOrigin: false,

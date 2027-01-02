@@ -411,6 +411,29 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         expect(frameMountCount).toBe(mounts);
     });
 
+    it.each([
+        ['a page that fills its place', undefined, false, true],
+        ['a page as high as its content', () => undefined, false, false],
+        ['a widget', undefined, true, false],
+    ] as const)('decides for %s whether it ends above the keyboard', async (_name, onIntrinsicHeightChange, widget, expected) => {
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const pane = <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
+            contributionId="hostedWeb:acme.preview:preview-web"
+            surfaceContext={surfaceContext}
+            pluginUiProjection={projection}
+            platform="ios"
+            nativeArtifactAdoption={createNativeArtifactAdoption(createHandle().handle)}
+            mountInstanceKey="keyboard-place"
+            onIntrinsicHeightChange={onIntrinsicHeightChange}
+        />;
+        await renderScreen(widget ? <WidgetPresentationProvider value={{
+            size: 'medium',
+            footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' },
+            geometry: { width: 336, height: 164 },
+        }}>{pane}</WidgetPresentationProvider> : pane);
+        expect(frameProps.at(-1)?.endsAboveKeyboard).toBe(expected);
+    });
+
     it('publishes only the exact current ready Artifact identity as a non-accessible native diagnostic', async () => {
         frameProps.length = 0;
         const first = createHandle();

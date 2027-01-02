@@ -637,6 +637,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const isCurrentRef = React.useRef(props.isCurrent);
     isCurrentRef.current = props.isCurrent;
     const followsIntrinsicHeight = props.onIntrinsicHeightChange !== undefined;
+    const fillsItsPlace = useWidgetPresentation() === undefined && !followsIntrinsicHeight;
     const onIntrinsicHeightChangeRef = React.useRef(props.onIntrinsicHeightChange);
     onIntrinsicHeightChangeRef.current = props.onIntrinsicHeightChange;
     const artifactCurrentnessRef = React.useRef<PluginHostedWebArtifactCurrentness | null>(null);
@@ -1457,6 +1458,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 navigationKey={props.navigationKey}
                 navigationCommand={frameNavigationCommand}
                 diagnostics={props.diagnostics}
+                endsAboveKeyboard={fillsItsPlace}
                 onLoad={() => {
                     lifecycle.markLoaded();
                     props.onArtifactCandidateReady?.();

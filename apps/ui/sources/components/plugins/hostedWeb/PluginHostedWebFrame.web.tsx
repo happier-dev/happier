@@ -78,6 +78,8 @@ export function PluginHostedWebFrame(props: Readonly<{
     onNativeArtifactLoadError?: (event: unknown) => void;
     onNativeArtifactHistoryStateChange?: (canGoBack: boolean) => void;
     onNativeArtifactGoBackResult?: (handled: boolean) => void;
+    /** Native-only: a browser makes room for its keyboard itself. */
+    endsAboveKeyboard?: boolean;
 }>): React.ReactElement {
     if (props.mcpApp) {
         return <React.Suspense fallback={null}>

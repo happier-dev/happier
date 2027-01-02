@@ -15,6 +15,7 @@ import type {
 } from '@/components/browser/frame/types';
 import { HostedPluginTarget } from '@/components/browser/adapters/HostedPluginTarget.native';
 import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
+import { KeyboardAwareModalFrame } from '@/components/ui/keyboardAvoidance';
 
 import type { PluginHostedWebSandboxPolicy } from './sandbox';
 import {
@@ -25,7 +26,7 @@ import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDoc
 import { createPluginHostedWebNativeMessageBridge, type PluginHostedWebNativeBridgeConfig } from './nativeMessageBridge';
 import type { McpAppFramePresentation } from './mcpAppFramePresentation';
 
-export function PluginHostedWebFrame(props: Readonly<{
+type PluginHostedWebFrameProps = Readonly<{
     title: string;
     /** Present only for the legacy daemon/session endpoint frame path. */
     url?: string;
@@ -76,7 +77,26 @@ export function PluginHostedWebFrame(props: Readonly<{
     onNativeArtifactLoadError?: (event: unknown) => void;
     onNativeArtifactHistoryStateChange?: (canGoBack: boolean) => void;
     onNativeArtifactGoBackResult?: (handled: boolean) => void;
-}>): React.ReactElement {
+    /**
+     * The frame fills its place on a page, so it ends above an open keyboard. Left out where it stands in a
+     * list: the list moves, and the keyboard there belongs to the composer.
+     */
+    endsAboveKeyboard?: boolean;
+}>;
+
+/** Neither Android (edge to edge) nor iOS makes an embedded page shorter for the keyboard. */
+export function PluginHostedWebFrame(props: PluginHostedWebFrameProps): React.ReactElement {
+    const endsAboveKeyboard = props.endsAboveKeyboard === true;
+    return (
+        // Always the same parent: a new one would reload the page and lose what was typed. Padding, as in dialogs, also
+        // holds when the device turns; the offset is the frame's own place, so nothing below it counts twice.
+        <KeyboardAwareModalFrame enabled={endsAboveKeyboard} automaticOffset={endsAboveKeyboard} style={styles.frame}>
+            <PhysicalHostedWebFrame {...props} />
+        </KeyboardAwareModalFrame>
+    );
+}
+
+function PhysicalHostedWebFrame(props: PluginHostedWebFrameProps): React.ReactElement {
     const artifact = props.nativeArtifact;
     if (artifact) {
         return (

@@ -26,6 +26,24 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
 vi.mock('react-native', async () => (
     await import('@/dev/testkit/mocks/reactNative')
 ).createReactNativeNativeMock({ platformOS: 'ios' }));
+const keyboard = vi.hoisted(() => ({ change: new Set<(coveredHeight: number) => void>() }));
+// The library measures the frame in the window and pads what the keyboard covers of it. The stand-in is told that height.
+vi.mock('react-native-keyboard-controller', async () => {
+    const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
+    return {
+        ...(await createKeyboardControllerModuleMock()),
+        KeyboardAvoidingView: (props: React.PropsWithChildren<Record<string, unknown>>) => {
+            const [covered, setCovered] = React.useState(0);
+            React.useEffect(() => {
+                keyboard.change.add(setCovered);
+                return () => { keyboard.change.delete(setCovered); };
+            }, []);
+            return React.createElement('KeyboardAvoidingView', {
+                ...props, paddingBottom: props.enabled ? covered : 0,
+            }, props.children);
+        },
+    };
+});
 vi.mock('react-native-webview', () => ({
     WebView: (props: Record<string, unknown>) => {
         genericFrameProps.push(props);
@@ -338,5 +356,40 @@ describe('PluginHostedWebFrame native Artifact adoption', () => {
         expect(onHistoryStateChange).toHaveBeenCalledExactlyOnceWith(true);
         expect(onGoBackResult).toHaveBeenCalledExactlyOnceWith(false);
         expect(genericFrameProps).toEqual([]);
+    });
+
+    const security: React.ComponentProps<typeof PluginHostedWebFrame>['security'] = {
+        allowedNavigationOrigins: [], allowedCallbackOrigins: [], allowedConnectOrigins: [],
+        sourceMaps: 'disabled', mixedContent: 'deny',
+        csp: { connectSrc: 'none', allowDataUrls: true, allowBlobUrls: false, allowInlineStyles: true, allowEval: false },
+    };
+    const sandbox = { scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false };
+    it.each([
+        ['an installed page', 'HappierHostedWebFrame', { nativeArtifact: { artifactHandleToken: 'hpat_frame_token', initialPathAndQuery: '/' } }],
+        ['an HTML document', 'HappierHostedWebFrame', { bundle: artifactHtmlBundleFromBodyV1('<!doctype html><input>') }],
+        ['a page by address', 'WebView', { url: 'https://preview.example.test/' }],
+    ] as const)('ends %s above the open keyboard and gives the height back in the same native view', async (_name, view, source) => {
+        const screen = await renderScreen(<PluginHostedWebFrame title="Page" security={security} sandbox={sandbox}
+            testID="page" endsAboveKeyboard {...source} />);
+        const above = () => screen.root.findByType('KeyboardAvoidingView' as never);
+        const page = above().findByType(view as never);
+        // Padding in the frame's own place in the window: a bar or safe area below it is not counted again.
+        expect(above().props).toMatchObject({ behavior: 'padding', automaticOffset: true, paddingBottom: 0 });
+
+        await act(async () => { keyboard.change.forEach(change => change(458)); });
+        expect(above().props.paddingBottom).toBe(458);
+        expect(above().findByType(view as never)).toBe(page);
+
+        await act(async () => { keyboard.change.forEach(change => change(0)); });
+        expect(above().props.paddingBottom).toBe(0);
+        expect(above().findByType(view as never)).toBe(page);
+    });
+
+    it('keeps the height of a page that stands in a list while the keyboard is open', async () => {
+        const screen = await renderScreen(<PluginHostedWebFrame title="Card" security={security} sandbox={sandbox}
+            testID="card" bundle={artifactHtmlBundleFromBodyV1('<!doctype html><p>Card</p>')} />);
+        expect(screen.root.findAllByType('HappierHostedWebFrame' as never)).toHaveLength(1);
+        await act(async () => { keyboard.change.forEach(change => change(458)); });
+        expect(screen.root.findAll(node => Number(node.props.paddingBottom) > 0)).toEqual([]);
     });
 });
