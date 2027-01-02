@@ -548,6 +548,93 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         expect(fixture.peers).toHaveLength(1);
     });
 
+    it('persists the iPhone shortcut switch and uses the reloaded choice at the native entry', async () => {
+        const fixture = await createHarness(false);
+        const { NativeVoiceShortcutRuntime } = await import('@/components/voice/attempt/NativeVoiceShortcutRuntime');
+        const { redirectSystemPath } = await import('@/app/+native-intent');
+        const { readNativeVoiceShortcut, resolveNativeVoiceShortcutUrl } = await import('@/voice/session/nativeVoiceShortcut');
+        const { router } = await import('expo-router');
+        const path = resolveNativeVoiceShortcutUrl();
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+
+        const { VoiceShortcutSettings } = await import('@/voice/settings/panels/VoiceShortcutSettings');
+        const { loadLocalSettings } = await import('@/sync/domains/state/settingsPersistence');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { Modal } = await import('@/modal');
+        const settingAlert = vi.spyOn(Modal, 'alert');
+        const { serverUrl } = getActiveServerSnapshot();
+        const target = { serverId: fixture.serverId };
+        const credential = await TokenStorage.getCredentialsForServerUrl(serverUrl, target);
+        if (!credential) throw new Error('Expected the served Home credential');
+        const onIPhone = async <T,>(run: () => Promise<T>): Promise<T> => {
+            platformBoundary.os = 'ios';
+            try {
+                return await run();
+            } finally {
+                platformBoundary.os = 'web';
+            }
+        };
+        const nativeCredential = await onIPhone(() => TokenStorage.setCredentialsForServerUrlWithRollback(serverUrl, target, credential));
+        if (!nativeCredential) throw new Error('Expected the credential in native storage');
+        runtimeCleanup.push(() => onIPhone(async () => { await nativeCredential.rollback(); }));
+        const setShortcutAndReload = async (value: boolean) => {
+            await onIPhone(async () => {
+                const screen = await renderScreen(React.createElement(VoiceShortcutSettings));
+                try {
+                    const shortcutSwitch = () => screen.findAllByTestId('settings.voice.shortcut.enabled')
+                        .find(node => typeof node.props.onValueChange === 'function')!;
+                    expect(shortcutSwitch().props.value).toBe(!value);
+                    settingAlert.mockClear();
+                    await act(async () => { shortcutSwitch().props.onValueChange(value); });
+                    await vi.waitFor(() => {
+                        expect(settingAlert).not.toHaveBeenCalled();
+                        expect(loadLocalSettings().voiceShortcutEnabled).toBe(value);
+                    });
+                } finally {
+                    await screen.unmount();
+                }
+            });
+            await act(async () => { storage.setState({ localSettings: loadLocalSettings() }); });
+        };
+
+        const openShortcut = async () => {
+            expect(await onIPhone(async () => redirectSystemPath({ path, initial: false }))).toBeNull();
+            const request = readNativeVoiceShortcut();
+            if (!request) throw new Error('Expected the iPhone shortcut to reach the runtime');
+            runtimeCleanup.push(async () => { request.finish(); });
+            const screen = await renderScreen(React.createElement(NativeVoiceShortcutRuntime, { request, isAuthenticated: true }));
+            try {
+                await vi.waitFor(() => expect(readNativeVoiceShortcut()).toBeNull());
+            } finally {
+                await screen.unmount();
+            }
+        };
+        // With no provider selected, an admitted shortcut opens setup without microphone access.
+        const before = storage.getState().settings;
+        await act(async () => {
+            storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+                voice: { ...before.voice, providerId: null },
+            }, before));
+        });
+        expect((await fixture.invoke('ui.voice_global.get', {})).voice).toMatchObject({
+            status: 'disconnected', availability: 'setup',
+        });
+        vi.mocked(router.push).mockClear();
+        await openShortcut();
+        expect(router.push).not.toHaveBeenCalled();
+
+        await setShortcutAndReload(true);
+        await openShortcut();
+        expect(router.push).toHaveBeenCalledExactlyOnceWith(SETTINGS_ROUTES.voice);
+
+        await setShortcutAndReload(false);
+        vi.mocked(router.push).mockClear();
+        await openShortcut();
+        expect(router.push).not.toHaveBeenCalled();
+        expect(fixture.peers).toHaveLength(0);
+    });
+
     it('shows the normal microphone refusal for an iPhone Shortcut', async () => {
         const fixture = await createHarness(false);
         const { NativeVoiceShortcutRuntime } = await import('@/components/voice/attempt/NativeVoiceShortcutRuntime');

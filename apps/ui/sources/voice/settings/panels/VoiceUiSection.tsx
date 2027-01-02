@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
@@ -142,7 +142,7 @@ export function VoiceUiSection(props: {
         <SettingSection section={VOICE_ADVANCED_SETTINGS.sectionRefs.input}>
           <ItemGroup title={t('voicePresence.howYouTalk')}>
             <HoldToTalkSetting voice={props.voice} enabled={props.voiceHoldToTalkEnabled === true} onChange={props.setVoiceHoldToTalkEnabled} />
-            {Platform.OS === 'ios' ? <VoiceShortcutSettings /> : null}
+            {settingRendersOnHost(VOICE_ADVANCED_SETTINGS.settings.shortcutEnabled) ? <VoiceShortcutSettings /> : null}
           </ItemGroup>
         </SettingSection>
       )}

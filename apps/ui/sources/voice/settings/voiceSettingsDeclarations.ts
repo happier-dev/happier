@@ -242,6 +242,7 @@ export const VOICE_ADVANCED_SETTINGS = defineSettingsPage({
             titleKey: 'voicePresence.howYouTalk',
             settings: {
                 holdToTalk: {},
+                shortcutEnabled: { host: settingsHosts.ios },
             },
         },
         surface: {

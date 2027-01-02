@@ -1,5 +1,6 @@
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 
+import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -7,21 +8,21 @@ import { Modal } from '@/modal';
 import { useLocalSettingMutable } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resolveNativeVoiceShortcutUrl } from '@/voice/session/nativeVoiceShortcut';
+import { VOICE_ADVANCED_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 
 export function VoiceShortcutSettings() {
     const [enabled, setEnabled] = useLocalSettingMutable('voiceShortcutEnabled');
     const copy = useClipboardWrite(undefined, { enabled });
     const copyFeedback = useHappierCopyFeedback();
-    const title = t('voicePresence.shortcut.title');
+    const setting = VOICE_ADVANCED_SETTINGS.settings.shortcutEnabled;
     return (
         <>
-            <Item
-                title={title}
-                subtitle={t('voicePresence.shortcut.description')}
+            <SettingRow
+                setting={setting}
                 subtitleLines={0}
                 showChevron={false}
                 rightElement={<Switch
-                    accessibilityLabel={title}
+                    accessibilityLabel={t(setting.titleKey)}
                     testID="settings.voice.shortcut.enabled"
                     value={enabled}
                     onValueChange={setEnabled}
