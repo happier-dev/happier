@@ -2,6 +2,8 @@ import type { FeaturesResponse} from '@happier-dev/protocol/features/payload/fea
 import type { IrohEndpointDescriptorV1} from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
+import type { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+
 export type Machine = Readonly<{
     id: string;
     seq: number;
@@ -9,7 +11,8 @@ export type Machine = Readonly<{
     updatedAt: number;
     active: boolean;
     activeAt: number;
-    metadata: null;
+    availability?: Readonly<{ kind: 'available' }>;
+    metadata: ReturnType<typeof StoredMachinePublishedMetadataV1Schema.parse> | null;
     metadataVersion: number;
     operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1;
     operationProtocolCapabilitiesRevision: number;
