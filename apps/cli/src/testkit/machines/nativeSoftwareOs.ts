@@ -26,6 +26,7 @@ const packageOs = vi.hoisted(() => ({ prefix: '', sudoersDirectory: '',
   connectorOwnership: new Map<string, { uid: number; gid: number }>(),
   runNative: null as ((command: import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommand) => Promise<import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommandResult | null>) | null,
   spawnElevation: null as import('@/machines/adminAccess/runElevatedEffect').MachineElevationSpawn | null,
+  redirectExecFile: null as ((file: string, args: readonly string[]) => Readonly<{ file: string; args: string[] }> | null) | null,
   spawnProcess: null as ((...args: Parameters<typeof import('node:child_process')['spawn']>) => import('node:child_process').ChildProcess | null) | null,
 }));
 export { nativeTerminal, packageOs };
@@ -35,8 +36,14 @@ export { nativeTerminal, packageOs };
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   // The fixture's own package tools also answer for their fixed paths, never the computer running the tests.
-  const execFile = new Proxy(actual.execFile, { apply: (target, self, [command, ...rest]) => Reflect.apply(target, self, [
-    packageOs.prefix && (command === '/usr/bin/dpkg' || command === '/usr/bin/dpkg-query') ? basename(command) : command, ...rest]) });
+  const execFile = new Proxy(actual.execFile, {
+    apply(target, self, [command, ...rest]) {
+      const fixtureInvocation = Array.isArray(rest[0]) ? packageOs.redirectExecFile?.(command, rest[0]) : null;
+      if (fixtureInvocation) return Reflect.apply(target, self, [fixtureInvocation.file, fixtureInvocation.args, ...rest.slice(1)]);
+      const executable = packageOs.prefix && (command === '/usr/bin/dpkg' || command === '/usr/bin/dpkg-query') ? basename(command) : command;
+      return Reflect.apply(target, self, [executable, ...rest]);
+    },
+  });
   return { ...actual, execFile, spawn: (...args: Parameters<typeof actual.spawn>) => {
     const substituted = packageOs.spawnProcess?.(...args);
     if (substituted) return substituted;

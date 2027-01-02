@@ -1,9 +1,9 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
-import { packageOs, nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
+import { nativeTerminal, packageOs } from '@/testkit/machines/nativeSoftwareOs';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeSshHostKeyFingerprint } from '@happier-dev/protocol/ssh/hostTrust';
 import { MachineSetupApplyInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -40,13 +40,24 @@ describe('receiving daemon backup receiver result', () => {
           probe: { kind: 'sshd', publicHostKeyEvidence: true, contexts: [{ user: account.username, host: 'sender', address: '127.0.0.1',
             expected: { forcecommand: 'internal-sftp' } }] } }], removeSteps: [] }] },
     } }] });
-    packageOs.runNative = async command => {
-      if (command.executable === 'getent' && command.args.at(-1) === account.username) return { code: 0, stderr: '', stdout: command.args.includes('passwd')
-        ? `${account.username}:x:${account.uid}:${account.gid}:fixture:${account.homedir}:/bin/sh\n` : `${account.username}:x:${account.gid}:\n` };
-      if (command.executable === '/usr/sbin/sshd') return { code: 0, stderr: '', stdout: command.args.includes('-T')
-        ? `hostkey ${keyPath}\nforcecommand internal-sftp\n` : '' };
-      return null;
+    // Satisfied Setup is rechecked by the daemon without elevation. Both Plan
+    // and Apply must see the same receiver on the OS process boundary.
+    packageOs.redirectExecFile = (command, args) => {
+      let stdout: string;
+      if (command === 'getent' && args.at(-1) === account.username) {
+        stdout = args.includes('passwd')
+          ? `${account.username}:x:${account.uid}:${account.gid}:fixture:${account.homedir}:/bin/sh\n`
+          : `${account.username}:x:${account.gid}:\n`;
+      } else if (command === '/usr/sbin/sshd' && args[0] === '-T') {
+        stdout = `hostkey ${keyPath}\nforcecommand internal-sftp\n`;
+      } else if (command === '/usr/sbin/sshd' && args[0] === '-t') {
+        stdout = '';
+      } else {
+        return null;
+      }
+      return { file: process.execPath, args: ['-e', 'process.stdout.write(process.argv[1])', stdout] };
     };
+    onTestFinished(() => { packageOs.redirectExecFile = null; });
     if (recoverScript === 'no script') {
       const senderPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN1ir6uUERF9XyRYueuc2N9bO9XGthGuw1v/YXPNIOlJ';
       const network = { provider: { pluginId: 'happier.access.tailscale', localId: 'tailscale' },
