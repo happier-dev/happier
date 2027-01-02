@@ -13473,9 +13473,6 @@ export type ActionDtoShape_3065a976bc4ebd89 = [
         expectedRevision: number;
     }
 ][0];
-export type ActionDtoShape_306960862f32323a = [
-    ActionDtoShape_088b36f1559a878e | ActionDtoShape_41f11fd6b94c74d5 | ActionDtoShape_d5e6136029a80187
-][0];
 export type ActionDtoShape_3069979700970161 = [
     ActionDtoShape_02f087605a220e09 | ActionDtoShape_f904d0eba6cd09cb
 ][0];
@@ -14309,6 +14306,9 @@ export type ActionDtoShape_3389ccb79bb45916 = [
     {
         onStart: 'activity' | 'current' | 'detail';
     }
+][0];
+export type ActionDtoShape_338c051a482c0951 = [
+    ActionDtoShape_088b36f1559a878e | ActionDtoShape_41f11fd6b94c74d5 | ActionDtoShape_6987d4b4ff52f095
 ][0];
 export type ActionDtoShape_3395777926a4339a = [
     {
@@ -29293,6 +29293,17 @@ export type ActionDtoShape_697d1337ae6fb46a = [
 export type ActionDtoShape_697dab32b2c722bc = [
     ActionDtoShape_7ec9c6bae831f869 | ActionDtoShape_88bcc09db5bedd89
 ][0];
+export type ActionDtoShape_6987d4b4ff52f095 = [
+    {
+        v: 1;
+        commandId: string;
+        status: 'failed';
+        error: ActionDtoShape_6abf1ae361aa4072;
+        adapterKind?: 'chromiumSidecar' | 'externalUrl' | 'hostedPlugin' | 'localPreview' | 'simulatorPreview' | 'streamedBrowserSurface' | 'userBrowserExtension' | undefined;
+        completion?: 'known' | 'unknown' | undefined;
+        cleanupFailure?: ActionDtoShape_3c7920f1a1819dcb;
+    }
+][0];
 export type ActionDtoShape_69907a88403a2c81 = [
     {
         kind: 'unknown';
@@ -36074,6 +36085,9 @@ export type ActionDtoShape_8210b8209d630591 = [
 ][0];
 export type ActionDtoShape_8214d1b7a39928a7 = [
     undefined | ActionDtoShape_e46cd10c45835371
+][0];
+export type ActionDtoShape_82176ecc51970283 = [
+    ActionDtoShape_41f11fd6b94c74d5 | ActionDtoShape_6987d4b4ff52f095
 ][0];
 export type ActionDtoShape_822368cb523e7768 = [
     undefined | ActionDtoShape_85316db60e185352
@@ -48637,9 +48651,6 @@ export type ActionDtoShape_b14344979232b7b6 = [
         teamCredentialResource?: ActionDtoShape_9151b932b054cda7;
     }
 ][0];
-export type ActionDtoShape_b150f97b583239a0 = [
-    ActionDtoShape_41f11fd6b94c74d5 | ActionDtoShape_d5e6136029a80187 | ActionDtoShape_c13bc2313d6a9c6c
-][0];
 export type ActionDtoShape_b1514a53343d4182 = [
     undefined | ActionDtoShape_76daaff9e5f83ee9
 ][0];
@@ -58261,6 +58272,9 @@ export type ActionDtoShape_d487305e5a03555a = [
         plan?: true | undefined;
     }
 ][0];
+export type ActionDtoShape_d489b4d01457993f = [
+    ActionDtoShape_41f11fd6b94c74d5 | ActionDtoShape_6987d4b4ff52f095 | ActionDtoShape_c13bc2313d6a9c6c
+][0];
 export type ActionDtoShape_d48af66bf3d04c30 = [
     {
         revision: number;
@@ -58568,16 +58582,6 @@ export type ActionDtoShape_d5d2ac9bd3943b8f = [
         snapshotId: string;
         backupOperationId: string;
         origin: ActionDtoShape_76db06ee0471bf9d;
-    }
-][0];
-export type ActionDtoShape_d5e6136029a80187 = [
-    {
-        v: 1;
-        commandId: string;
-        status: 'failed';
-        error: ActionDtoShape_6abf1ae361aa4072;
-        adapterKind?: 'chromiumSidecar' | 'externalUrl' | 'hostedPlugin' | 'localPreview' | 'simulatorPreview' | 'streamedBrowserSurface' | 'userBrowserExtension' | undefined;
-        completion?: 'known' | 'unknown' | undefined;
     }
 ][0];
 export type ActionDtoShape_d5f097a7fbfa3956 = [
@@ -67152,9 +67156,6 @@ export type ActionDtoShape_f5ef73c96f322811 = [
 ][0];
 export type ActionDtoShape_f5f5eb8d718da7a3 = [
     undefined | ActionDtoShape_13ea67ff2f3e706a
-][0];
-export type ActionDtoShape_f6000eb8a20e8f3e = [
-    ActionDtoShape_41f11fd6b94c74d5 | ActionDtoShape_d5e6136029a80187
 ][0];
 export type ActionDtoShape_f6036fb6a9a48e5f = [
     {
