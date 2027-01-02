@@ -887,6 +887,16 @@ export function isSessionRuntimeIssueSignInFailure(issue: Pick<SessionRuntimeIss
     && (reason === 'authentication_required' || reason === 'auth_expired' || reason === 'refresh_failed');
 }
 
+/** The computer refused a queued input's start before the Agent could take it. */
+export function isPendingStartSignInRefusal(
+  issue: SessionRuntimeIssueV1 | null | undefined,
+): issue is SessionRuntimeIssueV1 {
+  return issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT
+    && issue.source === 'auth_error'
+    && issue.failureCause?.phase === 'client_start'
+    && issue.failureCause.failureReason === 'authentication_required';
+}
+
 export type SessionRuntimeIssueSignInRecovery = Readonly<{
   kind: 'agent_sign_in'; machineId: string; agentId: string;
 }>;

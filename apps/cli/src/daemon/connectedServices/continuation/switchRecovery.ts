@@ -6,14 +6,15 @@ import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindi
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { listPendingQueueV2DeliveryStatusesFromServer, readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { ConnectedServicesBindingsIngressSchema } from '@/daemon/connectedServices/parseConnectedServicesBindings';
-import { resolvePersistedConnectedServiceSwitchSessionState } from '../sessionAuthSwitch/persistedState';
+import { resolvePersistedConnectedServiceSwitchSessionState, tryReadSessionMetadataRecord } from '../sessionAuthSwitch/persistedState';
 import { readPendingWaitForReplacedAccount } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
-import { isSessionRuntimeIssueSignInFailure, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isPendingStartSignInRefusal, isSessionRuntimeIssueSignInFailure, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
@@ -245,7 +246,31 @@ export function createConnectedServiceContinuationHandler(
       ? resolveUsageLimitContinuationOriginId(interruptedSession.latestTurnId,
         readLatestUsageLimitFailureIssue(interruptedSession)?.agentTurnId, endedWait.issueFingerprint)
       : signInAttemptId ?? reportedOriginId;
-    if (!interruptedOriginId) return;
+    if (!interruptedOriginId) {
+      // A refused start has no interrupted Turn. Release its existing Pending input.
+      if (!afterSignIn || repair || !interruptedSession || interruptedSession.archivedAt != null
+        || interruptedSession.pendingBlockedCount === 0
+        || ![...afterSignIn.serviceIds].some(serviceId =>
+          input.normalizedBindings?.bindingsByServiceId[serviceId]?.source === 'connected')) return;
+      const queued = await listPendingQueueV2DeliveryStatusesFromServer({ token, sessionId });
+      const refusedStarts = queued.flatMap(({ localId, deliveryStatus }) =>
+        deliveryStatus.status === 'blocked' && deliveryStatus.reason === 'runtime_config_blocked'
+          && isPendingStartSignInRefusal(deliveryStatus.runtimeIssueV1)
+          ? [{ localId, occurredAt: deliveryStatus.runtimeIssueV1.occurredAt }] : []);
+      if (refusedStarts.length === 0) return;
+      const { mode } = await readAccountEncryptionCurrentnessForRead({ token });
+      const metadata = tryReadSessionMetadataRecord({
+        rawSession: interruptedSession, credentials: params.credentials, accountEncryptionMode: mode,
+      });
+      if (resolveSessionAutoResumeAdmissionV1({
+        metadata, machineAvailable: true, authorityAvailable: metadata != null,
+      }) !== 'eligible') return;
+      for (const refused of refusedStarts) {
+        const released = await releaseRefusedSessionInput({ token, sessionId, refused, isCurrent: isRepairCurrent });
+        if (released.status === 'not_ready') throw released.error;
+      }
+      return;
+    }
     const automaticBindings = input.switchReason === 'automatic_runtime_failure'
       ? input.normalizedBindings?.bindingsByServiceId : undefined;
     // The person can commit a different selection after the automatic switch,

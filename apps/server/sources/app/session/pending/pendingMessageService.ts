@@ -53,7 +53,7 @@ import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transit
 import { withdrawRetainedPendingNativeAnswerInTx } from "./retainedPendingNativeAnswer";
 import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
-import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isPendingStartSignInRefusal, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { derivePendingSendAsNewLocalId, isRefusedPendingInput, isUnavailablePendingProviderPredecessor, RETURNED_CONDITIONAL_STEER_REASON, wasRefusedInputSentAgain } from './selectPendingProviderInvocation';
 import { resolveSessionAccountChangePublications, type SessionAccountChangePublication } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
@@ -4384,7 +4384,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
     }
     if (params.expectedQuotaRefusalAtMs !== undefined
         && (targetExecutionRunId !== null || requestedActionResult.data.kind !== "enqueue"
-            || params.resumeWhenAvailable !== undefined || params.automaticResetReleaseTarget)) {
+            || params.resumeWhenAvailable === true || params.automaticResetReleaseTarget)) {
         return { ok: false, error: "invalid-params" };
     }
     const requestsHomeWake = targetExecutionRunId === null
@@ -4474,8 +4474,9 @@ export async function updatePendingRequestedAction(params: Readonly<{
         let matchedRefusal: SessionRuntimeIssueV1 | undefined;
         if (params.expectedQuotaRefusalAtMs !== undefined) {
             const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
+            const startupSignIn = isPendingStartSignInRefusal(issue);
             if (existing.authorAccountId !== actorUserId
-                && (accessDecision?.access.level !== "owner" || asksWithLimitedAccess(params.authentication))) {
+                && (startupSignIn || accessDecision?.access.level !== "owner" || asksWithLimitedAccess(params.authentication))) {
                 return { ok: false, error: "forbidden" } as const;
             }
             // The original input can already be queued or delivering when the
@@ -4497,8 +4498,15 @@ export async function updatePendingRequestedAction(params: Readonly<{
                     && (issue.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
                         ? accessDecision?.access.level === "owner" && !asksWithLimitedAccess(params.authentication)
                         : issue.code !== TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1));
-            if (!canReplaceBlocked || !issue || !matchesRefusal
-                || existing.deliveryBlockedReason !== "provider_rejected_before_acceptance"
+            const matchesStartSignIn = startupSignIn
+                && existing.deliveryBlockedReason === "runtime_config_blocked"
+                && existing.messageRole === "user" && existing.providerAction === null;
+            if (params.resumeWhenAvailable === false && !matchesStartSignIn) {
+                return { ok: false, error: "invalid-params" } as const;
+            }
+            if (!canReplaceBlocked || !issue
+                || (!matchesStartSignIn
+                    && !(matchesRefusal && existing.deliveryBlockedReason === "provider_rejected_before_acceptance"))
                 || issue.code === INPUT_STOPPED_BEFORE_READ
                 || issue.occurredAt !== params.expectedQuotaRefusalAtMs) {
                 return { ok: false, error: "action-conflict" } as const;
@@ -4564,9 +4572,10 @@ export async function updatePendingRequestedAction(params: Readonly<{
             // A released reset starts the Session for its owner, who set the hold, whoever's computer releases it.
             const activationAccess = accessDecision?.access
                 ?? (resetTarget && { accountId: resetTarget.accountId, sessionId, level: "owner" as const });
+            const releasesSignedOutStart = isPendingStartSignInRefusal(matchedRefusal);
+            const resumeWhenAvailable = releasesSignedOutStart ? (params.resumeWhenAvailable ?? true) : params.resumeWhenAvailable;
             const shouldArmActivation = targetExecutionRunId === null && shouldArmPendingActivationAuthorization({
-                requestedAction: requested,
-                resumeWhenAvailable: params.resumeWhenAvailable,
+                requestedAction: requested, resumeWhenAvailable,
             });
             if (!retry && !canReplaceBlocked && existing.providerAction === null && isDeepStrictEqual(currentAction, requestedActionResult.data)) {
                 const retained = await tx.sessionPendingMessage.count({ where: frozenWhere });
@@ -4647,9 +4656,9 @@ export async function updatePendingRequestedAction(params: Readonly<{
                     sessionId,
                     requestId: localId,
                     currentAccess: activationAccess,
-                    askedByOwner, askedWithLimitedAccess,
+                    askedByOwner: askedByOwner && !releasesSignedOutStart, askedWithLimitedAccess,
                     verifiedPresentAccountCredential: params.authentication.verifiedPresentAccountCredential,
-                    ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
+                    ...(resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                 })
                 : undefined;
             if (targetExecutionRunId === null && !shouldArmActivation) {
@@ -5537,7 +5546,14 @@ export async function markPendingActivationFailed(params: Readonly<{
                 failureCode: params.failureCode,
                 failureDetails: params.failureDetails,
             });
-            const blockedReason = issue ? { reason: 'runtime_config_blocked', issue } as const : runtimeConfigBlocked
+            const startSignInIssue: SessionRuntimeIssueV1 | undefined = runtimeConfigBlocked
+                && params.failureDetails?.spawnErrorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT
+                ? { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error',
+                    code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT, occurredAt: Date.now(),
+                    failureCause: { phase: 'client_start', failureReason: 'authentication_required' } }
+                : undefined;
+            const blockedIssue = issue ?? startSignInIssue;
+            const blockedReason = blockedIssue ? { reason: 'runtime_config_blocked', issue: blockedIssue } as const : runtimeConfigBlocked
                 ? 'runtime_config_blocked' : 'session_input_target_unavailable';
             // A failed probe settles this start attempt. The existing queue can still deliver its input on reopen.
             if (didFail && !retainQueueForManualStart && !rpcFailed && params.failureCode === 'runtime_start_failed' && params.failureDetails

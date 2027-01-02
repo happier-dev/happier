@@ -6294,6 +6294,54 @@ describe("pendingMessageService (shared sessions)", () => {
     });
 
     it.each([
+        { authorRole: "guest", requesterRole: "owner" },
+        { authorRole: "owner", requesterRole: "guest" },
+        { authorRole: "owner", requesterRole: "owner" },
+    ] as const)("releases a signed-out start for its author only ($authorRole input, $requesterRole request)", async ({
+        authorRole, requesterRole,
+    }) => {
+        const owner = await createAccount("held-start-owner");
+        const guest = await createAccount("held-start-guest");
+        const session = await createSession(owner.id);
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: guest.id, accessLevel: "edit" });
+        const accounts = { owner, guest };
+        const localId = randomUUID();
+        const key = { sessionId: session.id, localId };
+        const author = { ...key, actorUserId: accounts[authorRole].id };
+        const requestedAction = { v: 1, kind: "enqueue" } as const;
+        const occurredAt = Date.now();
+        expect(await enqueuePendingMessage({ ...author, ciphertext: "held-input", messageRole: "user", requestedAction }))
+            .toMatchObject({ ok: true, didWrite: true });
+        expect(await blockPendingDelivery({
+            ...key, actorUserId: owner.id, reason: "runtime_config_blocked",
+            runtimeIssueV1: {
+                v: 1, scope: "primary_session", status: "failed", source: "auth_error",
+                code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT, occurredAt,
+                failureCause: { phase: "client_start", failureReason: "authentication_required" },
+            },
+        })).toMatchObject({ ok: true, didUpdate: true });
+        const readRow = () => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: key } });
+        const readWake = () => db.session.findUniqueOrThrow({
+            where: { id: session.id },
+            select: { pendingActivationRequestId: true, pendingActivationStatus: true },
+        });
+        const held = await readRow();
+        const byAuthor = authorRole === requesterRole;
+        const result = await updatePendingRequestedAction({
+            ...key, actorUserId: accounts[requesterRole].id, requestedAction,
+            expectedQuotaRefusalAtMs: occurredAt,
+            ...(byAuthor ? { resumeWhenAvailable: false } : {}),
+        });
+        if (byAuthor) {
+            expect(result).toMatchObject({ ok: true, didUpdate: true, pendingBlockedCount: 0 });
+        } else {
+            expect(result).toEqual({ ok: false, error: "forbidden" });
+            expect(await readRow()).toEqual(held);
+        }
+        expect(await readWake()).toEqual({ pendingActivationRequestId: null, pendingActivationStatus: null });
+    });
+
+    it.each([
         { recovery: "quota", issue: { source: "usage_limit", code: "insufficient_quota" } },
         { recovery: "credential", issue: { source: "agent_session_error", code: "claude_send_rejected",
             failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 } } },

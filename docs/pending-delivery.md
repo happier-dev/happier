@@ -1515,6 +1515,14 @@ runtime is unavailable. An explicit **Send now** on a later message can pass
 that predecessor in a Session or a Run. The earlier row keeps its repair
 controls. For an Agent startup failure, the App and CLI read the cause from
 that input's recorded transcript diagnostic.
+
+In 0.3 development, a message held because the Agent is signed out stays
+available for recovery while later Sends can proceed. Saving a usable connected
+account releases the original author's held messages through the usual queue
+and asks for an automatic wake. A later message already taken by the Agent
+can be answered first. A message deliberately kept queued and a Session held by
+the person's Stop still require a separate Send or Resume.
+
 The per-row Retry Send control is for a failed local outbox operation, not a
 second recovery owner for uncertain server custody.
 

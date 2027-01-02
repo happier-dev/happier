@@ -10,6 +10,12 @@ import {
   saveUiConnectedAccountCredential,
   submitUiSessionSpawnNew,
 } from '@happier-tests/ui-action-client';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  MachineResourcesPolicyGetResultV1Schema,
+  MachineResourcesPolicyMutationResultV1Schema,
+} from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { SessionGuardStateV1Schema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { SessionLentAccountsResponseV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -32,6 +38,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitForApi } from '../../src/testkit/timing';
 
 type Person = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
@@ -44,9 +51,17 @@ async function accept(person: Person, action: Parameters<Person['executeAsPerson
 
 // App, Home and daemon use the ordinary Full guest admission. Only Claude and its vendor endpoint are substituted.
 it.each([
-  { name: 'lends a plain guest’s account after Start itself is refused, then answers the next message', deleteBeforeRetry: false },
-  { name: 'removes retained requester custody when a refused Crew Session is deleted before another start', deleteBeforeRetry: true },
-])('$name', async ({ deleteBeforeRetry }) => {
+  { name: 'lends a plain guest’s account after Start itself is refused, then answers the next message', variant: 'next' },
+  { name: 'answers the plain guest’s held message once before answering the next message after an account choice', variant: 'held' },
+  { name: 'answers the plain guest’s held message after reopening an ordinary refused start and choosing an account', variant: 'ordinary' },
+  { name: 'answers the owner’s held message after choosing an account on their own computer', variant: 'own' },
+  { name: 'removes retained requester custody when a refused Crew Session is deleted before another start', variant: 'delete' },
+  { name: 'removes the requester sign-in when Machine access is withdrawn after an ordinary refused Start', variant: 'withdraw' },
+  { name: 'lets a later Send through after native sign-in and keeps the original available', variant: 'native' },
+  { name: 'lets the owner Send past an input held for the sharing guest', variant: 'guest-held' },
+  { name: 'lets the sharing guest Send past an input held for the owner', variant: 'owner-held' },
+  { name: 'answers a later Send after the older signed-out message is withdrawn', variant: 'discard' },
+])('$name', async ({ variant }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
@@ -56,27 +71,47 @@ it.each([
   })]));
 
   const testDir = createRunDirs({ runLabel: 'guest-pick-after-refused-start' }).testDir('claude-plain');
+  const ordinary = variant === 'ordinary' || variant === 'withdraw';
+  const shared = variant === 'owner-held' || variant === 'guest-held';
+  const nativeRecovery = shared || variant === 'native' || variant === 'discard';
+  const ownComputer = variant === 'own' || nativeRecovery;
+  let nativeSignedIn = shared;
   const apiKey = 'sk-ant-synthetic-guest-322b';
+  const replacementKey = 'sk-ant-synthetic-renewed-322b';
   const next = `Answer after choosing the guest account ${randomUUID()}`;
-  const usedAccounts: Array<'guest' | 'other'> = [];
-  let answer = '';
+  const warmup = 'Make the shared Session idle after a turn ' + randomUUID();
+  const first = `Answer held before choosing an account ${randomUUID()}`;
+  const secondHeld = `Answer interrupted by a vendor sign-in refusal ${randomUUID()}`;
+  const afterStop = `Answer after Stop and reopening ${randomUUID()}`;
+  const usedAccounts: Array<{ prompt: string; account: 'first' | 'replacement' | 'native' }> = [];
+  let refuseFirstAccount = false;
+  const answers = new Map<string, string>();
   const vendor = await startFakeTokenServer({ respond: ({ body }) => {
     const input = JSON.parse(body) as { apiKey?: string; userText?: string };
-    if (input.userText?.includes(next)) {
-      usedAccounts.push(input.apiKey === apiKey ? 'guest' : 'other');
-      answer = fakeClaudeEchoResponseText(input.userText);
+    const account = input.apiKey === replacementKey ? 'replacement'
+      : input.apiKey === apiKey && !refuseFirstAccount ? 'first'
+        : nativeSignedIn && input.apiKey === '' ? 'native' : null;
+    const prompt = [warmup, first, next, secondHeld, afterStop].find(text => input.userText?.includes(text));
+    if (account && prompt && input.userText) {
+      usedAccounts.push({ prompt, account });
+      answers.set(prompt, fakeClaudeEchoResponseText(input.userText));
     }
-    return { status: input.apiKey === apiKey ? 200 : 401, body: {} };
+    return { status: account ? 200 : 401, body: {} };
   } });
   onTestFinished(() => vendor.stop());
   const claude = await createIsolatedFakeClaudeControlShim({
     testDir, inferenceUrl: vendor.tokenUrl, captureEnvironmentKeys: [], logFullStdin: false,
     scenario: 'auth-refused-while-stale-key', keepLaunchConfigDir: true,
   });
-  // The declared native tool receives an allowlisted environment. Keep the vendor
-  // sign-out inside the executable, just like its other fixture controls.
+  // Model the vendor's sign-in change on disk. Its probe receives an allowlisted environment.
   const cliSource = await readFile(claude.executablePath, 'utf8');
-  await writeFile(claude.executablePath, "process.env.HAPPIER_E2E_FAKE_CLAUDE_NATIVE_SIGNED_OUT = '1';\n" + cliSource);
+  const writeNativeSignIn = async (signedIn: boolean) => {
+    const signOut = signedIn ? '0' : '1';
+    await writeFile(claude.executablePath,
+      "process.env.HAPPIER_E2E_FAKE_CLAUDE_NATIVE_SIGNED_OUT = '" + signOut + "';\n" + cliSource);
+    nativeSignedIn = signedIn;
+  };
+  await writeNativeSignIn(shared);
 
   const fixture = await startProjectDaemonFixture({
     testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', observeActionRequests: true,
@@ -84,67 +119,87 @@ it.each([
   });
   onTestFinished(() => fixture.stop());
   const owner = await fixture.createAccount('owner', { encryptionMode: 'plain' });
-  const guest = await fixture.createAccount('guest', { encryptionMode: 'plain' });
+  const guest = shared || !ownComputer ? await fixture.createAccount('guest', { encryptionMode: 'plain' }) : owner;
+  const person = ownComputer ? owner : guest;
   await fixture.claimHomeOwner(owner);
   const ownerId = readAccountIdFromToken(owner.auth.token);
-  const guestId = readAccountIdFromToken(guest.auth.token);
-  const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
-    initialOwnerAccountId: ownerId, requestKey: randomUUID() }));
-  await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });
-  const machine = await fixture.enrollDaemon(owner, { env: {
+  // Plain enrollment resolves Home features through the signed-in App's Home profile.
+  const machine = await owner.withPersonActionClient(() => fixture.enrollDaemon(owner, { env: {
     HAPPIER_CLAUDE_PATH: claude.executablePath,
-  } });
-  await accept(owner, 'machines.access.grant.set', {
-    ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'view', accessClass: 'full',
-  });
+  } }));
+  if (guest !== owner) {
+    const guestId = readAccountIdFromToken(guest.auth.token);
+    const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
+      initialOwnerAccountId: ownerId, requestKey: randomUUID() }));
+    await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });
+    await accept(owner, 'machines.access.grant.set', {
+      ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'view', accessClass: 'full',
+    });
+  }
   await accept(owner, 'machines.access.prepareKeys', machine.target);
 
-  // A Crew row waits in its Session when the Agent is signed out.
-  const row = { rowId: 'review', as: 'session' as const, roleId: 'assistant', label: 'Review', job: 'Read the notes.' };
-  const crew = await accept(guest, CREW_CREATE_ACTION_ID_V1, { crew: {
-    name: 'Read the notes',
-    lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', label: 'Lead', job: 'Lead the review.' },
-    members: [row],
-  } });
-  const { crewId } = CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(crew);
+  let crewStart: { crewId: string; crewRowId: string } | undefined;
+  if (!ordinary && !shared) {
+    // A Crew row waits in its Session when the Agent is signed out.
+    const row = { rowId: 'review', as: 'session' as const, roleId: 'assistant', label: 'Review', job: 'Read the notes.' };
+    const crew = await accept(person, CREW_CREATE_ACTION_ID_V1, { crew: {
+      name: 'Read the notes',
+      lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', label: 'Lead', job: 'Lead the review.' },
+      members: [row],
+    } });
+    const { crewId } = CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(crew);
+    crewStart = { crewId, crewRowId: row.rowId };
+  }
 
   const baseUrl = fixture.server.baseUrl;
-  expect((await fetchSessionsV2(baseUrl, guest.auth.token)).sessions).toEqual([]);
-  const start = await submitUiSessionSpawnNew({
-    ...fixture.personActionConnection, accountSecret: guest.auth.accountSigningSeed, accountEncryptionMode: 'plain',
-    machineHomeDir: machine.homeDir, userAttemptId: randomUUID(),
-    input: {
-      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-      crewId, crewRowId: row.rowId,
-      permissionMode: 'read-only', approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {} },
-      terminal: { mode: 'plain' },
-    },
-  });
-  const refused = start.ok ? SessionSpawnNewResultV1Schema.parse(start.result) : { type: 'error', code: start.errorCode };
-  expect(refused).toMatchObject({ type: 'error', code: 'agent_signed_out' });
-  const { sessions } = await fetchSessionsV2(baseUrl, guest.auth.token);
-  if (sessions.length !== 1) {
-    const archived = await fetchSessionsV2(baseUrl, guest.auth.token, { archivedOnly: true });
-    throw new Error(`The refused Crew start left ${sessions.length} open and ${archived.sessions.length} archived Sessions`);
+  expect((await fetchSessionsV2(baseUrl, person.auth.token)).sessions).toEqual([]);
+  const startRefusedSession = async () => {
+    const start = await submitUiSessionSpawnNew({
+      ...fixture.personActionConnection, accountSecret: person.auth.accountSigningSeed, accountEncryptionMode: 'plain',
+      machineHomeDir: machine.homeDir, userAttemptId: randomUUID(),
+      input: {
+        executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        ...crewStart,
+        permissionMode: 'read-only', approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {} },
+        terminal: { mode: 'plain' },
+      },
+    });
+    const refused = start.ok ? SessionSpawnNewResultV1Schema.parse(start.result) : { type: 'error', code: start.errorCode };
+    expect(refused).toMatchObject({ type: 'error', code: 'agent_signed_out' });
+    const { sessions } = await fetchSessionsV2(baseUrl, person.auth.token, { archivedOnly: ordinary });
+    expect(sessions).toHaveLength(1);
+    const sessionId = sessions[0]!.id;
+    expect(sessions[0]).toMatchObject({ active: false, encryptionMode: 'plain' });
+    const database = openSqliteDatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+    try {
+      const birth = database.prepare('SELECT "runtimeMachineTarget", "archivedAt" FROM "Session" WHERE "id" = ?').get(sessionId);
+      expect(birth).toMatchObject({ runtimeMachineTarget: null });
+      expect(birth?.archivedAt == null).toBe(!ordinary);
+    } finally {
+      database.close();
+    }
+    expect(vendor.requests()).toHaveLength(0);
+    return sessionId;
+  };
+  const sessionId = shared ? (await fixture.assertKnownGoodSessionControl(owner, machine, { surface: 'person' })).sessionId
+    : await startRefusedSession();
+  if (shared) {
+    const guestId = readAccountIdFromToken(guest.auth.token);
+    await setUsername(baseUrl, owner.auth.token, 'heldchoice_owner');
+    await setUsername(baseUrl, guest.auth.token, 'heldchoice_guest');
+    await addFriend(baseUrl, owner.auth.token, guestId);
+    await addFriend(baseUrl, guest.auth.token, ownerId);
+    await accept(owner, 'session.access.grant.set', {
+      sessionId, subject: { kind: 'account', accountId: guestId }, accessLevel: 'edit', canApprovePermissions: false,
+    });
   }
-  const sessionId = sessions[0]!.id;
-  expect(sessions[0]).toMatchObject({ active: false, encryptionMode: 'plain' });
-  const database = openSqliteDatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
-  try {
-    expect(database.prepare('SELECT "runtimeMachineTarget", "archivedAt" FROM "Session" WHERE "id" = ?').get(sessionId))
-      .toEqual({ runtimeMachineTarget: null, archivedAt: null });
-  } finally {
-    database.close();
-  }
-  expect(vendor.requests()).toHaveLength(0);
 
-  if (deleteBeforeRetry) {
+  const verifyCustodyRemoved = async (remove: () => Promise<void>, context: string) => {
     const custodyPath = requesterSessionCredentialPath({ happyHomeDir: machine.homeDir, sessionId,
       attribution: { serverId: machine.cliServerId } });
     await expect(access(custodyPath), 'the refused start kept the requester sign-in').resolves.toBeUndefined();
-    expect(await accept(guest, 'session.delete', { sessionId })).toMatchObject({ success: true });
-    expect((await fetchSessionsV2(baseUrl, guest.auth.token)).sessions).toEqual([]);
+    await remove();
     await waitForApi(async () => {
       try {
         await access(custodyPath);
@@ -153,48 +208,203 @@ it.each([
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
         throw error;
       }
-    }, { context: 'the deleted Crew Session’s requester sign-in is removed on the computer' });
+    }, { context });
+  };
+  const deleteSessionAndVerifyCustody = async () => verifyCustodyRemoved(async () => {
+    expect(await accept(person, 'session.delete', { sessionId })).toMatchObject({ success: true });
+    expect((await fetchSessionsV2(baseUrl, person.auth.token)).sessions).toEqual([]);
+  }, 'the deleted Session’s requester sign-in is removed on the computer');
+  if (variant === 'withdraw') {
+    await verifyCustodyRemoved(async () => {
+      expect(await accept(owner, 'machines.access.grant.remove', {
+        ...machine.target, principal: { kind: 'account', accountId: readAccountIdFromToken(person.auth.token) },
+      })).toMatchObject({ kind: 'removed' });
+    }, 'the archived Session’s requester sign-in is removed on Machine access loss');
+    expect(vendor.requests()).toHaveLength(0);
+    return;
+  }
+  if (variant === 'delete') {
+    await deleteSessionAndVerifyCustody();
     return;
   }
 
-  const headers = { Authorization: `Bearer ${guest.auth.token}` };
+  const headers = { Authorization: `Bearer ${person.auth.token}` };
   const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
-  const { status, data } = await fetchJson<unknown>(new URL(`${path}/lent?project=1`, baseUrl).href, { headers });
-  expect(status).toBe(200);
-  expect(SessionLentAccountsResponseV1Schema.parse(data)).toMatchObject({
-    projectSelection: { machineId: machine.target.machineId, custodianAccountId: ownerId, hasProject: false },
-  });
-
   const profileId = 'guest-anthropic';
   const service = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE;
   const serviceKey = buildQualifiedPluginContributionKey(service);
-  await guest.withPersonActionClient(async (execute, compose) => {
-    await saveUiConnectedAccountCredential({ service, accountId: profileId }, 'api-key', { v: 1, values: { token: apiKey } });
-    try {
-      expect(await pickUiGuestSessionConnectedAccount({
-        sessionId, machineId: machine.target.machineId,
-        routing: { agentId: 'claude', selectedServiceId: serviceKey,
-          bindings: { v: 2, bindingsByServiceId: { [serviceKey]: { source: 'connected', selection: 'profile', profileId } } } },
-      }, execute)).toMatchObject({ ok: true });
-    } catch (error) {
-      const status = fixture.requestProxy?.entries().find(entry => entry.method === 'POST' && entry.path === path)?.statusCode;
-      throw new Error(`The account pick on the retained Session failed (grant POST status ${status ?? 'absent'})`, { cause: error });
+  const author = variant === 'guest-held' ? guest : person;
+  const nextAuthor = variant === 'owner-held' ? guest : person;
+  const readPending = async () => {
+    const result = await fetchJson<{ pending: Array<{
+      localId: string; authorAccountId: string; deliveryStatus: { status: string; reason?: string };
+    }> }>(new URL(`/v2/sessions/${sessionId}/pending`, baseUrl).href, { headers });
+    expect(result.status).toBe(200);
+    return result.data.pending;
+  };
+  const transcript = buildSessionMessagesPath({ sessionId, scope: 'main', afterSeq: 0, role: 'agent' });
+  const readReplies = async (prompt: string) => {
+    const answer = answers.get(prompt);
+    if (!answer) return [];
+    const response = await fetchJson<unknown>(new URL(transcript, baseUrl).href, { headers });
+    expect(response.status).toBe(200);
+    return SessionMessagesPageV1Schema.parse(response.data).messages.filter(({ content }) =>
+      content.t === 'plain' && JSON.stringify(content.v).includes(answer));
+  };
+  if (shared) {
+    // A collaborator can wake a Session stopped by Guard. Start a real runner
+    // and let the existing idle policy stop it before signing out.
+    await owner.withPersonActionClient(async (_execute, compose) => {
+      expect(await compose(sessionId, warmup)).toMatchObject({ type: 'success' });
+      await waitForApi(async () => (await readReplies(warmup)).length === 1,
+        { context: 'the shared Session ran its first turn', timeoutMs: 65_000 });
+    });
+    expect(usedAccounts.splice(0)).toEqual([{ prompt: warmup, account: 'native' }]);
+    const current = MachineResourcesPolicyGetResultV1Schema.parse(
+      await accept(owner, 'machines.resources.policy.get', machine.target));
+    if (current.status !== 'ready') throw new Error('The Guard policy is ' + current.status);
+    const afterMs = 60_000;
+    const updated = await accept(owner, 'machines.resources.policy.set', {
+      ...machine.target, expectedRevision: current.revision,
+      patch: { guard: { idleSessions: { enabled: true, afterMs, warnBeforeMs: 0 } } },
+    });
+    expect(MachineResourcesPolicyMutationResultV1Schema.parse(updated)).toMatchObject({ status: 'applied' });
+    await waitForApi(async () => {
+      const session = await fetchSessionV2(baseUrl, owner.auth.token, sessionId);
+      const metadata = await owner.readSessionMetadata(sessionId);
+      return !session.active && SessionGuardStateV1Schema.safeParse(metadata.sessionGuardStateV1).data?.kind === 'stopped';
+    }, { context: 'Guard stopped the shared Session while it was idle', timeoutMs: afterMs + 65_000 });
+    await writeNativeSignIn(false);
+  }
+
+  const needsLaterSend = await author.withPersonActionClient(async (execute, compose, openSession) => {
+    const hasHeldSend = variant === 'held' || ordinary || ownComputer;
+    let heldLocalId: string | undefined;
+    if (hasHeldSend) {
+      const submitted = await compose(sessionId, first);
+      if ((submitted.type !== 'success' && submitted.type !== 'wake_pending')
+        || submitted.persistence !== 'pending' || !submitted.localId) {
+        throw new Error(`The first Send was not retained: ${JSON.stringify(submitted)}`);
+      }
+      heldLocalId = submitted.localId;
+      await waitForApi(async () => (await readPending()).some(row => row.localId === heldLocalId
+        && row.authorAccountId === readAccountIdFromToken(author.auth.token)
+        && row.deliveryStatus.status === 'blocked' && row.deliveryStatus.reason === 'runtime_config_blocked'),
+      { context: 'the first Send is accepted but waits after the signed-out start', timeoutMs: 60_000 });
+      expect(usedAccounts).toEqual([]);
+      expect((await fetchSessionsV2(baseUrl, person.auth.token)).sessions.map(session => session.id)).toEqual([sessionId]);
     }
+
+    if (nativeRecovery) {
+      if (!heldLocalId) throw new Error('The original Send has no Pending id');
+      if (variant === 'discard') {
+        expect(await execute(SESSION_PENDING_WITHDRAW_ACTION_ID_V1, { sessionId, localId: heldLocalId })).toMatchObject({ ok: true });
+        expect(await readPending()).toEqual([]);
+      }
+      return heldLocalId;
+    }
+
+    if (!ownComputer) {
+      const { status, data } = await fetchJson<unknown>(new URL(`${path}/lent?project=1`, baseUrl).href, { headers });
+      expect(status).toBe(200);
+      expect(SessionLentAccountsResponseV1Schema.parse(data)).toMatchObject({
+        projectSelection: { machineId: machine.target.machineId, custodianAccountId: ownerId, hasProject: false },
+      });
+    }
+
+    await saveUiConnectedAccountCredential({ service, accountId: profileId }, 'api-key', { v: 1, values: { token: apiKey } });
+    const choice = {
+      sessionId, machineId: machine.target.machineId,
+      routing: { agentId: 'claude', selectedServiceId: serviceKey,
+        bindings: { v: 2 as const, bindingsByServiceId: { [serviceKey]: { source: 'connected' as const, selection: 'profile' as const, profileId } } } },
+    };
+    if (ownComputer) {
+      expect(await execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, choice)).toMatchObject({ ok: true });
+    } else {
+      try {
+        expect(await pickUiGuestSessionConnectedAccount(choice, execute)).toMatchObject({ ok: true });
+      } catch (error) {
+        const status = fixture.requestProxy?.entries().find(entry => entry.method === 'POST' && entry.path === path)?.statusCode;
+        throw new Error(`The account pick on the retained Session failed (grant POST status ${status ?? 'absent'})`, { cause: error });
+      }
+    }
+    // Give the account choice a chance to deliver by itself. A subsequent Send must never be its trigger.
+    const deliveredByChoice = !hasHeldSend || await waitForApi(async () => (await readReplies(first)).length > 0, {
+      context: 'the account choice delivers the held first Send without another press', timeoutMs: 60_000,
+    }).then(() => true, () => false);
     const submitted = await compose(sessionId, next);
     expect(submitted).toMatchObject({ type: 'success' });
     try {
-      await waitForApi(() => answer !== '', { context: 'Claude attempts the next prompt with the picked account', timeoutMs: 90_000 });
+      await waitForApi(() => answers.has(next), { context: 'Claude attempts the next prompt with the picked account', timeoutMs: 90_000 });
     } catch (error) {
-      const session = await fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+      const session = await fetchSessionV2(baseUrl, person.auth.token, sessionId);
       throw new Error(`The next message did not reach Claude (wake ${submitted.wake.state}, Session issue ${session.lastRuntimeIssue?.code ?? 'none'})`, { cause: error });
     }
-    expect(usedAccounts).toEqual(['guest']);
-    const transcript = buildSessionMessagesPath({ sessionId, scope: 'main', afterSeq: 0, role: 'agent' });
-    await waitForApi(async () => {
-      const response = await fetchJson<unknown>(new URL(transcript, baseUrl).href, { headers });
-      expect(response.status).toBe(200);
-      return SessionMessagesPageV1Schema.parse(response.data).messages.some(({ content }) =>
-        content.t === 'plain' && JSON.stringify(content.v).includes(answer));
-    }, { context: 'the guest can read the reply to the next prompt', timeoutMs: 30_000 });
+    await waitForApi(async () => (await readReplies(next)).length > 0,
+      { context: 'the person can read the reply to the next prompt', timeoutMs: 30_000 });
+    expect(usedAccounts).toEqual((hasHeldSend ? [first, next] : [next])
+      .map(prompt => ({ prompt, account: 'first' })));
+    expect(deliveredByChoice, JSON.stringify(fixture.requestProxy?.entries().filter(
+      entry => entry.path.includes(sessionId) && entry.method !== 'GET',
+    ).slice(-24).map(({ method, path, statusCode }) => ({ method, path, statusCode })))).toBe(true);
+    if (hasHeldSend) expect(await readReplies(first)).toHaveLength(1);
+    expect(await readPending()).toEqual([]);
+
+    if (ordinary) {
+      refuseFirstAccount = true;
+      expect(await compose(sessionId, secondHeld)).toMatchObject({ type: 'success' });
+      await waitForApi(async () => (await fetchSessionV2(baseUrl, person.auth.token, sessionId)).lastRuntimeIssue?.code
+        === 'claude_authentication_failed', { context: 'the first account signs out after a successful turn', timeoutMs: 65_000 });
+      const replacementProfile = 'guest-anthropic-replacement';
+      await saveUiConnectedAccountCredential({ service, accountId: replacementProfile }, 'api-key',
+        { v: 1, values: { token: replacementKey } });
+      expect(await pickUiGuestSessionConnectedAccount({
+        ...choice, routing: { ...choice.routing, bindings: { v: 2, bindingsByServiceId: {
+          [serviceKey]: { source: 'connected', selection: 'profile', profileId: replacementProfile },
+        } } },
+      }, execute)).toMatchObject({ ok: true });
+      await waitForApi(async () => (await readReplies(secondHeld)).length > 0,
+        { context: 'the second account choice answers the interrupted message', timeoutMs: 65_000 });
+      expect(await readReplies(secondHeld)).toHaveLength(1);
+
+      expect(await execute('session.stop', { sessionId })).toMatchObject({ ok: true });
+      await waitForApi(async () => !(await fetchSessionV2(baseUrl, person.auth.token, sessionId)).active,
+        { context: 'the person stopped the recovered Session', timeoutMs: 60_000 });
+      const page = await openSession(sessionId);
+      try {
+        expect(await compose(sessionId, afterStop)).toMatchObject({ type: 'success' });
+        await waitForApi(async () => (await readReplies(afterStop)).length > 0,
+          { context: 'Send from the reopened Session uses the saved account', timeoutMs: 65_000 });
+        expect(usedAccounts).toEqual([
+          { prompt: first, account: 'first' }, { prompt: next, account: 'first' },
+          { prompt: secondHeld, account: 'replacement' }, { prompt: afterStop, account: 'replacement' },
+        ]);
+        expect(await readPending()).toEqual([]);
+      } finally {
+        page.close();
+      }
+    }
+    return undefined;
   });
+
+  if (needsLaterSend) {
+    await writeNativeSignIn(true);
+    await nextAuthor.withPersonActionClient(async (_execute, compose) => {
+      const sent = await compose(sessionId, next);
+      expect(['success', 'wake_pending']).toContain(sent.type);
+      expect(sent.persistence).toBe('pending');
+    });
+    await waitForApi(async () => (await readReplies(next)).length > 0,
+      { context: 'the later Send receives its reply after native sign-in', timeoutMs: 65_000 });
+    expect(usedAccounts).toEqual([{ prompt: next, account: 'native' }]);
+    const pending = await readPending();
+    if (variant === 'discard') expect(pending).toEqual([]);
+    else {
+      expect(pending).toEqual([expect.objectContaining({
+        localId: needsLaterSend, authorAccountId: readAccountIdFromToken(author.auth.token),
+        deliveryStatus: expect.objectContaining({ status: 'blocked', reason: 'runtime_config_blocked' }),
+      })]);
+    }
+  }
+  if (ordinary) await deleteSessionAndVerifyCustody();
 });
