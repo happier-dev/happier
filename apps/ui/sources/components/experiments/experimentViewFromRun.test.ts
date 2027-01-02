@@ -350,6 +350,9 @@ describe('experiment Run page evidence', () => {
         frame(0, 'completed');
         run.row('measure', [...version(1), at('repeat-measure', 0)], {}, 'running');
         expect(shown()).toMatchObject({ open: [['Prices, sooner', 'measured'], ['Pictures', 'measuring']], current: { id: 'trials:1' }, now: { title: 'Pictures', line: 'Measuring, 1 of 2' } });
+        // Keeping it means the changed one whose number is shown, not the one it was changed from.
+        const kept = writeExperimentKeepInputs(run.project(), run.view(), 'trials:0', {}, 'Today');
+        expect(kept).toMatchObject({ keepVersion: revisions[2], versions: [{ revision: revisions[0] }, { name: 'Prices, sooner', revision: revisions[2] }] });
     });
 
     it('names those still being made after another one of their round could not be built, and not while one needs the person', async () => {
