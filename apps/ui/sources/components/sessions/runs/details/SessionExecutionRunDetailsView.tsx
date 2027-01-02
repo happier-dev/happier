@@ -365,6 +365,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const pendingScopeServerId = explicitServerId ?? session?.serverId;
     const machine = useExecutionRunMachineName(session, pendingScopeServerId, props.workspace?.machineId);
     const presence = useMachinePresenceSummary(pendingScopeServerId, machine.machineId);
+    const machineReachable = presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable';
     const detachedMachineOffline = props.sessionId === null && presence.presenceOnline === false;
     const presented = useLayoutPresentationActive();
     useSessionRealtimeTranscriptConsumer(presented && hasQualifiedSession ? props.sessionId : null, pendingScopeServerId);
@@ -678,8 +679,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         readRequestOutcome: readRunPromptOutcome,
     }), [props.runId, actionReady, detachedMachineOffline, respondToRunPrompt, readRunPromptOutcome]);
 
+    const attachedMachineReachable = props.sessionId !== null && hasQualifiedSession ? machineReachable : undefined;
     const lastAutomaticLoad = React.useRef<{
         load: typeof load;
+        attachedMachineReachable: typeof attachedMachineReachable;
         source: typeof source;
         sessionMessagesLoaded: boolean;
         transcriptFallback: typeof transcriptFallback;
@@ -700,15 +703,23 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return;
         }
         const previous = lastAutomaticLoad.current;
-        if (previous?.load === load && previous.source === source &&
-            previous.sessionMessagesLoaded === sessionMessagesLoaded && previous.transcriptFallback === transcriptFallback) return;
-        lastAutomaticLoad.current = { load, source, sessionMessagesLoaded, transcriptFallback };
-        if (previous?.load === load) {
-            reloadTranscriptFallback();
+        lastAutomaticLoad.current = { load, attachedMachineReachable, source, sessionMessagesLoaded, transcriptFallback };
+        if (previous?.load !== load) {
+            void load();
             return;
         }
-        void load();
-    }, [load, observeRun, presented, reloadTranscriptFallback, sessionMessagesLoaded, source, transcriptFallback]);
+        // Loading the machine inventory is not evidence that the computer returned.
+        if (previous.attachedMachineReachable === false && attachedMachineReachable === true) {
+            const current = latestState.current;
+            // A read begun while the computer was away may still come back with saved history.
+            if (current.status !== 'loaded' || current.source !== 'session_rpc') {
+                void load();
+                return;
+            }
+        }
+        if (previous.source !== source || previous.sessionMessagesLoaded !== sessionMessagesLoaded
+            || previous.transcriptFallback !== transcriptFallback) reloadTranscriptFallback();
+    }, [attachedMachineReachable, load, observeRun, presented, reloadTranscriptFallback, sessionMessagesLoaded, source, transcriptFallback]);
     const retryHistoryReadOnReconnect = presented && props.sessionId !== null && hasQualifiedSession
         && state.status === 'loaded' && state.source === 'transcript_fallback';
     React.useEffect(() => {
@@ -1073,7 +1084,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // The setup notice names the question; the Run status names who it waits for.
     const attention = setupWait === 'you' ? resolveSessionAgentActivityAttention(['user_action'])
         : props.sessionId === null ? undefined : runAttention;
-    const machineReachable = presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable';
     const runStatus = state.status === 'loaded'
         ? resolveExecutionRunStatusPresentation(state.run, machineReachable, setupWait, attention).label : null;
     const runAnnouncement = stopFailure?.message ?? interactionError ?? (runStatus === null

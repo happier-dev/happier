@@ -4348,6 +4348,79 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
     });
 
+    it('re-reads attached saved history once when the computer becomes reachable with Home still connected', async () => {
+        const scope = { serverId, accountId: 'account-1' };
+        const offlineAt = Date.now();
+        await publishMachineInventoryForTest(scope, [
+            createHydratedPlainMachineFixture({ id: 'm1', accountId: scope.accountId, machine: {
+                active: false, activeAt: offlineAt, presenceProtocolVersion: 1,
+            } }),
+        ]);
+        runState = liveRun({ status: 'succeeded', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' } });
+        publishMarker('succeeded');
+        getReply = async () => ({ ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable' });
+        await mount(); await loaded();
+        const getCount = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        const initialReadCount = getCount();
+        expect(initialReadCount).toBeGreaterThan(0);
+        expect(screen.findByTestId('session-run-details-history-retry')).not.toBeNull();
+        expect(screen.findByTestId('session-run-details-resume')).toBeNull();
+
+        const retainedRead = createDeferred<unknown>();
+        getReply = () => retainedRead.promise;
+        const heartbeat = async (activeAt: number) => {
+            await act(async () => getStorage().getState().applyMachineActivityUpdates([
+                { id: 'm1', active: true, activeAt },
+            ], { sourceServerId: serverId }));
+        };
+        try {
+            await heartbeat(offlineAt + 1);
+            await vi.waitFor(() => expect(getCount()).toBe(initialReadCount + 1));
+            expect(screen.findByTestId('session-run-details-history-retry')).not.toBeNull();
+            await heartbeat(offlineAt + 2);
+            await heartbeat(offlineAt + 3);
+            expect(getCount()).toBe(initialReadCount + 1);
+        } finally {
+            await act(async () => retainedRead.resolve(wireResult()));
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('session-run-details-resume')).not.toBeNull());
+        expect(screen.findByTestId('session-run-details-history-retry')).toBeNull();
+        expect(getCount()).toBe(initialReadCount + 1);
+    });
+
+    it.each(['is still going', 'failed'] as const)('reads an attached Run again when the computer returns while its first read %s', async firstRead => {
+        const scope = { serverId, accountId: 'account-1' };
+        const offlineAt = Date.now();
+        await publishMachineInventoryForTest(scope, [
+            createHydratedPlainMachineFixture({ id: 'm1', accountId: scope.accountId, machine: {
+                active: false, activeAt: offlineAt, presenceProtocolVersion: 1,
+            } }),
+        ]);
+        runState = liveRun({ status: 'succeeded', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' } });
+        const getCount = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        const openingRead = createDeferred<unknown>();
+        getReply = firstRead === 'failed'
+            ? async () => ({ ok: false, error: 'socket hang up', errorCode: 'server_unreachable' })
+            : () => openingRead.promise;
+        await mount();
+        if (firstRead === 'failed') {
+            await vi.waitFor(() => expect(screen.findByTestId('session-run-details-load-error')).not.toBeNull());
+        } else {
+            await vi.waitFor(() => expect(getCount()).toBeGreaterThan(0));
+        }
+        getReply = async () => wireResult();
+        try {
+            await act(async () => getStorage().getState().applyMachineActivityUpdates([
+                { id: 'm1', active: true, activeAt: offlineAt + 1 },
+            ], { sourceServerId: serverId }));
+            await vi.waitFor(() => expect(screen.findByTestId('session-run-details-resume')).not.toBeNull());
+        } finally {
+            await act(async () => openingRead.resolve({ ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable' }));
+        }
+        expect(screen.findByTestId('session-run-details-resume')).not.toBeNull();
+        expect(screen.findByTestId('session-run-details-history-retry')).toBeNull();
+    });
+
     it('restores the attached composer from a live Run update after the post-Resume read falls back to history', async () => {
         runState = liveRun({ status: 'failed', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' },
             error: { code: 'execution_run_host_lost', message: 'host lost' } });
