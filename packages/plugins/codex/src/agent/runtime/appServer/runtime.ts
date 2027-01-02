@@ -3146,12 +3146,19 @@ export function createCodexAppServerRuntime(
     for (const method of ['warning', 'guardianWarning', 'configWarning'] as const) {
       nextClient.registerNotificationHandler(method, (notificationParams) => {
         const notice = readRecord(notificationParams);
-        const message = trimStringValue(method === 'configWarning' ? notice?.summary : notice?.message);
+        let message = trimStringValue(method === 'configWarning' ? notice?.summary : notice?.message);
         if (method === 'configWarning' && message && isCodexNativeSandboxUnavailableWarning(message)) {
           nativeSandboxUnavailable = true;
         }
-        // Codex sends successful reviews as guardian warnings too. The tool already shows that it ran.
-        if (method === 'guardianWarning' && params.host.transcripts && message?.startsWith('Automatic approval review approved (')) return;
+        if (method === 'guardianWarning' && params.host.transcripts && message) {
+          // Codex sends successful reviews as guardian warnings too. The tool already shows that it ran.
+          if (message.startsWith('Automatic approval review approved (')) return;
+          // Rephrase Codex's fixed refusal rating header before redacting the whole message.
+          message = message.replace(
+            /^(Automatic approval review denied \(risk: (?:low|medium|high|critical)), authorization: (unknown|low|medium|high)\):/,
+            '$1, user authorization rated $2):',
+          );
+        }
         if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, method !== 'warning');
       });
     }
