@@ -13,12 +13,12 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { createPqEnrolledTestAccount } from '../../src/testkit/auth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, readTestHomeServerIdentityId, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
-import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import {
   callEncryptedMachineRpc,
@@ -48,13 +48,17 @@ describe('core e2e: memory hints search + window roundtrip', () => {
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
       },
     });
-    const auth = await createTestAuth(server.baseUrl);
+    const homeId = await readTestHomeServerIdentityId(server.baseUrl);
+    const { auth, terminal } = await createPqEnrolledTestAccount(server.baseUrl, homeId);
+    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: terminal, mode: 'dataKey' }));
+    if (!credentials) throw new Error('Memory fixture requires enrolled Account credentials');
 
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     await mkdir(daemonHomeDir, { recursive: true });
 
-    const secret = auth.accountSigningSeed;
-    const seeded = await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+    const seeded = await seedCliAuthForTestAccount({
+      cliHome: daemonHomeDir, serverUrl: server.baseUrl, auth: terminal, mode: 'dataKey',
+    });
 
     const fakeClaudePath = fakeClaudeFixturePath();
     const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -78,54 +82,28 @@ describe('core e2e: memory hints search + window roundtrip', () => {
       },
     });
 
-    const created = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      metadataCiphertextBase64: encryptLegacyBase64({
-        path: daemonHomeDir, host: 'e2e', machineId: seeded.machineId,
-      }, secret),
+    const seedSession = await prepareRetainedEncryptedSession(server.baseUrl, credentials);
+    const { sessionId, dataKey } = await seedSession({
+      path: daemonHomeDir, host: 'e2e', machineId: seeded.machineId,
     });
-    const sessionId = created.sessionId;
 
     const sentinel = `OPENCLAW_MEMORY_SENTINEL_${randomUUID()}`;
 
-    await postEncryptedSessionMessage({
+    const postMessage = (payload: unknown) => postEncryptedSessionMessage({
       baseUrl: server.baseUrl,
       token: auth.token,
       sessionId,
-      secret,
-      payload: { role: 'user', content: { type: 'text', text: `We talked about ${sentinel} and Openclaw.` } },
+      secret: dataKey,
+      encryptionVariant: 'dataKey',
+      payload,
     });
-    await postEncryptedSessionMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      secret,
-      payload: { role: 'agent', content: { type: 'text', text: `Yep, ${sentinel} is important for memory search.` } },
-    });
-    await postEncryptedSessionMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      secret,
-      payload: { role: 'user', content: { type: 'text', text: `Please remember ${sentinel}.` } },
-    });
-    await postEncryptedSessionMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      secret,
-      payload: { role: 'agent', content: { type: 'text', text: `Noted: ${sentinel} should be searchable later.` } },
-    });
-    await postEncryptedSessionMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      secret,
-      payload: { role: 'user', content: { type: 'text', text: `Ok great. ${sentinel}.` } },
-    });
+    await postMessage({ role: 'user', content: { type: 'text', text: `We talked about ${sentinel} and Openclaw.` } });
+    await postMessage({ role: 'agent', content: { type: 'text', text: `Yep, ${sentinel} is important for memory search.` } });
+    await postMessage({ role: 'user', content: { type: 'text', text: `Please remember ${sentinel}.` } });
+    await postMessage({ role: 'agent', content: { type: 'text', text: `Noted: ${sentinel} should be searchable later.` } });
+    await postMessage({ role: 'user', content: { type: 'text', text: `Ok great. ${sentinel}.` } });
 
-    const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl, mode: 'legacy' });
+    const rpc = createTestAccountMachineRpcClient({ auth, token: seeded.token, serverUrl: server.baseUrl });
 
     const settings = await callEncryptedMachineRpc({
       rpc,
