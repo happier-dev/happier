@@ -418,6 +418,21 @@ it.each([
                     }, operation, 'unlisted-machine')).rejects.toMatchObject({
                         code: 'plugin_surface_action_projection_unavailable',
                     });
+                    const { readHostedDataViewBrokerSource } = await import('./hostedDataViewBrokerSource');
+                    const pages = encodeAnalyticsViewArtifact({ title: 'Pages', source: { kind: 'product-analytics',
+                        query: { operation: 'breakdown', input: { serverId, environmentId, since: 0, until: 60_000, dimension: { kind: 'path' }, limit: 10 } } },
+                        presentation: { kind: 'chart', measure: 'uniqueActors' } });
+                    const view = openAnalyticsViewArtifact({ artifactId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+                        revision: { headerVersion: 1, bodyVersion: 1 }, ...pages });
+                    const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
+                    try {
+                        for (const kind of ['read', 'digest'] as const) {
+                            const signed = await readHostedDataViewBrokerSource(view, kind, homeId, account, operation, () => ({ surface: 'ui', authority: 'present_user' }));
+                            expect.soft(signed?.source, kind).toMatchObject({ kind: 'analytics_view', definition: { operation: 'breakdown', measure: 'uniqueActors' } });
+                        }
+                    } finally {
+                        account.dispose();
+                    }
                 }
 
                 const draft = newHostedDataViewAutomationDraft(artifactId);
@@ -457,7 +472,9 @@ it.each([
                         input: pin.input,
                     });
                     expect(reply.json(), reply.body).toMatchObject({ ok: true, result: { kind: 'read', rowCount: 1,
-                        projection: { sourceKind: 'analytics_view', projection: { buckets: [{ events: 40, uniqueActors: 12 }] } },
+                        projection: { sourceKind: 'analytics_view', projection: { buckets: [{ events: 40, uniqueActors: 12 }] },
+                            reportSnapshot: { snapshot: { preview: { document: { root: { kind: 'chart', label: 'Unique actors',
+                                data: { kind: 'value', value: [{ y: 12 }] } } } } } } },
                     } });
                 } finally {
                     vi.useRealTimers();

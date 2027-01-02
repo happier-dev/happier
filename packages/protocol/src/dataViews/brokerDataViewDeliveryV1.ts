@@ -27,7 +27,10 @@ export const BrokerAnalyticsViewDefinitionV1Schema = lazyZodSchema(() => z.discr
         input: asProtocolZod(analytics.overview.input).check(z.refine(input => input.includeVisitMetrics === true)),
         measure: z.optional(z.enum(TELEMETRY_ANALYTICS_VISIT_MEASURES_V1)),
     }),
-    z.strictObject({ operation: z.literal('breakdown'), input: asProtocolZod(analytics.breakdown.input) }),
+    z.strictObject({
+        operation: z.literal('breakdown'), input: asProtocolZod(analytics.breakdown.input),
+        measure: z.optional(z.enum(['events', 'uniqueActors'])),
+    }),
     z.strictObject({ operation: z.literal('retention'), input: asProtocolZod(analytics.retention.input) }),
     z.strictObject({
         operation: z.literal('funnel'),

@@ -3,7 +3,7 @@ import {
     DatabaseConnectionSavedSecretReadResultV1Schema, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema,
     bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
     resolveAnalyticsViewAlertSeriesV1, resolveAnalyticsViewHostedSourceV1, resolveHostedDatabaseViewDeliveryProjectionV1,
-    resolveHostedProductAnalyticsViewDeliveryProjectionV1, type SavedAnalyticsViewV1,
+    type SavedAnalyticsViewV1,
 } from '@happier-dev/database-protocol/v1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { readBrokerSavedSecretConsentV1, type HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -63,7 +63,8 @@ export async function readHostedDataViewBrokerSource(
         if (loaded.environment.id !== environmentId) brokerRefusal('broker_scope_mismatch');
         const definition = BrokerAnalyticsViewDefinitionV1Schema.safeParse({
             ...hosted.definition, input: { ...hosted.definition.input, serverId: homeId },
-            ...resolveHostedProductAnalyticsViewDeliveryProjectionV1(view, projectionIntent),
+            // Every kind of delivery shows the View's own measure; without it a kept report can't be drawn.
+            measure: view.presentation.measure,
         });
         if (!definition.success) brokerRefusal('data_view_invalid_request');
         return { source: {
