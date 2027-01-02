@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -19,7 +19,9 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { VoiceGlancePopover } from './VoiceGlancePopover';
 import { VoiceMarkArt } from './VoiceMark';
+import { VoicePillLine, type VoicePillFit } from './VoicePillLine';
 import { VoiceStatusLine } from './VoiceStatusLine';
+import { VOICE_STATUS_LINE_METRICS } from './voiceStatusLineMetrics';
 import { VoiceTransport } from './VoiceTransport';
 import { VoiceTargetIdentity } from './VoiceTargetIdentity';
 import { useVoiceReadAloud, VoiceReadAloudGlyph, VoiceReadAloudStatus, VoiceReadAloudStop, type VoiceReadAloud } from './VoiceReadAloud';
@@ -32,6 +34,7 @@ import { useVoicePresentedCall } from './useVoicePresentedCall';
 
 import { VoiceTopBarAnatomy, VOICE_TOP_BAR_PILL_HEIGHT as PILL_HEIGHT, VOICE_TOP_BAR_TARGET_MAX_WIDTH } from './voicePresenceAnatomy';
 const MARK_SIZE = 20;
+const WHOLE_LINE: VoicePillFit = { sparePx: 0, worded: true };
 const executePresentationAction = createFrontDoorUiActionExecutor();
 
 /**
@@ -67,6 +70,9 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     // A hold from rest starts the call. The mark stays under the finger with the call's status
     // beside it, and only then grows into the pill.
     const [holding, setHolding] = React.useState(false);
+    const [fit, setFit] = React.useState(WHOLE_LINE);
+    const onFitChange = React.useCallback((next: VoicePillFit) => setFit(current =>
+        current.sparePx === next.sparePx && current.worded === next.worded ? current : next), []);
     // A reading is presented with its Stop whatever the call can do next; only the call's own pill
     // and the rest mic depend on Voice being available here.
     const reading = resolveVoicePresenceReadAloud(voice, readAloud);
@@ -98,7 +104,9 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     const pill = callPresented && !holding;
     const beginHoldToTalk = holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined;
     const holdHint = beginHoldToTalk && (pill || voice.surfaceState !== 'connecting') ? t('voicePresence.holdToTalkHint') : null;
-    const markLabel = voice.primaryActionLabel ?? t(pill ? 'voiceAssistant.endVoice' : 'voicePresence.talkWithVoice');
+    const markAction = voice.primaryActionLabel ?? t(pill ? 'voiceAssistant.endVoice' : 'voicePresence.talkWithVoice');
+    // Where the strip has no room for the state's word, the mark says it.
+    const markState = pill && !fit.worded ? voice.statusLabel : null;
     return <>
         <VoiceTopBarAnatomy
             anchorRef={anchorRef}
@@ -108,12 +116,12 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
             before={holding && voice.live ? <VoiceStatusLine voice={voice} size="pill" testID={`${testID}-hold-status`} /> : null}
             mark={<VoiceHoldButton
                 testID={`${testID}-${pill ? 'mark' : 'rest'}`}
-                accessibilityLabel={markLabel}
+                accessibilityLabel={joinHappierFacts(markState, markAction)}
                 accessibilityHint={[voice.primaryActionHint, holdHint].filter(Boolean).join(' ') || undefined}
                 // Starts Voice, or — before Voice is set up — opens its setup; the tooltip says which.
-                tooltip={[voice.primaryAction === 'start'
-                    ? withShortcut(t('voicePresence.talkWithVoice'), shortcutLabel) : markLabel, holdHint].filter(Boolean).join('\n')}
-                tooltipHidden={pill}
+                tooltip={[markState, voice.primaryAction === 'start'
+                    ? withShortcut(t('voicePresence.talkWithVoice'), shortcutLabel) : markAction, holdHint].filter(Boolean).join('\n')}
+                tooltipHidden={pill && !markState}
                 tooltipPlacement="bottom"
                 variant="plain"
                 size={PILL_HEIGHT}
@@ -126,7 +134,8 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
                 icon={<VoiceMarkArt pose={callPresented || holding ? resolveVoiceMarkPose(voice) : 'mic'} event={voice.markEvent}
                     muted={voice.live && voice.muted} size={MARK_SIZE} />}
             />}
-            label={pill ? <VoiceTopBarLabel voice={voice} reading={reading?.readAloud.phase} testID={testID} open={open} /> : null}
+            label={pill ? <VoiceTopBarLabel voice={voice} reading={reading?.readAloud.phase} testID={testID} open={open} onFitChange={onFitChange} /> : null}
+            sparePx={pill ? fit.sparePx : 0}
             showDivider={voice.canStop && !voice.recoveryAvailable}
             // While the glance is open it carries a failed attempt's remedies (Retry · Choose a machine · ×) beside
             // their reason, so the pill does not offer a second Retry and Dismiss under the same pointer.
@@ -148,13 +157,21 @@ const VoiceTopBarLabel = React.memo(function VoiceTopBarLabel(props: Readonly<{
     reading?: React.ComponentProps<typeof VoiceReadAloudStatus>['phase'];
     testID: string;
     open: boolean;
+    onFitChange: (fit: VoicePillFit) => void;
 }>) {
     const styles = stylesheet;
-    const { voice, open, reading } = props;
+    const { voice, open, reading, onFitChange } = props;
     const toggleOpen = React.useCallback(() => {
         fireAndForget(executePresentationAction(open ? 'ui.voice_global.glance.close' : 'ui.voice_global.glance.open', {}),
             { tag: 'VoiceTopBar.glance' });
     }, [open]);
+    // The admitted target stays named through its clean ended moment; global has none.
+    // Its name is bounded so a long Session title never pushes the tab strip aside (lab A).
+    const target = voice.targetSessionAddress ? (
+        <View style={styles.target}>
+            <VoiceTargetIdentity address={voice.targetSessionAddress} size="pill" testID={`${props.testID}-target`} />
+        </View>
+    ) : null;
     return (
         <HappierPressable
             testID={`${props.testID}-label`}
@@ -165,20 +182,12 @@ const VoiceTopBarLabel = React.memo(function VoiceTopBarLabel(props: Readonly<{
             onPress={toggleOpen}
             style={({ pressed }) => [styles.label, pressed ? styles.labelPressed : null]}
         >
-            <View style={styles.labelRow}>
-                <View style={styles.status}>
-                    {reading
-                        ? <VoiceReadAloudStatus phase={reading} size="pill" testID={`${props.testID}-read-aloud-status`} />
-                        : <VoiceStatusLine voice={voice} size="pill" />}
-                </View>
-                {/* The admitted target stays named through its clean ended moment; global has none.
-                    Its name is bounded so a long Session title never pushes the tab strip aside (lab A). */}
-                {voice.targetSessionAddress ? (
-                    <View style={styles.target}>
-                        <VoiceTargetIdentity address={voice.targetSessionAddress} size="pill" testID={`${props.testID}-target`} />
-                    </View>
-                ) : null}
-            </View>
+            {reading
+                ? <VoicePillLine height={PILL_HEIGHT} gap={VOICE_STATUS_LINE_METRICS.pill.gap} onFitChange={onFitChange} items={[
+                    { key: 'word', node: <VoiceReadAloudStatus phase={reading} size="pill" testID={`${props.testID}-read-aloud-status`} /> },
+                    ...(target ? [{ key: 'target', node: target }] : []),
+                ]} />
+                : <VoiceStatusLine voice={voice} size="pill" strip={{ onFitChange, target }} />}
         </HappierPressable>
     );
 });
@@ -195,10 +204,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 1,
     },
     labelPressed: { opacity: 0.7 },
-    // One line: what no longer fits beside the status wraps out of sight, so the target's name gives way before the status.
-    labelRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, height: PILL_HEIGHT, overflow: 'hidden' },
-    status: { height: PILL_HEIGHT, justifyContent: 'center', minWidth: 0, flexShrink: 1 },
-    target: { height: PILL_HEIGHT, justifyContent: 'center', maxWidth: VOICE_TOP_BAR_TARGET_MAX_WIDTH, minWidth: 0, flexShrink: 1 },
+    target: { maxWidth: VOICE_TOP_BAR_TARGET_MAX_WIDTH, marginStart: 1 },
     // The glyph stands in the mark's square, so the word starts where the live pill's label does.
     readAloudMark: { width: PILL_HEIGHT, height: PILL_HEIGHT, alignItems: 'center', justifyContent: 'center' },
 }));

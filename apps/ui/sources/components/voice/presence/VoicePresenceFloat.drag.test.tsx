@@ -105,7 +105,8 @@ describe('VoicePresenceFloat native drag boundary', () => {
             localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: enabled },
         })));
         const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
-        const voice = { ...attempt(), canHoldToTalk: true, beginHoldToTalk: () => kind === 'an admitted hold' ? held : null };
+        const beginHoldToTalk = vi.fn(() => kind === 'an admitted hold' ? held : null);
+        const voice = { ...attempt(), canHoldToTalk: true, beginHoldToTalk };
         let x = () => 0;
         await setHoldEnabled(true);
         const screen = await renderScreen(<VoicePresenceFloat width={330} height={56} restingBottomInset={60} edgeInset={14} minimumTop={60} testID="hold-float">
@@ -120,12 +121,14 @@ describe('VoicePresenceFloat native drag boundary', () => {
             const resting = x();
             const gesture = () => screen.tree.root.findByType('GestureDetector').props.gesture as TestGestureChain;
             const mark = screen.findAllByTestId('voice-island-mark').find(node => typeof node.props.onLongPress === 'function')!;
+            const finger = { identifier: 1, pageX: 300, pageY: 300 };
             await act(async () => {
                 gesture().__handlers.onBegin({ absoluteX: 300, absoluteY: 300 });
                 mark.props.onPressIn();
-                mark.props.onLongPress();
+                mark.props.onLongPress({ nativeEvent: { ...finger, touches: [finger], changedTouches: [finger] } });
                 gesture().__handlers.onUpdate({ translationX: -40, translationY: -20 });
             });
+            expect(beginHoldToTalk).toHaveBeenCalledOnce();
             expect(x()).toBe(kind === 'an admitted hold' ? resting : resting - 40);
         } finally { await screen.unmount(); await setHoldEnabled(wasEnabled); }
     });

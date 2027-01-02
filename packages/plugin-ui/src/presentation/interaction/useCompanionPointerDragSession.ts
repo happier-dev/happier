@@ -334,6 +334,8 @@ export function useCompanionPointerDragSession<TDragState = never>(input: UseCom
         if (readButton(event) != null && readButton(event) !== 0) return;
 
         const target = readTarget(event);
+        // The press a drag swallows is its own. A mouse drag ends without one, so the next press begins clean, also where nothing drags.
+        if (!activeDragRef.current) suppressNextPressRef.current = false;
         if (targetMatches(target, inputRef.current.selectors.noDrag)) return;
         const startedOnHandle = targetMatches(target, inputRef.current.selectors.handle);
         if (!startedOnHandle) return;

@@ -276,13 +276,15 @@ describe('VoiceGlance', () => {
                 expect(begin).not.toHaveBeenCalled();
                 return;
             }
-            await act(async () => screen!.findByTestId('voice-glance-hold')!.props.onLongPress());
+            const finger = { identifier: 1, pageX: 16, pageY: 16 };
+            await act(async () => screen!.findByTestId('voice-glance-hold')!.props.onLongPress({ nativeEvent: { ...finger, touches: [finger], changedTouches: [finger] } }));
+            expect(begin).toHaveBeenCalledOnce();
             if (outcome === 'release') {
                 await screen.update(<VoiceGlance presentation="companion" model={surface({
                     ...attempt(), surfaceState: 'connecting', canHoldToTalk: true, beginHoldToTalk: begin, onToggle: end,
                 })} />);
                 expect(screen.findByTestId('voice-glance-hold')!.props.accessibilityHint).toBeUndefined();
-                await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onPointerUp());
+                await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onTouchEnd({ nativeEvent: { ...finger, touches: [], changedTouches: [finger] } }));
             }
             else if (outcome === 'end') await screen.update(card(false));
             else {

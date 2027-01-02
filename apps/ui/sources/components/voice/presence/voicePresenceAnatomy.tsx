@@ -42,13 +42,16 @@ export function VoiceTopBarAnatomy(props: Readonly<{
     before?: React.ReactNode;
     mark: React.ReactNode; label?: React.ReactNode; transport?: React.ReactNode;
     showDivider?: boolean;
+    /** Room of the label in which nothing stands: the pill closes over it, and it stays free before the pill. */
+    sparePx?: number;
     style?: StyleProp<ViewStyle>;
 }>) {
+    const sparePx = props.sparePx ?? 0;
     return <View ref={props.anchorRef} collapsable={false} testID={props.testID}
-        style={[styles.pill, props.style]}>
+        style={[styles.pill, sparePx > 0 ? { marginStart: sparePx } : null, props.style]}>
         {props.before}{props.mark}
         {props.label ? <View style={styles.pillBody}>
-            <View style={styles.pillLabel}>{props.label}</View>
+            <View style={[styles.pillLabel, sparePx > 0 ? { marginEnd: -sparePx } : null]}>{props.label}</View>
             {props.showDivider ? <View style={styles.divider} /> : null}
             {props.transport}
         </View> : null}

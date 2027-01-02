@@ -11,8 +11,10 @@ import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } fro
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceTab } from '@/components/appShell/workspace/workspaceState';
 import { buildVoicePresenceFixture, type VoicePresenceFixtureState } from '@/components/dev/voicePresence/voicePresenceFixtures';
 import { VoiceTopBarPresence } from '@/components/voice/presence/VoiceTopBarPresence';
+import { formatVoiceElapsed } from '@/components/voice/presence/VoiceStatusLine';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { t } from '@/text';
 
 import { AppShellTitleStrip } from './AppShellTitleStrip';
 import { APP_SHELL_TITLE_STRIP_TRAILING_ROW } from './appRailMetrics';
@@ -177,6 +179,75 @@ it.each([{ pane: 300, launcher: true }, { pane: 288, launcher: false }])(
             window.dispatchEvent(new Event('resize'));
         }
     }, 120_000);
+
+// LIVE-25: where no word fitted, the bar kept an empty gap in its place, and a failure read "Couldn't con…".
+it.each([{ width: 1440, pane: 600 }, { width: 1100, pane: 320 }, { width: 960, pane: 320 }, { width: 900, pane: 288 }])(
+    'always shows the call\'s state, whole or through the mark, without a gap, beside a $pane px pane in a $width px window', async ({ width, pane }) => {
+        const spies = [vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width),
+            vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(700)];
+        window.dispatchEvent(new Event('resize'));
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        const geometry = createWorkspaceBarGeometry();
+        geometry.setGroupFrame('group:1', { x: COLUMN_END, width: width - COLUMN_END - pane });
+        geometry.setGroupFrame('group:2', { x: width - pane, width: pane });
+        const value = workspace(true);
+        const shots = process.env.HAPPIER_TEST_WEB_LAYOUT_SHOTS;
+        const problems: string[] = [];
+        const shown: string[] = [];
+        try {
+            for (const state of ['listening', 'thinking', 'speaking', 'muted', 'start_failed', 'listening'] as const) {
+                const voice = { ...voiceAt(state), ...(state === 'start_failed' ? { statusWord: t('voiceAssistant.connectionError') } : {}) };
+                await act(async () => root.render(
+                    <WorkspaceNavigationProvider value={value}><WorkspaceBarGeometryContext.Provider value={geometry}>
+                        <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} columnEndPx={COLUMN_END} workspaceCatalog={[]}
+                            trailing={<View style={APP_SHELL_TITLE_STRIP_TRAILING_ROW}>
+                                <View style={{ width: 28, height: 28 }} /><VoiceTopBarPresence voice={voice} />
+                            </View>} />
+                    </WorkspaceBarGeometryContext.Provider></WorkspaceNavigationProvider>));
+                const viewport = { width, height: 700 };
+                await measureWebLayout(host, { viewport, settle: (replay) => act(replay) });
+                // The clock goes on while the browser measures: it may read any of the next seconds.
+                const clock = [...host.querySelectorAll('*')].map(node => node.textContent ?? '').find(text => /^\d+:\d\d$/.test(text));
+                const [minutes, seconds] = (clock ?? '0:0').split(':').map(Number) as [number, number];
+                const clocks = clock ? Array.from({ length: 30 }, (_, later) => formatVoiceElapsed(minutes * 60 + seconds + later)) : [];
+                const layout = await measureWebLayout(host, { viewport, texts: [voice.statusWord, t('common.error'), ...clocks],
+                    ...(shots ? { screenshotPath: `${shots}/state-${width}-${pane}-${state}.png` } : {}) });
+                const pill = layout.rect('voice-top-bar');
+                const mark = layout.rect('voice-top-bar-mark');
+                const controls = layout.rect('voice-top-bar-transport');
+                const visible = (text: string) => layout.textRects(text).find(rect => rect.top >= pill.top - 1 && rect.bottom <= pill.bottom + 1);
+                const check = (label: string, holds: boolean | undefined, seen?: unknown) => { if (!holds) problems.push(`${state}: ${label} ${JSON.stringify(seen) ?? ''}`); };
+                const word = visible(voice.statusWord);
+                const short = state === 'start_failed' ? visible(t('common.error')) : undefined;
+                const time = clocks.map(visible).find(rect => rect !== undefined);
+                const first = word ?? short ?? time;
+                shown.push(`${state}: ${word ? voice.statusWord : short ? t('common.error') : time ? 'clock' : 'mark'}`);
+                check('a whole word', !first || (!first.clipped && first.right <= controls.left), first);
+                check('a gap after the mark', (first ? first.left : controls.left) - mark.right <= 20, { pill, mark, first, controls });
+                // A wide pill names the next step there.
+                if (width < 1440) check('a gap before the controls', !first || controls.left - Math.max(first.right, time?.right ?? 0) <= 20, { first, time, controls });
+                const label = host.querySelector('[data-testid="voice-top-bar-mark"]')!.getAttribute('aria-label') ?? '';
+                check('the state on the mark', label.includes(voice.statusLabel) === !word, label);
+                check('the pill around its controls', mark.left >= pill.left - 1 && controls.right <= pill.right + 1, { pill, mark, controls });
+                for (const id of ['workspace-tab-tab-8', 'workspace-tab-close-tab-8', 'workspace-overflow-group_2', 'voice-top-bar-mark',
+                    ...(state === 'start_failed' ? ['voice-top-bar-transport-recover', 'voice-top-bar-transport-dismiss'] : ['voice-top-bar-transport-mute', 'voice-top-bar-transport-end']),
+                    ...(layout.rects.has('voice-top-bar-transport-stop-reply') ? ['voice-top-bar-transport-stop-reply'] : [])]) {
+                    check(id, layout.rects.get(id)?.[0]?.receivesPointer, layout.rects.get(id)?.[0]);
+                }
+            }
+            expect(problems, shown.join(', ')).toEqual([]);
+            // A wide strip keeps the approved look: every word.
+            if (width === 1440) expect(shown.filter(line => line.endsWith(': mark') || line.endsWith(': clock'))).toEqual([]);
+        } finally {
+            console.info(`Voice states at ${width}/${pane}: ${shown.join(', ')}`);
+            await act(async () => root.unmount());
+            host.remove();
+            spies.forEach(spy => spy.mockRestore());
+            window.dispatchEvent(new Event('resize'));
+        }
+    }, 180_000);
 
 // LIVE-21: a narrow pane came back from under the bar with + New tab, All tabs and Split alone, and only then with its tab.
 // Only a pane too narrow for its open tab beside a call's controls still yields its whole row.

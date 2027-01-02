@@ -487,13 +487,14 @@ describe('VoiceIsland', () => {
             await setHoldEnabled(true);
             screen = await renderScreen(island(idle));
             expect(mark()).toBeDefined();
-            await act(async () => { mark()!.props.onPressIn(); mark()!.props.onLongPress(); });
+            const finger = { identifier: 1, pageX: 16, pageY: 16 };
+            await act(async () => { mark()!.props.onPressIn(); mark()!.props.onLongPress({ nativeEvent: { ...finger, touches: [finger], changedTouches: [finger] } }); });
             expect(hold.beginHoldToTalk).toHaveBeenCalledOnce();
 
             await screen.update(island({ ...projection('connecting'), ...hold }));
             await screen.update(island(listening));
             const gesture = screen.findAllByTestId('voice-island-mark-gesture').find(node => node.props.onTouchEnd)!;
-            await act(async () => { gesture.props.onTouchEnd(); mark()!.props.onPress(); });
+            await act(async () => { gesture.props.onTouchEnd({ nativeEvent: { ...finger, touches: [], changedTouches: [finger] } }); mark()!.props.onPress(); });
             expect(held.release).toHaveBeenCalledOnce();
             expect(held.cancel).not.toHaveBeenCalled();
             expect(listening.onPrimaryAction).not.toHaveBeenCalled();

@@ -11,8 +11,9 @@ import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceS
 import { t } from '@/text';
 
 import { resolveVoiceAwaitingSendCaption, resolveVoiceBarCaption, resolveVoiceUnnamedFailure } from './resolveVoicePresenceCaption';
+import { VoicePillLine, type VoicePillFit, type VoicePillItem } from './VoicePillLine';
 import { VoiceStatusCell } from './VoiceStatusCell';
-import { VOICE_TOP_BAR_REASON_MAX_WIDTH } from './voicePresenceAnatomy';
+import { VOICE_TOP_BAR_PILL_HEIGHT, VOICE_TOP_BAR_REASON_MAX_WIDTH } from './voicePresenceAnatomy';
 import { VOICE_STATUS_LINE_METRICS, type VoiceStatusLineSize } from './voiceStatusLineMetrics';
 export type { VoiceStatusLineSize } from './voiceStatusLineMetrics';
 
@@ -49,6 +50,8 @@ export function formatVoiceElapsed(totalSeconds: number): string {
 export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readonly<{
     voice: VoiceAttemptControlProjection;
     size: VoiceStatusLineSize;
+    /** The title strip's pill: it learns what its line has room for, and names the call's target after the status. */
+    strip?: Readonly<{ onFitChange: (fit: VoicePillFit) => void; target: React.ReactNode }>;
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -80,7 +83,7 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
             // The island has the height of its caption line for a reason too.
             numberOfLines={hero ? undefined : unnamedFailure && props.size === 'island' ? 2 : 1}
             style={[
-                hero ? styles.wordHero : unnamedFailure ? styles.nextStep : pill ? styles.wordPill : styles.word,
+                hero ? styles.wordHero : unnamedFailure ? styles.nextStep : styles.word,
                 unnamedFailure && pill ? styles.reason : null,
                 { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight, color: wordColor },
             ]}
@@ -99,26 +102,39 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
         ) : null;
     // The pill has no caption line: the next step a call waits on, or why it failed, rides the status line.
     const beside = unnamedFailure ? nextStep : failureReason ?? nextStep;
-    const line = pill ? { gap: metrics.gap, height: metrics.lineHeight } : { gap: metrics.gap };
-    return (
-        <View testID={props.testID ?? 'voice-status-line'} style={[styles.row, pill ? styles.oneLine : null, line]}>
-            {pill ? (
-                // With a clock it is laid out from the end: where the strip has little room the word goes, whole, before
-                // the clock. The empty first item lets even the last of them wrap away: a text counts as no wider than
-                // the line, so beside one pixel a clock that would be cut doesn't fit, and a lone word goes below its least.
-                <View style={[styles.row, styles.oneLine, clock ? styles.fromEnd : null, line]}>
-                    <View style={{ height: metrics.lineHeight, ...(clock ? { width: 1, marginStart: -metrics.gap } : { marginEnd: -metrics.gap }) }} />
-                    {clock ? <>{clock}{statusCell}{word}</> : <>{word}{statusCell}</>}
-                </View>
-            ) : <>{word}{statusCell}{clock}</>}
-            {beside ? (
-                // It gives way before the state word.
-                <Text numberOfLines={1} style={[styles.nextStep, failureReason ? styles.reason : null, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
-                    {beside}
+    const testID = props.testID ?? 'voice-status-line';
+    if (pill) {
+        const clockItem: VoicePillItem | null = clock ? { key: 'clock', node: clock } : null;
+        // A failure whose own word is too long still says that something went wrong; a running call keeps its clock.
+        const standIn: VoicePillItem | null = props.voice.surfaceState === 'error' ? {
+            key: 'short',
+            node: (
+                <Text numberOfLines={1} style={[styles.word, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight, color: wordColor }]}>
+                    {t('common.error')}
                 </Text>
-            ) : null}
-        </View>
-    );
+            ),
+        } : clockItem;
+        return <VoicePillLine
+            testID={testID}
+            height={props.strip ? VOICE_TOP_BAR_PILL_HEIGHT : metrics.lineHeight}
+            gap={metrics.gap}
+            onFitChange={props.strip?.onFitChange}
+            standIn={standIn}
+            items={[
+                { key: 'word', node: word },
+                ...(statusCell ? [{ key: 'cell', node: statusCell }] : []),
+                ...(clockItem ? [clockItem] : []),
+                // It gives way before the state word.
+                ...(beside ? [{ key: 'beside', node: (
+                    <Text numberOfLines={1} style={[styles.nextStep, failureReason ? styles.reason : null, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
+                        {beside}
+                    </Text>
+                ) }] : []),
+                ...(props.strip?.target ? [{ key: 'target', node: props.strip.target }] : []),
+            ]}
+        />;
+    }
+    return <View testID={testID} style={[styles.row, { gap: metrics.gap }]}>{word}{statusCell}{clock}</View>;
 });
 
 /** The ticking leaf. Mounted only while a start fact exists, so a still status line schedules nothing. */
@@ -138,9 +154,6 @@ export const VoiceElapsed = React.memo(function VoiceElapsed(props: Readonly<{
     );
 });
 
-/** Below this a shortened state word says nothing ("M…"): it goes, and the mark and the controls carry the state. */
-const PILL_WORD_LEAST_WIDTH_PX = 32;
-
 const styles = StyleSheet.create((theme) => ({
     // Shrinks inside a tight capsule, never past the transport.
     row: {
@@ -149,16 +162,12 @@ const styles = StyleSheet.create((theme) => ({
         minWidth: 0,
         flexShrink: 1,
     },
-    // The title strip's pill: what no longer fits on the line wraps out of sight, whole, last item first.
-    oneLine: { flexWrap: 'wrap', overflow: 'hidden' },
-    fromEnd: { flexDirection: 'row-reverse' },
     // In a capsule the state word keeps its whole length ("Microph…" says nothing): the caption line beneath, the next
-    // step or the target gives way first. Only a pill with nothing left beside the word shortens it, down to a few letters.
+    // step or the target gives way first.
     word: {
         ...Typography.default('semiBold'),
         flexShrink: 0,
     },
-    wordPill: { ...Typography.default('semiBold'), flexShrink: 1, minWidth: PILL_WORD_LEAST_WIDTH_PX },
     wordHero: {
         ...Typography.default('bold'),
         letterSpacing: -0.17,
