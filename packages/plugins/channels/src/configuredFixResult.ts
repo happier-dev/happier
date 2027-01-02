@@ -10,6 +10,7 @@ type LiveResult = ProtocolSchemaInput<typeof SessionMessageSendResultV1ProtocolS
 type LiveFanout = Extract<LiveResult, { kind: 'fanout' }>;
 type LiveLeaf = LiveFanout['results'][number];
 type LiveFailure = Extract<LiveLeaf['result'], { ok: false }>;
+type LiveSingle = Exclude<LiveResult, LiveFanout>;
 export type PersistedConfiguredFixFailure = Omit<LiveFailure, 'failureCause'> & {
     cause?: LiveFailure['failureCause'];
 };
@@ -20,7 +21,15 @@ type PersistedResultDto = Exclude<LiveResult, LiveFanout> | {
 export type PersistedConfiguredFixResult = PersistedResultDto & ProtocolJsonValue;
 
 // The Send schema projects the same cause for held single results and fanout leaves.
-const { $schema: _causeDialect, ...heldFailureCauseSchema } = ActionFailureCauseV1ProtocolSchema.jsonSchema;
+// The refused account is private to the person who asked, so stored rows never name it.
+const { $schema: _causeDialect, ...liveCauseSchema } = ActionFailureCauseV1ProtocolSchema.jsonSchema;
+const heldFailureCauseSchema: PluginJsonSchema = {
+    ...liveCauseSchema,
+    anyOf: liveCauseSchema.anyOf?.map((branch) => {
+        const { connectedAccountTarget: _privateTarget, ...properties } = branch.properties ?? {};
+        return { ...branch, properties };
+    }),
+};
 // The Session owner validated this failure when it answered. Copying its reason lists into stored rows would
 // need a new Collection version for every reason added to them.
 const startFailureSchema: PluginJsonSchema = {
@@ -1177,12 +1186,23 @@ export const SessionPullRequestConfiguredFixCustodySchema = {
     },
 };
 
+function storedCause(cause: unknown): unknown {
+    if (typeof cause !== 'object' || cause === null || !('connectedAccountTarget' in cause)) return cause;
+    const { connectedAccountTarget: _privateTarget, ...stored } = cause;
+    return stored;
+}
+
+function storedSingle<T extends LiveSingle>(result: T): T {
+    return 'failureCause' in result && result.failureCause !== undefined
+        ? { ...result, failureCause: storedCause(result.failureCause) } : result;
+}
+
 export function persistConfiguredFixResult(parsed: ProtocolSchemaOutput<typeof SessionMessageSendResultV1ProtocolSchema>): PersistedConfiguredFixResult {
     const result: LiveResult = parsed;
-    const persisted: PersistedResultDto = !('kind' in result) ? result : { kind: result.kind, results: result.results.map(({ target, result: leaf }) => {
-        if (leaf.ok) return { target, result: leaf };
+    const persisted: PersistedResultDto = !('kind' in result) ? storedSingle(result) : { kind: result.kind, results: result.results.map(({ target, result: leaf }) => {
+        if (leaf.ok) return { target, result: { ...leaf, result: storedSingle(leaf.result) } };
         const { failureCause, ...failure } = leaf;
-        return { target, result: { ...failure, ...(failureCause === undefined ? {} : { cause: failureCause }) } };
+        return { target, result: { ...failure, ...(failureCause === undefined ? {} : { cause: storedCause(failureCause) }) } };
     }) };
     // Renaming one key preserves the live parser's strict-JSON guarantee.
     return persisted as PersistedConfiguredFixResult;
