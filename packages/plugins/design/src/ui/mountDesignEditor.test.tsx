@@ -5577,7 +5577,7 @@ describe('Studio tools on a brand-new Work', () => {
         heading.dispatchEvent(new FocusEvent('blur'));
     });
 
-    it.each(['same frame', 'changed sibling', 'unchanged sibling'] as const)('keeps waiting checkout text safe after adopting an Agent edit (%s)', async target => {
+    it.each(['same frame', 'open text', 'changed sibling', 'unchanged sibling'] as const)('keeps waiting checkout text safe after adopting an Agent edit (%s)', async target => {
         const { ref, opened, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture();
         const reading = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
@@ -5604,9 +5604,15 @@ describe('Studio tools on a brand-new Work', () => {
         const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
         await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
         await reading.promise;
-        const editedId = target === 'same frame' ? frameId : siblingId;
+        const sameFrame = target === 'same frame' || target === 'open text';
+        const editedId = sameFrame ? frameId : siblingId;
         const headingElement = () => checkoutLayer(studio.host, editedId, 'h1[data-sc-layer]');
-        await typeCheckoutHeading(headingElement(), 'Local checkout');
+        if (target === 'open text') {
+            await act(async () => {
+                headingElement().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                headingElement().textContent = 'Local checkout';
+            });
+        } else await typeCheckoutHeading(headingElement(), 'Local checkout');
         if (target === 'changed sibling') {
             const peer = structuredClone(opened.work.frames[siblingId]!.layerTree);
             const text = Object.values(peer.nodes).find(node => node.kind === 'text')!;
@@ -5618,6 +5624,8 @@ describe('Studio tools on a brand-new Work', () => {
         const stored = async (id: string) => Object.values((await read()).work.frames[id]!.layerTree.nodes)
             .find(node => node.kind === 'text');
         await studio.settle();
+        if (target === 'open text') await act(async () => headingElement().dispatchEvent(new FocusEvent('blur')));
+        await studio.settle();
         expect(await stored(frameId)).toMatchObject({ text: 'Agent pricing' });
         if (target === 'unchanged sibling') {
             await vi.waitFor(async () => expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' }));
@@ -5626,7 +5634,7 @@ describe('Studio tools on a brand-new Work', () => {
         await vi.waitFor(async () => {
             if (!studio.button('Refresh')) expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' });
         });
-        const peerText = target === 'same frame' ? 'Agent pricing' : 'Peer checkout';
+        const peerText = sameFrame ? 'Agent pricing' : 'Peer checkout';
         expect(await stored(editedId)).toMatchObject({ text: peerText });
         await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
         expect(headingElement().textContent).toBe('Local checkout');
@@ -7624,6 +7632,32 @@ describe('Studio editing commands', () => {
         await act(async () => retry!.run());
         expect(f.persist).toHaveBeenCalledOnce();
         expect(Object.keys(f.scene().frames)).toHaveLength(startingFrames.length + 1);
+    });
+
+    it.each(['the same text', 'another text of the frame'] as const)('asks before an open text replaces what somebody else saved meanwhile in %s', async place => {
+        const f = await studio({ observeSaves: 'plain', device: true });
+        const id = layerIdByName(f.scene(), f.frameId, 'Headline');
+        const otherId = layerIdByName(f.scene(), f.frameId, 'Subhead');
+        const textOf = (layer: string) => (f.nodes()[layer] as { children: string[] }).children[0]!;
+        const peerText = place === 'the same text' ? textOf(id) : textOf(otherId);
+        const headline = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+        await act(async () => {
+            headline().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            headline().textContent = 'Typed here';
+        });
+        await f.saveObservedText(peerText, 'Saved by somebody else', { kind: 'person', accountId: 'collaborator' });
+        await act(async () => f.publishRevision());
+        expect(headline().textContent).toBe('Typed here');
+        await act(async () => headline().dispatchEvent(new FocusEvent('blur')));
+        expect(f.nodes()[peerText]).toMatchObject({ text: 'Saved by somebody else' });
+        if (place === 'the same text') {
+            expect(f.status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> };
+            await act(async () => retry.run());
+        }
+        expect(f.nodes()[textOf(id)]).toMatchObject({ text: 'Typed here' });
+        expect(f.waitingEditCount()).toBe(0);
     });
 
     it('reopens a saved rebased text edit without overwriting newer text', async () => {

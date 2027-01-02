@@ -4985,13 +4985,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return;
       }
     }
+    // Typed on the text before somebody else's: sent as such, so theirs is replaced only after Retry says so.
+    const textChangedMeanwhile = editOptions?.textChangedMeanwhile === true;
+    // Read at each use: a save before this one advances the frame's revision.
+    const editedRevision = () => textChangedMeanwhile ? frame.frameRevision - 1 : frame.frameRevision;
     const entry = local && { frameId, inverse: local.inverse,
       allowLocked: designLayerInversePassesLock(local.inverse, local.work.frames[frameId]?.layerTree) };
     if (repo?.failure) {
       if (entry) layerHistory.record(entry);
     } else {
-      if (entry) repo?.pendingEdits.set(entry, false);
-      const kept = local && !repo ? waitingEdits.keep({ frameId, frameRevision: frame.frameRevision, operations, inverse: local.inverse }, restored?.id) : undefined;
+      if (entry) repo?.pendingEdits.set(entry, textChangedMeanwhile);
+      const kept = local && !repo ? waitingEdits.keep({ frameId, frameRevision: editedRevision(), operations, inverse: local.inverse }, restored?.id) : undefined;
       let recordedDraftHistory = false;
       const send: SaveWrite = async (snapshot, refuse, retrying, keepReopen) => {
         if (entry && repo?.pendingEdits.get(entry)) throw new PluginError({ code: 'version_mismatch' });
@@ -5010,7 +5014,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           throw new PluginError({ code: 'version_mismatch', message: 'The Design work changed. Open the latest version to continue.',
             details: { frameRevision: previous.frameRevision } });
         }
-        await writeLayers(snapshot, frameId, repo || replaceFrame ? previous.frameRevision : frame.frameRevision,
+        await writeLayers(snapshot, frameId, repo || replaceFrame ? previous.frameRevision : editedRevision(),
           operations, refuse, {
             optimistic, parameterRenameShown: Boolean(local), allowLocked, recordedDraftHistory, replaying, keepReopen,
             onAcknowledged: kept?.saved,

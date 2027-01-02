@@ -408,7 +408,11 @@ export type DesignCanvasEditorProps = Readonly<{
 }>;
 
 /** `allowLocked`: the person confirmed changing a Brand lock (the Action asks before it writes). */
-export type DesignEditOptions = Readonly<{ allowLocked?: boolean }>;
+export type DesignEditOptions = Readonly<{
+  allowLocked?: boolean;
+  /** Somebody else changed this text while it was typed in. */
+  textChangedMeanwhile?: boolean;
+}>;
 export type DesignImageInsertResult = readonly string[] | Readonly<{ review: DesignAssetImportItem }> | undefined;
 
 /** One way to share the Work (the live Work, a frozen preview), chosen from the Share menu. */
@@ -3146,7 +3150,7 @@ type CanvasProps = {
   selectedViewportRef: React.MutableRefObject<{ frameId: string; id: string } | undefined>;
   stylesOf: (frameId: string) => DesignStylesOf;
   onSelect: (frameId: string | null, layerIds: readonly string[], viewportId?: string, intent?: 'replace' | 'toggle' | 'add') => void;
-  onEdit: (frameId: string, operations: DesignLayerEditV1[]) => void;
+  onEdit: (frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void;
   onPress: (press: CanvasPress) => void;
   /** Picture files dropped on the canvas, with the point of the frame under them. */
   onDropFiles?: ((files: readonly File[], hit: CanvasPress['hit']) => void) | undefined;
@@ -3766,12 +3770,9 @@ function Canvas(props: CanvasProps) {
       if (latest.current.readOnly || !current || latest.current.readOnlyFrameIds?.has(current.placement.frameId)) return false;
       const frame = latest.current.work.frames[current.placement.frameId];
       const layer = frame?.layerTree.nodes[layerId];
-      if (
-        layer?.kind !== 'element' ||
-        layer.children.length !== 1 ||
-        frame?.layerTree.nodes[layer.children[0]!]?.kind !== 'text'
-      )
-        return false;
+      if (layer?.kind !== 'element' || layer.children.length !== 1) return false;
+      const opened = frame?.layerTree.nodes[layer.children[0]!];
+      if (!frame || opened?.kind !== 'text') return false;
       const node = current.renderer.layerElement(layerId) as HTMLElement | null;
       if (!node) return false;
       if (editing.current?.placementKey === key && editing.current.layerId === layerId) return true;
@@ -3792,9 +3793,11 @@ function Canvas(props: CanvasProps) {
         const text = node.textContent ?? '';
         detach();
         if (text === before) return;
+        const now = latest.current.work.frames[current.placement.frameId]?.layerTree.nodes[layer.children[0]!];
+        const changedMeanwhile = now?.kind === 'text' && now.text !== opened.text && now.text !== text;
         latest.current.onEdit(current.placement.frameId, [
           { op: 'set_text', nodeId: layer.children[0]!, text },
-        ]);
+        ], changedMeanwhile ? { textChangedMeanwhile: true } : undefined);
       };
       // Escape ends typing and keeps the text; the next Escape clears the selection.
       const onKey = (event: KeyboardEvent) => {
