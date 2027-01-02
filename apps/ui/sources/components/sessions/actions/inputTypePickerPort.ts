@@ -95,6 +95,7 @@ export function createInputTypePickerPort(host: InputTypePickerPortHost): HostIn
                 }];
             });
             const current = readActionInputOptionValue(request.value);
+            const opened = 'hostType' in inputType ? null : host.resolveType(inputType, field);
             const result = await invokeInputTypePicker({
                 field: {
                     ...field,
@@ -112,7 +113,12 @@ export function createInputTypePickerPort(host: InputTypePickerPortHost): HostIn
                 },
             });
             if (result.status === 'selected') return { status: 'selected', value: result.value };
-            if (result.status === 'cancelled') return { status: 'cancelled' };
+            if (result.status === 'cancelled') {
+                // The plugin was replaced or its computer left while the picker was open: nobody cancelled.
+                return request.signal.aborted && opened && !('hostType' in inputType)
+                    && host.resolveType(inputType, field)?.occurrenceId !== opened.occurrenceId
+                    ? { status: 'error', message: describePickerError('input_type_retired') } : { status: 'cancelled' };
+            }
             return { status: 'error', message: describePickerError(result.reasonCode) };
         },
     };

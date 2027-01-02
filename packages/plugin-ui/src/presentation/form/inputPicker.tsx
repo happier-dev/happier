@@ -98,7 +98,7 @@ export function useHappierInputPickerPort(): HappierInputPickerPort | null {
 export type HappierInputPickerState = Readonly<{
   /** Null when this field has no admitted picker; the field keeps its ordinary control. */
   affordance: HappierInputPickerAffordance | null;
-  /** The last attempt's field error, cleared by the next attempt. */
+  /** The last attempt's field error, cleared by the next attempt or another value. */
   error: string | null;
   /** Opens the picker. Resolves once it settles; the field's value changes only on `selected`. */
   open: () => Promise<void>;
@@ -123,6 +123,7 @@ export function useHappierInputPicker(input: Readonly<{
   const latest = useRef(input);
   latest.current = input;
   const currentValue = readActionInputOptionValue(input.value);
+  const currentValueKey = currentValue === undefined ? null : actionInputOptionValueKey(currentValue);
   // Authors may replace Form hints without replacing the host port.
   // Resolved choices are supplied when opening and can refresh while the picker is in use.
   const contextSnapshot = [
@@ -131,7 +132,7 @@ export function useHappierInputPicker(input: Readonly<{
     input.field.inputType && ('hostType' in input.field.inputType
       ? ['host', input.field.inputType.hostType, input.field.inputType.hostType === 'usageQuery' ? input.field.inputType.field : undefined]
       : ['plugin', input.field.inputType.pluginId, input.field.inputType.localId]),
-    currentValue === undefined ? null : actionInputOptionValueKey(currentValue),
+    currentValueKey,
     input.field.options,
     input.field.optionsSourceId,
     input.field.connectedAccountOptions,
@@ -159,6 +160,8 @@ export function useHappierInputPicker(input: Readonly<{
     attempt.current?.abort();
     attempt.current = null;
   }, [pick, contextKey]);
+  // Another value, however it was chosen, answers the last attempt's error.
+  useEffect(() => setError(null), [currentValueKey]);
   const controlRef = useCallback((instance: HappierFocusable | null) => {
     // The pressable releases its handle while busy; keep the last live one for the return.
     if (instance !== null) controlNode.current = instance;
@@ -173,7 +176,11 @@ export function useHappierInputPicker(input: Readonly<{
     const result = await port.pick({ field, value, ...(options === undefined ? {} : { options }), signal: controller.signal })
       .catch((): HappierInputPickerResult => ({ status: 'cancelled' }));
     if (controller.signal.aborted || attempt.current !== controller) {
-      if (mounted.current && attempt.current === null) restoreFocus(controlNode.current);
+      if (mounted.current && attempt.current === null) {
+        // The host took the picker away while it was open; it says why.
+        if (result.status === 'error') setError(result.message);
+        restoreFocus(controlNode.current);
+      }
       return;
     }
     attempt.current = null;

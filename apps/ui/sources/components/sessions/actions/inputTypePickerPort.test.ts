@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { t } from '@/text';
 import { createInputTypePickerPort, resolveSemanticInputTypePickerReference } from './inputTypePickerPort';
 import type { ResolvedInputTypeV1 } from '@happier-dev/protocol/inputs/runtime';
 import type { PluginUiInputTypeProjection } from '@/sync/domains/plugins/ui/projection';
@@ -71,6 +72,22 @@ describe('native reference input picker projection', () => {
     expect(await port.pick({ field: { ...field, options: [] }, value: undefined, options: [], signal })).toMatchObject({ status: 'error' });
     expect(await port.pick({ field: { ...field, optionsSourceId: 'repositories' }, value: undefined, options: [], signal })).toMatchObject({ status: 'error' });
     expect(await port.pick({ field, value: undefined, options: [{ value: 'other', label: 'Other' }], signal })).toMatchObject({ status: 'error' });
+  });
+
+  it.each([['its computer left', null], ['the plugin was updated', 'next'], ['the form closed it', 'current']] as const)(
+    'answers an aborted picker by what became of its type: %s', async (_case, after) => {
+    const identity = { pluginId: 'test.inputs', localId: 'repository' };
+    let occurrenceId: string | null = 'current';
+    const controller = new AbortController();
+    const port = createInputTypePickerPort({
+      resolveType: () => occurrenceId === null ? null : { identity, occurrenceId, definition: {
+        id: identity.localId, title: 'Repository', semantic: 'repository', valueSchema: { type: 'string' }, picker: 'browse' } },
+      canOpenPicker: () => true,
+      openPicker: async () => { occurrenceId = after; controller.abort(); return { kind: 'cancelled' }; },
+    });
+    expect(await port.pick({ field: { path: 'repository', title: 'Repository', inputType: identity },
+      value: undefined, signal: controller.signal }))
+      .toEqual(after === 'current' ? { status: 'cancelled' } : { status: 'error', message: t('inputPicker.retired') });
   });
 
   it('keeps a declared Resource inventory fail-closed when empty or unavailable', async () => {

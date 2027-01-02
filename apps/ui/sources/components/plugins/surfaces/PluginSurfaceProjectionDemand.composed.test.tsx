@@ -787,6 +787,7 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     const optionsReads: string[] = [];
     const machines = Array.from({ length: options.browseMachines ?? (options.widgetPlacement ? 1 : 20) }, (_, index) => createMachineFixture({ id: `fleet-${String(index).padStart(2, '0')}`,
         activeAt: options.browseMachines ? Date.now() - index * 1000 : options.channels ? Date.now() : 0, storageMode: 'plain',
+        ...(options.browseMachines ? { presenceProtocolVersion: 1 } : {}),
         ...(options.firstMachineOffline && index === 0 ? { active: false } : {}) }));
     const optionsBoundary = options.browseMachines ? await createExternalActionAccountHttpBoundary({
         serverUrl, serverIdentityId, accountId, machineId: machines[0]!.id,
@@ -1549,6 +1550,22 @@ it.each([1, 2] as const)('keeps Widget setup Browse open when the shell selects 
         await act(async () => picker[0]!.props.onSettle({ kind: 'completed', input: { pullRequest: 17 } }));
         await press;
         await waitForHomeGovernance(() => expect(readField().props.value).toEqual({ pullRequest: 17 }));
+        const said = () => tree!.tree.root.findAll(node => node.props.message === t('inputPicker.retired')).length;
+        expect(said()).toBe(0);
+        await act(async () => { press = browse()!.props.onPress(); });
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(tree!.tree.root.findAll(node => node.props.surface?.contribution?.localId === 'comparison'
+                && typeof node.props.onSettle === 'function')).toHaveLength(1);
+        });
+        // The computers go away while the window is open: the field says so, and keeps its value.
+        await act(async () => { storage.getState().applyMachineActivityUpdates(
+            machines.map(machine => ({ id: machine.id, active: false, activeAt: Date.now() })), { sourceServerId: serverId }); });
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(said()).toBeGreaterThan(0);
+        });
+        expect(readField().props.value).toEqual({ pullRequest: 17 });
     } finally {
         await act(async () => { tree?.unmount(); });
         disposeModuleLoader();

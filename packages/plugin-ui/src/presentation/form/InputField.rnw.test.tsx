@@ -294,6 +294,27 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
       expect(onChange).toHaveBeenCalledExactlyOnceWith('tokens');
     } finally { view.unmount(); }
   });
+  it('says why when the host takes an open picker away', async () => {
+    const message = 'The plugin was updated.';
+    const pick: HappierInputPickerPort['pick'] = request => new Promise(resolve =>
+      request.signal.addEventListener('abort', () => resolve({ status: 'error', message })));
+    const field = { ...metric, inputType: { pluginId: 'com.acme.inputs', localId: 'metric' } };
+    const render = (port: HappierInputPickerPort, value?: string) =>
+      <HappierInputPickerProvider port={port}>
+        <HappierInputField field={field} value={value} options={two} optionsStatus="ready"
+          onChange={vi.fn()} frame="none" theme={theme} testID="metric" />
+      </HappierInputPickerProvider>;
+    const view = mountThroughReactNativeWeb(render({ describe: () => ({ label: 'Browse…' }), pick }));
+    try {
+      await act(async () => view.container.querySelector<HTMLElement>('[data-testid="metric-picker"]')!.click());
+      await view.render(render({ describe: () => null, pick: async () => ({ status: 'cancelled' }) }));
+      await act(async () => {});
+      expect(view.container.textContent).toContain(message);
+      // Choosing from the field's own list answers it.
+      await view.render(render({ describe: () => null, pick: async () => ({ status: 'cancelled' }) }, 'tokens'));
+      expect(view.container.textContent).not.toContain(message);
+    } finally { view.unmount(); }
+  });
   it('does not offer a picker whose choices failed to load: Browse waits for Retry', async () => {
     const port: HappierInputPickerPort = {
       describe: () => ({ label: 'Browse…' }),

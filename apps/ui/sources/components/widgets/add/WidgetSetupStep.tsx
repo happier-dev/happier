@@ -11,7 +11,7 @@ import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs';
 import { readInputOptionsDependencyPath } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { useInputFieldOptions, type InputFieldOptionsRequest } from '@/components/sessions/actions/useInputFieldOptions';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellMachineProjectionPublication, useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -42,6 +42,8 @@ import {
     type WidgetSetupOpenOutcome,
 } from './widgetSetupModel';
 import { isNothingToChoose } from './optionSourceEmptyState';
+
+const subscribeToNoProjections = () => () => {};
 
 /** The preview well keeps one height while inputs change, so the step never jumps under the pointer. */
 const PREVIEW_MIN_HEIGHT_PX = 168;
@@ -176,6 +178,10 @@ export function WidgetSetupStep(props: Readonly<{
         pluginUiProjection: value.pluginUiProjection,
         accountLifetime: value.accountLifetime,
     }));
+    // The Account's only computer keeps its name after it left; its choices and picker went with it.
+    const machineProjections = useAppShellMachineProjectionPublication();
+    const machineLeft = React.useSyncExternalStore(machineProjections?.subscribe ?? subscribeToNoProjections,
+        () => machineProjections?.getSnapshot().projectionUnion.phase === 'retainedOffline', () => false);
     const optionServerId = selectedSession?.serverId ?? props.serverId;
     const requests = React.useMemo<InputFieldOptionsRequest[]>(() => setup.fields.map(({ field, viewer }) => ({
         ...setup.optionsContext?.(draft, field),
@@ -190,7 +196,7 @@ export function WidgetSetupStep(props: Readonly<{
         initialCallerContext: draft === setup.initial ? props.callerContext : undefined,
         ...(optionServerId ? { serverId: optionServerId } : {}),
         ...(selectedSession ? { sessionId: selectedSession.sessionId } : {}),
-        ...(!selectedSession ? { pluginUiMachineId: appRuntime.machineId, pluginUiProjection: appRuntime.pluginUiProjection,
+        ...(!selectedSession ? { pluginUiMachineId: machineLeft ? null : appRuntime.machineId, pluginUiProjection: appRuntime.pluginUiProjection,
             accountLifetime: appRuntime.accountLifetime } : {}),
     });
 
