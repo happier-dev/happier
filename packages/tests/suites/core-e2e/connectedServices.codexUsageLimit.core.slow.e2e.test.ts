@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DAEMON_LOG_SUFFIX } from '../../../../apps/cli/src/utils/logs/logRetention';
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRpcParamsSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
-import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { readSessionUsageLimitWaitFromMetadata, SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { callMachineRpc } from '../../../../apps/cli/src/session/transport/rpc/machineRpc';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
@@ -50,7 +53,13 @@ const accountLimit = (message: string) => ({
 type NativeTurnError = Readonly<{ message: string; codexErrorInfo: string | null; additionalDetails: null; misalignment: null }>;
 type Attempt = Readonly<{ profileId: string; prompt: string }>;
 const attempts: Attempt[] = [];
-const refusals = new Map<string, () => NativeTurnError>();
+type NativeRateLimitRefusal = NativeTurnError & Readonly<{
+  rateLimitNotification?: { rateLimits: { limitId: string; primary: {
+    usedPercent: number; windowDurationMins: number; resetsAt: number;
+  } } };
+}>;
+const refusals = new Map<string, () => NativeRateLimitRefusal | null>();
+let recoverableAccount: { profileId: string; resetAtMs: number } | undefined;
 let stopPoolReset: number | undefined;
 
 let vendor: Awaited<ReturnType<typeof startFakeTokenServer>>;
@@ -62,7 +71,15 @@ const features = {
 
 beforeAll(async () => {
   vendor = await startFakeTokenServer({
-    respond: ({ path, body }) => {
+    respond: ({ path, body, headers }) => {
+      if (path.endsWith('/wham/usage') && recoverableAccount && Date.now() >= recoverableAccount.resetAtMs
+        && headers.authorization === `Bearer access-${recoverableAccount.profileId}`) {
+        return { status: 200, body: { plan_type: 'plus', rate_limit: {
+          allowed: true, limit_reached: false,
+          primary_window: { used_percent: 10, limit_window_seconds: 18_000,
+            reset_at: Math.ceil(Date.now() / 1000) + 18_000 },
+        } } };
+      }
       // Only the Stop scenario supplies a quota snapshot. Other scenarios
       // exercise recovery using inference refusals alone.
       if (path.endsWith('/wham/usage') && stopPoolReset !== undefined) {
@@ -76,8 +93,8 @@ beforeAll(async () => {
       if (!accessToken?.startsWith('access-')) return { status: 401, body: {} };
       const profileId = accessToken.slice('access-'.length);
       attempts.push({ profileId, prompt });
-      const refusal = refusals.get(profileId);
-      return refusal ? { status: 429, body: refusal() } : { status: 200, body: {} };
+      const refusal = refusals.get(profileId)?.();
+      return refusal ? { status: 429, body: refusal } : { status: 200, body: {} };
     },
   });
   fixture = await startConnectedServicesCodexDaemon({
@@ -285,6 +302,93 @@ it('continues a temporary Codex throttle on the same sign-in', async () => {
 });
 
 let manualWaitSettings: Promise<number> | undefined;
+
+it('resumes one connected Codex account at the reset reported by a native notification', async () => {
+  const profileId = 'native-reset-work';
+  await createConnectedServiceProfile({ fixture, serviceId, profileId, providerEmail: `${profileId}@example.test` });
+  await (manualWaitSettings ??= upsertEncryptedAccountSettingsV2({
+    baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, secret: fixture.accountSecret,
+    settings: { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } },
+  }));
+  const spawned = await spawnConnectedCodexSession(fixture, randomUUID(), {
+    profileId, chatgptTurnUrl: new URL('/turn', vendor.tokenUrl).href, persistThreadRollouts: true,
+  });
+  expect(spawned.status, JSON.stringify(spawned.data)).toBe(200);
+  const sessionId = spawned.data.sessionId;
+  if (!sessionId) throw new Error('The Codex Session did not start');
+  const readSession = () => fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId);
+  const readWait = async () => {
+    const response = await fetchJson(`${fixture.serverBaseUrl}${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(sessionId)}`, {
+      headers: { authorization: `Bearer ${fixture.auth.token}` },
+    });
+    expect(response.status).toBe(200);
+    return SessionUsageLimitWaitPageV1Schema.parse(response.data).waits[0];
+  };
+
+  await sendUserMessage({ fixture, sessionId, text: 'Warm up before reaching the account limit.' });
+  await waitForApi(async () => (await readSession()).latestTurnStatus === 'completed',
+    { timeoutMs: 65_000, context: 'the initial Codex reply' });
+  const resetsAt = Math.ceil(Date.now() / 1000) + 20;
+  const resetAtMs = resetsAt * 1000;
+  recoverableAccount = { profileId, resetAtMs };
+  let earlyRequests = 0;
+  refusals.set(profileId, () => {
+    if (Date.now() >= resetAtMs) return null;
+    earlyRequests += 1;
+    return {
+      ...accountLimit('You’ve hit your usage limit.'),
+      rateLimitNotification: { rateLimits: {
+        limitId: 'codex', primary: { usedPercent: 100, windowDurationMins: 300, resetsAt },
+      } },
+    };
+  });
+  onTestFinished(() => {
+    refusals.delete(profileId);
+    recoverableAccount = undefined;
+  });
+  await sendUserMessage({ fixture, sessionId, text: 'Finish the interrupted message.' });
+  await waitForApi(async () => (await readSession()).latestTurnStatus === 'failed',
+    { timeoutMs: 65_000, context: 'the native rate-limit failure' });
+  await waitForApi(async () => (await readWait())?.status === 'armed',
+    { timeoutMs: 12_000, context: 'the Wait armed by the native reset notification' });
+  expect(await readWait()).toMatchObject({ sessionId, status: 'armed', dueAtMs: resetAtMs });
+  const { presentation } = await openSessionForRead({
+    rawSession: await readSession(), accountEncryptionMode: 'e2ee',
+    credentials: { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
+  });
+  expect(readSessionUsageLimitWaitFromMetadata(presentation.metadata)).toMatchObject({
+    resetAtMs, nextCheckAtMs: resetAtMs,
+  });
+  const failed = await readSession();
+  try {
+    await waitForApi(async () => {
+      const session = await readSession();
+      return session.latestTurnStatus === 'completed' && session.latestTurnId !== failed.latestTurnId;
+    }, { timeoutMs: 65_000, context: 'the scheduled Codex continuation completing at reset' });
+  } catch (error) {
+    const { latestTurnStatus } = await readSession();
+    const intent = await readRuntimeAuthRecoveryIntent({ fixture, sessionId, serviceId, profileId, groupId: null });
+    const logsDir = join(fixture.daemonHomeDir, 'logs');
+    const logs = await Promise.all((await readdir(logsDir)).filter(name => name.endsWith(DAEMON_LOG_SUFFIX))
+      .map(name => readFile(join(logsDir, name), 'utf8')));
+    const recovery = logs.join('\n').split('\n').filter(line => line.includes(sessionId)
+      && line.includes('runtime_auth_recovery_')).slice(-10)
+      .map(line => ({
+        event: /runtime_auth_recovery_\w+/u.exec(line)?.[0],
+        reason: /"reason":\s*"([a-z_]+)"/u.exec(line)?.[1],
+      }));
+    throw new Error(JSON.stringify({
+      latestTurnStatus, wait: (await readWait())?.status, intent: intent?.status,
+      vendorTurns: attempts.filter(attempt => attempt.profileId === profileId).length, recovery,
+    }), { cause: error });
+  }
+  expect(earlyRequests).toBe(1);
+  expect(attempts.filter(attempt => attempt.profileId === profileId).map(attempt => attempt.prompt.trimEnd())).toEqual([
+    expect.stringMatching(/Warm up before reaching the account limit\.$/),
+    expect.stringMatching(/Finish the interrupted message\.$/),
+    expect.stringMatching(/(?:Continue where you left off\.?|Finish the interrupted message\.)$/),
+  ]);
+});
 
 it.each(['free', 'limited', 'past-old-reset'] as const)('continues before older queued Codex messages with %s', async scenario => {
   const account = `manual-wait-working-${scenario}`;

@@ -1590,6 +1590,97 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }));
   });
 
+  it.each(['single account', 'error reset', 'switched account', 'pool', 'native helper'] as const)(
+    'uses only attributable native rate-limit evidence for a connected turn (%s)', async (scenario) => {
+      const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-turn-reset-'));
+      const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+      const serviceId = 'happier.agent.codex/openai-codex';
+      const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+      const selection = scenario === 'pool'
+        ? { kind: 'group', serviceId, activeProfileId: 'work', groupId: 'pool', generation: 1 }
+        : { kind: 'profile', serviceId, profileId: 'work' };
+      const runtime = createRuntime({
+        connectedAccountService: service,
+        processEnv: {
+          CODEX_HOME: codexHome,
+          HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ ...selection, credentialRevision }]),
+        },
+      });
+      const events: CodexAppServerEvent[] = [];
+      runtime.events.subscribe(event => events.push(event));
+      try {
+        await writeFile(join(codexHome, 'auth.json'), JSON.stringify({
+          tokens: { access_token: 'fixture-work-access', account_id: 'acct_work' },
+        }));
+        clientState.setAccountReadResult({ account: { type: 'chatgpt', planType: 'plus', id: 'acct_work' } });
+        await runtime.send({ v: 1, text: 'Finish the limited turn' }, { turnId: 'codex-turn-connected-reset' });
+        const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+        const expectedReset = scenario === 'single account' || scenario === 'error reset' ? resetsAt * 1000 : null;
+        if (scenario === 'native helper') {
+          emitNotification('item/started', {
+            threadId: 'thread-1', turnId: 'turn-1',
+            item: { type: 'subAgentActivity', kind: 'started', agentThreadId: 'helper-thread' },
+          });
+          await clientState.handlers.get('turn/started')?.({
+            threadId: 'helper-thread', turn: { id: 'helper-turn' },
+          });
+          expect(events).toContainEqual(expect.objectContaining({
+            kind: 'tool-call', toolName: 'SubAgent', toolInput: expect.objectContaining({ threadId: 'helper-thread' }),
+          }));
+        }
+        if (scenario !== 'error reset') {
+          emitNotification('account/rateLimits/updated', { rateLimits: {
+            limitId: 'codex',
+            primary: { usedPercent: 100, windowDurationMins: 300, resetsAt },
+            secondary: { usedPercent: 40, windowDurationMins: 10_080, resetsAt: resetsAt + 86_400 },
+          } });
+        }
+        if (scenario === 'switched account') {
+          clientState.setAccountReadResult({ account: { type: 'chatgpt', planType: 'plus', id: 'acct_target' } });
+          await expect(runtime.runtimeAuth.apply({
+            serviceId: service.localId,
+            authGeneration: {
+              credential: buildConnectedCodexCredential(), forcedWorkspaceId: 'acct_target', credentialRevision,
+              selection: { kind: 'profile', serviceId: service.localId, profileId: 'target' },
+            },
+          })).resolves.toMatchObject({ ok: true, activeAccountId: 'acct_target' });
+        }
+        const error = {
+          message: "You've hit your usage limit.",
+          codexErrorInfo: 'usageLimitExceeded',
+          ...(scenario === 'error reset' ? { resetsAtMs: resetsAt * 1000 } : {}),
+        };
+        if (scenario === 'native helper') {
+          await clientState.handlers.get('error')?.({
+            threadId: 'helper-thread', turnId: 'helper-turn', willRetry: false, error,
+          });
+          await clientState.handlers.get('turn/completed')?.({
+            threadId: 'helper-thread', turn: { id: 'helper-turn', status: 'failed', error },
+          });
+        }
+        emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: false, error });
+        emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error } });
+        await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toThrow('Codex app-server turn failed.');
+        const failure = events.find(event => event.kind === 'turn-failed');
+        expect(failure).toMatchObject({
+          runtimeAuthClassification: {
+            kind: 'usage_limit',
+            resetsAtMs: expectedReset,
+            ...(scenario === 'switched account' ? { profileId: null }
+              : { profileId: 'work', sourceProviderAccountId: 'acct_work' }),
+          },
+          issue: { usageLimit: { resetAtMs: expectedReset } },
+        });
+        if (scenario === 'switched account') {
+          expect(failure?.runtimeAuthClassification).not.toHaveProperty('sourceProviderAccountId');
+        }
+      } finally {
+        await runtime.dispose();
+        await rm(codexHome, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('gives the person the provider reason of a failed turn and keeps it out of the logs', async () => {
     const reason = 'Provider refused the request: echoed user transcript';
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };

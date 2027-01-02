@@ -3004,7 +3004,16 @@ export function createCodexAppServerRuntime(
       resolveMcpServerName,
     });
     nextClient.registerNotificationHandler('account/rateLimits/updated', (notificationParams) => {
-      if (pendingTurn && !hasManagedAccountUsage()) pendingTurn.rateLimits = notificationParams;
+      const operationIdentity = pendingTurn?.providerOperationIdentity;
+      // The notification has no thread or login. Only a dispatched turn on one
+      // still-current login, without a running native helper, can use it for recovery.
+      if (pendingTurn && (!hasManagedAccountUsage() || (
+        pendingTurn.agentTurnIdObservation.dispatched
+        && operationIdentity?.serviceId === 'openai-codex'
+        && operationIdentity.groupId === null
+        && operationIdentity === latestConnectedServiceRuntimeIdentity
+        && nativeChildren.readRunningChildren().next().done
+      ))) pendingTurn.rateLimits = notificationParams;
       void recordProviderAccountUsageSnapshot(notificationParams, { operationIdentity: null });
     });
     const publishUsageObservation = (observation: CodexTokenUsageRuntimeObservation, notificationParams: unknown, responseBound: boolean): void => {

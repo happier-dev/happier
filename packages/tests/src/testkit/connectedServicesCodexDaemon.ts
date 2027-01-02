@@ -31,7 +31,7 @@ export type FakeTokenServerRequest = Readonly<{
 }>;
 
 export async function startFakeTokenServer(params: Readonly<{
-  respond: (request: FakeTokenServerRequest) => Readonly<{ status: number; body: unknown }> | Promise<Readonly<{ status: number; body: unknown }>>;
+  respond: (request: FakeTokenServerRequest & { headers: IncomingMessage['headers'] }) => Readonly<{ status: number; body: unknown }> | Promise<Readonly<{ status: number; body: unknown }>>;
 }>): Promise<Readonly<{
   tokenUrl: string;
   requests: () => readonly FakeTokenServerRequest[];
@@ -49,7 +49,7 @@ export async function startFakeTokenServer(params: Readonly<{
       const request = { path: url.pathname, method: req.method ?? 'GET', body };
       requests.push(request);
       try {
-        const response = await params.respond(request);
+        const response = await params.respond({ ...request, headers: req.headers });
         res.statusCode = response.status;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(response.body));
