@@ -55,7 +55,7 @@ async function readSuiteVerdicts(source: SuiteSource, definition: WorkflowDefini
     do {
         const page = await listWorkflowRuns({
             projection: 'membership',
-            filter: { states: ['succeeded', 'failed'], ...(typeof source === 'string' ? { sourceArtifactId: source } : {}) },
+            filter: { states: ['succeeded', 'failed'], order: 'finished_at', ...(typeof source === 'string' ? { sourceArtifactId: source } : {}) },
             ...(repoFile === null ? {} : { repositoryWorkflows: [repoFile] }),
             cursor, limit, ...options,
         });
@@ -89,7 +89,7 @@ async function readSuiteVerdicts(source: SuiteSource, definition: WorkflowDefini
             if (run && !('testSelection' in run.acceptedContext && run.acceptedContext.testSelection)) {
                 const historicalTests = new Map(listWorkflowSuiteTestsV1(run.definition).map(test => [test.id, test.workflowRef]));
                 if (members.some(member => historicalTests.get(member.blockId) === member.workflowRef && !hasVerdict(member))) continue;
-                // An older-created Run may have finished later than this full Run.
+                // What comes after this page finished before this full Run.
                 cursor = undefined;
                 break;
             }

@@ -253,11 +253,15 @@ describe('choosing which tests of a repository suite a start runs', () => {
         const previous = execute.getMockImplementation()!;
         execute.mockImplementation(async (id: string, input: Record<string, unknown>, ...options: unknown[]) => {
             if (id === 'workflow.run.list') {
-                const { cursor } = WorkflowActionInputSchemasV1[id].parse(input);
+                const { cursor, order } = WorkflowActionInputSchemasV1[id].parse(input);
                 const index = cursor === undefined ? 0 : Number(cursor);
+                // Home lists by creation unless the order of finish is asked for.
+                const listed = params.pages.flat();
+                if (order === 'finished_at') listed.sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''));
+                const start = params.pages.slice(0, index).flat().length;
                 return { ok: true, result: WorkflowActionOutputSchemasV1[id].parse({
                     projection: 'membership', metadataByRunId: {},
-                    runs: params.pages[index]!.map(run => projectWorkflowRunMembershipV1({ ...run, sourceArtifactId: saved })),
+                    runs: listed.slice(start, start + params.pages[index]!.length).map(run => projectWorkflowRunMembershipV1({ ...run, sourceArtifactId: saved })),
                     ...(index + 1 < params.pages.length ? { nextCursor: String(index + 1) } : {}),
                 }) };
             }
@@ -310,6 +314,20 @@ describe('choosing which tests of a repository suite a start runs', () => {
         await screen.pressByTestIdAsync(RUN);
         expect(onRun.mock.lastCall?.[4]).toEqual({ kind: 'exact', tests: [{ blockId: 'search' }, ...failedRow.tests] });
         expect(calls('workflow.run.list')).toHaveLength(narrowed ? 2 : 1);
+    });
+
+    it('offers a test that failed after the newest created full Run had passed', async () => {
+        const passed = run(5, 'succeeded', { workflow: SUITE });
+        const createdEarlier = { ...run(6, 'failed', { workflow: SUITE }), finishedAt: '2026-12-29T05:00:00Z' };
+        const { screen, onRun } = await openSavedHistory({
+            pages: [[passed], [createdEarlier]], get: async id => ({ ok: true, result: historicalDetail(id) }),
+            members: new Map<string, typeof recorded.memberResults>([[passed.id, recorded.memberResults.map(member => ({ ...member, outcome: 'passed' as const }))],
+                [createdEarlier.id, recorded.memberResults.filter(member => member.blockId === 'search').map(member => ({ ...member, outcome: 'failed' as const }))]]),
+        });
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('failed'))).not.toBeNull());
+        await screen.pressByTestIdAsync(option('failed'));
+        await screen.pressByTestIdAsync(RUN);
+        expect(onRun.mock.lastCall?.[4]).toEqual({ kind: 'exact', tests: [{ blockId: 'search' }] });
     });
 
     it('reads independent failed row definitions together and keeps the readable retry when one fails', async () => {
