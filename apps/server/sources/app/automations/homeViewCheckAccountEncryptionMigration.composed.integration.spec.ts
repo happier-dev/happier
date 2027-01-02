@@ -533,6 +533,27 @@ it.each([
                 enabled: true, trigger: { kind: "schedule", schedule, advanceRevision: true } }],
         } });
         if (encryptedLateStart) {
+            const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+            const newId = randomUUID();
+            const newTriggerId = randomUUID();
+            const { statusCode, body } = await app.inject({
+                method: "POST", url: "/v3/automations", headers: { "x-test-user-id": accountId },
+                payload: {
+                    automationId: newId, name: "Look into the Home check after switching", enabled: false,
+                    workflowDefinitionId: workflow.workflowDefinitionId, assignments: [],
+                    executionRecipe: { ...workflowRecipe, workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                        kind: "automation_template_payload", material, payload: definition, randomBytes,
+                        writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null }),
+                    }) } },
+                    triggers: [{ triggerId: newTriggerId, trigger: { kind: "pluginEvent", enabled: false,
+                        eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, sourceContractVersion: 1,
+                        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()), observationTransport: { kind: "checkpointedPull" },
+                        homeViewCheck } }],
+                },
+            });
+            expect(statusCode, body).toBe(200);
+            await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: newTriggerId } }))
+                .resolves.toMatchObject({ automationId: newId, definitionEnvelope: locator });
             const at = due - 1000 + 4;
             const companion = await db.automationTrigger.findUniqueOrThrow({ where: companionWhere });
             const triggerId = AutomationTriggerIdSchema.parse(companion.id);

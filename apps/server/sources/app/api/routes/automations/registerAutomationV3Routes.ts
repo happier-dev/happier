@@ -7,6 +7,7 @@ import { admitAutomationTriggerMutationInTx } from '@/app/automations/automation
 import { publishAutomationSourceStatusChangeTx } from '@/app/automations/automationChangePublisher';
 import { dismissSep3415HistoryGapTx } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
+import { automationTriggerHasPrivateDefinitionV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     START_HOME_VIEW_CHECK_RESPONSE_HTTP_PATH_V1, StartHomeViewCheckResponseInputV1Schema, StartHomeViewCheckResponseResultV1Schema,
@@ -643,6 +644,7 @@ export function registerAutomationV3Routes(
             const body = request.body;
             if (accountCurrentness.mode !== "plain" && body.triggers.some(({ trigger }) =>
                 trigger.kind === "pluginEvent"
+                && automationTriggerHasPrivateDefinitionV1(trigger)
                 && !("triggerDefinitionEnvelope" in trigger)
             )) {
                 return sendStoredContentFailure(reply);
@@ -776,6 +778,7 @@ export function registerAutomationV3Routes(
             if (accountCurrentness.mode !== "plain" && body.triggers.some((item) => {
                 const trigger = item.kind === "new" ? item.trigger : item.trigger;
                 return trigger?.kind === "pluginEvent"
+                    && automationTriggerHasPrivateDefinitionV1(trigger)
                     && !("triggerDefinitionEnvelope" in trigger);
             })) {
                 return sendStoredContentFailure(reply);
@@ -877,6 +880,7 @@ export function registerAutomationV3Routes(
         try {
             const body = request.body;
             if (body.trigger.kind === "pluginEvent"
+                && automationTriggerHasPrivateDefinitionV1(body.trigger)
                 && !("triggerDefinitionEnvelope" in body.trigger)
                 && accountCurrentness.mode !== "plain") {
                 return sendStoredContentFailure(reply);
@@ -927,6 +931,7 @@ export function registerAutomationV3Routes(
         try {
             const body = request.body;
             if (body.trigger?.kind === "pluginEvent"
+                && automationTriggerHasPrivateDefinitionV1(body.trigger)
                 && !("triggerDefinitionEnvelope" in body.trigger)
                 && accountCurrentness.mode !== "plain") {
                 return sendStoredContentFailure(reply);
