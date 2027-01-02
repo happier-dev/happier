@@ -1,4 +1,5 @@
 import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import type { SavedAppFeature } from './savedAppFeatures';
 import type { resolveWorkflowSessionProjectCopyPlacement } from './workflowSessionProjectCopy';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowSessionStartApprovalDefaults } from './workflowActionContext';
@@ -812,6 +813,8 @@ type WorkflowSessionStepPromptInput = Readonly<{
   decisionMode?: Parameters<WorkflowStepExecutor>[0]['step']['decisionMode'];
   roleInstructions?: string;
   invocationRecordId?: string;
+  /** The app's saved map, read by the host. Absent or null leaves reading it to the tester. */
+  savedAppFeatures?: readonly SavedAppFeature[] | null;
 }>;
 
 export function renderWorkflowSessionStepInput(params: WorkflowSessionStepPromptInput): string {
@@ -819,9 +822,12 @@ export function renderWorkflowSessionStepInput(params: WorkflowSessionStepPrompt
   return renderSessionStepPrompt(params, review, resolveWorkflowTryItViews(review, params.invocationRecordId));
 }
 
-const EXPLORE_APP_GUIDANCE = `
+/** The saved map goes with the task: a tester's own file tools may need a yes, or not run at all. */
+const exploreSavedMapGuidance = (saved: readonly SavedAppFeature[] | null | undefined) => saved
+  ? saved.length === 0 ? '\n' : `\n\nThis project already has a map of the app. Check each of these saved features in the app. When the observed behavior matches one, reuse its name as name and scenarioId, and reuse its title. Give a new name only to a feature the saved map does not already describe. ${JSON.stringify(saved)}`
+  : `\n\nBefore the first Browser step, read the existing feature pages under ${APP_FEATURE_PAGE_FOLDER}/ if that folder exists. Use those pages as a map and check each feature in the app. When the observed behavior matches a saved feature, reuse that page’s file name without .md as name and scenarioId, and reuse its title. Give a new name only to a feature the saved map does not already describe.`;
 
-Before the first Browser step, read the existing feature pages under ${APP_FEATURE_PAGE_FOLDER}/ if that folder exists. Use those pages as a map and check each feature in the app. When the observed behavior matches a saved feature, reuse that page’s file name without .md as name and scenarioId, and reuse its title. Give a new name only to a feature the saved map does not already describe.
+const EXPLORE_APP_GUIDANCE = `
 Go through the whole app and find each distinct feature. As soon as you finish one, call session.update.post with a short summary and one appFeature, then go on with the next: ${JSON.stringify({
   summary: 'Found: Filter invoices', appFeature: {
     page: { name: 'filter-invoices', title: 'Filter invoices', way: ['Open Invoices', 'Choose Open'], worksWhen: 'Only open invoices are listed', tests: [] },
@@ -897,10 +903,12 @@ function renderSessionStepPrompt(
 
 Try only these expectations on this retry. This list overrides any earlier list of what to try. Keep the person's other test instructions. Keep each scenarioId, targetId, row and stepId in the report. An entry with a reason and no steps is a first try of that feature on that target. Report the steps you try there under that scenarioId and targetId: ${JSON.stringify(review.tryItRetry)}`
     : params.input.text;
-  const featureGuidance = review?.tryItRetry ? '' : tryIt?.exploreApp ? EXPLORE_APP_GUIDANCE : tryIt?.chosenFeatures?.length
+  const featureGuidance = review?.tryItRetry ? '' : tryIt?.exploreApp ? exploreSavedMapGuidance(params.savedAppFeatures) + EXPLORE_APP_GUIDANCE : tryIt?.chosenFeatures?.length
     ? `\n\nTry these chosen features. Use each name without .md as scenarioId in the report: ${JSON.stringify(tryIt.chosenFeatures)}.`
     : review?.chooseFeatures
-      ? `\n\nBefore the first Browser step, check if this project has feature pages under ${APP_FEATURE_PAGE_FOLDER}/. Read the relevant pages only if any exist. Choose the features this change touches. Write your first answer as one JSON line, starting with {"chosenFeatures": and containing a list of {name,title,reason}. Use the feature name without .md both as name in that list and as scenarioId in the report. If there are no relevant pages, use an empty list and try the app as usual. Repeat that same JSON line immediately before the final report JSON.`
+      ? `\n\n${params.savedAppFeatures
+        ? `This project’s saved features of the app: ${JSON.stringify(params.savedAppFeatures)}.`
+        : `Before the first Browser step, check if this project has feature pages under ${APP_FEATURE_PAGE_FOLDER}/. Read the relevant pages only if any exist.`} Choose the features this change touches. Write your first answer as one JSON line, starting with {"chosenFeatures": and containing a list of {name,title,reason}. Use the feature name without .md both as name in that list and as scenarioId in the report. If there are no relevant pages, use an empty list and try the app as usual. Repeat that same JSON line immediately before the final report JSON.`
       : '';
   const text = withWorkflowRoleInstructions(task + featureGuidance, params.roleInstructions);
   const reviewGuidance = review && !tryIt
@@ -939,6 +947,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
   /** Frozen role block rendered by ORC's canonical role renderer. */
   resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined | Promise<string | undefined>;
   workDepth?: number;
+  /** Reads the app's saved map in the step's project. Null when the project is not on this computer. */
+  readSavedAppFeatures?: (params: Parameters<WorkflowStepExecutor>[0]) => Promise<readonly SavedAppFeature[] | null>;
   /** Asks the person before a trigger strangers can write to reaches a Session that changes things by itself. */
   action?: WorkflowActionExecutor;
   /** The host publishes correlated structured Review output before storing the step result. */
@@ -1427,7 +1437,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         emulation: target.browserViewport,
       };
     });
-    const text = renderSessionStepPrompt({ input: params.input, result: params.step.result,
+    const savedAppFeatures = review && !review.tryItRetry && (review.tryIt?.exploreApp || review.chooseFeatures)
+      ? await deps.readSavedAppFeatures?.(params) : undefined;
+    const text = renderSessionStepPrompt({ input: params.input, result: params.step.result, savedAppFeatures,
       ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
       roleInstructions: await deps.resolveRoleInstructions?.(params, prepared.existing) }, review, assignedViews, repairTargets);
     const sidecars = {

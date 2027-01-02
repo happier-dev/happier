@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -47,6 +50,12 @@ afterEach(() => vi.restoreAllMocks());
 describe('production Review round lifecycle', () => {
   it.each(['native cancellation', 'computer unavailable'] as const)('settles an active App exploration after Stop with %s', async stop => {
     const computerUnavailable = stop === 'computer unavailable';
+    const repo = await mkdtemp(join(tmpdir(), 'happier-explored-app-'));
+    onTestFinished(() => rm(repo, { recursive: true, force: true }));
+    await mkdir(join(repo, '.happier/app'), { recursive: true });
+    await writeFile(join(repo, '.happier/app/browse-customers.md'),
+      '# Browse customers\n\nYou know it works when all customers are listed\n\n## The way in\n\n1. Choose Customers\n');
+    await writeFile(join(repo, '.happier/app/half-written.md'), 'No title yet');
     const records = createInMemoryReviewRecordPortV1();
     const reviewerId = 'explorer';
     const { reviewRound } = await records.start({ reviewId: 'live-review', title: 'Review', subjectKind: 'comparison',
@@ -61,7 +70,7 @@ describe('production Review round lifecycle', () => {
     }] };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
       source: { kind: 'inline' }, inputs: { reviewRound }, machineId, executionTarget: { kind: 'session' },
-      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      workspaceTarget: { project: { machineId, directory: repo, checkoutRootPath: repo } },
       origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
     }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
       readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
@@ -72,9 +81,10 @@ describe('production Review round lifecycle', () => {
     }));
     const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope, origin: { kind: 'direct' }, state: 'claimed' });
     const session = createSessionRecordFixture({ id: sessionId, machineId, active: true,
-      encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo',
+      encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: repo,
         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) });
     let invocationRecordId: string | undefined;
+    let askedOfTester = '';
     let lifecycleWhenReadingEvidence: string | undefined;
     let nativeTerminal = false;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -114,7 +124,8 @@ describe('production Review round lifecycle', () => {
       machineAdmissionTransport: async () => { throw new Error('Session input uses the Session transport fixture'); },
       resolveExistingSessionConversation: async () => null, sessionStartup: async () => ({ sessionId }),
       sessionInput: {
-        enqueue: async ({ workflow }) => {
+        enqueue: async ({ workflow, text }) => {
+          askedOfTester = text;
           invocationRecordId = workflow.invocationRecordId;
           return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(workflow) };
         },
@@ -142,7 +153,7 @@ describe('production Review round lifecycle', () => {
       resolveAccountEncryption: async () => ({ kind: 'available', witness }),
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
       isAcceptedAuthorizationCurrent: async () => true,
-      workspaceScm: { inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }), verifyRecordedWorkspace: async () => 'available' },
+      workspaceScm: { inspectLocation: async () => ({ inspection: { rootPath: repo } }), verifyRecordedWorkspace: async () => 'available' },
       onCommittedTransition: () => {}, onReviewEntered: () => {},
     });
     const running = coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
@@ -168,6 +179,9 @@ describe('production Review round lifecycle', () => {
       await running;
     }
     expect(await running).toMatchObject({ state: 'cancelled' });
+    // The tester may not be able to read the project's files, so the saved map comes with its task.
+    expect(askedOfTester).toContain('{"name":"browse-customers","title":"Browse customers","way":["Choose Customers"],"worksWhen":"all customers are listed"}');
+    expect(askedOfTester).toContain('{"name":"half-written"}');
     const row = invocationRecordId && storage.rowById(invocationRecordId);
     if (!row) throw new Error('The explorer did not admit its input');
     const round = (await records.read(reviewRound.reviewId))?.rounds[0];

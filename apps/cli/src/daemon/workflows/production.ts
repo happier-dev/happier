@@ -275,6 +275,7 @@ import {
   workflowConversationUnavailable,
   type WorkflowSessionConversation,
 } from './sessionStepExecutor';
+import { readSavedAppFeatures } from './savedAppFeatures';
 import { isSessionNamedByHeldWorkflowStart, readAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import {
   classifyWorkflowSessionInputResult, observeWorkflowSessionInputResult, WORKFLOW_STEP_STOPPED_WITH_DAEMON,
@@ -6393,6 +6394,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           homeOrigin,
           workDepth: accepted.workDepth,
           resolveRoleInstructions,
+          readSavedAppFeatures: async ({ workspace, signal }) => workspace.machineId === params.machineId
+            ? await readSavedAppFeatures(workspace.directory, signal) : null,
           ...(action ? { action } : {}),
           materializeReview: async input => {
             const context = await detachedRunDeps.buildActionContext({ ...input.params, workDepth: accepted.workDepth });
