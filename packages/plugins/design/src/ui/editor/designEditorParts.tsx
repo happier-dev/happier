@@ -1469,10 +1469,12 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-tquick button.ask{flex:1.2;background:var(--dce-text);color:var(--dce-base)}
 .dce-tquick button.more{flex:none;width:40px}
 .dce-tpill{left:16px;right:16px;bottom:16px;height:64px;border-radius:32px;display:flex;align-items:center;justify-content:space-between;padding:0 6px}
-.dce-tpill button{flex:1;height:52px;min-width:48px;border-radius:26px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--dce-text2)}
+.dce-tpill button{flex:1 1 auto;height:52px;min-width:44px;border-radius:26px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--dce-text2)}
 .dce-tpill button span{font-size:var(--dce-micro-size);line-height:14px;font-weight:var(--dce-medium)}
 .dce-tpill button.on{background:var(--dce-row-sel);color:var(--dce-text)}
 .dce-tpill button.on span{font-weight:var(--dce-semi)}
+/* The longest translated names still stand apart on the narrowest phones. */
+@media (max-width:374px){.dce-tpill{left:12px;right:12px}}
 .dce-sheet{position:absolute;left:0;right:0;bottom:0;z-index:30;background:var(--dce-float);border-radius:18px 18px 0 0;box-shadow:0 -1px 0 color-mix(in srgb,var(--dce-text) 7%,transparent),0 -12px 40px rgba(0,0,0,.14);display:flex;flex-direction:column}
 .dce-sheet:focus{outline:none}
 .dce-sheet.medium{height:calc(var(--dce-sheet-medium) * 1%)}.dce-sheet.large{height:74%}
