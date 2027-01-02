@@ -141,16 +141,23 @@ export async function processTeamBillingCancellation(
         if (completed.count === 0) return { status: "pending" };
         if (providerOutcome === "scheduled") {
             const team = await readTeamPlanStateInTx(tx, intent.teamId);
+            // All qualifying subscriptions can keep the Team's single counted place occupied.
+            let latestTermEnd: Date | undefined;
+            for (const { subscription, endsAt } of scheduled.values()) {
+                if (endsAt > (latestTermEnd ?? now)
+                    && isMonthlySubscription(subscription) && isOccupyingPolarSubscription(subscription.status)) {
+                    latestTermEnd = endsAt;
+                }
+            }
+            if (team && latestTermEnd) {
+                await extendSubscriberTermInTx(tx, "team", intent.teamId, {
+                    planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt: latestTermEnd,
+                });
+            }
             // A Team from before the binding existed is funded by its only subscription.
             const funding = team?.planSubscriptionId ? scheduled.get(team.planSubscriptionId)
                 : scheduled.size === 1 ? scheduled.values().next().value : undefined;
             if (team && funding) {
-                if (team.planEndsAt && funding.endsAt > team.planEndsAt
-                    && isMonthlySubscription(funding.subscription) && isOccupyingPolarSubscription(funding.subscription.status)) {
-                    await extendSubscriberTermInTx(tx, "team", intent.teamId, {
-                        planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt: funding.endsAt,
-                    });
-                }
                 await writeTeamPlanStateInTx(tx, intent.teamId, {
                     planEndsAt: funding.endsAt,
                     planVoiceBillingBlocked: isPolarSubscriptionPastDue(funding.subscription),

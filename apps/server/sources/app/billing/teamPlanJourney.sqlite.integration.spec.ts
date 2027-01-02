@@ -171,6 +171,93 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         await vi.waitFor(() => expect(polar.live(teamId).pendingUnits).toBe(unitsAtRenewal), { timeout: 10_000 });
     };
 
+    it("counts the second subscription's renewed term after a Team retries cancellation", async () => {
+        registerPublicPlansRoute(app);
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        config.teams.maxActiveSubscribers = 1;
+        env.HAPPIER_PLANS__CONFIG = JSON.stringify(config);
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
+
+        const [owner, member, otherOwner] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        const teamId = await createTeam("Ending Team", owner, [member]);
+        const otherTeamId = await createTeam("New Team", otherOwner, []);
+        const open = (id: string, payer: string) => post(`/v1/teams/${id}/billing/checkout`, payer);
+        const cancel = () => post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+        const isOfferFull = async () => {
+            const response = await app.inject({ url: "/v1/plans?availability=true" });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().teams.full;
+        };
+        const expectCheckoutRefused = async () => {
+            const checkout = await open(otherTeamId, otherOwner);
+            expect.soft(checkout.statusCode, checkout.body).toBe(409);
+            expect.soft(checkout.json()).toEqual({ error: "plan_capacity_reached" });
+        };
+
+        expect(await isOfferFull()).toBe(false);
+        const first = await open(teamId, owner);
+        const second = await open(teamId, owner);
+        expect(first.statusCode, first.body).toBe(200);
+        expect(second.statusCode, second.body).toBe(200);
+        const funding = polar.pay(first.json().checkoutId);
+        const sibling = polar.pay(second.json().checkoutId);
+        funding.end = sibling.end = Date.now() + 2_000;
+        const receipt = await post("/v1/billing/refresh", owner, { teamId, checkoutId: first.json().checkoutId });
+        expect(receipt.json(), receipt.body).toMatchObject({ checkoutReceipt: { status: "settled" } });
+        expect(await readPlan(member)).toMatchObject({ via: "team", endsAt: funding.end });
+
+        let unavailable = true;
+        const providerWrites: string[] = [];
+        polarFetch = async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const method = init?.method ?? "GET";
+            if (method === "PATCH" && path.startsWith("/v1/subscriptions/")) providerWrites.push(`${method} ${path}`);
+            if (unavailable && method === "PATCH" && path === `/v1/subscriptions/${sibling.id}`) {
+                return new Response(null, { status: 503 });
+            }
+            return polar.fetchImpl(input, init);
+        };
+        expect((await cancel()).json()).toEqual({ status: "pending" });
+        expect([funding.cancelAtPeriodEnd, sibling.cancelAtPeriodEnd]).toEqual([true, false]);
+        expect(await isOfferFull()).toBe(true);
+        await expectCheckoutRefused();
+
+        const fundingEnd = funding.end;
+        // Checkout uses the real database clock.
+        await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(fundingEnd), { timeout: 5_000 });
+        polar.reachPeriodEnd(teamId);
+        polar.reachPeriodEnd(teamId);
+        expect(funding.status).toBe("canceled");
+        expect(sibling.end).toBeGreaterThan(fundingEnd);
+        const accessBeforeRetry = await readPlan(member);
+
+        unavailable = false;
+        expect((await cancel()).json()).toEqual({ status: "scheduled" });
+        expect(sibling.cancelAtPeriodEnd).toBe(true);
+        expect.soft(await isOfferFull()).toBe(true);
+        await expectCheckoutRefused();
+        expect(await readPlan(member)).toEqual(accessBeforeRetry);
+        expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({
+            paidSeats: 2, planSubscriptionId: funding.id, planEndsAt: new Date(fundingEnd),
+        });
+        const siblingPatch = `PATCH /v1/subscriptions/${sibling.id}`;
+        expect(providerWrites).toEqual([`PATCH /v1/subscriptions/${funding.id}`, siblingPatch, siblingPatch]);
+        expect(polar.charges(teamId)).toEqual([
+            { reason: "subscription_create", amount: 2 * SEAT_CENTS, paid: true },
+            { reason: "subscription_create", amount: 2 * SEAT_CENTS, paid: true },
+            { reason: "subscription_cycle", amount: 2 * SEAT_CENTS, paid: true },
+        ]);
+
+        await deliver(teamId, "order.paid");
+        await deliver(teamId, "order.paid");
+        expect(await readPlan(member)).toMatchObject({ via: "team", endsAt: sibling.end, renews: false });
+        polar.reachPeriodEnd(teamId);
+        await deliver(teamId, "subscription.revoked");
+        expect(await isOfferFull()).toBe(false);
+        const checkout = await open(otherTeamId, otherOwner);
+        expect(checkout.statusCode, checkout.body).toBe(200);
+    });
+
     it("counts a renewed Team through the term acknowledged by the cancellation route", async () => {
         registerPublicPlansRoute(app);
         const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
