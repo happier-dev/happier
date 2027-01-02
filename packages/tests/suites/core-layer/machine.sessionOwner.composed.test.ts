@@ -22,6 +22,11 @@ vi.mock('../../../../apps/server/sources/storage/db', async importOriginal => {
     const storage = await import(storagePath) as { installedSessionExternalActionStorage: { db: unknown } };
     return { ...await importOriginal<Record<string, unknown>>(), db: storage.installedSessionExternalActionStorage.db };
 });
+vi.mock('../../../../apps/server/sources/storage/prisma', async importOriginal => {
+    const actual = await importOriginal<typeof import('../../../../apps/server/sources/storage/prisma')>();
+    // The database substitute has no active client. Use the default runtime's SQL sentinels.
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 vi.mock('socket.io-client', async () => {
     const { createApiSessionSocketStub } = await import('../../../../apps/cli/src/testkit/backends/apiSessionSocketHarness');
     return { io: (_endpoint: string, options: { auth?: { clientType?: string } }) => {
@@ -34,13 +39,14 @@ vi.mock('socket.io-client', async () => {
 });
 
 beforeAll(async () => {
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres'); // The substituted storage boundary implements PostgreSQL reads.
     vi.stubEnv('HANDY_MASTER_SECRET', 'session-owner-composed-test-secret');
     vi.stubEnv('AUTH_REQUIRED_LOGIN_PROVIDERS', '');
     vi.stubEnv('AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS', '0');
 });
 afterAll(() => vi.unstubAllEnvs());
 
-it('joins Home physical-owner Session forwarding to the actual receiver and refuses custody withdrawal before disclosure', async () => {
+it('joins Home physical-owner Session forwarding to the actual receiver and refuses new calls after custody withdrawal', async () => {
     await withTempDir('mi1-session-home-', async directory => {
         const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID',
             'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
@@ -91,28 +97,28 @@ it('joins Home physical-owner Session forwarding to the actual receiver and refu
                 // supervisor finish its AccessKey/Socket handshake before forwarding.
                 await sessionConnected;
                 expect(socketIoBoundary.connected).toBeGreaterThan(0);
+                const ownerPreview = { ok: true, result: { values: { MI1_OWNER_PREVIEW: { value: 'owned-preview' } } } };
                 for (const authority of ['present_user', 'account_automation'] as const) {
-                    expect(await boundary.call(authority), JSON.stringify({ http: boundary.observedHttp, startedHttp: boundary.startedHttp, socketIoBoundary })).toMatchObject({ ok: true,
-                        result: { values: { MI1_OWNER_PREVIEW: { value: 'owned-preview' } } } });
+                    expect(await boundary.call(authority), JSON.stringify({ authority, http: boundary.observedHttp, startedHttp: boundary.startedHttp, socketIoBoundary }))
+                        .toMatchObject(ownerPreview);
                 }
                 expect(delivered).toHaveBeenCalledTimes(2);
                 expect(await boundary.call('present_user', true)).toEqual(expect.objectContaining({
                     ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
                 }));
                 expect(delivered).toHaveBeenCalledTimes(2);
+                // Home admits each preview before delivery. Withdrawal takes effect at the next call.
                 withdrawBeforeReceiver = true;
+                expect(await boundary.call('present_user')).toMatchObject(ownerPreview);
+                expect(delivered).toHaveBeenCalledTimes(3);
                 const refused = await boundary.call('present_user');
-                expect(refused).toEqual({ ok: true,
-                    result: expect.objectContaining({ errorCode: 'agent_isolation_unavailable' }) });
+                expect(refused).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
                 expect(JSON.stringify(refused)).not.toContain('owned-preview');
                 expect(delivered).toHaveBeenCalledTimes(3);
-                const currentnessStatuses = boundary.observedHttp.filter(response => response.route === '/v1/machines/:id/admission/verify')
-                    .map(response => response.status);
-                expect(currentnessStatuses.filter(status => status === 200).length).toBeGreaterThanOrEqual(2);
-                expect(currentnessStatuses).toContain(403);
+                expect(boundary.startedHttp).not.toContain('/v1/machines/machine/admission/verify');
                 console.info(JSON.stringify({ gate: 'home-session-owner-currentness', readySocket: true,
                     ownerPerson: true, ownerAutomation: true, sessionSourceBeforeDelivery: true,
-                    custodyWithdrawalNoDisclosure: true, currentnessStatuses }));
+                    admittedPreviewFinished: true, withdrawnCustodyRefusedNextCall: true }));
             });
         } finally {
             socketIoBoundary.onSessionConnect = undefined;

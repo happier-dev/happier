@@ -120,8 +120,11 @@ export function createInstalledSessionExternalActionStorage() {
             home: null, providers: [], connections: [], installations: [], hasPasswordCredential: false, identities: [],
         };
     };
-    const readAccount = async ({ where }: { where: { id: string } }) =>
-        where.id === account.id ? account : where.id === otherAccount.id ? otherAccount : null;
+    const readAccount = async ({ where, select }: { where: { id: string }; select?: { Machine?: unknown } }) => {
+        const row = where.id === account.id ? account : where.id === otherAccount.id ? otherAccount : null;
+        // Neither fixture Account limits Machine drive reach or owns a restricted Machine.
+        return row && select?.Machine ? { ...row, machineDriveReach: null, Machine: [] } : row;
+    };
     const reader = {
         ...homeConfigSnapshotPostgresQueryMock,
         // Substitute the database clock query alongside Home snapshot SQL.
@@ -310,8 +313,8 @@ export async function startPhysicalOwnerSessionRpcBoundary(input: Readonly<{
             const token = authority === 'present_user' ? ownerToken
                 : await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: {
-                clientType: sessionSource ? 'session-scoped' : 'user-scoped', authAuthority: authority,
-                authTokenKind: authority === 'present_user' ? 'account' : 'terminal', authTokenEpoch: 1,
+                userId: state.accountId, clientType: sessionSource ? 'session-scoped' : 'user-scoped', authAuthority: authority,
+                authTokenKind: authority === 'present_user' ? 'account' : 'terminal', tokenEpoch: 1,
                 accountStoredContentCompatibility: compatibility,
                 ...(sessionSource ? { sessionId: 'session', sessionScopedBinding: target.data.sessionScopedBinding } : {}),
             } }), { handshake: { auth: { token } } });
