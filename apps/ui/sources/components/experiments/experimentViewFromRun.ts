@@ -433,9 +433,10 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const reviewComparison = fullRevision === undefined ? undefined : ScmRevisionRangeV1Schema.safeParse({
             kind: 'revisionRange', baseOid: admitted?.baseRevision ?? todayRevision, headOid: fullRevision,
         }).data;
+        const builder = readWorkflowItemWorkerRef((attempt.refinement ?? attempt.build)?.execution);
         const shared = { id, order, name, baseId, readings, begunDifferently: admitted?.differentBeginning === true,
             ...(build ? { change: build.change } : {}),
-            ...(fullRevision ? { fullRevision } : {}), ...(reviewComparison ? { reviewComparison } : {}), ...(attempt.pictures ? { pictures: attempt.pictures } : {}),
+            ...(fullRevision ? { fullRevision } : {}), ...(reviewComparison ? { reviewComparison } : {}), ...(attempt.pictures ? { pictures: attempt.pictures } : {}), ...(builder ? { builder } : {}),
         };
         // Its result is known before the question about it is asked, and stays so while the next try gets ready.
         const asked = attempt.question?.lifecycle === 'waiting_for_review' || attempt.question?.lifecycle === 'completed';
@@ -444,10 +445,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const unjudged = attempt.state === 'completed' && attempt.scope.roundIndex !== undefined && attempt.scope.roundIndex === latestRound && !isOver(attempt.evaluation);
         if (goesOn && !asked && (attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting' || unjudged)) {
             if (attempt.collectsIdeas) collectsIdeas = true;
-            else {
-                const builder = readWorkflowItemWorkerRef((attempt.refinement ?? attempt.build)?.execution);
-                open.push({ ...shared, stage: readStage(attempt, measured.length, admitted?.repeats), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length), ...(builder ? { builder } : {}) });
-            }
+            else open.push({ ...shared, stage: readStage(attempt, measured.length, admitted?.repeats), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length) });
             continue;
         }
         const gain = isRoundGain(attempt, evaluation);

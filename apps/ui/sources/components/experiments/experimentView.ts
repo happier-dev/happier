@@ -20,6 +20,8 @@ type ExperimentTryRevision = Readonly<{
     reviewComparison?: ScmRevisionRangeV1;
     /** What it looked like before this try and with it, where that can be seen. */
     pictures?: WorkflowExperimentPicturesV1;
+    /** Where its Agent works on it, or did, once that has begun. */
+    builder?: WorkflowItemWorkerRef;
 }>;
 
 export type ExperimentTry = ExperimentTryRevision & Readonly<{
@@ -66,8 +68,6 @@ export type ExperimentCurrentTry = ExperimentTryRevision & Readonly<{
     stage: ExperimentStage;
     readingsDone: number;
     readingsTotal: number;
-    /** Where its Agent works on it, once that has begun. */
-    builder?: WorkflowItemWorkerRef;
     mustStay?: readonly ExperimentMustStay[];
     readings: readonly ExperimentReadings[];
 }>;

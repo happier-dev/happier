@@ -42,7 +42,7 @@ const memory = tried(5, 'Answer from the shop’s own memory', 'Reading it back 
 const ready = tried(6, 'Make every page in advance', 'The shop put each page together while the customer waited. Now it makes all 340 when something changes, prices included.', reviews, 2, { outcome: 'kept', begunDifferently: true, lesson: 'Making the page was most of the waiting.' });
 // Its reason is the Run's own message, not a word of the App, so it stays English in every language.
 const script = tried(7, 'Build the page with another script', 'The build stopped before the page was there.', ready, null, { outcome: 'unmeasured', reason: 'It didn’t build' });
-const code = tried(8, 'Load only this page’s code', 'It loaded the whole shop, with checkout and account.', ready, 1.8, { outcome: 'kept', lesson: 'Two thirds of the code was for other pages.' });
+const code = tried(8, 'Load only this page’s code', 'It loaded the whole shop, with checkout and account.', ready, 1.8, { outcome: 'kept', lesson: 'Two thirds of the code was for other pages.', builder: { kind: 'session', sessionId: 'specimen' } });
 const reviewsHere = tried(1, reviews.name, reviews.change!, null, 2.2, { outcome: 'kept', lesson: reviews.lesson!, readings: [around(2.6, 'before'), around(2.2, 'with'), around(2.2, 'again')] });
 
 /** A version of a round that is on its way, as it is known then: first only its idea. */

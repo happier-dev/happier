@@ -601,6 +601,48 @@ describe('versions that are still being made', () => {
     });
 });
 
+describe('a try that is over', () => {
+    const ended = { state: 'succeeded', finishedAt: '2026-09-08T12:00:00.000Z' } as const;
+    /** The Run keeps who made each of its two tries: the first a Session, the best one, `trials:1`, a Run of its own. */
+    const madeBy = async (...makers: readonly (object | undefined)[]) => (await createFallenExperimentRows(RUN, 1.8)).map((row) => {
+        const { invocationPath: { blockId, scope } } = row.progress;
+        const last = scope.at(-1);
+        const maker = blockId === 'build' && last?.kind === 'iteration' ? makers[last.index] : undefined;
+        return maker === undefined ? row : { ...row, progress: WorkflowProgressEnvelopeV1Schema.parse({ ...row.progress, execution: maker }) };
+    });
+    const link = (screen: Screen, id: string) => screen.findByTestId(`experiment-chat-${id}`);
+
+    it('opens where it was made, the best one and an earlier one, and has no link where the Run kept no address', async () => {
+        const [session, detached] = [{ kind: 'session', sessionId: 'session-pictures', localInputId: 'pictures' }, { kind: 'detached_run', runId: 'run-page', localInputId: 'page', runtimeSelection: {} }];
+        const [onOpenSession, onOpenExecutionRun] = [vi.fn(), vi.fn()];
+        serve({ rows: madeBy(session, detached) });
+        const best = await open(undefined, ended, { onOpenSession, onOpenExecutionRun, initialOpenId: 'trials:1' });
+        expect(best.getTextContent(link(best, 'trials:1')!)).toBe(t('workflows.events.openRun'));
+        await best.pressByTestIdAsync('experiment-chat-trials:1');
+        await best.unmount();
+        const earlier = await open(undefined, ended, { onOpenSession, onOpenExecutionRun, initialOpenId: 'trials:0' });
+        expect(earlier.getTextContent(link(earlier, 'trials:0')!)).toBe(t('workflows.events.openSession'));
+        await earlier.pressByTestIdAsync('experiment-chat-trials:0');
+        await earlier.unmount();
+        expect([onOpenSession.mock.calls, onOpenExecutionRun.mock.calls]).toEqual([[['session-pictures']], [['run-page']]]);
+
+        serve({ rows: madeBy(session) });
+        const unknown = await open(undefined, ended, { onOpenSession, onOpenExecutionRun, initialOpenId: 'trials:1' });
+        expect(unknown.findByTestId('experiment-try-details')).not.toBeNull();
+        expect(link(unknown, 'trials:1')).toBeNull();
+        await unknown.unmount();
+    });
+
+    it('has no link for somebody who may not open the work of the Run', async () => {
+        serve({ rows: madeBy(undefined, { kind: 'detached_run', runId: 'run-page', localInputId: 'page', runtimeSelection: {} }) });
+        const { availability } = createWorkflowRunSummaryFixture();
+        const screen = await open(undefined, { ...ended, availability: { ...availability, inspectExecution: false } }, { onOpenExecutionRun: vi.fn(), initialOpenId: 'trials:1' });
+        expect(screen.findByTestId('experiment-try-details')).not.toBeNull();
+        expect(link(screen, 'trials:1')).toBeNull();
+        await screen.unmount();
+    });
+});
+
 describe('a version that did not hold', () => {
     it('tells the Session both numbers when it is kept anyway', async () => {
         const home = serve({ rows: createFallenExperimentRows(RUN) });

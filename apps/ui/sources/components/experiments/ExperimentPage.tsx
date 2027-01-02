@@ -216,7 +216,7 @@ export function ExperimentPage(props: Readonly<{
                 <View testID="experiment-page" style={styles.root}>
                     <Stack.Screen options={OWN_BAR} />
                     <PaneHeader title={header.title} subtitle={header.subtitle} navigation={{ onBack: close, includeTopInset: true }} actions={move} />
-                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={say(props.onTryDifferently)} onDontTryAgain={say(props.onDontTryAgain)} notAgain={props.notAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} />
+                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={say(props.onTryDifferently)} onDontTryAgain={say(props.onDontTryAgain)} notAgain={props.notAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} openChat={props.openChat} />
                 </View>
             );
         }
@@ -277,7 +277,7 @@ export function ExperimentPage(props: Readonly<{
     return (
         <DetailsPaneHost main={main} mainMinWidthPx={MAIN_MINIMUM_PX} detailsPreferredWidthPx={DETAILS_WIDTH_PX} onCloseDetails={close}
             details={openId === null || header === null || pageView === 'steps' ? null
-                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} notAgain={props.notAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} /> }} />
+                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} notAgain={props.notAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} openChat={props.openChat} /> }} />
     );
 }
 

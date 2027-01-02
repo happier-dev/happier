@@ -5,11 +5,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
 import { describeExperimentBeside, describeExperimentConfirmation, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
+import type { ExperimentOpenChat } from './ExperimentNow';
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentPicturePair } from './ExperimentPicturePair';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
@@ -62,6 +64,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     onSeeChange?: (id: string) => void;
     /** Has this version reviewed, or opens the Review it has. */
     review?: ExperimentReviewAction | undefined;
+    openChat?: ExperimentOpenChat | undefined;
 }>) {
     const { view, openId } = props;
     const { theme } = useUnistyles();
@@ -69,6 +72,8 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     // A condition checked by the Run that measured it is answered with the readings; only another Run speaks for itself.
     const readRuns = new Set(evidence.flatMap((entry) => 'reading' in entry ? [entry.address.runId] : []));
     const { notAgain } = props;
+    const builder = item?.builder;
+    const openChat = builder && props.openChat?.(builder);
     const offers = item !== null && view.end === null && !view.compared && ((props.onTryDifferently ?? props.onDontTryAgain ?? notAgain?.onChange) !== undefined || notAgain?.has(item.id) === true);
     const dontTryAgain = notAgain?.onChange ? (id: string) => notAgain.onChange!(id, false) : props.onDontTryAgain;
     const refused = item !== null && isExperimentTryRefused(item);
@@ -130,6 +135,11 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             ) : null}
             {item?.cost || item?.duration ? (
                 <Text variant="body" style={styles.quiet}>{[item.cost, item.duration].filter(Boolean).join(' · ')}</Text>
+            ) : null}
+            {openChat ? (
+                <View style={styles.see}>
+                    <TextLinkButton testID={`experiment-chat-${openId}`} presentation="inline" size="meta" label={t(builder.kind === 'session' ? 'workflows.events.openSession' : 'workflows.events.openRun')} onPress={openChat} />
+                </View>
             ) : null}
         </ScrollView>
             {keepable ? (
