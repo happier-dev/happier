@@ -2479,9 +2479,10 @@ export async function sendSessionMessage(
   }
   const machineEqualityContext = requiresMachineAdmission && sessionTarget.mode === 'e2ee' ? sessionTarget.ctx : null;
   // Ask for startup separately so an unavailable existing Session keeps its delivery action.
-  const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
-    && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
-  const queuedResumeWhenAvailable = params.resumeWhenAvailable ?? (queuedMessageStartsSession || undefined);
+  const ordinaryPendingInput = requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active';
+  const queuedMessageStartsSession = ordinaryPendingInput && messageStartsInactiveSession && !params.recovery;
+  const queuedResumeWhenAvailable = params.resumeWhenAvailable ?? (ordinaryPendingInput && params.resumeInactiveSession === false
+    ? false : queuedMessageStartsSession || undefined);
   const requestEqualityEvidenceV1 = machineEqualityContext
     ? {
         kind: 'e2eeTag' as const,

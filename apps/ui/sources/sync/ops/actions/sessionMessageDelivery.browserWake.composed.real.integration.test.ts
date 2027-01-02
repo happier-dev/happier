@@ -67,13 +67,13 @@ afterAll(async () => { if (database) await database.close(); });
 it.each([
     { entry: 'Send now', policy: 'when_available', starts: true },
     { entry: 'composer', policy: 'when_available', starts: true },
-    { entry: 'composer after Stop loses the Computer acknowledgement', policy: 'online_only', starts: true },
+    { entry: 'composer after Stop loses the Computer acknowledgement', policy: 'online_only', starts: false },
     { entry: 'lost computer reply', policy: 'when_available', starts: true },
-    { entry: 'lost computer reply', policy: 'online_only', starts: true },
+    { entry: 'lost computer reply', policy: 'online_only', starts: false },
     { entry: 'lost computer reply', policy: 'manual', starts: false },
     { entry: 'composer', policy: 'online_only', starts: false },
-    { entry: 'pool exhausted', policy: 'online_only', starts: true },
-    { entry: 'Machine reload refused', policy: 'online_only', starts: true },
+    { entry: 'pool exhausted', policy: 'when_available', starts: true },
+    { entry: 'Machine reload refused', policy: 'when_available', starts: true },
     { entry: 'composer', policy: 'manual', starts: false },
     { entry: 'another sign-in', policy: 'when_available', starts: true },
     { entry: 'late inventory', policy: 'when_available', starts: true },
@@ -160,6 +160,7 @@ it.each([
     const origin = `https://${account.id}.browser-wake.test`;
     const pendingWrites: Array<{ status: number; error?: string }> = [];
     let computerSends = 0;
+    const pendingResumeCommands: unknown[] = [];
     let replayedAtHome = false;
     let machineBoundary: Awaited<ReturnType<typeof import('@/dev/testkit/harness/externalActionAccountHttpBoundary').createExternalActionAccountHttpBoundary>> | undefined;
     if (loseComputerReply) {
@@ -206,6 +207,9 @@ it.each([
         }
         // The sender closes before its separate metadata update reaches Home. Only the persisted input can release Stop.
         if (request.method === 'PATCH' && request.url.pathname === `/v2/sessions/${session.id}`) return Response.json({}, { status: 503 });
+        if (request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`) {
+            pendingResumeCommands.push((request.body as { resumeWhenAvailable?: boolean } | undefined)?.resumeWhenAvailable);
+        }
         const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
             headers: Object.fromEntries(request.headers), ...(request.body === undefined ? {} : { payload: request.body }) });
         if (!stoppedComposer && loseComputerReply && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`
@@ -290,15 +294,19 @@ it.each([
                 localId: 'after-stop', configuredMode: 'server_pending', sessionInactiveResumePolicy: policy,
                 callerSurface: 'session_composer', resumeCapabilityOptions: { accountSettings: storage.getState().settings },
             });
-            expect(outcome).toMatchObject({
-                type: 'success', persistence: 'pending', localId: 'after-stop',
-            });
+            expect(outcome).toMatchObject({ persistence: 'pending', localId: 'after-stop' });
+            expect(pendingResumeCommands).toEqual([false]);
             expect(computerSends).toBe(0);
             expect(pendingWrites).toEqual([{ status: 200 }]);
         } else if (loseComputerReply) {
             await sync.ensureSessionVisibleForMessageRoute(session.id, { serverId, forceRefresh: true, hydrateMessages: false });
-            const outcome = await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
-            expect(outcome).toMatchObject({ type: 'success', persistence: 'pending', localId: 'after-stop' });
+            const submission = sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+            if (policy === 'online_only') {
+                await expect(submission).rejects.toMatchObject({ code: 'resume_failed' });
+            } else {
+                await expect(submission).resolves.toMatchObject({ persistence: 'pending', localId: 'after-stop' });
+            }
+            if (policy !== 'when_available') expect(pendingResumeCommands).toEqual([false]);
             expect(pendingWrites).toEqual([{ status: 200 }]);
             expect(computerSends).toBe(0);
             expect(replayedAtHome).toBe(true);
@@ -326,6 +334,7 @@ it.each([
         // Send now is the person's newest wish: the start counts from when they pressed it.
         const { pendingActivationRequestedAt } = await db.session.findUniqueOrThrow({ where: { id: session.id },
             select: { pendingActivationRequestedAt: true } });
+        if (policy !== 'when_available') expect(pendingActivationRequestedAt).toBeNull();
         const personMessageAt = entry === 'Send now' ? pendingActivationRequestedAt!.getTime() : queued[0]!.createdAt.getTime();
         await runWithServerHttpBaseUrl(origin, () => recoverPendingSessionActivations({
             token: daemonToken, warn: (_message, _input, error) => { throw error; },

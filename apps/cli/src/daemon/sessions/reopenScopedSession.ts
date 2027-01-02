@@ -206,7 +206,7 @@ async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScope
   const { machineId, installationId } = stopped.scopedSessionRequester.attribution;
   if (waiting?.status === 'waiting' && waiting.admittedTarget?.machineId === machineId
     && waiting.admittedTarget.installationId === installationId) return { ...waiting, activation: true };
-  if (!untaken) return null;
+  if (!untaken || stopped.personStoppedAt !== undefined) return null;
   if (untaken.scope.kind === 'returned' && (detail.session.pendingBlockedCount ?? detail.session.pendingCount ?? 0) === 0) return null;
   return await readUntakenMessage(host, untaken.authority, stopped.sessionId, untaken.scope);
 }

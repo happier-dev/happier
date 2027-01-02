@@ -124,6 +124,7 @@ import { createSessionBrokerApplicationEvidence, recordSessionBrokerApplicationE
 import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode } from '@/mcp/runtime/mcpRequestAuth';
 import { createDaemonRunnerPluginMcp } from '../agentRuntime/runnerPluginMcp';
 import { createGuardLeftBehindActionExecutor } from '../guard/actions';
+import { readOwnAccountSettings, requestQueuedInputActivation } from '../guard/actuators/sessionRunnerStop';
 import { projectSessionSpawnAdmissionRefusal, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { mayStartAgain, neededAccountKey } from '../identity/waitingForAccountKey';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
@@ -9160,6 +9161,7 @@ export async function startDaemonSessionControlRuntime(
             void (async () => {
               if (!ownRequest) logger.infoFile('[DAEMON RUN] The ended runner was started for no message', { sessionId: ended });
               else if (!interruptedHomeRead && !isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
+              await disconnectedTerminalHostResumeLifecycle.waitForStop(ended);
               await params.recoverWaitingSessionStart?.(ended, interruptedHomeRead ? undefined : reopenedFor);
             })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
@@ -9314,6 +9316,33 @@ export async function startDaemonSessionControlRuntime(
             ? { reason: trackedStopResult.reason }
             : {}),
         });
+        if (tracked && !startsOnlyByItsPerson(tracked) && !holdJournaledLocally
+          && !options?.keepsAutomaticRecovery && !options?.deletedFromBoundHome && !resumeAdmission && (stopOptions?.stoppedByPerson || stopOptions?.stopIntent === 'explicit_stop')
+          && isTerminalHostPhysicallyRetiredStopResult(trackedStopResult)) {
+          // The old runner may still have looked active when Home accepted the next Send.
+          // Leave Stop's barrier before asking Home for a start.
+          void (async () => {
+            await disconnectedTerminalHostResumeLifecycle.waitForStop(sessionId);
+            const retainedAttribution = readTrackedRequester(tracked, params.serverId);
+            const signal = shutdownCancellationDomains.daemonWorkSignal;
+            await withSessionAccountContext(sessionId, async context => {
+              const credentials = context?.bootstrap.credentials ?? params.credentials;
+              const serverHttpBaseUrl = context?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
+              await withSessionAccountHome(context, async () => {
+                const state = await resolvePersistedConnectedServiceSwitchSessionState({
+                  sessionId, token: credentials.token, credentials, signal,
+                });
+                const stop = readSessionExplicitStopV1FromMetadata(state.metadata);
+                if (!stop || 'status' in stop) return;
+                await requestQueuedInputActivation({ sessionId, token: credentials.token, serverHttpBaseUrl, signal,
+                  personStopAt: stop.requestedAtMs, readSettings: async () => context
+                    ? context.readAccountSettingsSnapshot().settings : readOwnAccountSettings(credentials) });
+              });
+            }, retainedAttribution, signal);
+          })().catch(error => logger.warn('[DAEMON STOP] Waiting input could not be checked after Stop', {
+            sessionId, error: serializeAxiosErrorForLog(error),
+          }));
+        }
         const physicallyRetiredAttachmentId =
           physicallyRetiredTerminalAttachmentIdBySessionId.get(sessionId);
         physicallyRetiredTerminalAttachmentIdBySessionId.delete(sessionId);

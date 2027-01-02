@@ -30,13 +30,15 @@ export function readOwnAccountSettings(credentials: StoredCredentials): AccountS
  * still saw that runner. Ask Home's activation owner to start the Session for it. Home keeps
  * deciding where, for whom and whether a person's own Stop holds it.
  */
-export async function requestQueuedInputActivation({ sessionId, token, serverHttpBaseUrl, readSettings, endedEarlier, signal }: Readonly<{
+export async function requestQueuedInputActivation({ sessionId, token, serverHttpBaseUrl, readSettings, endedEarlier, personStopAt, signal }: Readonly<{
   sessionId: string;
   token: string;
   serverHttpBaseUrl: string;
   readSettings(): Promise<AccountSettings | undefined>;
   /** Home, not this computer, ended the Session, at a time this computer didn't see. */
   endedEarlier?: boolean;
+  /** A person's Stop holds every input except a later Send from that person. */
+  personStopAt?: number;
   signal?: AbortSignal;
 }>): Promise<void> {
   await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
@@ -54,8 +56,11 @@ export async function requestQueuedInputActivation({ sessionId, token, serverHtt
     if (!settings) throw new Error('account_settings_unavailable');
     // Someone who set "Automatic resume after sending" to Never starts it themselves.
     if (settings.sessionInactiveResumePolicy === 'manual') return;
-    for (const { localId, status, requestedAction, createdAt } of await listPendingQueueV2DeliveryStatusesFromServer({ token, sessionId, signal })) {
+    // A person's Stop does not carry the Guard's promise to start for the next message.
+    if (personStopAt !== undefined && settings.sessionInactiveResumePolicy !== 'when_available') return;
+    for (const { localId, status, requestedAction, createdAt, personMessageAt } of await listPendingQueueV2DeliveryStatusesFromServer({ token, sessionId, signal })) {
       if (status !== 'queued' || !requestedAction) continue;
+      if (personStopAt !== undefined && (personMessageAt === undefined || personMessageAt < personStopAt)) continue;
       if (sentUntil !== undefined && (createdAt === undefined || createdAt > sentUntil)) continue;
       // One start delivers the whole queue; Home reports whether this input could ask for it.
       const { didUpdate } = await updatePendingQueueV2RequestedAction({ token, sessionId, localId, requestedAction,

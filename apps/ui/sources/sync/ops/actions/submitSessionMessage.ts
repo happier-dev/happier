@@ -289,7 +289,8 @@ async function keepComposerSendOnDevice(
         shouldDelegatePendingActivationToDaemon: async (): Promise<boolean> => true,
         enqueuePendingMessage: (sessionId, text, displayText, meta, enqueueOptions) => {
             const requestedAction = enqueueOptions?.requestedAction ?? { v: 1, kind: 'enqueue' } as const;
-            const resumeWhenAvailable = pendingStartIntent(sessionId, requestedAction, enqueueOptions?.homeResume);
+            const resumeWhenAvailable = enqueueOptions?.resumeWhenAvailable
+                ?? pendingStartIntent(sessionId, requestedAction, enqueueOptions?.homeResume);
             return port.enqueuePendingMessage(sessionId, text, displayText, meta, { ...enqueueOptions, requestedAction, resumeWhenAvailable });
         },
         sendMessage: async (sessionId, text, displayText, meta, sendOptions): Promise<DirectMessageSubmitResult> => {

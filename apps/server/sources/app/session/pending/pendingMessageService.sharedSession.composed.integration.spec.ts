@@ -10873,7 +10873,10 @@ describe("pendingMessageService (shared sessions)", () => {
         { runner: 'disconnected', armed: true },
         { runner: 'disconnected, message from a participant', armed: false },
         { runner: 'disconnected, sender starts Sessions themselves', armed: false },
-    ] as const)('asks for a start with a message while the Session still counts as running (runner $runner)', async ({ runner, armed }) => {
+        { runner: 'ended', armed: true },
+        { runner: 'ended, sender starts Sessions themselves', armed: false },
+        { runner: 'ended, background sender', armed: false },
+    ] as const)('asks for a start with a message sent to a retiring runner ($runner)', async ({ runner, armed }) => {
         const owner = await createAccount('dead-runner-owner');
         const session = await createSession(owner.id);
         await db.session.update({ where: { id: session.id }, data: { runtimeActivityState: 'idle', runtimeActivityObservedAt: BigInt(Date.now()),
@@ -10883,18 +10886,27 @@ describe("pendingMessageService (shared sessions)", () => {
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
         const sender = runner === 'disconnected, message from a participant' ? await createAccount('dead-runner-participant') : owner;
         if (sender !== owner) await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: sender.id, accessLevel: 'edit' });
-        if (runner !== 'connected') await presence.forgetDisconnectedPublisher({ socket });
+        const ended = runner.startsWith('ended');
+        if (ended) {
+            expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed' });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({
+                active: false, runtimeActivityState: 'idle',
+            });
+        } else if (runner !== 'connected') {
+            await presence.forgetDisconnectedPublisher({ socket });
+        }
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
-            // The sender sees a running Session, so it asks for no start.
+            // The sender last saw a running Session, so it asks for no start.
             const result = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
                 headers: { 'x-test-user-id': sender.id }, payload: { localId: 'after-the-crash', targetMachineId: machineId,
                     messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: 'original-input',
-                    ...(runner === 'disconnected, sender starts Sessions themselves' ? { resumeWhenAvailable: false } : {}) } });
+                    ...(runner.endsWith('sender starts Sessions themselves') ? { resumeWhenAvailable: false } : {}),
+                    ...(runner.endsWith('background sender') ? { automatedInput: true } : {}) } });
             expect(result.statusCode, result.body).toBe(200);
         });
         expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({ ok: true,
             pending: [{ localId: 'after-the-crash', status: 'queued' }] });
-        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ active: true,
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ active: !ended,
             pendingActivationRequestId: armed ? 'after-the-crash' : null, pendingActivationStatus: armed ? 'waiting' : null });
     });
 

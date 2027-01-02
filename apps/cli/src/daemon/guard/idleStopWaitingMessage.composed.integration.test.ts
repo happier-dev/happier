@@ -3,11 +3,15 @@ import type { IncomingMessage, RequestOptions } from 'node:http';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, decodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateMetadataResponseSchema } from '@happier-dev/protocol/machines/metadataUpdate';
+import axios from 'axios';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { Socket } from 'socket.io-client';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionStopRecordV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { fetchSessionSystemRecordsPage } from '@/session/transport/http/sessionSystemRecordsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { updateAccountSettingsV2OnceAgainstLatest } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { readOwnAccountSettings } from './actuators/sessionRunnerStop';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { answersMessageSentDuringIdleStop, startIdleStopComputer } from './idleStopWaitingMessage.testkit';
 
@@ -86,11 +90,174 @@ beforeAll(async () => {
     release.resolve();
     wire.mockRestore();
   }
+  const { home, installedCredentials, ownerCredentials } = computer.fixture;
+  const saved = await runWithServerHttpBaseUrl(home.baseUrl, () => updateAccountSettingsV2OnceAgainstLatest({
+    credentials: ownerCredentials, mutate: raw => ({ ...raw, sessionInactiveResumePolicy: 'when_available' }),
+  }));
+  expect(['applied', 'satisfied', 'unchanged']).toContain(saved.status);
+  await vi.waitFor(() => expect(readOwnAccountSettings(installedCredentials)?.sessionInactiveResumePolicy).toBe('when_available'),
+    { timeout: 60_000, interval: 250 });
 }, 120_000);
 afterAll(async () => { await cleanup?.(); }, 120_000);
 
+it.each(['before', 'after', 'background'] as const)('handles Pending around the person’s Stop (%s)', async order => {
+  const { fixture, person, readNative, readSession, startSession, observeStops } = computer;
+  const initialInput = `PERSON_STOP_ACTIVE_${order}`;
+  const target = await startSession(initialInput);
+  await vi.waitFor(async () => expect((await readNative()).filter(row => row.input === initialInput)).toHaveLength(1),
+    { timeout: 60_000, interval: 250 });
+  const sessionUrl = `${fixture.home.baseUrl}/v2/sessions/${target}`;
+  const headers = { authorization: `Bearer ${fixture.home.token}`, 'content-type': 'application/json',
+    ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+  const localId = randomUUID();
+  const input = `PERSON_STOP_WINDOW_${order}`;
+  const send = async (active: boolean) => {
+    const live = await (await fetch(sessionUrl, { headers })).json();
+    expect(live).toMatchObject({ session: { active } });
+    const background = order === 'background';
+    const sendHeaders = background ? { ...headers, authorization: `Bearer ${fixture.home.installedToken}` } : headers;
+    const accepted = await fetch(`${sessionUrl}/pending`, { method: 'POST', headers: sendHeaders,
+      body: JSON.stringify({ localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+        ...(background ? { automatedInput: true } : {}),
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: input },
+          meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }) });
+    expect(accepted.status, await accepted.text()).toBe(200);
+    const queued = await (await fetch(`${sessionUrl}/pending`, { headers })).json();
+    expect(queued).toMatchObject({ pending: [expect.objectContaining({ localId })] });
+    if (background) expect(queued.pending[0]?.personMessageAt).toBeUndefined();
+    else expect(queued.pending[0]?.personMessageAt).toEqual(expect.any(Number));
+  };
+
+  const stopRead = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let stopAdmitted = false;
+  const observed = observeStops((id, moment) => {
+    if (id === target && moment === 'person_stop') stopAdmitted = true;
+  });
+  const get = axios.get;
+  const boundary = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const response = await get(url, config);
+    if (stopAdmitted && url === sessionUrl) {
+      stopRead.resolve();
+      await release.promise;
+    }
+    return response;
+  });
+  let stopping: ReturnType<typeof person> | undefined;
+  try {
+    if (order === 'before') await send(true);
+    if (order === 'background') {
+      await vi.waitFor(async () => {
+        const session = await (await fetch(sessionUrl, { headers })).json();
+        expect(session).toMatchObject({ session: { active: true, runtimeActivityState: 'idle' } });
+      }, { timeout: 60_000, interval: 250 });
+    }
+    stopping = person('session.stop', { sessionId: target });
+    await Promise.race([stopRead.promise, stopping.then(result => { throw new Error(`Stop completed before reading the Session: ${JSON.stringify(result)}`); })]);
+    if (order === 'after') await send(true);
+    release.resolve();
+    expect(await stopping).toMatchObject({ ok: true });
+    if (order !== 'after') {
+      await vi.waitFor(async () => {
+        const session = await (await fetch(sessionUrl, { headers })).json();
+        expect(session).toMatchObject({ session: { active: false, runtimeActivityState: 'idle' } });
+      }, { timeout: 60_000, interval: 250 });
+      if (order === 'background') await send(false);
+      expect(await readSession(target)).toMatchObject({ pending: [{ localId }] });
+      const stopped = await (await fetch(sessionUrl, { headers })).json();
+      expect(stopped.session.pendingActivationAuthorization).toBeFalsy();
+      expect((await readNative()).filter(row => row.inputIds.includes(localId))).toEqual([]);
+    } else {
+      await vi.waitFor(async () => {
+        const { turns, pending } = await readSession(target);
+        expect(turns.at(-1)).toMatchObject({ status: 'completed' });
+        expect(pending).toEqual([]);
+      }, { timeout: 60_000, interval: 250 });
+      expect((await readNative()).filter(row => row.inputIds.includes(localId)))
+        .toMatchObject([{ open: { kind: 'resume' }, input }]);
+      boundary.mockRestore();
+      expect(await person('session.stop', { sessionId: target })).toMatchObject({ ok: true });
+    }
+  } finally {
+    release.resolve();
+    await stopping;
+    boundary.mockRestore();
+    observed.mockRestore();
+  }
+}, 180_000);
+
 it('answers a message once when it arrives while the idle stop is ending the runner', async () => {
-  await answersMessageSentDuringIdleStop(computer);
+  const sessionId = await answersMessageSentDuringIdleStop(computer);
+  expect(await computer.person('session.stop', { sessionId })).toMatchObject({ ok: true });
+}, 300_000);
+
+it.each(['owner', 'guest'] as const)('settles Pending sent after runner exit during input admission (%s)', async kind => {
+  const { fixture, person, readNative, readSession, startSession, observeStops } = computer;
+  const guest = kind === 'guest' ? await fixture.home.createMachineMember('view') : undefined;
+  const sender = guest ?? fixture.home;
+  const localId = randomUUID();
+  const input = `IDLE_STOP_EXIT_WINDOW_${kind}`;
+  const release = Promise.withResolvers<void>();
+  const admission = Promise.withResolvers<void>();
+  const exit = Promise.withResolvers<void>();
+  let sessionId: string | undefined;
+  let signalled = false;
+  const observed = observeStops((stopping, moment) => {
+    if (stopping !== sessionId) return;
+    if (moment === 'signal') signalled = true;
+    if (moment === 'exit') exit.resolve();
+  });
+  const hold = (method: string) => {
+    if (!signalled || method !== `${sessionId}:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`) return undefined;
+    admission.resolve();
+    return release.promise;
+  };
+  holdGuardReply.current = hold;
+  const send = Socket.prototype.emitWithAck;
+  const wire = vi.spyOn(Socket.prototype, 'emitWithAck').mockImplementation(async function (this: Socket, event, ...args) {
+    const response = await send.call(this, event, ...args);
+    if (event === 'rpc-call') await hold((args[0] as { method: string }).method);
+    return response;
+  });
+  try {
+    sessionId = await startSession(`IDLE_STOP_EXIT_WINDOW_FIRST_${kind}`, undefined, guest);
+    const target = sessionId;
+    await vi.waitFor(async () => expect((await readSession(target, guest?.accountId)).turns)
+      .toMatchObject([{ status: 'completed' }]), { timeout: 60_000, interval: 250 });
+    await computer.waitForIdleStop(target, () => signalled);
+    await Promise.all([exit.promise, admission.promise]);
+    const sent = await fetch(`${fixture.home.baseUrl}/v2/sessions/${target}/pending`, { method: 'POST',
+      headers: { authorization: `Bearer ${sender.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: input },
+          meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }) });
+    expect(sent.status, await sent.text()).toBe(200);
+    if (guest) {
+      const session = await fetch(`${fixture.home.baseUrl}/v2/sessions/${target}`, {
+        headers: { authorization: `Bearer ${guest.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+      });
+      expect(await session.json()).toMatchObject({
+        session: { pendingActivationAuthorization: {
+          requestId: localId, status: 'waiting',
+          admittedTarget: {
+            accountId: guest.accountId, machineId: fixture.machineId, installationId: fixture.installation.installationId,
+          },
+        } },
+      });
+    }
+    release.resolve();
+    await vi.waitFor(async () => expect(await readSession(target, guest?.accountId)).toMatchObject({
+      turns: [{ status: 'completed' }, { status: 'completed' }], pending: [],
+    }), { timeout: 60_000, interval: 250 });
+    expect((await readNative()).filter(row => row.inputIds.includes(localId)))
+      .toMatchObject([{ open: { kind: 'resume' }, input }]);
+    if (!guest) expect(await person('session.stop', { sessionId: target })).toMatchObject({ ok: true });
+  } finally {
+    release.resolve();
+    holdGuardReply.current = undefined;
+    wire.mockRestore();
+    observed.mockRestore();
+  }
 }, 300_000);
 
 it('stays stopped when the person stops the Session while the idle stop is ending the runner', async () => {

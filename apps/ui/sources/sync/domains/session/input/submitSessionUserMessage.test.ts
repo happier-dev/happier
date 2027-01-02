@@ -104,8 +104,9 @@ describe('Send after a person Stop', () => {
                 resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } });
             expect(result).toMatchObject({ type: 'success', persistence: 'pending', localId: 'pending-1' });
             expect(harness.enqueuePendingMessage).toHaveBeenCalledOnce();
-            // Delegating would hand the row to the daemon's automatic admission, which refuses a hold.
-            expect(harness.enqueuePendingMessage.mock.calls[0]?.[4]).not.toHaveProperty('resumeWhenAvailable');
+            // The foreground attempt owns this Send. Only when_available can ask for deferred work.
+            expect(harness.enqueuePendingMessage.mock.calls[0]?.[4]?.resumeWhenAvailable)
+                .toBe(policy === 'online_only' ? false : undefined);
             expect(harness.shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
             expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledOnce();
             expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(personResume);
@@ -409,9 +410,22 @@ describe('submitSessionUserMessage Pending action ownership', () => {
 
         expect(harness.enqueuePendingMessage).toHaveBeenCalledWith(
             's1', 'hello', undefined, expect.any(Object),
-            expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' } }),
+            expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false }),
         );
         expect(harness.shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
+        expect(harness.ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('explicitly queues without asking for a start (active %s)', async active => {
+        const harness = createPort();
+        await submitSessionUserMessage(harness.port, {
+            ...submitOptions(createSession({ active })),
+            sessionInactiveResumePolicy: 'when_available',
+            explicitMode: 'server_pending',
+        });
+        expect(harness.enqueuePendingMessage.mock.calls[0]?.[4]).toMatchObject({
+            requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false,
+        });
         expect(harness.ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
     });
 
@@ -420,7 +434,8 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         { policy: 'manual', action: 'steer_if_active', asksForNoStart: true },
         // The person asks for delivery now, whatever the setting for ordinary messages says.
         { policy: 'manual', action: 'send_now', asksForNoStart: false },
-        { policy: 'online_only', action: undefined, asksForNoStart: false },
+        { policy: 'online_only', action: undefined, asksForNoStart: true },
+        { policy: 'when_available', action: undefined, asksForNoStart: false },
     ] as const)('says that a message into a running Session asks for no start only when its sender chose that ($policy, $action)', async ({ policy, action, asksForNoStart }) => {
         const harness = createPort();
         await submitSessionUserMessage(harness.port, {
@@ -429,6 +444,25 @@ describe('submitSessionUserMessage Pending action ownership', () => {
             ...(action ? { requestedAction: { v: 1, kind: action } } : {}),
         });
         expect(harness.enqueuePendingMessage.mock.calls[0]?.[4]?.resumeWhenAvailable).toBe(asksForNoStart ? false : undefined);
+    });
+
+    it('does not authorize an unattended start when the one online-only attempt fails', async () => {
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        harness.port.ensureSessionRuntimeForPendingInput = async () => ({ type: 'error',
+            errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'The exact computer refused to start' });
+
+        await expect(submitSessionUserMessage(harness.port, {
+            ...submitOptions(createSession({ active: false, presence: 0 })),
+            sessionInactiveResumePolicy: 'online_only',
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        })).resolves.toMatchObject({ type: 'wake_failed', persistence: 'pending', wake: { attempted: true, state: 'failed' } });
+
+        expect(harness.enqueuePendingMessage).toHaveBeenCalledExactlyOnceWith(
+            's1', 'hello', undefined, expect.any(Object),
+            expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false }),
+        );
+        expect(harness.shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
     });
 
     it('attempts one online-only UI resume only while the exact target machine is reachable', async () => {

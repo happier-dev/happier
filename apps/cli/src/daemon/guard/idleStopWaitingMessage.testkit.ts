@@ -120,7 +120,7 @@ export async function startIdleStopComputer(options: Readonly<{
       projectEnvironment: process.env[${JSON.stringify(projectEnvironmentName)}] ?? null,
       hasLaunchEnvironment: process.env[${JSON.stringify(environmentName)}] === ${JSON.stringify(environmentValue)} }) + '\\n');
     const finish = () => process.stdout.write('Native input completed.');
-    if (!process.argv[3].includes('IDLE_STOP_HOLD')) finish();
+    if (!process.argv[3].includes('IDLE_STOP_HOLD') && !process.argv[3].includes('PERSON_STOP_ACTIVE')) finish();
     else { const held = setInterval(() => { if (existsSync(${JSON.stringify(releasePath)})) { clearInterval(held); finish(); } }, 100); }`;
   const encrypted = options.encrypted ? createEncryptedAccount() : null;
   const fixture = await startInstalledDaemonFixture({
@@ -128,6 +128,7 @@ export async function startIdleStopComputer(options: Readonly<{
     ...(encrypted ? { accountContent: encrypted.accountContent } : {}),
     plugins: [createFirstConversationAgentFixture('IDLE_STOP', {
       fixedDefaultPermission: true,
+      requesterNativeHome: true,
       nativeSession: { providerSessionId: 'idle-stop-native' },
       nativeReply: { executableNames: [nativeAgent], args: ['-e', program, '--'], ...(encrypted ? { useAgentLaunch: true } : {}) },
     })],
@@ -225,7 +226,7 @@ export async function startIdleStopComputer(options: Readonly<{
   return {
     fixture, person, saveIdlePolicy, updateLaunchInputs,
     releaseHeldAgent: () => writeFile(releasePath, ''),
-    async startSession(text: string, withEnvironment?: true): Promise<string> {
+    async startSession(text: string, withEnvironment?: true, actor?: Readonly<{ token: string }>): Promise<string> {
       if (withEnvironment) {
         await prepareLaunchInputs();
         const stdout = vi.spyOn(process.stdout, 'write');
@@ -247,7 +248,8 @@ export async function startIdleStopComputer(options: Readonly<{
           stdout.mockRestore();
         }
       }
-      const birth = await app.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+      const requester = actor ? fixture.createActionExecutor(actor) : app;
+      const birth = await requester.execute('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
         creationKey: randomUUID(), executionTarget: { serverId: fixture.home.homeId, machineId: fixture.machineId },
         directory: { kind: 'path', path: fixture.directory }, organizationPlacement: { folderId: null, tagIds: [] },
         agentTarget: nativeAgentTarget,
@@ -302,8 +304,8 @@ export async function startIdleStopComputer(options: Readonly<{
         presetEnvironment: string | null; projectEnvironment: string | null;
       }).map(row => ({ ...row, text: row.input, input: row.input.split('\n').at(-1) }));
     },
-    async readSession(sessionId: string) {
-      const effects = await fixture.home.readWorkflowSessionEffects();
+    async readSession(sessionId: string, accountId?: string) {
+      const effects = await fixture.home.readWorkflowSessionEffects(accountId);
       return { turns: effects.turns.filter(turn => turn.sessionId === sessionId), pending: effects.pending.filter(row => row.sessionId === sessionId),
         messages: effects.messages.filter(message => message.sessionId === sessionId),
         session: effects.sessions.find(session => session.id === sessionId) };
