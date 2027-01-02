@@ -74,7 +74,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
         // A reading that was opened shows its own question until the person goes back.
         if (opened) return;
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'pick', title: t(`${n}.pickTitle`), subtitle: null,
-            footer: <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${TEST_ID}.back`, title: t('common.back') }} /> });
+            footer: <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${TEST_ID}.back`, title: t('common.back') }} phoneCancel /> });
     }, [onClose, opened, setChrome]);
     const wanted = query.trim().toLocaleLowerCase();
     const shown = (views ?? []).filter(({ title }) => title.toLocaleLowerCase().includes(wanted));

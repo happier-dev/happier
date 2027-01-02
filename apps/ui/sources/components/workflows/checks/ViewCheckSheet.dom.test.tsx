@@ -1,4 +1,5 @@
 /** @vitest-environment jsdom */
+import { Dimensions } from 'react-native';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -1021,6 +1022,20 @@ it('tells about new questions in a chosen Discussion, and opens that same check 
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
     expect(JSON.stringify(automations.reconciles[0])).toContain('Somebody asks');
+});
+
+it('keeps Back at the foot of the number picker on a phone', async () => {
+    await restoreOrders([]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    const browser = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148');
+    try {
+        const app = await openApp();
+        await act(async () => { showCheckNumberPickSheet({ lifetime, onPick: () => {}, onPickScript: () => {}, onPickDiscussion: () => {}, onPickEvent: () => {} }); });
+        await app.until(() => app.find('check-number.back'));
+        await app.press('check-number.back');
+        await app.until(() => !app.find('check-number.back') && !app.find('check-number.search'));
+    } finally { window.mockRestore(); browser.mockRestore(); }
 });
 
 it('tells about an event of a connected service or an MCP server, and opens that same check again', async () => {

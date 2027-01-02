@@ -45,7 +45,7 @@ function Window({ scene, setChrome }: Readonly<{ scene: string }> & CustomModalI
     const gutter = useFlowSheetGutterPx();
     const step = QUESTIONS[scene];
     React.useEffect(() => { if (!step) setChrome?.({ kind: 'card', header: 'question', screenKey: 'pick', title: t(`${n}.pickTitle`),
-        footer: <ModalCardFooterActions cancel={{ onPress: nothing, title: t('common.back') }} /> }); }, [setChrome, step]);
+        footer: <ModalCardFooterActions cancel={{ onPress: nothing, title: t('common.back') }} phoneCancel /> }); }, [setChrome, step]);
     return <View style={{ paddingHorizontal: gutter, paddingBottom: 16, gap: 12 }}>
         {step ? <CheckPluginReadingChoices {...step} setChrome={setChrome} retry={nothing} loadMore={nothing} onBack={nothing} onChoose={nothing} /> : <>
             <CompactSearchField value="" onChangeText={nothing} placeholder={t(`${n}.pickSearch`)} />
@@ -61,7 +61,7 @@ function Window({ scene, setChrome }: Readonly<{ scene: string }> & CustomModalI
 /** What the bell on a statement opens (`reading-window`): the check of a statement that has no numbers yet. */
 function CheckWindow({ scene: _scene, ...modal }: Readonly<{ scene: string }> & CustomModalInjectedProps) {
     return <CheckForm {...modal} source={STATEMENT} name="Statement duration" record={null} lifetime={useActiveServerAccountScopeLifetime()} sealed={false} canApprove={false} retry={nothing}
-        read={{ kind: 'no_numbers', source: STATEMENT, machineId: 'specimen', homeCanLook: false }} />;
+        read={{ kind: 'failed', message: null, reason: 'previous_sample_required', source: STATEMENT, machineId: 'specimen', homeCanLook: false }} />;
 }
 
 export function PluginReadingSpecimen({ scene }: Readonly<{ scene: string }>) {
