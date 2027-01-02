@@ -37,7 +37,7 @@ import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machin
 import { createSessionAccessFixture, createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { SessionWorkerQuestion } from '@/components/sessions/work/SessionWorkerQuestion';
 import { groupWorkByState } from '@/components/sessions/work/workProjection';
@@ -80,6 +80,8 @@ let runListStatus = 200;
 let runListReads = 0;
 const exactRunReads: string[][] = [];
 let queuedRuns: WorkflowRunSummaryV1[] = [];
+/** Holds the answer about single Reviews back until it settles. */
+let reviewEvidence: Promise<void> | null = null;
 let reviewRounds: Readonly<Record<string, ReviewRoundsFixture>> = {};
 /** What the Home knows of a Review beside its rounds. Without an entry it names the lead. */
 let reviewFacts: Readonly<Record<string, Readonly<{ sourceSessionId?: null; canReadEvidence?: false }>>> = {};
@@ -118,6 +120,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
             reviewReads.push(query);
             if (reviewStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: reviewStatus });
+            if (query.reviewIds) await reviewEvidence;
             const reviews = createReviewListResponseFixture(Object.entries(reviewRounds)
                 .filter(([reviewId, rounds]) => query.reviewIds ? query.reviewIds.includes(reviewId)
                     : (query.subjectKind !== 'document' || rounds.at(-1)?.subject) && (!query.sourceSessionId || reviewFacts[reviewId]?.sourceSessionId !== null))
@@ -165,6 +168,7 @@ beforeEach(() => {
     runListReads = 0;
     exactRunReads.length = 0;
     queuedRuns = [];
+    reviewEvidence = null;
     reviewRounds = {};
     reviewFacts = {};
     reviewReads.length = 0;
@@ -619,6 +623,56 @@ describe('Session Overview groups', () => {
                 // A document that isn't here leaves its Review a row of its own, and so does an edition that didn't come back.
                 expect(screen.findByTestId('overview-came-back:review:elsewhere:1')).not.toBeNull();
                 expect(screen.findByTestId('overview-came-back:review:edited:1')).not.toBeNull();
+            } finally { await screen.unmount(); }
+        });
+
+        it('says beside a finished Review that an earlier one still reads the same version, until that one ends too', async () => {
+            storage.getState().applySessions([session(leadId)]);
+            heldReturn();
+            reviewFacts = { slow: { sourceSessionId: null }, quick: { sourceSessionId: null } };
+            reviewRounds = {
+                slow: [{ state: 'running', finishedAt: null, startedAt: 5, subject, reviewers: ['claude'] }],
+                quick: [{ state: 'running', finishedAt: null, startedAt: 6, subject, reviewers: ['codex'] }],
+            };
+            const running = t('reviewWalkthrough.collection.stateRunning');
+            const stillRunning = t('sessionWork.allResults.reviewed', { version: 1, outcome: `${running}\u00a0·\u00a0Claude` });
+            const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+            try {
+                await vi.waitFor(() => expect(document(screen)).toContain(`${running}\u00a0·\u00a0Codex`));
+                expect(document(screen)).not.toContain('Claude');
+                const evidence = createDeferred<void>();
+                reviewEvidence = evidence.promise;
+                await changeReviews({ ...reviewRounds, quick: [{ state: 'completed', finishedAt: 9, startedAt: 6, subject, hasFinding: false, reviewers: ['codex'] }] });
+                await vi.waitFor(() => expect(reviewReads).toContainEqual(expect.objectContaining({ reviewIds: ['quick'] })));
+                // The one that ended says "Running" until its outcome is read: still one line, as for any two that run.
+                expect(document(screen).split(running)).toHaveLength(2);
+                await act(async () => { evidence.resolve(); await evidence.promise; });
+                await vi.waitFor(() => expect(document(screen)).toContain(t('reviewWalkthrough.detail.glanceNoFindings')));
+                expect(document(screen)).toContain('Codex');
+                expect(document(screen)).toContain(stillRunning);
+                await changeReviews({ ...reviewRounds, slow: [{ state: 'completed', finishedAt: 12, startedAt: 5, subject, toDecide: 1, reviewers: ['claude'] }] });
+                await vi.waitFor(() => expect(document(screen)).toContain(t('reviewWalkthrough.detail.glanceToDecide', { count: 1 })));
+                expect(document(screen)).toContain('Claude');
+                expect(document(screen)).not.toContain(running);
+                expect(document(screen)).not.toContain('Codex');
+            } finally { await screen.unmount(); }
+        });
+
+        it.each([
+            { other: 'failed', round: { state: 'failed' as const, finishedAt: 7, subject } },
+            { other: 'was stopped', round: { state: 'cancelled' as const, finishedAt: 7, subject } },
+            { other: 'reads another version', round: { state: 'running' as const, finishedAt: null, subject: { ...subject, bodyVersion: 7 } } },
+        ])('names no running Review beside a finished one when the other $other', async ({ round }) => {
+            storage.getState().applySessions([session(leadId)]);
+            heldReturn();
+            reviewRounds = {
+                slow: [{ ...round, startedAt: 5, reviewers: ['claude'] }],
+                quick: [{ state: 'completed', finishedAt: 9, startedAt: 6, subject, hasFinding: false, reviewers: ['codex'] }],
+            };
+            const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+            try {
+                await vi.waitFor(() => expect(document(screen)).toContain(t('reviewWalkthrough.detail.glanceNoFindings')));
+                expect(document(screen)).not.toContain('Claude');
             } finally { await screen.unmount(); }
         });
 

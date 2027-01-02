@@ -1105,6 +1105,18 @@ describe('/projects/results', () => {
         expect(asked.find(query => query.reviewIds)?.includeRoundEvidence).toContainEqual({ reviewId: 'r-notice', roundOrdinal: 1 });
     });
 
+    it('says beside a finished Review that an earlier one still reads the same version', async () => {
+        fixture.inventory = [{ ...document(1, 'Letter', { returned }, 1), acceptedVersions: [] }];
+        holdReviews([
+            ofDocument('slow', id(1), 1, updatedAt + 1, { state: 'running', finishedAt: null, startedAt: updatedAt + 1, reviewers: ['claude'] }),
+            ofDocument('quick', id(1), 1, updatedAt + 9, { startedAt: updatedAt + 2, reviewers: ['codex'] }),
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        const standing = () => textOf(page.findHostByTestId(`${row(1)}:standing`)!);
+        await vi.waitFor(() => expect(standing()).toContain(t('reviewWalkthrough.detail.glanceNoFindings')));
+        expect(standing()).toContain(t('sessionWork.allResults.reviewed', { version: null, outcome: t('reviewWalkthrough.collection.stateRunning') }));
+    });
+
     it.each([
         { change: 'a new round', sameReview: true, reply: 'outcome' },
         { change: 'a new Review', sameReview: false, reply: 'outcome' },

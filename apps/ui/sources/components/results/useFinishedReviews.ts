@@ -87,13 +87,15 @@ export function newestCameBack(results: readonly CameBackItem[], reviews: readon
     }
 }
 
-/** How a returned document's Review stands, as a line of its row, with who reviews it. */
-export function describeCameBackReview(row: ReturnedResultRow, review: DocumentReviewOutcome | undefined): string | undefined {
-    if (!review) return undefined;
-    const outcome = describeResultReview(row, review);
-    const reviewers = review.outcome === null ? null : review.reviewers;
-    // A narrow row breaks inside the outcome, so the reviewers never stand alone behind a dot.
-    return (outcome && reviewers ? `${outcome}\u00a0·\u00a0${reviewers}` : joinHappierFacts(outcome, reviewers)) || undefined;
+/** How a returned document's Reviews stand, a line of its row for each, with who reviews it. */
+export function describeCameBackReview(row: ReturnedResultRow, review: DocumentReviewOutcome | undefined): readonly string[] | undefined {
+    return review && [review, review.stillRunning].flatMap(one => {
+        if (!one) return [];
+        const outcome = describeResultReview(row, one);
+        const reviewers = one.outcome === null ? null : one.reviewers;
+        // A narrow row breaks inside the outcome, so the reviewers never stand alone behind a dot.
+        return [outcome && reviewers ? `${outcome}\u00a0·\u00a0${reviewers}` : joinHappierFacts(outcome, reviewers)].filter(Boolean);
+    });
 }
 
 /** The returned document whose row says how this round came out: the one that read the returned edition. Another edition's round stands for itself. */

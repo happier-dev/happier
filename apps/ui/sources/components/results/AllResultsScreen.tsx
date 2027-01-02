@@ -384,7 +384,7 @@ function useStandingWords(tasks: ReturnedTasks): StandingWords {
         if (!isResult(row)) return isReview(row) && row.outcome ? [row.outcome] : [];
         if (itemOf(row)) return [];
         const by = readTaskAcceptance(row, tasks);
-        return [describeResultAcceptance(row, by && { by, accountId }), review ? describeResultReview(row, review) : null].filter(words => words !== null);
+        return [describeResultAcceptance(row, by && { by, accountId }), ...[review, review?.stillRunning].map(one => one ? describeResultReview(row, one) : null)].filter(words => words !== null);
     }, [accountId, tasks]);
 }
 
@@ -449,7 +449,7 @@ function CardSelection({ store, rows, targets, children }: React.PropsWithChildr
     return <CollectionRowSelectionScope store={store}>{children}</CollectionRowSelectionScope>;
 }
 
-/** One line each: whether it was accepted, and how its Review came out. */
+/** One line each: whether it was accepted, and how its Reviews stand. */
 function Standing({ row, words }: Readonly<{ row: ListedRow; words: readonly string[] }>) {
     return words.length === 0 ? null : <View testID={`${rowTestID(row)}:standing`} style={styles.standings}>
         {words.map(line => <Text key={line} variant="body" numberOfLines={2} style={styles.standing}>{line}</Text>)}

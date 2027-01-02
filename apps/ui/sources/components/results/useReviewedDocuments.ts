@@ -20,6 +20,8 @@ export type DocumentReviewOutcome = Readonly<{
     reviewers: string | null;
     at: number;
     reviewAddress: ReviewRoundEvidenceAddressV1;
+    /** Another Review of this edition that still runs. */
+    stillRunning?: DocumentReviewOutcome;
 }>;
 
 /** The text documents of a list of results, by id. */
@@ -122,8 +124,9 @@ export function useReviewedDocuments({ scope, documents, enabled, beside = NO_AD
     const oldestDocument = React.useMemo(() => Math.min(...Array.from(documents.values(), document => document.createdAt)), [documents]);
     // No Review of a document is older than the document.
     const ofDocuments = useReviewsUntil(DOCUMENTS, scope, enabled && documents.size > 0, items => lastReviewChange(items) < oldestDocument);
-    const reviewed = React.useMemo(() => {
+    const { reviewed, running } = React.useMemo(() => {
         const newest = new Map<string, DocumentRound>();
+        const running = new Map<string, DocumentRound>();
         for (const row of ofDocuments.items ?? NO_ROWS) {
             // Of one Review the last round on the returned edition counts; of several Reviews the one that moved last.
             const round = row.rounds?.reduce<OpenedRound | null>((last, round) => round.subject && documents.get(round.subject.artifactId)?.returnedVersion === round.subject.bodyVersion
@@ -131,11 +134,13 @@ export function useReviewedDocuments({ scope, documents, enabled, beside = NO_AD
             if (!round?.subject) continue;
             const { artifactId, bodyVersion } = round.subject;
             const at = round.finishedAt ?? round.startedAt;
-            const before = newest.get(artifactId);
-            if (before && before.at >= at) continue;
-            newest.set(artifactId, { row, round, bodyVersion, at, reviewAddress: { reviewId: row.reviewId, roundOrdinal: round.ordinal } });
+            const read = { row, round, bodyVersion, at, reviewAddress: { reviewId: row.reviewId, roundOrdinal: round.ordinal } };
+            for (const last of round.state === 'running' ? [newest, running] : [newest]) {
+                const before = last.get(artifactId);
+                if (!before || before.at < at) last.set(artifactId, read);
+            }
         }
-        return newest;
+        return { reviewed: newest, running };
     }, [documents, ofDocuments.items]);
     const addressedRequest = React.useMemo((): ReviewListRequestV1 => {
         const addresses = [...[...reviewed.values()].flatMap(({ round, reviewAddress }) => isFinished(round) ? [reviewAddress] : []), ...beside];
@@ -173,15 +178,21 @@ export function useReviewedDocuments({ scope, documents, enabled, beside = NO_AD
     const awaitingEvidence = scope !== null && wantsAddressed && ofDocuments.error === null
         && addressed.items === null && addressed.error === null;
     const outcomes = React.useMemo(() => {
-        if (!awaitingEvidence) return readOutcomes;
+        if (!awaitingEvidence && running.size === 0) return readOutcomes;
         const showing = new Map(readOutcomes);
-        for (const [artifactId, { round, bodyVersion }] of reviewed) {
+        if (awaitingEvidence) for (const [artifactId, { round, bodyVersion }] of reviewed) {
             const previous = previousOutcomes.get(artifactId);
             // Keep the outcome and its own Review address together while this edition's new evidence is read.
             if (isFinished(round) && previous?.bodyVersion === bodyVersion) showing.set(artifactId, previous);
         }
+        // A Review that ended doesn't hide another one that still runs. Two that run are one line.
+        for (const [artifactId, read] of running) {
+            const shown = showing.get(artifactId);
+            const stillRunning = describeUnfinished(read);
+            if (shown && shown.outcome !== stillRunning.outcome) showing.set(artifactId, { ...shown, stillRunning });
+        }
         return showing;
-    }, [awaitingEvidence, previousOutcomes, readOutcomes, reviewed]);
+    }, [awaitingEvidence, previousOutcomes, readOutcomes, reviewed, running]);
     const holdOutcomes = awaitingEvidence ? previousOutcomes : readOutcomes;
     if (held.scope !== scope || held.outcomes !== holdOutcomes) setHeld({ scope, outcomes: holdOutcomes });
 
