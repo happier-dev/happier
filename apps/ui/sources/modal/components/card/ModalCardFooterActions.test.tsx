@@ -115,6 +115,23 @@ describe('ModalCardFooterActions', () => {
     expect(ownLine()).toBeNull();
     expect(screen.findByTestId('lead')).not.toBeNull();
   });
+  it('moves a failure that cannot fit beside the actions to its own line above them', async () => {
+    const { View } = await import('react-native');
+    const screen = await renderScreen(
+      <ModalCardFooterActions status="The change may have been applied." statusTone="danger" statusTestID="problem">
+        <View testID="primary" />
+      </ModalCardFooterActions>,
+      { createNodeMock: element => ({
+        // Browser element geometry is the platform boundary.
+        getBoundingClientRect: () => ({ width: element.props.testID === 'modal-card-footer:lead-room' ? 110
+          : element.props.testID === 'modal-card-footer:lead-natural' ? 600 : 0 }),
+      }) },
+    );
+    const ownLine = screen.findByTestId('modal-card-footer:lead-line');
+    expect(ownLine).not.toBeNull();
+    expect(ownLine!.findAll((node) => node.props?.testID === 'problem').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
   it('settles an overflowing web lead before asynchronous layout events arrive', async () => {
     const { Text, View } = await import('react-native');
     const screen = await renderScreen(

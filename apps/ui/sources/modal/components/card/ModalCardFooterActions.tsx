@@ -100,7 +100,8 @@ export function ModalCardFooterActions(props: Readonly<{
   // natural width against the room beside the actions, it takes its own full-width line above them when it does not fit.
   // A compact control beside a phone sheet's one primary stands where a wide footer puts it (lab `start-sheet` 390).
   const leadOnRow = Boolean(props.lead) && phoneSheet && props.leadBeside === true && actions.length === 1 && !status;
-  const wideLead = props.lead && !phoneSheet ? props.lead : null;
+  // A failure is fitted the same way: beside long buttons its sentence would be squeezed into a narrow column.
+  const wideLead = phoneSheet ? null : props.lead || (props.statusTone === 'danger' ? status : null);
   const leadFit = useWideLeadFit(wideLead !== null);
   if (leadOnRow) return <HappierModalCardFooterActions phoneSheet={false} gap={theme.space.s8} note={props.lead}>
     {actions}
