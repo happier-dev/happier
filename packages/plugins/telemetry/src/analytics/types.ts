@@ -25,6 +25,7 @@ export type AnalyticsWindow = Readonly<{
 /** The cohort consists of visitors whose first observed pageview has a complete goal window. */
 export type GoalRateQuery = Pick<AnalyticsWindow, 'partition' | 'since' | 'until' | 'signal'> & Readonly<{
     goal: AnalyticsFunnelStepV1;
+    visitors?: ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.goalRate.input.parse>['visitors'];
     withinMs: number;
     readAt: number;
 }>;

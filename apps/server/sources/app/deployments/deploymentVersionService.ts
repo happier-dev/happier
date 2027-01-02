@@ -1,4 +1,5 @@
 import { hasCurrentWorkflowStepRunInTx, type VerifiedWorkflowStepRun } from '@/app/workflows/workflowRunHeldByMachine';
+import { deploymentVersionVisitorSelectionEntryV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -232,7 +233,7 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
     switch (change.kind) {
         case 'start': {
             const { shares, firstRoundDuration } = change.input;
-            const { participation, groupIds } = running ?? change.input;
+            const { participation, groupIds, visitors } = running ?? change.input;
             if (firstRoundDuration && running) return null;
             const dates = firstRoundDuration ? {
                 newVisitorsUntilMs: nowMs + firstRoundDuration.enrollmentMs,
@@ -260,6 +261,7 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
                 ...(endsAtMs === undefined ? {} : { endsAtMs }),
                 ...(participation === undefined ? {} : { participation }),
                 ...(groupIds === undefined ? {} : { groupIds }),
+                ...(visitors === undefined ? {} : { visitors }),
                 ...(continuedShare ? { continuedShareRuleId: continuedShare.id } : {}),
                 ...(fallbackVersionId === serving.originalVersionId ? {} : { fallbackVersionId }),
                 startOperandsDigest: startOperandsDigest(change.input),
@@ -277,7 +279,7 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
         case 'stop': {
             const active = activeDeploymentVersionTest(test);
             if (!active) return null;
-            return nowMs < active.startedAtMs || active.participation !== undefined || active.groupIds !== undefined
+            return nowMs < active.startedAtMs || active.participation !== undefined || active.groupIds !== undefined || active.visitors !== undefined
                 || active.fallbackVersionId !== undefined || active.continuedShareRuleId !== undefined
                 ? stopDeploymentVersionTest(serving, nowMs)
                 : turnOffDeploymentVersionServing(serving, nowMs, 'tested');
@@ -294,16 +296,31 @@ function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: s
     if ((test?.state !== 'running' && test?.state !== 'finished') || !test.shares.some(share => share.versionId === versionId)) return null;
     const { enrollmentPaused: _previousPause, continuedShareRuleId, ...settled } = test;
     const kept = { versionId, off: false, kept: true as const };
-    const { groupIds } = test;
+    const { groupIds, visitors } = test;
     const groupRule = groupIds && serving.rules.find(rule => rule.kind === 'group' && sameGroupIds(groupIds, rule.groupIds));
-    const rules = serving.rules.map(rule => (groupIds ? rule.id === groupRule?.id : rule.id === test.ruleId || rule.id === continuedShareRuleId)
+    const visitorRule = visitors && serving.rules.find(rule => rule.kind === 'visitors' && sameStrictJsonValue(visitors, rule.visitors));
+    const rules = serving.rules.map(rule => (groupIds || visitors
+        ? rule.id === (groupRule ?? visitorRule)?.id : rule.id === test.ruleId || rule.id === continuedShareRuleId)
         ? { ...rule, ...kept } : rule);
     if (groupIds && !groupRule) {
         const before = rules.findIndex(rule => rule.kind === 'everyone'
+            || rule.kind === 'visitors'
             || (rule.kind === 'group' && rule.groupIds.some(id => groupIds.includes(id))));
         rules.splice(before === -1 ? rules.length : before, 0, { id: randomUUID(), kind: 'group', groupIds, ...kept });
     }
-    return { ...serving, rules, test: { ...settled, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
+    let keptRuleId = visitorRule?.id;
+    if (visitors && !visitorRule) {
+        const [dimension, value] = deploymentVersionVisitorSelectionEntryV1(visitors);
+        const before = rules.findIndex(rule => {
+            if (rule.kind === 'everyone' || rule.kind === 'group') return true;
+            if (rule.kind !== 'visitors') return false;
+            const [otherDimension, otherValue] = deploymentVersionVisitorSelectionEntryV1(rule.visitors);
+            return dimension !== otherDimension || value === otherValue;
+        });
+        keptRuleId = randomUUID();
+        rules.splice(before === -1 ? rules.length : before, 0, { id: keptRuleId, kind: 'visitors', visitors, ...kept });
+    }
+    return { ...serving, rules, test: { ...settled, ...(keptRuleId && { ruleId: keptRuleId }), state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
 }
 
 type CountedRoundReading = Awaited<ReturnType<ReturnType<typeof createHostedAnalyticsService>['readAdmittedVersionComparison']>>;
@@ -465,7 +482,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     const pendingReading = change.kind === 'start' && previousTest?.state === 'running' && pastReading ? active : undefined;
     let scheduledStart: number | undefined;
     if (change.kind === 'start') {
-        const { ruleId, participation, groupIds, startsAtMs, newVisitorsUntilMs, resultOnMs } = change.input;
+        const { ruleId, participation, groupIds, visitors, startsAtMs, newVisitorsUntilMs, resultOnMs } = change.input;
         if (startsAtMs !== undefined && (startsAtMs < nowMs || (running && startsAtMs !== running.startedAtMs))) {
             return deploymentFailure('deployment_invalid');
         }
@@ -475,7 +492,8 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
         if (running) {
             if ((ruleId !== undefined && ruleId !== running.ruleId)
                 || (participation !== undefined && participation !== running.participation)
-                || (groupIds !== undefined && !sameGroupIds(groupIds, running.groupIds))) return deploymentFailure('deployment_invalid');
+                || (groupIds !== undefined && !sameGroupIds(groupIds, running.groupIds))
+                || (visitors !== undefined && !sameStrictJsonValue(visitors, running.visitors))) return deploymentFailure('deployment_invalid');
         } else if (groupIds) {
             const known = new Set((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => group.id));
             if (groupIds.some(id => !known.has(id))) return deploymentFailure('deployment_invalid');
@@ -770,10 +788,11 @@ async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revis
             ? new Map((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => [group.id, group.name]))
             : new Map()).audience
         : undefined;
-    const { participation, groupIds } = serving.test ?? {};
+    const { participation, groupIds, visitors } = serving.test ?? {};
     const testScope = (kind === 'started' || kind === 'stopped' || kind === 'kept' || kind === 'paused' || kind === 'resumed')
-        && (participation !== undefined || groupIds !== undefined) ? {
+        && (participation !== undefined || groupIds !== undefined || visitors !== undefined) ? {
             ...(participation === undefined ? {} : { participation }), ...(groupIds === undefined ? {} : { groupIds }),
+            ...(visitors === undefined ? {} : { visitors }),
         } : undefined;
     await tx.deploymentVersionHistory.create({ data: {
         versionId, revision, actorAccountId: actor, createdAt: new Date(nowMs), kind,

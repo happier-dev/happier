@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1 } from '@happier-dev/plugin-sdk/database';
 import { missingEventName } from './catalogArrivalHistory.js';
 import { comparisonMeasures, estimateValue, evidenceThrough, isCountMeasure, versionCohortDayMs, type VersionCohortRow, type VersionComparisonQuery,
     type ScopedVersionComparisonQuery, type VersionMeasure } from './versionComparison.js';
@@ -145,7 +146,7 @@ export function comparisonQuery(input: ScopedVersionComparisonQuery, dialect: Di
         ];
     });
     const through = evidenceThrough(input);
-    const groupDevice = visitorGroup && bind(visitorGroup === 'phones' ? 'mobile' : 'desktop');
+    const groupDevice = visitorGroup && bind(DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1[visitorGroup]);
     const windowMs = Math.max(0, ...measures.map(({ windowMs }) => windowMs));
     const cohortFields = ['at', 'version', 'assigned', 'displayed', 'couldntShow', 'waiting',
         ...measures.flatMap((_, i) => [`n${i}`, `sum${i}`, `sq${i}`, `missing${i}`])];

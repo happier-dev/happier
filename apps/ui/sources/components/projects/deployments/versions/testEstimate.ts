@@ -5,6 +5,7 @@ import type { TestEstimate, TestPlan, TestSizingUnavailable, TestTraffic } from 
 export function testSizingUnavailable(plan: Pick<TestPlan, 'goal' | 'limits'>): readonly TestSizingUnavailable[] {
     const unavailable: TestSizingUnavailable[] = [];
     if (plan.goal.count === 'often') unavailable.push({ measure: 'goal', reason: 'frequency-moments' });
+    if (plan.goal.count === 'amount') unavailable.push({ measure: 'goal', reason: 'amount-moments' });
     for (const limit of plan.limits) {
         if (limit.kind === 'speed') unavailable.push({ measure: 'limit', limitId: limit.id, reason: 'latency-moments' });
     }

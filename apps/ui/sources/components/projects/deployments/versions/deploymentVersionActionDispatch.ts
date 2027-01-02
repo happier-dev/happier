@@ -160,7 +160,7 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             }
             if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
             if ('ok' in counted.privateDraft) return beforeWrite(privateDraftFailure(counted.privateDraft));
-            const { decision, comparison, measures, participation, groupIds } = counted.plan;
+            const { decision, comparison, measures, participation, groupIds, visitors } = counted.plan;
             const draft = DeploymentVersionDraftV1Schema.safeParse({
                 ...counted.privateDraft,
                 testReading: { decision, comparison, measures, allocationRevision: deploymentVersionStartAllocationRevisionV1(input.expectedRevision) },
@@ -171,6 +171,7 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
                 const admitted = DeploymentVersionStartInputV1Schema.safeParse({
                     ...input, serverId: context?.serverId,
                     ...(participation === undefined ? {} : { participation }), ...(groupIds === undefined ? {} : { groupIds }),
+                    ...(visitors === undefined ? {} : { visitors }),
                     counted: { kind: counted.kind, decision, comparison, content },
                 });
                 return admitted.success ? write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, admitted.data) : refusal('invalid_parameters');

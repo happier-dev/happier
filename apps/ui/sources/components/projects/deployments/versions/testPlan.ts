@@ -1,6 +1,15 @@
+import type { DeploymentVersionVisitorSelectionV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+
+export type TestVisitorChoice = Readonly<{ visitors: DeploymentVersionVisitorSelectionV1; share: number | null }>;
+export type TestVisitorChoices = Readonly<{ choices: readonly TestVisitorChoice[]; nextOffset: number | null }>;
+export type TestVisitorDimension = 'device' | 'source' | 'campaign';
+
 export type TestEventCondition = Readonly<{ key: string; value: string | number | boolean; title: string }>;
 /** An event of this place that can be a goal. */
-export type TestEventChoice = Readonly<{ name: string; title: string; meaning: string | null; perWeek: number; conditions: readonly TestEventCondition[] }>;
+export type TestEventChoice = Readonly<{
+    name: string; title: string; meaning: string | null; perWeek: number; conditions: readonly TestEventCondition[];
+    loadNumericProperties?: (signal: AbortSignal) => Promise<readonly string[]>;
+}>;
 
 /** What a test looks for and how long it runs: everything the start window asks beside the shares. */
 export type TestGoalPlan = Readonly<{
@@ -9,9 +18,8 @@ export type TestGoalPlan = Readonly<{
     /** Only events whose property has this value. */
     condition: TestEventCondition | null;
     /** "once" counts a visitor who did it; "often" how many times each did it. */
-    count: 'once' | 'often';
     withinDays: number;
-}>;
+} & ({ count: 'once' | 'often' } | { count: 'amount'; valueProperty: string; unit: string; direction: 'higher' | 'lower' })>;
 
 export type TestLimitPlan = Readonly<{
     id: string;
@@ -45,6 +53,7 @@ export type TestPlan = Readonly<{
     participation: number;
     /** Groups included in the test. An omitted list includes everybody. */
     groupIds?: readonly string[];
+    visitors?: DeploymentVersionVisitorSelectionV1;
     /** The smallest difference to find, as visitors of 100 who reach the goal with a new version. */
     smallest: number;
     startsAtMs: number | null;
@@ -71,7 +80,7 @@ export type TestEstimate = Readonly<{
     surest: Readonly<Record<string, number>>;
 }>;
 export type TestSizingUnavailable =
-    | Readonly<{ measure: 'goal'; reason: 'frequency-moments' }>
+    | Readonly<{ measure: 'goal'; reason: 'frequency-moments' | 'amount-moments' }>
     | Readonly<{ measure: 'limit'; limitId: string; reason: 'latency-moments' }>;
 
 /** Both dates of a plan. */
@@ -87,9 +96,10 @@ export type TestStartNumbers = Readonly<{
     groups: readonly Readonly<{ id: string; name: string }>[];
     /** Another running test on the same page. */
     overlapping: string | null;
-    loadTraffic: (goal: Pick<TestGoalPlan, 'event' | 'condition' | 'withinDays'>, signal?: AbortSignal) => Promise<TestTraffic | null>;
+    loadTraffic: (goal: Pick<TestGoalPlan, 'event' | 'condition' | 'withinDays'> & Pick<TestPlan, 'visitors'>, signal?: AbortSignal) => Promise<TestTraffic | null>;
     /** `shares` in the order of the versions; 0 is a version taken out before the start. */
     estimate: (plan: TestPlan, shares: readonly number[], traffic: TestTraffic) => TestEstimate | null;
+    loadVisitorChoices?: (dimension: TestVisitorDimension, offset: number, signal?: AbortSignal) => Promise<TestVisitorChoices | null>;
     sizingUnavailable: (plan: Pick<TestPlan, 'goal' | 'limits'>) => readonly TestSizingUnavailable[];
 }>;
 
@@ -124,10 +134,10 @@ export function initialTestPlan(numbers: TestStartNumbers, goalEvent?: string): 
     };
 }
 
-export function testPlanScope(plan: Pick<TestPlan, 'participation' | 'groupIds'>) {
+export function testPlanScope(plan: Pick<TestPlan, 'participation' | 'groupIds' | 'visitors'>) {
     return {
         ...(plan.participation < 100 ? { participation: plan.participation } : {}),
-        ...(plan.groupIds?.length ? { groupIds: [...plan.groupIds] } : {}),
+        ...(plan.visitors ? { visitors: plan.visitors } : plan.groupIds?.length ? { groupIds: [...plan.groupIds] } : {}),
     };
 }
 

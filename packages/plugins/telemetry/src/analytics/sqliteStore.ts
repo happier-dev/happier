@@ -3,6 +3,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1, AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
+import { deploymentVersionVisitorAnalyticsFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { ANALYTICS_CAMPAIGN_KEYS, ANALYTICS_DIRECT_SOURCE_KEY, ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import { sizedCapturePage } from '../store/capturePage.js';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
@@ -492,13 +493,15 @@ export function createSqliteAnalyticsStore(
             if (!cohort) return { visitors: 0, reached: 0, keepsDays, range: null };
             const { range, observedUntil } = cohort;
             const { where, params } = selection({ partition: input.partition, since: range.since, until: observedUntil });
+            const visitor = input.visitors && deploymentVersionVisitorAnalyticsFilterV1(input.visitors);
+            const dimension = visitor ? ', ' + visitor[0] : '';
             const [counts] = await database.query<{ visitors: number; reached: number }>(`
                 WITH events AS MATERIALIZED (
-                    SELECT actorId, at, rowid, name, path, properties FROM analyticsEvents
+                    SELECT actorId, at, rowid, name, path, properties${dimension} FROM analyticsEvents
                     WHERE ${where} AND actorId IS NOT NULL AND name IN ('${pageview}', ?)
                 ),
                 origins AS (
-                    SELECT actorId, at, rowid, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at, rowid) AS position
+                    SELECT actorId, at, rowid${dimension}, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at, rowid) AS position
                     FROM events WHERE name = '${pageview}' AND at < ?
                 ),
                 goals AS MATERIALIZED (
@@ -509,7 +512,8 @@ export function createSqliteAnalyticsStore(
                     SELECT 1 FROM goals WHERE goals.actorId = origins.actorId AND (goals.at, goals.rowid) > (origins.at, origins.rowid)
                         AND goals.at - origins.at < ?
                 )), 0) AS reached
-                FROM origins WHERE position = 1`, [...params, input.goal.event, range.until, JSON.stringify(input.goal), input.withinMs]);
+                FROM origins WHERE position = 1${visitor ? ' AND origins.' + visitor[0] + ' = ?' : ''}`,
+            [...params, input.goal.event, range.until, JSON.stringify(input.goal), input.withinMs, ...(visitor ? [visitor[1]] : [])]);
             input.signal?.throwIfAborted();
             return { ...counts!, keepsDays, range };
         },

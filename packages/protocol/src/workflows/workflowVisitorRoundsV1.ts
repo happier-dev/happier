@@ -111,7 +111,7 @@ export function prepareWorkflowVisitorStartV1(input: Readonly<{
     const dates = 'firstRoundDuration' in timing
         ? { firstRoundDuration: timing.firstRoundDuration, newVisitorsUntilMs: null, resultOnMs: null }
         : { newVisitorsUntilMs: timing.newVisitorsUntilMs, resultOnMs: timing.resultOnMs, endsAtMs: timing.endsAtMs };
-    const { participation, groupIds } = address;
+    const { participation, groupIds, visitors } = address;
     const start = DeploymentVersionStartInputV1Schema.safeParse({
         ...scope,
         expectedRevision: saved.revision,
@@ -120,6 +120,7 @@ export function prepareWorkflowVisitorStartV1(input: Readonly<{
         shares: allocation,
         ...(participation === undefined ? {} : { participation }),
         ...(groupIds === undefined ? {} : { groupIds }),
+        ...(visitors === undefined ? {} : { visitors }),
         counted: {
             kind: 'hosted', decision: winner === 'person' ? 'manual' : 'automatic',
             comparison: { ...comparison, versions: allocation.map(({ versionId, percent }) =>

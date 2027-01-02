@@ -1,5 +1,6 @@
 import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
+import { deploymentVersionVisitorAnalyticsFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { ANALYTICS_CAMPAIGN_KEYS, ANALYTICS_DIRECT_SOURCE_KEY, ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import type { AnalyticsEventV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
@@ -867,6 +868,9 @@ export function createClickHouseAnalyticsStore(options: {
             const { range, observedUntil } = cohort;
             const { where, params } = selection({ partition: input.partition, since: range.since, until: observedUntil });
             const goal = matchesStep(input.goal, 0, '{goalEvent:String}', params);
+            const visitor = input.visitors && deploymentVersionVisitorAnalyticsFilterV1(input.visitors);
+            const audience = visitor
+                ? `AND argMinIf(tuple(${visitor[0]}), eventOrder, name = '${pageview}').1 = {visitorValue:String}` : '';
             const [counts] = await query<{ visitors: number; reached: number }>(`
                 SELECT count() AS visitors,
                     countIf(arrayExists(event -> event > firstView AND event.1 - firstView.1 < {withinMs:Int64}, goals)) AS reached
@@ -877,8 +881,9 @@ export function createClickHouseAnalyticsStore(options: {
                     FROM analytics_events FINAL
                     WHERE ${where} AND actor_id != '' AND name IN ('${pageview}', {goalEvent:String})
                     GROUP BY actor_id
-                    HAVING countIf(name = '${pageview}' AND ${millisecond} < {cohortUntil:Int64}) > 0
-                )`, { ...params, goalEvent: input.goal.event, cohortUntil: range.until, withinMs: input.withinMs }, input.signal);
+                    HAVING countIf(name = '${pageview}' AND ${millisecond} < {cohortUntil:Int64}) > 0 ${audience}
+                )`, { ...params, goalEvent: input.goal.event, cohortUntil: range.until, withinMs: input.withinMs,
+                    ...(visitor && { visitorValue: visitor[1] }) }, input.signal);
             return { ...counts!, keepsDays, range };
         },
         async queryFunnel(input) {

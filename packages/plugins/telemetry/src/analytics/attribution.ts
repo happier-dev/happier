@@ -1,3 +1,4 @@
+import { browserReferrerHost } from '@happier-dev/analytics/attribution';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { ReferralQuery } from './types.js';
 
@@ -122,11 +123,5 @@ export function referralAttributionSql(source: string, distinctActors: string,
 }
 
 export function referrerHost(referrer: string | null | undefined): string | null {
-    if (!referrer) return null;
-    // Current SDKs send a bare hostname. Older and direct callers can still send a URL.
-    const bareHost = /^(?:[\p{L}\p{N}_.-]+|\[[a-f\d:.]+\])$/iu.test(referrer);
-    try {
-        const url = new URL(bareHost ? `https://${referrer}` : referrer);
-        return url.protocol === 'https:' || url.protocol === 'http:' ? url.hostname.replace(/\.$/u, '') || null : null;
-    } catch { return null; }
+    return browserReferrerHost(referrer) ?? null;
 }

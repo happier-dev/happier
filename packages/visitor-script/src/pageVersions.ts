@@ -26,7 +26,7 @@ export function initBrowserPageVersions(options: {
     return filename ? new URL(filename, deploymentPageFileBase(assetScope)).href : address;
   }
   const { client } = options;
-  const versions = createDeploymentVersions({ endpoint: options.endpoint, analytics: client });
+  const versions = createDeploymentVersions({ endpoint: options.endpoint, analytics: client, document: options.document });
   let active: { controller: AbortController; path: string } | undefined;
   let pageKeys = new Map<string, string>();
 

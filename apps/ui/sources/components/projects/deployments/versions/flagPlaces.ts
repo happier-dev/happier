@@ -9,7 +9,7 @@ export type FlagPlace = (typeof FLAG_PLACES)[number];
 const SHARES: Readonly<Record<FlagPlace, number>> = { nobody: 0, us: 0, ten: 10, half: 50, everybody: 100 };
 
 export function hasNames(audience: DeploymentVersionAudienceView): boolean {
-    return audience.people.length > 0 || audience.groups.length > 0;
+    return audience.people.length > 0 || audience.groups.length > 0 || !!audience.visitors?.length;
 }
 
 /** Anybody before the first share of visitors. */

@@ -1,3 +1,4 @@
+import { deploymentVersionVisitorSelectionEntryV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { findLastIndex } from '../../../../utils/findLast';
 
@@ -15,10 +16,16 @@ function sameAudienceIds(left: readonly { id: string }[], right: readonly { id: 
     return leftIds.size === rightIds.size && [...leftIds].every(id => rightIds.has(id));
 }
 
+function visitorAudienceKeys(audience: DeploymentVersionAudienceView) {
+    return new Set(audience.visitors?.map(selection => JSON.stringify(deploymentVersionVisitorSelectionEntryV1(selection))));
+}
+
 type AudienceOperands = Pick<DeploymentVersionView, 'off' | 'audience'>;
 
 export function sameDeploymentVersionAudience(left: AudienceOperands, right: AudienceOperands): boolean {
-    return left.off === right.off && left.audience.us === right.audience.us && left.audience.share === right.audience.share
+    const leftVisitors = visitorAudienceKeys(left.audience), rightVisitors = visitorAudienceKeys(right.audience);
+    return leftVisitors.size === rightVisitors.size && [...leftVisitors].every(key => rightVisitors.has(key))
+        && left.off === right.off && left.audience.us === right.audience.us && left.audience.share === right.audience.share
         && sameAudienceIds(left.audience.people, right.audience.people) && sameAudienceIds(left.audience.groups, right.audience.groups);
 }
 
@@ -29,7 +36,7 @@ export function planDeploymentVersionAudienceMove(
     chosen: Readonly<{ guards?: FlagGuards; automatic?: boolean }> = {},
 ): DeploymentVersionAudienceChange {
     const { serving, steps: saved } = version;
-    if (audience.groups.length || !audienceLinePercents.includes(audience.share)) return { audience };
+    if (audience.groups.length || audience.visitors?.length || !audienceLinePercents.includes(audience.share)) return { audience };
     const versionId = servedChangeId(serving);
     if (versionId === null) return { audience };
     const rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
@@ -65,6 +72,7 @@ export function projectDeploymentVersionAudienceRules(
 ): DeploymentVersionRuleV1[] {
     const people = new Set(audience.people.map(person => person.id));
     const groups = new Set(audience.groups.map(group => group.id));
+    const visitors = visitorAudienceKeys(audience);
     const newPeople = new Set(people);
     const newGroups = new Set(groups);
     const active = existing.filter(rule => !rule.off);
@@ -89,6 +97,7 @@ export function projectDeploymentVersionAudienceRules(
                 const groupIds = rule.groupIds.filter(id => groups.has(id) !== rule.off);
                 return groupIds.length ? [{ ...rule, groupIds }] : [];
             }
+            case 'visitors': return visitors.has(JSON.stringify(deploymentVersionVisitorSelectionEntryV1(rule.visitors))) !== rule.off ? [rule] : [];
             default:
                 if (rule === broadSlot) {
                     if (audience.share === 0) return [];
@@ -117,7 +126,7 @@ export function projectDeploymentVersionAudienceRules(
     }
     if (newGroups.size) {
         // A newly selected group can overlap an existing group. Let the existing rule win.
-        const lastNamed = findLastIndex(retained, rule => rule.kind === 'person' || rule.kind === 'group');
+        const lastNamed = findLastIndex(retained, rule => rule.kind === 'person' || rule.kind === 'group' || rule.kind === 'visitors');
         retained.splice(Math.max(broadIndex, lastNamed + 1), 0, {
             ...target, id: idFor('group'), kind: 'group', groupIds: [...newGroups],
         });

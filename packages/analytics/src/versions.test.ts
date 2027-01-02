@@ -57,6 +57,46 @@ describe('Deployment version client', () => {
         }
     });
 
+    it('carries consented entry attribution through navigation and strips it after refusal', async () => {
+        const storage = new Map<string, string>();
+        vi.stubGlobal('sessionStorage', {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => storage.set(key, value),
+            removeItem: (key: string) => storage.delete(key),
+        });
+        const ownPage = new URL('https://site.example/next');
+        const requests: unknown[] = [];
+        const fetch: typeof globalThis.fetch = async (_, options) => {
+            requests.push(JSON.parse(String(options?.body)));
+            return Response.json({ versions: [] });
+        };
+        try {
+            vi.stubGlobal('navigator', { doNotTrack: '1' });
+            const client = Analytics.createAnalyticsClient({ url: 'https://home.example.test/events', key: 'pub_test',
+                respectDoNotTrack: false, flushOnPageHide: false, captureWebVitals: false });
+            const consent = () => client.isTrackingAllowed() ? 'allowed' as const : 'refused' as const;
+            const options = { endpoint: 'https://home.example.test/answer', fetch };
+            const old = Analytics.createDeploymentVersions({ ...options,
+                document: { location: new URL('https://site.example/'), referrer: 'https://newsletter.example/edition' } });
+            await old.load({ path: '/?utm_source=newsletter&utm_campaign=launch', consent: consent() });
+            await old.load({ path: '/next?utm_campaign=unrelated', consent: consent() });
+            const next = Analytics.createDeploymentVersions({ ...options,
+                document: { location: ownPage, referrer: '' } });
+            await next.load({ path: '/next', consent: consent() });
+            client.optOut();
+            await next.load({ path: '/next?utm_campaign=refused', consent: consent() });
+            expect(requests).toEqual([
+                expect.objectContaining({ path: '/', facts: { source: 'newsletter.example', campaign: 'launch' } }),
+                expect.objectContaining({ path: '/next', facts: { source: 'newsletter.example', campaign: 'launch' } }),
+                expect.objectContaining({ path: '/next', facts: { source: 'newsletter.example', campaign: 'launch' } }),
+                { path: '/next', consent: 'refused', pins: [] },
+            ]);
+            expect(storage.size).toBe(0);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('serves the original for a missing answer, rejected request, or answer after a view ends', async () => {
         expect(Analytics).toHaveProperty('createDeploymentVersions');
         const { createDeploymentVersions } = Analytics;

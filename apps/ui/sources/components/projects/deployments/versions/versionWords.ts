@@ -1,4 +1,5 @@
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
+import { deploymentVersionVisitorSelectionEntryV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -77,11 +78,12 @@ export function offInTest(version: DeploymentVersionView): boolean {
 
 /** Who a rule reaches, in the fewest words. */
 export function whoWords(audience: DeploymentVersionView['audience']): string {
-    const named = audience.people.length + audience.groups.length;
+    const visitorNames = audience.visitors?.map(visitors => deploymentVersionVisitorSelectionEntryV1(visitors)[1]) ?? [];
+    const named = audience.people.length + audience.groups.length + visitorNames.length;
     if (audience.share >= 100) return t('visitorVersions.everybody');
     if (audience.share > 0) return t('visitorVersions.ofHundred', { count: audience.share });
     if (audience.us && named === 0) return t('visitorVersions.onlyUs');
-    if (!audience.us && audience.people.length === 0 && named > 0) return audience.groups.map((group) => group.name).join(', ');
+    if (!audience.us && audience.people.length === 0 && named > 0) return [...audience.groups.map((group) => group.name), ...visitorNames].join(', ');
     return t(named > 0 ? 'visitorVersions.byName' : 'visitorVersions.nobody');
 }
 
@@ -106,6 +108,7 @@ export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<Deploymen
     switch (rule.kind) {
         case 'team': return t('visitorVersions.us');
         case 'person': return rule.personIds.map((id) => nameOf('people', id)).join(', ');
+        case 'visitors': return deploymentVersionVisitorSelectionEntryV1(rule.visitors)[1];
         case 'group': return rule.groupIds.map((id) => nameOf('groups', id)).join(', ');
         case 'share': return t('visitorVersions.ofHundred', { count: rule.percent });
         case 'everyone': return t(version.serving.rules.length > 1 ? 'visitorVersions.everybodyElse' : 'visitorVersions.everybody');
@@ -130,10 +133,11 @@ type TestedVersion = Pick<DeploymentVersionView, 'test' | 'serving' | 'audience'
 /** Who takes part in a version's test, in one sentence: whom its rule reaches, and how many of them. Null when everybody does. */
 export function testTakingPartWords(version: TestedVersion): string | null {
     const { test, serving } = version;
-    const { participation = 100, groupIds = [] } = test ?? {};
+    const { participation = 100, groupIds = [], visitors } = test ?? {};
     const rule = serving.rules.find((candidate) => candidate.id === serving.test?.ruleId);
     const some = (reach: number) => takingPartWords({ participation: Math.ceil(participation * reach / 100) });
     const named = (group: string) => participation < 100 ? t('visitorVersions.takePartGroupOfHundred', { group, count: participation }) : t('visitorVersions.takePartGroup', { group });
+    if (visitors) return named(deploymentVersionVisitorSelectionEntryV1(visitors)[1]);
     if (groupIds.length > 0) return named(testGroupWords(groupIds, test?.groups ?? []));
     switch (rule?.kind) {
         case undefined: return some(100);
@@ -144,6 +148,7 @@ export function testTakingPartWords(version: TestedVersion): string | null {
             return some(before?.kind === 'share' ? 100 - before.percent : 100);
         }
         case 'team': return participation < 100 ? some(100) : `${t('visitorVersions.onlyUs')}.`;
+        case 'visitors':
         case 'person': return named(ruleWords(rule, version));
         case 'group': return named(testGroupWords(rule.groupIds, [...version.audience.groups, ...(version.offFor?.groups ?? [])]));
     }
@@ -155,8 +160,9 @@ export function testLeavesSomeOut(version: TestedVersion): boolean {
 }
 
 /** Everybody an audience reaches, each by name. */
-function audienceNames({ us, people, groups, share }: DeploymentVersionView['audience']): string | null {
+function audienceNames({ us, people, groups, share, visitors }: DeploymentVersionView['audience']): string | null {
     const names = [...(us ? [t('visitorVersions.us')] : []), ...people.map((person) => person.name ?? person.id), ...groups.map((group) => group.name),
+        ...(visitors?.map(selection => deploymentVersionVisitorSelectionEntryV1(selection)[1]) ?? []),
         ...(share >= 100 ? [t('visitorVersions.everybodyElse')] : share > 0 ? [t('visitorVersions.ofHundred', { count: share })] : [])];
     return names.length > 0 ? names.join(', ') : null;
 }

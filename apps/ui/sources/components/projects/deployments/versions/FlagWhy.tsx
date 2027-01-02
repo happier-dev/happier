@@ -16,7 +16,7 @@ import { VersionPicture } from './VersionPicture';
 import { hasPicturePlace } from './versionPictureBinding';
 import { versionName } from './versionWords';
 
-export type VersionReason = 'off' | 'team' | 'person' | 'group' | 'share' | 'everyone' | 'test' | 'noRule';
+export type VersionReason = 'off' | 'team' | 'person' | 'group' | 'visitors' | 'share' | 'everyone' | 'test' | 'noRule';
 export type VersionExplanation = Readonly<{ versionId: string; reason: VersionReason; groupName: string | null; ranAtMs: number }>;
 /** Whom the question is about. */
 export type VersionVisitor = Readonly<{ personId: string | null; groupIds: readonly string[]; path: string }>;
@@ -27,6 +27,7 @@ function reasonWords({ reason, groupName }: VersionExplanation, version: Deploym
         case 'off': return version.off || version.offFor ? t('visitorVersions.whyOff') : t('visitorVersions.whyNoRule');
         case 'team': return t('visitorVersions.whyTeam');
         case 'person': return t('visitorVersions.whyPerson');
+        case 'visitors': return groupName ?? t('visitorVersions.whyNoRule');
         case 'group': return t('visitorVersions.whyGroup', { group: groupName ?? '' });
         case 'share': return t('visitorVersions.whyShare', { count: version.audience.share });
         case 'everyone': return t('visitorVersions.whyEverybody');

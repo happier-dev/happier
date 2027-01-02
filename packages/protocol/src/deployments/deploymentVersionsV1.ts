@@ -8,6 +8,11 @@ import { DeploymentPageEditPayloadV1Schema, DeploymentPageEventRulePayloadV1Sche
     DeploymentPageTargetV1Schema } from './deploymentPageEditsV1.js';
 import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import {
+    DeploymentVersionVisitorFactsV1Schema, DeploymentVersionVisitorSelectionV1Schema,
+    deploymentVersionVisitorSelectionEntryV1, type DeploymentVersionVisitorSelectionV1,
+} from './telemetryAnalyticsV1.js';
+export type { DeploymentVersionVisitorSelectionV1 } from './telemetryAnalyticsV1.js';
 import { AnalyticsVersionComparisonGapV1Schema, AnalyticsVersionComparisonLimitV1Schema,
     AnalyticsVersionComparisonLimitJudgmentV1Schema } from './telemetryAnalyticsV1.js';
 import { AnalyticsBoundVersionComparisonV1Schema, AnalyticsVersionComparisonMeasureKindV1Schema, AnalyticsVersionComparisonMeasureV1Schema, AnalyticsVersionComparisonOperandsV1Schema, AnalyticsVersionComparisonResultV1Schema,
@@ -37,6 +42,7 @@ export const DeploymentVersionRuleV1Schema = z.discriminatedUnion('kind', [
     z.object({ ...ruleFields, kind: z.literal('share'), percent }).strict(),
     z.object({ ...ruleFields, kind: z.literal('person'), personIds: z.array(identifier).min(1) }).strict(),
     z.object({ ...ruleFields, kind: z.literal('group'), groupIds }).strict(),
+    z.strictObject({ ...ruleFields, kind: z.literal('visitors'), visitors: DeploymentVersionVisitorSelectionV1Schema }),
 ]);
 export type DeploymentVersionRuleV1 = z.infer<typeof DeploymentVersionRuleV1Schema>;
 
@@ -51,14 +57,20 @@ const testTiming = { newVisitorsUntilMs: time.nullable(), resultOnMs: time.nulla
 export function deploymentVersionOuterEndIsValidV1(resultOnMs: number | null, endsAtMs: number | undefined): boolean {
     return endsAtMs === undefined || (resultOnMs !== null && endsAtMs >= resultOnMs);
 }
-export const DeploymentVersionTestScopeV1Schema = z.strictObject({
+export const deploymentVersionTestScopeFieldsV1 = {
     participation: z.number().int().min(1).max(99).optional(),
     groupIds: groupIds.optional(),
-});
+    visitors: z.optional(DeploymentVersionVisitorSelectionV1Schema),
+};
+export function deploymentVersionTestScopeIsValidV1(scope: { groupIds?: unknown; visitors?: unknown }): boolean {
+    return scope.groupIds === undefined || scope.visitors === undefined;
+}
+export const DeploymentVersionTestScopeV1Schema = z.strictObject(deploymentVersionTestScopeFieldsV1)
+    .refine(deploymentVersionTestScopeIsValidV1, 'Choose one visitor audience');
 export type DeploymentVersionTestScopeV1 = z.infer<typeof DeploymentVersionTestScopeV1Schema>;
 
 export const DeploymentVersionTestV1Schema = z.object({
-    ...DeploymentVersionTestScopeV1Schema.shape,
+    ...deploymentVersionTestScopeFieldsV1,
     id: identifier, ruleId: identifier, shares, allocationRevision: revision, round: revision,
     startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
     enrollmentPaused: z.literal(true).optional(),
@@ -67,7 +79,7 @@ export const DeploymentVersionTestV1Schema = z.object({
     startOperandsDigest: z.hash('sha256').optional(),
     reweightedFromAllocationRevision: revision.optional(),
     endedAtMs: time.nullable(), keptVersionId: identifier.nullable(),
-}).strict();
+}).strict().refine(deploymentVersionTestScopeIsValidV1, 'Choose one visitor audience');
 
 const origin = z.url({ protocol: /^https?$/ }).refine(value => new URL(value).origin === value, 'Expected a canonical HTTP origin');
 export const DeploymentVersionPublicationV1Schema = z.object({
@@ -104,7 +116,7 @@ export function resolveDeploymentVersionTestFallbackV1(
     const rule = serving.rules.find(rule => rule.id === ruleId);
     const test = serving.test;
     if (rule && !rule.off && (rule.kept || (rule.versionId !== serving.originalVersionId && test?.ruleId === ruleId
-        && ((test.state === 'kept' && !test.groupIds && test.keptVersionId === rule.versionId)
+        && ((test.state === 'kept' && !test.groupIds && !test.visitors && test.keptVersionId === rule.versionId)
             || test.fallbackVersionId === rule.versionId)))) return rule.versionId;
     return serving.originalVersionId;
 }
@@ -133,6 +145,7 @@ export const DeploymentVersionAssignmentV1Schema = DeploymentVersionPinV1Schema.
 export type DeploymentVersionAssignmentV1 = z.infer<typeof DeploymentVersionAssignmentV1Schema>;
 export const DeploymentVersionAnswerInputV1Schema = z.object({
     path: z.string().startsWith('/'), consent: z.enum(['allowed', 'refused', 'unknown']),
+    facts: z.optional(DeploymentVersionVisitorFactsV1Schema),
     visitorId: identifier.optional(), pins: z.array(DeploymentVersionPinV1Schema).default([]),
 }).strict();
 export type DeploymentVersionAnswerInputV1 = z.infer<typeof DeploymentVersionAnswerInputV1Schema>;
@@ -144,7 +157,7 @@ export type DeploymentVersionAudienceFactsV1 = z.infer<typeof DeploymentVersionA
 export const DeploymentVersionTrustedAnswerInputV1Schema = DeploymentVersionAnswerInputV1Schema.extend({
     audience: DeploymentVersionAudienceFactsV1Schema,
 });
-export const DeploymentVersionDecisionReasonV1Schema = z.enum(['off', 'team', 'person', 'group', 'share', 'everyone', 'test', 'noRule']);
+export const DeploymentVersionDecisionReasonV1Schema = z.enum(['off', 'team', 'person', 'group', 'visitors', 'share', 'everyone', 'test', 'noRule']);
 export type DeploymentVersionDecisionReasonV1 = z.infer<typeof DeploymentVersionDecisionReasonV1Schema>;
 
 const answerVersion = z.object({
@@ -305,12 +318,13 @@ const firstRoundDuration = z.strictObject({
 }).refine(({ enrollmentMs, readingDelayMs, totalMs }) => enrollmentMs + readingDelayMs <= totalMs);
 
 export const DeploymentVersionStartInputV1Schema = z.object({
-    ...writeFields, shares, ...testTiming, ...DeploymentVersionTestScopeV1Schema.shape, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
+    ...writeFields, shares, ...testTiming, ...deploymentVersionTestScopeFieldsV1, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
     publication: startPublication.optional(),
     content: contentRef.optional(),
     startsAtMs: time.optional(),
     firstRoundDuration: firstRoundDuration.optional(),
-}).strict().refine(({ newVisitorsUntilMs, resultOnMs, endsAtMs, startsAtMs, firstRoundDuration }) => firstRoundDuration
+}).strict().refine(deploymentVersionTestScopeIsValidV1, 'Choose one visitor audience')
+    .refine(({ newVisitorsUntilMs, resultOnMs, endsAtMs, startsAtMs, firstRoundDuration }) => firstRoundDuration
     ? newVisitorsUntilMs === null && resultOnMs === null && endsAtMs === undefined && startsAtMs === undefined
     : deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs))
     .refine(({ content, counted, publication }) => !content || (!counted && !!publication),
@@ -402,6 +416,7 @@ export const DeploymentVersionAudienceViewV1Schema = z.object({
     us: z.boolean().default(false),
     people: z.array(z.object({ id: identifier, name: z.string().nullable() }).strict()),
     groups: z.array(audienceGroup), share: percent,
+    visitors: z.array(DeploymentVersionVisitorSelectionV1Schema).optional(),
 }).strict();
 
 export function projectDeploymentVersionAudiencesV1(
@@ -424,6 +439,7 @@ function projectDeploymentVersionAudience(
 ): z.infer<typeof DeploymentVersionAudienceViewV1Schema> {
     const people = new Set<string>();
     const groups = new Map<string, string>();
+    const visitors: DeploymentVersionVisitorSelectionV1[] = [];
     let us = false;
     let share: number | undefined;
     let everyone = false;
@@ -434,11 +450,12 @@ function projectDeploymentVersionAudience(
             const name = names.get(id);
             if (name !== undefined) groups.set(id, name);
         }
+        if (rule.kind === 'visitors') visitors.push(rule.visitors);
         if (rule.kind === 'everyone') everyone = true;
         if (rule.kind === 'share') share ??= rule.percent;
     }
     return { us, people: [...people].map(id => ({ id, name: null })),
-        groups: [...groups].map(([id, name]) => ({ id, name })), share: share ?? (everyone ? 100 : 0) };
+        groups: [...groups].map(([id, name]) => ({ id, name })), ...(visitors.length ? { visitors } : {}), share: share ?? (everyone ? 100 : 0) };
 }
 
 export { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
@@ -514,7 +531,7 @@ function drawDeploymentVersionShare(key: string, ruleId: string, visitorId: stri
 
 export type DeploymentVersionDecisionAudienceV1 = DeploymentVersionAudienceFactsV1 & Readonly<{ team?: boolean }>;
 
-const rulePriority = { team: 0, person: 1, group: 2, share: 3, everyone: 4 } as const;
+const rulePriority = { team: 0, person: 1, group: 2, visitors: 2, share: 3, everyone: 4 } as const;
 
 export function deploymentVersionOuterEndReachedV1(test: Pick<NonNullable<DeploymentVersionServingV1['test']>, 'endsAtMs'>, nowMs: number): boolean {
     return test.endsAtMs !== undefined && nowMs >= test.endsAtMs;
@@ -541,8 +558,12 @@ export function decideDeploymentVersionV1(
     let test = storedTest && nowMs >= storedTest.startedAtMs
         && (storedTest.state === 'running' || storedTest.state === 'finished') ? storedTest : undefined;
     const groupIds = test?.groupIds;
+    const matchesVisitors = (selection: NonNullable<DeploymentVersionTestScopeV1['visitors']>) => {
+        const [dimension, value] = deploymentVersionVisitorSelectionEntryV1(selection);
+        return (dimension === 'device' || visitor.consent === 'allowed') && visitor.facts?.[dimension] === value;
+    };
     // Whoever the test isn't for gets what they would without it, also after its end.
-    if (test && ((groupIds && !audience?.groups.some(group => groupIds.includes(group.id)))
+    if (test && ((test.visitors && !matchesVisitors(test.visitors)) || (groupIds && !audience?.groups.some(group => groupIds.includes(group.id)))
         || (test.participation !== undefined && (visitorId === undefined || draw([key, 'takesPart', test.id, visitorId]) >= test.participation)))) {
         test = undefined;
     }
@@ -566,12 +587,13 @@ export function decideDeploymentVersionV1(
         const matches = candidate.kind === 'team' ? audience?.team === true
             : candidate.kind === 'person' ? audience?.personId && candidate.personIds.includes(audience.personId)
             : candidate.kind === 'group' ? group !== undefined
+            : candidate.kind === 'visitors' ? matchesVisitors(candidate.visitors)
             : candidate.kind === 'share' ? candidate.percent === 100
                 || (visitorId !== undefined && drawDeploymentVersionShare(key, candidate.id, visitorId) < candidate.percent)
             : true;
         if (!matches) continue;
         rule = candidate;
-        groupName = group?.name ?? null;
+        groupName = group?.name ?? (candidate.kind === 'visitors' ? deploymentVersionVisitorSelectionEntryV1(candidate.visitors)[1] : null);
         if (candidate.kind === 'team') break;
     }
     if (!rule) return selected(originalVersionId, 'noRule');

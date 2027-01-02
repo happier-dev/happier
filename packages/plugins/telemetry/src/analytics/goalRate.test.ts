@@ -30,12 +30,13 @@ function goalRateContract(
         try {
             await store.ingest(partition, [
                 view('old', 'expired', cutoff - 2_000), order('old-success', 'expired', cutoff - 1_000),
-                view('one', 'a', start), view('repeat', 'a', start + 80),
+                { ...view('one', 'a', start), device: 'mobile', referrer: 'newsletter.example', utm_campaign: 'spring' },
+                { ...view('repeat', 'a', start + 80), device: 'mobile' },
                 order('wrong-type', 'a', start + 1, 'true'), order('just-before', 'a', start + withinMs - 1),
                 order('repeat-goal', 'a', start + withinMs - 1),
-                view('two', 'b', start + 10), order('at-end', 'b', start + 10 + withinMs),
+                { ...view('two', 'b', start + 10), device: 'desktop', utm_campaign: 'summer' }, order('at-end', 'b', start + 10 + withinMs),
                 order('before-pageview', 'c', start + 15), view('three', 'c', start + 20),
-                view('later-view', 'b', start + 100), order('late-after-repeat', 'b', start + 11 + withinMs),
+                { ...view('later-view', 'b', start + 100), utm_campaign: 'spring' }, order('late-after-repeat', 'b', start + 11 + withinMs),
                 view('four', 'd', start + 30), order('string-only', 'd', start + 31, 'true'),
                 view('unripe', 'e', readAt - withinMs), order('unripe-success', 'e', readAt - 1),
                 view('anonymous', null, start), order('no-pageview', 'f', start + 1),
@@ -48,6 +49,10 @@ function goalRateContract(
             expect(await store.queryGoalRate(input)).toEqual({
                 visitors: 4, reached: 1, keepsDays, range: { since: cutoff + cutoffAdjustment, until: readAt - withinMs },
             });
+            for (const visitors of [{ device: 'phones' }, { source: 'newsletter.example' }, { campaign: 'spring' }] as const) {
+                expect(await store.queryGoalRate({ ...input, visitors })).toMatchObject({ visitors: 1, reached: 1 });
+            }
+            expect(await store.queryGoalRate({ ...input, visitors: { campaign: 'absent' } })).toMatchObject({ visitors: 0, reached: 0 });
             expect(await store.queryGoalRate({ ...input, since: cutoff - 2 * day, until: cutoff - day })).toEqual({
                 visitors: 0, reached: 0, keepsDays, range: null,
             });

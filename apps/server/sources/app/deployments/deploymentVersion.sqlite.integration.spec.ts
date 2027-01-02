@@ -237,6 +237,27 @@ describe('Deployment wording versions through the Home', () => {
             expect((await answer(ordinaryOriginal, true)).versionId).toBe('c');
             expect((await answer(ordinaryOriginal)).versionId).toBe('a');
             expect(groupKept.serving.rules.find(rule => rule.kind === 'group')).toMatchObject({ groupIds: ['trade'], kept: true });
+            await start({ visitors: { campaign: 'launch' } }, afterKeepShares);
+            const campaignTest = await read();
+            expect(campaignTest.serving.test).toMatchObject({ visitors: { campaign: 'launch' } });
+            const launch = { ...ordinaryOriginal, facts: { device: 'phones' as const, source: 'newsletter', campaign: 'launch' } };
+            const other = { ...outside, facts: { device: 'computers' as const, source: 'newsletter', campaign: 'other' } };
+            const first = await answer(launch);
+            expect(first.assignment).toBeDefined();
+            expect(await answer({ ...launch, path: '/next', pins: [first.assignment!] })).toMatchObject({ assignment: first.assignment });
+            expect(await answer({ ...other, pins: [first.assignment!] })).not.toHaveProperty('assignment');
+            expect(await answer({ ...launch, consent: 'refused', pins: [first.assignment!] })).not.toHaveProperty('assignment');
+            await keep('c');
+            expect((await answer(launch)).versionId).toBe('c');
+            expect((await answer(other)).versionId).toBe('a');
+            const saved = (await read()).serving.test!;
+            expect(saved).toMatchObject({ visitors: { campaign: 'launch' }, state: 'kept' });
+            await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+                { ruleId: saved.ruleId, shares: afterKeepShares, ...timing }, { visitors: saved.visitors });
+            expect((await read()).serving.test).toMatchObject({ round: saved.round + 1, fallbackVersionId: 'c' });
+            expect((await answer(launch)).assignment).toBeDefined();
+            expect((await answer(other)).assignment).toBeUndefined();
+            await stop();
             await start(undefined, afterKeepShares);
             expect((await read()).serving.test?.fallbackVersionId).toBe('a');
             await stop();

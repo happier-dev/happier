@@ -40,7 +40,7 @@ export function deploymentVersionActionSpecsV1() {
             inputSchema: DeploymentVersionSaveActionInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
         { ...homeDomainActionRow({
-            ...versionWrite, id: DEPLOYMENT_VERSION_START_ACTION_ID_V1, title: 'Start test with visitors', description: 'Start test with visitors',
+            ...versionWrite, id: DEPLOYMENT_VERSION_START_ACTION_ID_V1, title: 'Start test with visitors', description: 'Start a test for everybody, an app-known group, or visitors selected by device, referral source or campaign. Use either groupIds or visitors.',
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'start'],
             inputSchema: DeploymentVersionStartInputV1Schema, outputSchema: DeploymentVersionStartResultV1Schema,
         }), approvalScope: 'environment' as const },
@@ -56,7 +56,7 @@ export function deploymentVersionActionSpecsV1() {
             inputSchema: DeploymentVersionStopInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
         { ...homeDomainActionRow({
-            ...versionWrite, id: DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, title: 'Keep tested version', description: 'Keep tested version',
+            ...versionWrite, id: DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, title: 'Keep tested version', description: 'Keep the chosen version for the tested audience, including any device, referral source or campaign selection.',
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'keep'],
             inputSchema: DeploymentVersionKeepInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
@@ -66,7 +66,7 @@ export function deploymentVersionActionSpecsV1() {
             inputSchema: DeploymentVersionTurnOffInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
         { ...homeDomainActionRow({
-            ...versionWrite, id: DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, title: 'Change deployment version audience', description: 'Change deployment version audience',
+            ...versionWrite, id: DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, title: 'Change deployment version audience', description: 'Set who gets a version using audience rules, including app groups or a visitor selection by device, referral source or campaign.',
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'set-audience'],
             inputSchema: DeploymentVersionSetAudienceInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },

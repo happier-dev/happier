@@ -1,4 +1,5 @@
 import type { AnalyticsClient, AnalyticsVersionContext, AnalyticsVersionOutcome } from './index.js';
+import { browserReferrerHost, readPageviewAttribution, sanitizeAnalyticsCampaignLabel, type AnalyticsCampaignKey } from './attribution.js';
 
 type Consent = 'allowed' | 'refused' | 'unknown';
 type Pin = Readonly<{
@@ -21,11 +22,17 @@ export type DeploymentVersionAnswer = Readonly<{
         key: string; revision: number; versionId: string; value: Value; assignment?: Assignment; retainedPin?: Pin;
     }>[];
 }>;
+type VisitorFacts = Readonly<{ device?: 'phones' | 'computers'; source?: string; campaign?: string }>;
+
 type Visit = Readonly<{
     path: string;
     consent: Consent;
     /** Reuse the same object for consent updates during hydration. Omit it or use a new object for navigation. */
     view?: object;
+    /** Server callers can provide the browser's user agent and the attribution for this visit. */
+    userAgent?: string;
+    referrer?: string;
+    facts?: VisitorFacts;
     pins?: readonly Pin[];
     visitorId?: string;
     signal?: AbortSignal;
@@ -37,7 +44,7 @@ export type DeploymentVersionAudience = Readonly<{
 }>;
 
 type Transport = Readonly<{ endpoint: string; fetch?: typeof globalThis.fetch }>;
-type AnswerRequest = Readonly<{ path: string; consent: Consent; visitorId?: string; pins: readonly Pin[]; teamProof?: string }>;
+type AnswerRequest = Readonly<{ path: string; consent: Consent; visitorId?: string; pins: readonly Pin[]; facts?: VisitorFacts; teamProof?: string }>;
 
 async function requestAnswer(options: Transport, visit: Visit, body: AnswerRequest,
     trusted?: { authorization: string; audience: DeploymentVersionAudience }): Promise<DeploymentVersionAnswer | undefined> {
@@ -45,7 +52,8 @@ async function requestAnswer(options: Transport, visit: Visit, body: AnswerReque
         const response = await (options.fetch ?? globalThis.fetch)(options.endpoint, {
             method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: visit.signal,
             headers: trusted
-                ? { 'content-type': 'application/json', authorization: trusted.authorization }
+                ? { 'content-type': 'application/json', authorization: trusted.authorization,
+                    ...(visit.userAgent ? { 'user-agent': visit.userAgent } : {}) }
                 : { 'content-type': 'text/plain' },
             body: JSON.stringify(trusted ? { ...body, audience: trusted.audience } : body),
         });
@@ -62,13 +70,26 @@ export function createServerDeploymentVersions(options: Transport & Readonly<{ a
         load(visit: Visit, audience: DeploymentVersionAudience) {
             if (visit.signal?.aborted) return Promise.resolve(undefined);
             const allow = visit.consent === 'allowed';
+            const { pathname, campaign } = readPageviewAttribution(visit.path, undefined, allow);
+            const facts = {
+                ...(visit.facts?.device && { device: visit.facts.device }),
+                ...(allow && campaignFacts(campaign, visit.facts, visit.referrer)),
+            };
             return requestAnswer(options, visit, {
-                path: visit.path, consent: visit.consent,
+                path: pathname ?? visit.path, consent: visit.consent,
+                ...(Object.keys(facts).length ? { facts } : {}),
                 ...(allow && visit.visitorId ? { visitorId: visit.visitorId } : {}),
                 pins: allow ? visit.pins ?? [] : [],
             }, { authorization: options.authorization, audience });
         },
     };
+}
+
+function campaignFacts(campaign?: Partial<Record<AnalyticsCampaignKey, string>>, facts?: Readonly<Record<string, unknown>>, referrer?: string) {
+    const host = browserReferrerHost(typeof facts?.source === 'string' ? facts.source : referrer);
+    const source = host && host.length <= 128 ? host : undefined;
+    const label = sanitizeAnalyticsCampaignLabel(facts?.campaign) ?? campaign?.utm_campaign;
+    return { ...(source && { source }), ...(label && { campaign: label }) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -230,9 +251,33 @@ export function createDeploymentVersions(options: Readonly<{
     endpoint: string;
     fetch?: typeof globalThis.fetch;
     initialAnswer?: DeploymentVersionAnswer;
+    document?: Readonly<{ location: Pick<Location, 'origin' | 'pathname' | 'search'>; referrer: string }>;
     analytics?: Pick<AnalyticsClient, 'capture'>;
 }>) {
     const storageKey = `happier-versions:${options.endpoint}`;
+    const attributionKey = `${storageKey}:entry`;
+    const page = options.document ?? globalThis.document;
+    let entryFacts: ReturnType<typeof campaignFacts> | undefined;
+    function rememberAttribution(allow: boolean, campaign?: Partial<Record<AnalyticsCampaignKey, string>>) {
+        if (!allow) {
+            entryFacts = undefined;
+            try { globalThis.sessionStorage?.removeItem(attributionKey); } catch { /* Storage is optional. */ }
+            return;
+        }
+        if (entryFacts !== undefined) return;
+        entryFacts = campaignFacts(campaign, undefined, page?.referrer);
+        try {
+            const storage = globalThis.sessionStorage;
+            // Keep the entry facts when a consented visitor navigates to another document on this site.
+            const inside = page?.referrer && new URL(page.referrer).origin === page.location.origin;
+            if (inside || (!page?.referrer && !campaign?.utm_campaign)) {
+                const saved: unknown = JSON.parse(storage?.getItem(attributionKey) ?? 'null');
+                entryFacts = campaignFacts(campaign, isRecord(saved) ? saved : undefined);
+            }
+            if (Object.keys(entryFacts).length) storage?.setItem(attributionKey, JSON.stringify(entryFacts));
+            else storage?.removeItem(attributionKey);
+        } catch { /* The in-memory attribution still lasts across in-document navigation. */ }
+    }
     const team = createBrowserTeamProof(options);
     let answer = team.needsAnswer ? undefined : readAnswer(options.initialAnswer);
     let expiresAt = nextPinExpiry(answer);
@@ -333,6 +378,7 @@ export function createDeploymentVersions(options: Readonly<{
             cachedAnswer = undefined;
             cachedContext = [];
             trackedAnswer = false;
+            rememberAttribution(false);
             remember(false);
         },
         async load(visit: Visit): Promise<DeploymentVersionAnswer | undefined> {
@@ -341,6 +387,8 @@ export function createDeploymentVersions(options: Readonly<{
             const teamProof = team.needsAnswer ? await team.resolve() : undefined;
             if (currentVisit !== visit || visit.signal?.aborted) return undefined;
             const allow = visit.consent === 'allowed' && !teamProof;
+            const { pathname, campaign } = readPageviewAttribution(visit.path, page?.location, allow && entryFacts === undefined);
+            rememberAttribution(allow, campaign);
             const ordinaryAnswer = !answer?.visitorId && !answer?.versions.some(version => version.assignment || version.retainedPin);
             const sameHydrationView = visit.view !== undefined && visit.view === hydrationView;
             if ((hydrated || sameHydrationView) && (allow || ordinaryAnswer) && !visit.signal?.aborted) {
@@ -359,7 +407,8 @@ export function createDeploymentVersions(options: Readonly<{
             const stored = allow ? readStored(nowMs) : {};
             const previousPins = previous && answerPins(previous);
             const result = await requestAnswer(options, visit, {
-                path: visit.path, consent: teamProof ? 'refused' : visit.consent,
+                path: pathname ?? visit.path, consent: teamProof ? 'refused' : visit.consent,
+                ...(entryFacts && Object.keys(entryFacts).length ? { facts: entryFacts } : {}),
                 ...(teamProof ? { teamProof } : {}),
                 visitorId: allow ? visit.visitorId ?? previous?.visitorId ?? stored.visitorId : undefined,
                 pins: allow ? visit.pins ?? previousPins ?? stored.pins ?? [] : [],

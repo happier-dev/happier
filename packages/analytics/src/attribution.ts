@@ -27,7 +27,7 @@ export function sanitizeAnalyticsCampaignLabel(value: unknown): string | undefin
 
 export const campaignLabel = sanitizeAnalyticsCampaignLabel;
 
-export function readPageviewAttribution(path: string | undefined, currentLocation: Location | undefined, entry: boolean): {
+export function readPageviewAttribution(path: string | undefined, currentLocation: Pick<Location, 'pathname' | 'search'> | undefined, entry: boolean): {
   pathname?: string;
   campaign?: Partial<Record<AnalyticsCampaignKey, string>>;
 } {
@@ -57,11 +57,12 @@ export function pageviewPath(path: string | undefined, currentLocation: Location
   return retained ? `${pathname}?${retained}` : pathname;
 }
 
-export function browserReferrerHost(referrer: string | undefined): string | undefined {
+export function browserReferrerHost(referrer: string | null | undefined): string | undefined {
   if (!referrer) return undefined;
+  const bareHost = /^(?:[\p{L}\p{N}_.-]+|\[[a-f\d:.]+\])$/iu.test(referrer);
   try {
-    const url = new URL(referrer);
-    if (url.protocol === 'https:' || url.protocol === 'http:') return url.hostname.toLowerCase() || undefined;
+    const url = new URL(bareHost ? `https://${referrer}` : referrer);
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.hostname.replace(/\.$/u, '') || undefined;
   } catch {
     // Drop malformed referrers.
   }

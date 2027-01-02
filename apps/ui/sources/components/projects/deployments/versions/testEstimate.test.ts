@@ -106,3 +106,15 @@ describe('planning a counted deployment test', () => {
         expect(prepareDeploymentTestStart(null, [], null, now)).toBeNull();
     });
 });
+
+it('starts an amount per visitor without inventing a target and sends its numeric property to the comparison', () => {
+    const amount = { ...plan, goal: { ...plan.goal, count: 'amount' as const, valueProperty: 'total', unit: 'EUR', direction: 'higher' as const } };
+    expect.soft(testSizingUnavailable(amount)).toEqual([{ measure: 'goal', reason: 'amount-moments' }]);
+    expect.soft(estimateTest(amount, [50, 50], traffic)).toBeNull();
+    const shares = [{ versionId: 'original', percent: 50 }, { versionId: 'challenger', percent: 50 }];
+    const started = prepareDeploymentTestStart(amount, shares, traffic, Date.UTC(2026, 11, 26))!;
+    expect.soft(started.comparison.goal).toMatchObject({
+        kind: 'amount', valueProperty: 'total', unit: 'EUR', direction: 'higher', step: { event: 'purchase', propertyFilter: { key: 'paid', value: true } },
+    });
+    expect.soft(started.comparison.versions.map(version => version.needed)).toEqual([null, null]);
+});

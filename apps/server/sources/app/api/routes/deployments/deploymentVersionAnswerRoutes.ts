@@ -6,6 +6,8 @@ import {
     DeploymentVersionOnlyUsOpenInputV1Schema, DeploymentVersionOnlyUsOpenResultV1Schema,
     DeploymentVersionTrustedAnswerInputV1Schema, type DeploymentVersionDecisionAudienceV1,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { deploymentVersionVisitorDeviceV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { parseAnalyticsUserAgent } from '@happier-dev/plugins-telemetry/analytics';
 import { z } from 'zod/mini';
 import {
     DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1, DeploymentActionFailureV1Schema, DeploymentVersionAnswerV1Schema,
@@ -141,7 +143,11 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
                 log({ module: 'deploymentVersion', errorCode: 'deployment_version_group_learning_failed' });
             }
         }
+        const device = parsed.data.facts?.device ?? deploymentVersionVisitorDeviceV1(
+            parseAnalyticsUserAgent(request.headers['user-agent'] ?? '').device,
+        );
+        const facts = { ...(consent === 'allowed' ? parsed.data.facts : {}), device };
         return reply.code(200).send(await answerDeploymentVersions(environmentId,
-            rows, { ...parsed.data, consent }, Date.now(), audience, trusted.success ? 'server' : origin ? 'website' : undefined));
+            rows, { ...parsed.data, consent, facts }, Date.now(), audience, trusted.success ? 'server' : origin ? 'website' : undefined));
     });
 }

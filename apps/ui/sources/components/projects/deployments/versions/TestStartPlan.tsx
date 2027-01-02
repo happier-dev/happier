@@ -75,7 +75,12 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     React.useEffect(() => { if (lengthAsked > 0) showLength(); }, [lengthAsked, showLength]);
     const line = (id: Line) => ({ testID: `visitor-start.${id}`, open: open === id, onOpenChange: (next: boolean) => setOpen(next ? id : null) });
     const event = numbers.events.find((candidate) => candidate.name === plan.goal.event);
-    const setGoal = (goal: Partial<TestPlan['goal']>) => onChange({ ...plan, goal: { ...plan.goal, ...goal } });
+    const updateGoal = (updates: Partial<Pick<TestPlan['goal'], 'event' | 'title' | 'condition' | 'withinDays'>> & { count?: 'once' | 'often' }): TestPlan['goal'] => {
+        const { count, ...fields } = updates;
+        const nextCount = count ?? (updates.event !== undefined && updates.event !== plan.goal.event && plan.goal.count === 'amount' ? 'once' : undefined);
+        return nextCount ? { ...plan.goal, ...fields, count: nextCount } : { ...plan.goal, ...fields };
+    };
+    const setGoal = (updates: Parameters<typeof updateGoal>[0]) => onChange({ ...plan, goal: updateGoal(updates) });
     const setLimit = (id: string, allowed: number) => onChange({ ...plan, limits: plan.limits.map((limit) => limit.id === id ? { ...limit, allowed } : limit) });
     const conditions = event?.conditions ?? [];
     const conditionId = plan.goal.condition ? `${plan.goal.condition.key}\n${plan.goal.condition.value}` : '';
@@ -114,7 +119,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                         if (id === '+') { onAddEvent?.(); return; }
                         if (id === '#once' || id === '#often') { setGoal({ count: id === '#once' ? 'once' : 'often' }); return; }
                         const next = numbers.events.find((candidate) => candidate.name === id);
-                        if (next) onChange({ ...plan, goal: { ...plan.goal, event: next.name, title: next.title, condition: null }, also: plan.also.filter((other) => other.event !== next.name) });
+                        if (next) onChange({ ...plan, goal: updateGoal({ event: next.name, title: next.title, condition: null }), also: plan.also.filter((other) => other.event !== next.name) });
                     }} />,
                 time: <SentenceMenu testID="visitor-start.within" label={t('visitorVersions.withinLabel')} value={withinWords(plan.goal.withinDays)} selectedId={String(plan.goal.withinDays)}
                     items={WITHIN_DAYS.map((days) => ({ id: String(days), title: withinWords(days) }))} onSelect={(id) => setGoal({ withinDays: Number(id) })} />,
@@ -133,7 +138,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                 <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>
                     <SentenceLine size="body" text={(marks) => t('visitorVersions.whoSentence', { who: marks.who!, part: marks.part! })} slots={{
                         who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group} selectedId={plan.groupIds?.length === 1 ? plan.groupIds[0] : plan.groupIds?.length ? undefined : ''}
-                            items={[{ id: '', title: t('visitorVersions.everybody') }, ...numbers.groups.map(({ id, name }) => ({ id, title: name }))]} onSelect={(id) => onChange({ ...plan, groupIds: id ? [id] : undefined })} />,
+                            items={[{ id: '', title: t('visitorVersions.everybody') }, ...numbers.groups.map(({ id, name }) => ({ id, title: name }))]} onSelect={(id) => onChange({ ...plan, groupIds: id ? [id] : undefined, visitors: undefined })} />,
                         part: <SentenceMenu size="body" testID="visitor-start.part" label={t('visitorVersions.lineWho')} value={plan.participation === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: plan.participation })} selectedId={String(plan.participation)}
                             items={PARTS.map((part) => ({ id: String(part), title: part === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: part }) }))} onSelect={(id) => onChange({ ...plan, participation: Number(id) })} />,
                     }} />

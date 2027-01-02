@@ -1,6 +1,6 @@
 import type { DeploymentVersionServingV1 } from '@happier-dev/protocol';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1, DeploymentVersionReadableItemV1, DeploymentVersionUnreadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1, DeploymentVersionReadableItemV1, DeploymentVersionUnreadableItemV1, DeploymentVersionVisitorSelectionV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { VersionComparisonInputV1 } from '@happier-dev/plugin-sdk/database';
 
 /** What the Insights pages of tests and flags read. Filled by the version store from the Home's row and its private half. */
@@ -30,6 +30,7 @@ export type DeploymentVersionAudienceView = Readonly<{
     us: boolean;
     people: readonly Readonly<{ id: string; name: string | null }>[];
     groups: readonly Readonly<{ id: string; name: string }>[];
+    visitors?: readonly DeploymentVersionVisitorSelectionV1[];
     /** Of 100 visitors, those who get the changed version. */
     share: number;
 }>;
@@ -68,6 +69,7 @@ export type DeploymentVersionTestView = Readonly<{
     countedCloseUnavailable?: true;
     participation?: number;
     groupIds?: readonly string[];
+    visitors?: DeploymentVersionVisitorSelectionV1;
     groups?: DeploymentVersionAudienceView['groups'];
     /** Adds up to 100. */
     shares: readonly Readonly<{ versionId: string; percent: number }>[];

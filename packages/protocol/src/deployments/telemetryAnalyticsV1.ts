@@ -32,6 +32,43 @@ export const ANALYTICS_INGEST_LIMITS_V1 = Object.freeze({
 });
 
 const boundedText = (max: number) => z.string().check(z.minLength(1), z.maxLength(max));
+const visitorDevice = z.enum(['phones', 'computers']);
+const attributionLabel = boundedText(128);
+export const DeploymentVersionVisitorSelectionV1Schema = z.union([
+    z.strictObject({ device: visitorDevice }),
+    z.strictObject({ source: attributionLabel }),
+    z.strictObject({ campaign: attributionLabel }),
+]);
+export type DeploymentVersionVisitorSelectionV1 = z.infer<typeof DeploymentVersionVisitorSelectionV1Schema>;
+export const DeploymentVersionVisitorFactsV1Schema = z.strictObject({
+    device: z.optional(visitorDevice),
+    source: z.optional(attributionLabel),
+    campaign: z.optional(attributionLabel),
+});
+
+export function deploymentVersionVisitorSelectionEntryV1(selection: DeploymentVersionVisitorSelectionV1) {
+    if ('device' in selection) return ['device', selection.device] as const;
+    if ('source' in selection) return ['source', selection.source] as const;
+    return ['campaign', selection.campaign] as const;
+}
+
+export const DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1 = { phones: 'mobile', computers: 'desktop' } as const;
+
+export const DEPLOYMENT_VERSION_VISITOR_ANALYTICS_DIMENSIONS_V1 = {
+    device: 'device', source: 'referrer', campaign: 'utm_campaign',
+} as const;
+
+export function deploymentVersionVisitorDeviceV1(device: string | undefined) {
+    return DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1.phones === device ? 'phones'
+        : DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1.computers === device ? 'computers' : undefined;
+}
+
+export function deploymentVersionVisitorAnalyticsFilterV1(selection: DeploymentVersionVisitorSelectionV1) {
+    const [dimension, value] = deploymentVersionVisitorSelectionEntryV1(selection);
+    return [DEPLOYMENT_VERSION_VISITOR_ANALYTICS_DIMENSIONS_V1[dimension],
+        dimension === 'device' ? DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1[value] : value] as const;
+}
+
 const boundedPath = z.string().check(z.maxLength(1024));
 const ingestProperties = z.record(z.string().check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.propertyKeyLength)), z.union([
     z.string().check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.propertyStringLength)), z.number(), z.boolean(),
@@ -433,6 +470,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     goalRate: {
         input: projectZodProtocolSchema(z.strictObject({
             ...address, ...time, goal: DeploymentTelemetryFunnelStepV1Schema, withinMs: positive,
+            visitors: z.optional(DeploymentVersionVisitorSelectionV1Schema),
         }).check(range())),
         result: projectZodProtocolSchema(z.strictObject({
             visitors: integer, reached: integer, keepsDays: z.nullable(positive),

@@ -4,6 +4,7 @@ import { isDeploymentReadDemandActiveV1, type DeploymentReadDemandV1 } from '@ha
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { readProductPropertyChoices } from '../productAnalytics/productAnalyticsReads';
 import { telemetryCaptureFailureCode } from '../telemetryCaptureReads';
 import { useDeploymentAudienceChoices } from './useDeploymentVersionPrivateReads';
 import { useDeploymentChangesRead } from '../useDeploymentReads';
@@ -11,7 +12,7 @@ import type { DeploymentVersionView } from './deploymentVersionViews';
 import { deploymentVersionEvents } from './projectDeploymentEvents';
 import { estimateTest, testSizingUnavailable } from './testEstimate';
 import { TEST_DAY_MS, type TestEventChoice, type TestStartNumbers, type TestStartRead } from './testPlan';
-import { loadDeploymentTestTraffic } from './testTraffic';
+import { loadDeploymentTestTraffic, loadDeploymentTestVisitorChoices } from './testTraffic';
 import { isDenied } from './useDeploymentEvents';
 import { useDeploymentTestComparisonSource, type DeploymentTestReadingAddress } from './useDeploymentTestReading';
 
@@ -45,6 +46,24 @@ export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifeti
                 const page = await reads.analytics('names', { since, until, offset, limit }, signal);
                 events.push(...page.events.filter(({ name }) => !name.startsWith('$')).map(({ name, count }) => ({
                     name, title: name, meaning: null, perWeek: count, conditions: [],
+                    loadNumericProperties: async (propertySignal: AbortSignal) => {
+                        const selection = { now: Date.now(), windowMs: 7 * TEST_DAY_MS,
+                            filters: [{ dimension: 'event', operator: 'is', value: name }] } as const;
+                        const numeric: string[] = [];
+                        let keyOffset: number | null = 0;
+                        while (keyOffset !== null) {
+                            const keys = await readProductPropertyChoices(reads, selection, null, keyOffset, propertySignal);
+                            const checked = await Promise.all(keys.choices.map(async ({ id }) => {
+                                const values = await readProductPropertyChoices(reads, selection, id, 0, propertySignal);
+                                return values.choices.some(({ selection: picked }) => typeof picked?.value === 'number') ? id : null;
+                            }));
+                            for (const id of checked) {
+                                if (id !== null) numeric.push(id);
+                            }
+                            keyOffset = keys.nextOffset;
+                        }
+                        return numeric;
+                    },
                 })));
                 if (!page.hasMore || page.events.length === 0) return events;
                 offset += page.events.length;
@@ -69,6 +88,14 @@ export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifeti
             goal, Date.now(), signal);
         return lifetime.isCurrent() ? traffic : null;
     }, [lifetime, reads]);
+    const loadVisitorChoices = React.useCallback<NonNullable<TestStartNumbers['loadVisitorChoices']>>(async (dimension, offset, signal) => {
+        if (!reads || !lifetime?.isCurrent()) return null;
+        const choices = await loadDeploymentTestVisitorChoices({
+            breakdown: (input, abort) => reads.analytics('breakdown', input, abort),
+            trend: (input, abort) => reads.analytics('trend', input, abort),
+        }, dimension, offset, PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1, Date.now(), signal);
+        return lifetime.isCurrent() ? choices : null;
+    }, [lifetime, reads]);
     return React.useMemo((): TestStartRead => {
         if (!selected) return { status: 'off' };
         if (kind === 'collector') return { status: 'collector' };
@@ -90,6 +117,6 @@ export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifeti
         const overlapping = pageAddress ? changeItems?.flatMap(change => change.title && change.key !== selected.key
             && change.environments.some(candidate => candidate.environmentId === environmentId && candidate.pageAddress === pageAddress
                 && (candidate.test?.state === 'running' || candidate.test?.state === 'lastVisitors')) ? [change.title] : []).join(', ') || null : null;
-        return { status: 'ready', numbers: { events, announced, limitChoices: [], groups, overlapping, loadTraffic, estimate: estimateTest, sizingUnavailable: testSizingUnavailable } };
-    }, [selected, reads, kind, placement.status, placementFailure, retry, catalog, pageAddress, changeItems, environmentId, loadTraffic, groups]);
+        return { status: 'ready', numbers: { events, announced, limitChoices: [], groups, overlapping, loadTraffic, loadVisitorChoices, estimate: estimateTest, sizingUnavailable: testSizingUnavailable } };
+    }, [selected, reads, kind, placement.status, placementFailure, retry, catalog, pageAddress, changeItems, environmentId, loadTraffic, loadVisitorChoices, groups]);
 }

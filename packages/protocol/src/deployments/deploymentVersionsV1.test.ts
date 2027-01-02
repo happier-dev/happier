@@ -198,3 +198,30 @@ it('resolves a fallback only for the kept, on version of the tested rule', () =>
     expect(resolveDeploymentVersionTestFallbackV1({ ...serving, rules: [{ ...serving.rules[0]!, versionId: 'c' }] }, 'landing')).toBe('a');
     expect(resolveDeploymentVersionTestFallbackV1({ ...serving, test: { ...serving.test!, state: 'stopped', keptVersionId: null, fallbackVersionId: 'b' } }, 'landing')).toBe('b');
 });
+
+it('checks device, source and campaign individually before assigning or retaining a pin', () => {
+    const base = {
+        versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } }, { id: 'b', value: { kind: 'text', text: 'Alternate' } }],
+        originalVersionId: 'a', allowedOrigins: [],
+        rules: [{ id: 'everyone', kind: 'everyone', versionId: 'a', off: false }],
+        test: null,
+    } satisfies DeploymentVersionServingV1;
+    const visitor = { path: '/', consent: 'allowed', visitorId: 'one', pins: [],
+        facts: { device: 'phones', source: 'newsletter', campaign: 'launch' } } as const;
+    for (const visitors of [{ device: 'phones' }, { source: 'newsletter' }, { campaign: 'launch' }] as const) {
+        const serving = { ...base, test: {
+            id: 'trial', ruleId: 'everyone', round: 1, allocationRevision: 2, startedAtMs: 1,
+            shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+            newVisitorsUntilMs: 10, resultOnMs: 20, state: 'running' as const, endedAtMs: null, keptVersionId: null, visitors,
+        } };
+        const row = { serving, key: 'trial', revision: 2 };
+        const admitted = { ...visitor, pins: [] };
+        const first = decideDeploymentVersionV1(row, admitted, 5);
+        expect(first?.assignment).toBeDefined();
+        const { facts: _facts, ...missing } = admitted;
+        const outside = { ...missing, pins: [first!.assignment!] };
+        expect(decideDeploymentVersionV1(row, outside, 6)).toMatchObject({ versionId: 'a' });
+        expect(decideDeploymentVersionV1(row, outside, 6)).not.toHaveProperty('assignment');
+        expect(decideDeploymentVersionV1(row, outside, 6)).not.toHaveProperty('retainedPin');
+    }
+});

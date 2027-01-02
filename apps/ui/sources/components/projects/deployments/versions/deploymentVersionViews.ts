@@ -67,7 +67,7 @@ export type DeploymentVersionActions = Readonly<{
         shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; startsAtMs?: number; ruleId?: string;
         publication?: DeploymentVersionStartPublicationV1;
         privateDraft?: DeploymentVersionDraftV1;
-        counted?: Readonly<{ kind: 'hosted'; plan: Pick<PreparedTestStart, 'decision' | 'comparison'> & Partial<Pick<PreparedTestStart, 'measures' | 'participation' | 'groupIds'>>;
+        counted?: Readonly<{ kind: 'hosted'; plan: Pick<PreparedTestStart, 'decision' | 'comparison'> & Partial<Pick<PreparedTestStart, 'measures' | 'participation' | 'groupIds' | 'visitors'>>;
             privateDraft: DeploymentVersionDraftV1 | DeploymentArtifactReadFailureV1 }> }>): Promise<DeploymentVersionEffectResult>;
     /** Lets nobody new into a running test, or lets them in again; its dates stay. */
     pause(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; enrollmentPaused: boolean }>): Promise<DeploymentVersionEffectResult>;

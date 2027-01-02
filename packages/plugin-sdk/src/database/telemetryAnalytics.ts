@@ -7,6 +7,8 @@ export {
     hasUniqueDeploymentTelemetryFunnelIdsV1,
     resolveDeploymentTelemetryFunnelsV1,
     readTelemetryVisitBounceRateV1,
+    deploymentVersionVisitorAnalyticsFilterV1,
+    DEPLOYMENT_VERSION_VISITOR_DEVICE_VALUES_V1,
     type AnalyticsEventV1,
     type AnalyticsFilterV1,
     type AnalyticsBreakdownDimensionV1,

@@ -6,6 +6,7 @@ import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testk
 import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition, hostedAnalyticsQuiescencePrefix } from './hostedAnalyticsPartitionReads';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
+import { z } from 'zod';
 import cors from '@fastify/cors';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
@@ -2085,8 +2086,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 const paused = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
                     headers, payload: { serverId, projectSourceId: f.sourceId } });
                 expect(paused.statusCode, paused.body).toBe(200);
+                const { enrollmentPaused: _removed, ...legacyTestShape } = DeploymentVersionTestV1Schema.shape;
                 const legacyServing = DeploymentVersionServingV1Schema.extend({
-                    test: DeploymentVersionTestV1Schema.omit({ enrollmentPaused: true }).nullable(),
+                    test: z.strictObject(legacyTestShape).nullable(),
                 });
                 expect(legacyServing.safeParse(internal.serving).success).toBe(true);
                 const pausedRow = paused.json().items.find((item: { key?: string }) => item.key === key);

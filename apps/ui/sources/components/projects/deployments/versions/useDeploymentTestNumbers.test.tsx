@@ -111,7 +111,23 @@ it('tells a failed, refused and empty catalog apart, and keeps the name of a sav
         body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
     homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
     let answer: Readonly<{ status?: number; body: object }> = { status: 503, body: { ok: false, code: 'analytics_store_unavailable' } };
-    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: () => answer });
+    const propertyReads: { key: string; offset: number }[] = [];
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: (raw) => {
+        const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
+        if (query.operation === 'properties') {
+            return { body: { ok: true, result: { propertyKeys: ['order_id', 'total'], hasMore: false } } };
+        }
+        if (query.operation === 'breakdown') {
+            const { dimension, offset } = TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(query.input);
+            if (dimension.kind !== 'property') throw new Error('Expected a property breakdown');
+            const { key } = dimension;
+            propertyReads.push({ key, offset: offset ?? 0 });
+            const propertyValue = key === 'order_id' && !offset ? 'order-1' : 12;
+            const row = { key: String(propertyValue), events: 3, uniqueActors: 3, propertyValue };
+            return { body: { ok: true, result: { rows: [row], hasMore: key === 'order_id' && !offset } } };
+        }
+        return answer;
+    } });
     const demand = { mounted: true, visible: true, focused: true };
     const read = () => useDeploymentTestStartNumbers(account.accountLifetime, { projectSourceId: 'site', environmentId: version.environmentId },
         version, demand);
@@ -141,6 +157,12 @@ it('tells a failed, refused and empty catalog apart, and keeps the name of a sav
             { name: 'signed_up', title: 'signed_up', meaning: null, perWeek: 9, conditions: [] },
             { name: 'field_pressed', title: 'Pressed the field', meaning: null, perWeek: 3, conditions: [] },
         ] } }));
+        const current = arrived.getCurrent();
+        if (current.status !== 'ready') throw new Error('Expected the event catalog');
+        const choices = await current.numbers.events.find(event => event.name === 'signed_up')
+            ?.loadNumericProperties?.(new AbortController().signal);
+        expect.soft(choices).toEqual(['total']);
+        expect(propertyReads).toEqual([{ key: 'order_id', offset: 0 }, { key: 'total', offset: 0 }]);
     } finally {
         await arrived.unmount();
         account.dispose();

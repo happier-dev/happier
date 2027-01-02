@@ -62,10 +62,11 @@ export function prepareDeploymentTestStart(
     if (!dates) return null;
     const windowMs = plan.goal.withinDays * TEST_DAY_MS;
     const condition = plan.goal.condition;
-    const goal: Measure = {
-        kind: frequency ? 'frequency' : 'rate', id: measureId.goal, unit: frequency ? measureUnit.frequency : measureUnit.rate, direction: 'higher', windowMs,
-        step: { event: plan.goal.event, ...(condition && { propertyFilter: { key: condition.key, value: condition.value } }) },
-    };
+    const step = { event: plan.goal.event, ...(condition && { propertyFilter: { key: condition.key, value: condition.value } }) };
+    const fields = { id: measureId.goal, windowMs, step };
+    const goal: Measure = plan.goal.count === 'amount'
+        ? { ...fields, kind: 'amount', unit: plan.goal.unit, direction: plan.goal.direction, valueProperty: plan.goal.valueProperty }
+        : { ...fields, kind: frequency ? 'frequency' : 'rate', unit: frequency ? measureUnit.frequency : measureUnit.rate, direction: 'higher' };
     const measures: Record<string, DeploymentTestReading['measures'][string]> = { [goal.id]: { kind: goal.kind, title: plan.goal.title } };
     const furtherGoals = plan.also.map(({ event, title }, index): Measure => {
         const id = measureId.exploratory(index);
