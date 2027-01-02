@@ -319,6 +319,51 @@ describe('public status pending request projection', () => {
             ] }),
         ]);
     });
+    it('carries pending plan text in the read-only request presentation', () => {
+        const plan = 'Use the existing test fixture.';
+        const facts = createPendingFacts({ active: true, agentState: { requests: {
+            review: { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan }, createdAt: 1 },
+        } } });
+
+        const projected = projectSessionStatusPendingRequestsV1(listPendingRequests(facts, []), true);
+        expect(projected).toEqual([
+            expect.objectContaining({ presentation: {
+                requestCreatedAt: 1, content: { kind: 'permission', title: 'ExitPlanMode', detail: plan, plan: true },
+            } }),
+        ]);
+        expect(SessionStatusResultSchema.shape.pendingRequests.parse(projected)).toEqual(projected);
+    });
+
+    it.each([
+        ['a plan under its other name, without a kind', { tool: 'exit_plan_mode', arguments: { plan: 'One\n\nTwo' } },
+            { title: 'exit_plan_mode', detail: 'One\n\nTwo', plan: true }],
+        ['a plan without its text', { tool: 'ExitPlanMode', kind: 'permission', arguments: {} },
+            { title: 'ExitPlanMode', detail: null, plan: true }],
+        ['an ordinary tool', { tool: 'Write', kind: 'permission', arguments: { file_path: '/work/a.md', plan: 'not one' } },
+            { title: 'Write', detail: '/work/a.md' }],
+        ['an MCP tool by its wire name', { tool: 'mcp__github__create_issue', kind: 'permission', arguments: {} },
+            { title: 'MCP: Github Create Issue', detail: null }],
+        ['an MCP tool by its own names', { tool: 'mcp__github__create_issue', kind: 'permission', arguments: {},
+            mcpTool: { server: 'github', tool: 'create_issue', item: { serverId: 'github' }, serverTitle: 'GitHub',
+                toolTitle: 'Create issue', decision: { exposed: true, approval: 'ask', effectClass: 'unknown', source: 'server_default' } } },
+            { title: 'Create issue · GitHub', detail: null }],
+        ['a question that asks to allow answers', { tool: 'AskUserQuestion', kind: 'user_action',
+            arguments: { questions: [{ id: 'when', question: 'From when on?' }] },
+            questionV1: { lasting: true, mode: 'wait', proposal: { sentence: 'Send accepted answers to support.',
+                actionRef: 'happier.channels/actions/conversation/send-answer-v1', accountName: null, ownerName: null, people: null,
+                scope: { kind: 'plugin_target', targetKey: 'support' } } } },
+            { title: 'Send accepted answers to support.', detail: 'From when on?' }],
+        ['a consent without a question', { tool: 'AskUserQuestion', kind: 'user_action', arguments: {},
+            questionV1: { lasting: true, mode: 'wait', proposal: { sentence: 'Send accepted answers to support.',
+                actionRef: 'happier.channels/actions/conversation/send-answer-v1', accountName: null, ownerName: null, people: null,
+                scope: { kind: 'plugin_target', targetKey: 'support' } } } },
+            { title: 'Send accepted answers to support.', detail: null }],
+    ])('names %s in the read-only presentation', (_name, request, content) => {
+        const facts = createPendingFacts({ active: true, agentState: AgentStateSchema.parse({ requests: { one: { ...request, createdAt: 1 } } }) });
+        expect(projectSessionStatusPendingRequestsV1(listPendingRequests(facts, []), true)[0]?.presentation?.content)
+            .toEqual({ kind: 'permission', ...content });
+    });
+
     it('exposes fresh native operands without a transcript while preserving offered choices and caller refusals', () => {
         const nativeChoices = { requirementId: 'requirement', source: 'native-agent', choices: [
             { id: 'persistent-choice', label: 'Remember for this Machine', decision: 'approved' as const,

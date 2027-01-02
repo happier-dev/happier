@@ -23,7 +23,7 @@ html, body { margin: 0; background: transparent; overflow-x: hidden; }
 .card h2, .card p, .card ul, .card ol { margin: 0; padding: 0; }
 .card ul, .card ol { list-style: none; }
 .card button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.card button:focus-visible, .command:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.card button:focus-visible, .command:focus-visible, .plan:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .card button[aria-disabled="true"] { cursor: default; }
 
 /* The planet waits low over the horizon. An answer makes it day. */
@@ -67,6 +67,7 @@ html, body { margin: 0; background: transparent; overflow-x: hidden; }
 .list li::before { content: counter(item); color: var(--quiet); font-weight: 400; }
 .command { display: block; font: 400 13px/20px var(--mono); background: var(--soft); border-radius: 10px; padding: 10px 14px; margin-top: 12px; min-width: 50%; max-width: 100%; max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
 .command.long { text-align: left; }
+.plan { width: fit-content; min-width: 60%; max-width: min(600px, 100%); max-height: 288px; overflow-y: auto; margin-top: 14px; padding: 14px 18px; border-radius: 14px; background: var(--soft); font-size: 15px; line-height: 22px; text-align: left; white-space: pre-wrap; }
 
 .bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
 .say + .bar { margin-top: 14px; }
@@ -89,7 +90,7 @@ html, body { margin: 0; background: transparent; overflow-x: hidden; }
   .state { flex-direction: column; }
   .ask:not(.much) { font-size: 20px; line-height: 26px; }
   .choices { grid-template-columns: 1fr; }
-  .bar, .list, .command { width: 100%; }
+  .bar, .list, .command, .plan { width: 100%; }
   .card .button { min-height: 44px; flex: 1 1 auto; padding: 0 12px; }
 }
 @media (prefers-reduced-motion: reduce) {

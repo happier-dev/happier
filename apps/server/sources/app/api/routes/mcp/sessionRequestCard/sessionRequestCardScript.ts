@@ -229,6 +229,7 @@ export const SESSION_REQUEST_CARD_SCRIPT = String.raw`
       return fill(onlyQuestions ? words.questions : words.requests, { count });
     }
     if (now === "closed") return request.kind === "question" ? words.closed : words.closedRequest;
+    if (now === "permission" && request.permission.plan) return words.planWaiting;
     return { loading: words.loading, sending: words.sending, answered: words.answered, permission: words.permission, nothing: words.nothing, unreadable: words.unreadable }[now] || words.question;
   }
   function place() {
@@ -274,17 +275,20 @@ export const SESSION_REQUEST_CARD_SCRIPT = String.raw`
       element("i", "tick", icon("tick", 13)), choiceWords(request.questions[0].choices[picked])));
   }
   function list() {
-    const texts = request.kind === "question" ? request.questions.map((item) => item.text) : request.items.map((item) => item.title);
+    const texts = request.kind === "question" ? request.questions.map((item) => item.text) : request.items.map(permissionTitle);
     return element("ol", "list", ...texts.map((text) => element("li", "", said("span", "", text))));
   }
+  // A plan goes by the card's own word; the title is then only the name of the agent's tool.
+  const permissionTitle = (item) => item.plan ? words.plan : item.title;
   function permission(past) {
     const detail = request.permission.detail;
-    const parts = [said("h2", "ask" + (past ? " past" : ""), request.permission.title)];
+    const parts = [said("h2", "ask" + (past ? " past" : ""), permissionTitle(request.permission))];
     if (detail) {
-      const command = said("code", "command" + (detail.length > 120 || detail.includes("\n") ? " long" : ""), detail);
+      const long = detail.length > 120 || detail.includes("\n");
+      const box = request.permission.plan ? said("div", "plan", detail) : said("code", "command" + (long ? " long" : ""), detail);
       // A long detail scrolls in its own box, which a keyboard has to reach.
-      if (command.classList.contains("long")) command.tabIndex = 0;
-      parts.push(command);
+      if (long) box.tabIndex = 0;
+      parts.push(box);
     }
     return parts;
   }

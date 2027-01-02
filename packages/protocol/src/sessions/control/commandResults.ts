@@ -25,7 +25,13 @@ import { SessionMetadataMutationFailureCodeV1Schema } from '../metadata/sessionM
 const SessionPendingRequestPresentationV1Schema = lazyZodSchema(() => z.strictObject({
   requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
   content: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('permission'), title: z.string(), detail: z.nullable(z.string()) }),
+    z.strictObject({
+      kind: z.literal('permission'),
+      title: z.string(),
+      detail: z.nullable(z.string()),
+      // The request asks to approve a plan; `detail` is then its text. Older computers leave it out.
+      plan: z.optional(z.literal(true)),
+    }),
     z.strictObject({
       kind: z.literal('question'),
       questions: z.array(z.strictObject({

@@ -146,6 +146,34 @@ describe("Session request card page", () => {
         await vi.waitFor(() => expect(card.calls.find(call => call.method === "ui/open-link")?.params).toEqual({ url: URL }));
     });
 
+    const PLAN = "# Launch page\n\n1. Write the <b>headline</b>.\n2. Add the photos.";
+    const PLAN_CARD = { ...BASE, kind: "permission", refresh: OCCURRENCE, permission: { title: "ExitPlanMode", detail: PLAN, plan: true } };
+
+    it("shows a waiting plan as a plan, readable to its end", async () => {
+        const card = await openCard(PLAN_CARD);
+        await vi.waitFor(() => expect(card.text()).toContain("Your agent’s plan is waiting for you"));
+        expect(card.find("h2").map(title => title.textContent)).toEqual(["Plan proposal"]);
+        expect(card.text()).not.toContain("ExitPlanMode");
+        const box = card.find('[tabindex="0"]');
+        expect(box.map(element => element.textContent)).toEqual([PLAN]);
+        expect(card.find("code, h2 ~ * b")).toEqual([]);
+        expect(card.find("button").map(button => button.textContent)).toEqual(["Open in Happier"]);
+    });
+
+    it("keeps the plan in its own words when it closes", async () => {
+        const card = await openCard(PLAN_CARD, { tool: () => shows(CLOSED) });
+        await vi.waitFor(() => expect(card.text()).toContain("This request is closed"));
+        expect(card.find("h2").map(title => title.textContent)).toEqual(["Plan proposal"]);
+        expect(card.text()).toContain("Add the photos.");
+    });
+
+    it("names a plan among several requests in the reader's language", async () => {
+        const card = await openCard({ ...BASE, kind: "several", items: [
+            { kind: "permission", title: "ExitPlanMode", plan: true }, { kind: "permission", title: "Write" },
+        ] }, { context: { locale: "de-DE" } });
+        await vi.waitFor(() => expect(card.find("li").map(item => item.textContent)).toEqual(["Planvorschlag", "Write"]));
+    });
+
     it.each([
         ["a permission", { ...BASE, kind: "permission", refresh: OCCURRENCE, permission: { title: "Put the page online", detail: "npm run deploy" } }, "npm run deploy"],
         ["several requests", { ...BASE, kind: "several", items: [{ kind: "question", title: "Which color?" }, { kind: "permission", title: "Write a file" }] }, "Write a file"],

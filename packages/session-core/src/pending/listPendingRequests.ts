@@ -10,6 +10,9 @@ import { buildAgentRequestSemanticSummary, describeAgentRequestSubject, isStruct
 import type { AgentRequestKind, SessionActionConfirmationsV1, SessionStatusResult } from '@happier-dev/protocol';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, type SessionQuestionKindV1, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { resolveMcpToolTitle } from '../tools/toolDisplayTitle.js';
+import { resolveCanonicalToolNameAliasV2 } from '@happier-dev/protocol/tools/v2/aliases';
+import { ExitPlanModeInputV2Schema } from '@happier-dev/protocol/tools/v2/schemas';
 import { readAgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
@@ -85,19 +88,24 @@ export function findSessionStatusPendingRequestIndex(
 type PendingRequestPresentation = NonNullable<NonNullable<SessionStatusResult['pendingRequests']>[number]['presentation']>;
 
 export function projectSessionPendingRequestContentV1(
-    request: Pick<SessionPendingRequest, 'kind' | 'tool' | 'arguments' | 'source' | 'questionV1' | 'questionKind'>,
+    request: Pick<SessionPendingRequest, 'kind' | 'tool' | 'arguments' | 'source' | 'questionV1' | 'questionKind' | 'mcpTool'>,
 ): PendingRequestPresentation['content'] {
     const summary = buildAgentRequestSemanticSummary({
         kind: request.kind, toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1,
+        toolLabel: request.tool.startsWith('mcp__') ? resolveMcpToolTitle(request.tool, request.mcpTool) : null,
     });
     const first = summary.questions[0];
     const fullForm = requiresFullFormForRemoteUserAction(summary.questions);
     const permissionsOnly = resolvePendingRequestAttentionReasonV1(request) === 'permission_required';
     if (!first || permissionsOnly || summary.proposal) {
+        const isPlanReview = (resolveCanonicalToolNameAliasV2(request.tool, request.arguments) ?? request.tool) === 'ExitPlanMode';
+        const plan = isPlanReview ? ExitPlanModeInputV2Schema.safeParse(request.arguments) : null;
+        const planDetail = plan?.success && plan.data.plan?.trim() ? plan.data.plan : null;
         return {
             kind: 'permission',
-            title: summary.permissionTitle ?? summary.toolLabel,
-            detail: summary.firstQuestionText ?? summary.agentWords ?? describeAgentRequestSubject(summary),
+            title: summary.permissionTitle ?? summary.proposal?.sentence ?? summary.toolLabel,
+            detail: planDetail ?? first?.question ?? summary.agentWords ?? describeAgentRequestSubject(summary),
+            ...(isPlanReview ? { plan: true as const } : {}),
         };
     }
     return {

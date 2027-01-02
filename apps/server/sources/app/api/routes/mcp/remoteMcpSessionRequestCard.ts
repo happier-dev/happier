@@ -116,7 +116,7 @@ export async function presentSessionRequestCard(
         const items = displayed.map(item => {
             const content = readRequestContent(item);
             return content.kind === "permission"
-                ? { kind: content.kind, title: content.title }
+                ? { kind: content.kind, title: content.title, ...(content.plan ? { plan: true } : {}) }
                 : { kind: content.kind, title: content.questions[0]?.text ?? item.tool };
         });
         return { textResult, structuredContent: { ...common, kind: "several", items } };
