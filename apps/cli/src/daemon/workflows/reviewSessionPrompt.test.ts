@@ -25,6 +25,8 @@ it.each([true, false])('tells the tester how to post each feature when the start
   expect(prompt.startsWith('Start with payments.')).toBe(true);
   expect(prompt).toContain('Do not start a second private fill for the same field.');
   expect(prompt).toContain('the secret was not entered');
+  // Nobody answering in time says nothing about the app, so it never reads as a failed test.
+  expect(prompt).toContain('Give that step could_not_do, never failed, and go on with what you can try without it.');
   expect(example === undefined).toBe(!exploreApp);
   if (example) expect(SessionUpdatePostInputV1Schema.safeParse(JSON.parse(example))).toMatchObject({ success: true });
   if (exploreApp) {
