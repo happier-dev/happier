@@ -142,6 +142,23 @@ export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<Deploymen
     }
 }
 
+/**
+ * Who has each version while no test shares them out, or null for a version nobody has. The tested rule gives `leftId`,
+ * what its test leaves it; the others give what they gave before.
+ */
+export function whoHasWords(version: Pick<DeploymentVersionView, 'audience' | 'offFor' | 'serving'>, leftId: string): (versionId: string) => string | null {
+    const { rules, test, originalVersionId } = version.serving;
+    const given = rules.map((rule) => ({ rule, everybody: !rule.within && (rule.kind === 'everyone' || (rule.kind === 'share' && rule.percent === 100)),
+        versionId: rule.id === test?.ruleId || rule.id === test?.continuedShareRuleId ? leftId : rule.off ? originalVersionId : rule.versionId }));
+    const restId = given.find(({ everybody }) => everybody)?.versionId ?? (given.length > 0 ? originalVersionId : leftId);
+    const some = given.filter(({ everybody, versionId }) => !everybody && versionId !== restId);
+    return (versionId) => {
+        if (versionId === restId) return t(some.length > 0 ? 'visitorVersions.everybodyElse' : 'visitorVersions.everybody');
+        const words = some.flatMap((entry) => entry.versionId === versionId ? [ruleWords(entry.rule, version)] : []);
+        return words.length > 0 ? sentenceStart(joinList(words)) : null;
+    };
+}
+
 type Scope = NonNullable<DeploymentVersionRuleV1['within']>['scopes'][number];
 
 /** Every condition a rule sets, its own kind's and those it was kept within: whoever it is for meets them all. */

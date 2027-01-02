@@ -39,7 +39,7 @@ import { useVersionEffect } from './useVersionEffect';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
-import { audienceWords, changeTitle, testLeavesSomeOut, testTakingPartWords, versionLetter, versionTestRuns } from './versionWords';
+import { audienceWords, changeTitle, testLeavesSomeOut, testTakingPartWords, versionLetter, versionTestRuns, whoHasWords } from './versionWords';
 import { joinList } from '@/utils/text/joinList';
 
 const formatDay = testDayWords;
@@ -170,12 +170,12 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const begun = testJustBegun(test, nowMs);
     const read = begun ? null : reading;
     const leavesSomeOut = testLeavesSomeOut(version);
+    const whoHas = React.useMemo(() => whoHasWords(version, kept?.id ?? fallbackId), [fallbackId, kept?.id, version]);
     const line = React.useCallback((choice: DeploymentVersionChoiceView, index: number): VersionLaneLine | null => {
         if (read) return null;
         if (running) return shareLine(percents[index]!, takesNew, leavesSomeOut);
-        if (choice.id === (kept?.id ?? fallbackId)) return { text: t('visitorVersions.everybody') };
-        return { text: t(over ? 'visitorVersions.nobody' : 'visitorVersions.onlyBeforeStart') };
-    }, [fallbackId, kept, leavesSomeOut, over, percents, read, running, takesNew]);
+        return { text: whoHas(choice.id) ?? t(over ? 'visitorVersions.nobody' : 'visitorVersions.onlyBeforeStart') };
+    }, [leavesSomeOut, over, percents, read, running, takesNew, whoHas]);
 
     const originalId = original.id;
     const originalWasTested = tested.has(originalId);

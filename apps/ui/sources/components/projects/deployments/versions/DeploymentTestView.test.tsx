@@ -48,6 +48,7 @@ const { openChangeShares } = await import('./openChangeShares');
 const { planTestAnew } = await import('./testAnew');
 const { TestStartPlan } = await import('./TestStartPlan');
 const { TestAudience } = await import('./TestAudience');
+const { ruleWords, sentenceStart } = await import('./versionWords');
 const { versionPaneTitle } = await import('./TestVersionPane');
 const { VersionPicture } = await import('./VersionPicture');
 const { StyleSheet } = await import('react-native');
@@ -667,7 +668,7 @@ describe('a test with visitors', () => {
             // As keeping a version for a part of a group leaves it: the kept rule first, and the next test goes on with it.
             const serving = { ...four.serving, rules: [{ id: 'kept', kind: 'group' as const, versionId: 'b', off: false, kept: true as const, groupIds: ['trade'], ...(within ? { within } : {}) }, everyone],
                 test: { ...four.serving.test!, ruleId: 'kept', state: 'kept' as const, keptVersionId: 'b' } };
-            await act(async () => { void openTestStart({ change, version: { ...four, serving, test: null }, actions: { start: async () => ({ status: 'done' }) }, counted: true, numbers: createVisitorStartNumbers() }); });
+            await act(async () => { void openTestStart({ change, version: { ...four, audience: { us: false, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 }, serving, test: null }, actions: { start: async () => ({ status: 'done' }) }, counted: true, numbers: createVisitorStartNumbers() }); });
             await sheet.pressByTestIdAsync('visitor-start.who.open');
             await offers(sheet, 'visitor-start.group', 'dropdown-option-trade');
             return Object.assign((id: string) => sheet.findByTestId(`dropdown-option-_device_${id}`) !== null, { sheet });
@@ -683,11 +684,34 @@ describe('a test with visitors', () => {
         await choose(sheet, 'visitor-start.rule', 'visitor-start.rule.original');
         await choose(sheet, 'visitor-start.group', 'dropdown-option-_device_computers');
         expect(chosen()).toEqual({ device: 'computers' });
+        // The people of the kept rule aren't part of this test, and keep what they have.
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.chosenKeep'));
         await choose(sheet, 'visitor-start.rule', 'visitor-start.rule.kept');
         expect(chosen()).toBeUndefined();
         const campaign = await open({ scopes: [{ visitors: { campaign: 'spring' } }] });
         expect([campaign('phones'), campaign('computers')]).toEqual([true, true]);
         await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('says who has which version before the start and after the test, when rules give one to some people', async () => {
+        const rules = [{ id: 'kept', kind: 'group' as const, versionId: 'b', off: false, kept: true as const, groupIds: ['trade'], within: { scopes: [{ visitors: { device: 'phones' as const } }] } } satisfies DeploymentVersionView['serving']['rules'][number],
+            { id: 'original', kind: 'everyone' as const, versionId: 'original', off: false }];
+        const startedAtMs = VISITOR_VERSIONS_NOW + 86_400_000;
+        const test = { ...running.test!, startedAtMs, newVisitorsUntilMs: startedAtMs + 14 * 86_400_000, resultOnMs: startedAtMs + 21 * 86_400_000 };
+        const lines = async (state: Partial<NonNullable<DeploymentVersionView['test']>>, ruleId: string) => {
+            standardCleanup();
+            const screen = await renderScreen(<DeploymentTestView change={change} version={{ ...running, serving: { ...running.serving, rules, test: { ...running.serving.test!, ruleId } }, test: { ...test, ...state } }}
+                actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+            return (id: string) => screen.findByTestId(`visitor-test.version.${id}`)?.props.accessibilityLabel as string;
+        };
+        const some = sentenceStart(ruleWords(rules[0]!, running));
+        const before = await lines({ state: 'planned' }, 'original');
+        expect(before('b')).toContain(some);
+        expect(before('original')).toContain(t('visitorVersions.everybodyElse'));
+        expect(before('a')).toContain(t('visitorVersions.onlyBeforeStart'));
+        const kept = await lines({ state: 'kept', keptVersionId: 'b', endedAtMs: VISITOR_VERSIONS_NOW, startedAtMs: VISITOR_VERSIONS_NOW - 30 * 86_400_000 }, 'kept');
+        expect(kept('b')).toContain(some);
+        expect(kept('original')).toContain(t('visitorVersions.everybodyElse'));
     });
 
     it('counts an amount of the event that carries one, for as long as somebody chooses', async () => {
