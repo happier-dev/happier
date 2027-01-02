@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { t } from '@/text';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
@@ -18,6 +19,7 @@ import {
   DiscussionParticipantsPopover,
   DiscussionRosterFaces,
   resolveDiscussionOwnerTransferAvatar,
+  formatDiscussionRosterLine,
   summarizeDiscussionRoster,
 } from './DiscussionParticipantsPopover';
 
@@ -48,9 +50,18 @@ it('says the Team reads a Discussion only when the Team itself was invited', () 
   const teamReads = (principal: PrincipalRefV1) => summarizeDiscussionRoster(DiscussionParticipantsListResponseV1Schema.parse({
     discussionId: 'thread', ownerAccountId: 'owner', access: 'owner', participants: [],
     grants: [{ principal, accessLevel: 'view', createdByAccountId: 'owner', createdAt: 1, display: { name: null } }],
-  })).inherited;
+  }), 'owner').inherited;
   expect(teamReads({ kind: 'team', teamId: 'team' })).toBe(true);
   expect(teamReads({ kind: 'group', teamId: 'team', groupId: 'group' })).toBe(false);
+});
+
+it('says "Just you" only to the person who is alone in the Discussion', () => {
+  const roster = DiscussionParticipantsListResponseV1Schema.parse({
+    discussionId: 'thread', ownerAccountId: 'owner', access: 'view', participants: [],
+    grants: [{ principal: { kind: 'team', teamId: 'team' }, accessLevel: 'view', createdByAccountId: 'owner', createdAt: 1, display: { name: null } }],
+  });
+  expect(formatDiscussionRosterLine(summarizeDiscussionRoster(roster, 'owner'))).toBe(t('session.collaboration.discussion.participants.people', { count: 1 }));
+  expect(formatDiscussionRosterLine(summarizeDiscussionRoster(roster, 'reader'))).toBe(t('session.collaboration.pane.followersPeople', { count: 1 }));
 });
 
 it.each(['session', 'shared model'])('makes the private participant Agent mark neutral in an open Discussion roster (%s)', async (kind) => {

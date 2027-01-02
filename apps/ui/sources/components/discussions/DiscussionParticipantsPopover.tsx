@@ -145,6 +145,8 @@ export type DiscussionRosterFacts = Readonly<{
   agentCount: number;
   /** The Team itself was invited, so everybody in it reads along. An invited Group is not the whole Team. */
   inherited: boolean;
+  /** The owner is always in, so one person in a Discussion is you only when it is yours. */
+  viewerIsOwner: boolean;
 }>;
 
 /** The faces of who is in this Discussion (lab T2-A header): people first, then each agent's mark. */
@@ -276,6 +278,7 @@ const rosterFaceStyles = StyleSheet.create((theme) => ({
 
 export function summarizeDiscussionRoster(
   roster: DiscussionParticipantRoster,
+  viewerAccountId: string | null,
 ): DiscussionRosterFacts {
   const invited = new Set<string>([roster.ownerAccountId]);
   let inherited = false;
@@ -288,6 +291,7 @@ export function summarizeDiscussionRoster(
     peopleCount: invited.size,
     agentCount: roster.participants.length,
     inherited,
+    viewerIsOwner: roster.ownerAccountId === viewerAccountId,
   };
 }
 
@@ -299,7 +303,8 @@ export function formatDiscussionRosterLine(
         people: facts.peopleCount,
         agents: facts.agentCount,
       })
-    : t('session.collaboration.discussion.participants.people', {
+    : t(facts.peopleCount === 1 && !facts.viewerIsOwner
+        ? 'session.collaboration.pane.followersPeople' : 'session.collaboration.discussion.participants.people', {
         count: facts.peopleCount,
       });
 }
@@ -367,7 +372,7 @@ export const DiscussionParticipantsPopover = React.memo(
       props.roster !== null &&
       props.roster.ownerAccountId === props.viewerAccountId;
     const subtitle = props.roster && !shareRef
-      ? `${props.discussionTitle} · ${formatDiscussionRosterLine(summarizeDiscussionRoster(props.roster))}`
+      ? `${props.discussionTitle} · ${formatDiscussionRosterLine(summarizeDiscussionRoster(props.roster, props.viewerAccountId))}`
       : props.discussionTitle;
     return (
       <>
@@ -834,7 +839,7 @@ function DiscussionRoster(
   props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[]; peopleOnly?: boolean }>,
 ) {
   const { roster, shareRef, scope } = props;
-  const facts = summarizeDiscussionRoster(roster);
+  const facts = summarizeDiscussionRoster(roster, scope.accountId);
   const artifactId = shareRef?.kind === 'artifact' ? shareRef.artifactId : null;
   const artifactIds = React.useMemo(() => artifactId ? [artifactId] : [], [artifactId]);
   const artifact = useArtifactHeaderProjections(scope, artifactIds, readDiscussionAnchorHeader, true, undefined, props.accountLifetime)[0];

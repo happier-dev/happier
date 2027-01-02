@@ -625,7 +625,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
     const invitedPeopleNames = invitedFaces.accountIds.slice(1).map((accountId) => resolveAccountDisplayName({
         profile: invitedProfiles.accounts.get(accountId)?.profile, accountId, viewerAccountId: props.scope.accountId }).name);
     const invitedNames = [...invitedPeopleNames, ...invitedAgentNames];
-    const rosterLine = formatDiscussionRosterLine({ peopleCount: invitedFaces.accountIds.length, agentCount: invitedFaces.agents.length, inherited: false });
+    const rosterLine = formatDiscussionRosterLine({ peopleCount: invitedFaces.accountIds.length, agentCount: invitedFaces.agents.length, inherited: false, viewerIsOwner: true });
     const composerInvited = React.useMemo(() => ({ participants: invited, accounts: invitedProfiles.accounts }), [invited, invitedProfiles.accounts]);
     // The passage being commented on is the composer's context badge, as a Session's carried context is.
     const newRouter = useRouter();
@@ -2381,7 +2381,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         {railHosted ? null : participantsPopover}
     </View>;
     // Who is in it and who can read it: the same facts and faces in the phone's band and the header of a wide page.
-    const rosterSummary = roster ? summarizeDiscussionRoster(roster) : null;
+    const rosterSummary = roster ? summarizeDiscussionRoster(roster, props.scope.accountId) : null;
     // The People surface explains audiences beyond the Discussion roster.
     const rosterFacts = rosterSummary && !shareRef ? {
         who: { key: 'roster', text: formatDiscussionRosterLine(rosterSummary), testID: 'session-discussion-roster' },

@@ -5376,7 +5376,7 @@ it('names a Task’s comments after the Task, leads to it and claims no readers 
             taskId: 'fence', ownerAccountId: 'alice', scope }) }));
         expect(screen.findHostByTestId('discussion-participants-done')).toBeNull();
         const header = screen.getTextContent(screen.findHostByTestId('session-discussion-header')!);
-        expect(header).not.toContain(formatDiscussionRosterLine({ peopleCount: 1, agentCount: 0, inherited: false }));
+        expect(header).not.toContain(formatDiscussionRosterLine({ peopleCount: 1, agentCount: 0, inherited: false, viewerIsOwner: true }));
         expect(header).not.toContain(t('session.collaboration.discussion.participants.invitedOnly'));
         expect(screen.findAllByType(DiscussionRosterFaces)).toHaveLength(0);
         // The general title never reaches the tab: the name this page gives it does.
