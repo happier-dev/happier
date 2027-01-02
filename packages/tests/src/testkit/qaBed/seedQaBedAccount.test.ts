@@ -20,6 +20,7 @@ import type { MachineIdentityRow } from '../machineIdentity';
 import { fetchAllMessages, fetchSessionV2, fetchSessionsV2 } from '../sessions';
 import { startServerLight, type StartedServer } from '../process/serverLight';
 import { createRunDirs } from '../runDir';
+import { perfFixtureId } from '../stress/scenarios/perfProfile';
 import { isQaBedProfileName, seedQaBedAccount } from './seedQaBedAccount';
 import { QA_BED_DEMO_STORY } from './demoStory';
 
@@ -40,7 +41,8 @@ it.each(['plain', 'e2ee'] as const)('seeds a small bed on an optional Home with 
       HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
     } });
   try {
-    const seeded = await seedQaBedAccount({ baseUrl: home.baseUrl, profile: 'small' });
+    const seed = 4242;
+    const seeded = await seedQaBedAccount({ baseUrl: home.baseUrl, profile: 'small', seed });
     const headers = { Authorization: `Bearer ${seeded.auth.token}`,
       ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
     const account = await fetchJson<unknown>(`${home.baseUrl}/v1/account/encryption`, { headers });
@@ -51,7 +53,9 @@ it.each(['plain', 'e2ee'] as const)('seeds a small bed on an optional Home with 
     const machines = machineList.data;
     const artifacts = await listArtifactsViaApi({ baseUrl: home.baseUrl, token: seeded.auth.token });
     expect(machines).toHaveLength(2);
-    expect(artifacts).toHaveLength(6);
+    const seededArtifactIds = Array.from({ length: 6 }, (_, index) => perfFixtureId(seed, 'artifact', index));
+    const seededArtifacts = artifacts.filter(artifact => seededArtifactIds.includes(artifact.id));
+    expect(seededArtifacts.map(artifact => artifact.id).sort()).toEqual(seededArtifactIds.sort());
     if (mode === 'plain') {
       const currentness = await fetchJson<unknown>(`${home.baseUrl}/v1/account/encryption/currentness`, { headers });
       expect(AccountEncryptionCurrentnessResponseSchema.parse(currentness.data).contentKeyFingerprint).toBeNull();
@@ -59,7 +63,7 @@ it.each(['plain', 'e2ee'] as const)('seeds a small bed on an optional Home with 
         expect.objectContaining({ host: 'qa-dev-000' }),
         expect.objectContaining({ host: 'qa-dev-001' }),
       ]));
-      expect(artifacts.map(artifact => decodePlainArtifactStoredContent(artifact.header))).toContainEqual({ title: 'qa artifact 0' });
+      expect(seededArtifacts.map(artifact => decodePlainArtifactStoredContent(artifact.header))).toContainEqual({ title: 'qa artifact 0' });
     }
     const longSessionId = seeded.summary.longSessionIds[0];
     expect(longSessionId).toBeDefined();
