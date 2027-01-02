@@ -9,6 +9,7 @@ import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactSt
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { resetPromptLibraryCatalogEngineForTests, refreshPromptLibraryCatalog, invalidatePromptLibraryCatalogProjection } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { ArtifactFolderTree, useArtifactFolderCommands, type ArtifactFolderTreeHandle } from './ArtifactFolderTree';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -70,7 +71,7 @@ afterEach(async () => {
     vi.clearAllMocks();
 });
 
-async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; name: string; parentId: string | null }[] = [], browser = false, askFirst = false, holdFirstRead = false, documentFolderId?: string) {
+async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; name: string; parentId: string | null }[] = [], browser = false, askFirst = false, holdFirstRead = false, documentFolderId?: string, documentUpdatedAt = 1) {
     const folders = { v: 1 as const, folders: [...initial] };
     const boundary = createPromptLibraryCatalogBoundary({ records: [{ key: 'folders', value: folders }], revision: 4 });
     let outcome: 'updated' | 'conflict' | 'failed' = 'updated';
@@ -102,7 +103,7 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
     const treeRef = React.createRef<ArtifactFolderTreeHandle>();
     const render = (hasDocument: boolean) => <ModalProvider>{browser ? <AppPaneProvider><ArtifactsBrowser artifacts={hasDocument ? [{
         id: 'document', title: 'Notes', isDecrypted: true, header: { title: 'Notes', folderId: documentFolderId }, headerVersion: 1,
-        bodyVersion: 1, seq: 1, body: 'Notes', createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain',
+        bodyVersion: 1, seq: 1, body: 'Notes', createdAt: 1, updatedAt: documentUpdatedAt, access: 'owner', storageMode: 'plain',
     }] : []} folders={initial.length > 0 ? folders : undefined} loaded loadFailed={false} onRetry={() => {}} usage={null} /></AppPaneProvider>
         : <CoreCollectionScope><FolderCreateControl tree={treeRef} /><ArtifactFolderTree ref={treeRef} testID={testID} accessibilityLabel="Folders"
             filter={{ query: '', kind, sort: 'title_asc' }} onOpenArtifact={() => {}} /></CoreCollectionScope>}</ModalProvider>;
@@ -501,6 +502,21 @@ it('finds a document behind a collapsed folder path and restores that disclosure
     expect(screen.findByTestId(doc)).toBeTruthy();
     await changeQuery('');
     expect(screen.findByTestId(doc)).toBeNull();
+});
+
+it('lets the age of a document grow while the tree stays open', async () => {
+    const { screen } = await setup('all', [], true, false, false, undefined, Date.now() - 30 * 60_000);
+    const row = () => screen.getTextContent(screen.findByTestId('artifacts:folders:row:artifact:document')!);
+    expect(row()).toContain('time.compactAge.minutes');
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+        // The App's one clock takes up the timers of this test.
+        await act(async () => { sessionListRuntimeClock.requestWake({}, Date.now() + 1); vi.advanceTimersByTime(1); });
+        await act(async () => { vi.advanceTimersByTime(3_660_000); });
+        expect(row()).toContain('time.compactAge.hours');
+    } finally {
+        vi.useRealTimers();
+    }
 });
 
 it('keeps folders navigable and editable after the last document disappears', async () => {

@@ -34,6 +34,7 @@ import { Modal, ModalProvider } from '@/modal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ProseDiffViewer } from '@/components/ui/code/diff/prose/ProseDiffViewer';
 import { sync } from '@/sync/sync';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
@@ -158,6 +159,35 @@ describe('Artifact History continuity', () => {
                 expect(list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 1)?.subtitle)
                     .toContain('artifacts.browser.history.savedByUser');
             });
+        } finally { await screen.unmount(); }
+    });
+
+    it('lets the ages of the versions grow while History stays open, in the list and over the preview', async () => {
+        const savedAt = (bodyVersion: number) => Date.now() - (10 - bodyVersion) * 3_600_000;
+        const ago = (count: number) => `time.hoursAgoShort(count=${count})`;
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
+            ...revisions, revisions: revisions.revisions.map(revision => ({ ...revision, createdAt: savedAt(revision.bodyVersion) })),
+        }) : undefined);
+        const shown = () => {
+            const list = screen.findAllByType(HappierArtifactRevisionList)[0];
+            return { second: list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 2)?.subtitle,
+                preview: screen.getTextContent(screen.findByTestId('artifact-history:preview')!) };
+        };
+        try {
+            await waitForHomeGovernance(() => {
+                expect(shown().second).toContain(ago(8));
+                expect(shown().preview).toContain(ago(8));
+            });
+            vi.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            try {
+                // The App's one clock takes up the timers of this test.
+                await act(async () => { sessionListRuntimeClock.requestWake({}, Date.now() + 1); vi.advanceTimersByTime(1); });
+                await act(async () => { vi.advanceTimersByTime(3_660_000); });
+                expect(shown().second).toContain(ago(9));
+                expect(shown().preview).toContain(ago(9));
+            } finally {
+                vi.useRealTimers();
+            }
         } finally { await screen.unmount(); }
     });
 

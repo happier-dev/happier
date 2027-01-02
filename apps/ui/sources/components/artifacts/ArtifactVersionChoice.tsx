@@ -52,7 +52,7 @@ export function ArtifactVersionChoice(props: Readonly<{
         const rows = kept.map(revision => {
             const saved = 'body' in revision ? revision : undefined;
             const facts = artifactRevisionFacts(revision.createdAt, readArtifactHistoryAuthorV1(writers.get(revision.bodyVersion), saved),
-                saved?.provenance?.restoredFromBodyVersion, false);
+                saved?.provenance?.restoredFromBodyVersion, false, Date.now());
             return row(revision.bodyVersion, revision.bodyVersion === newest ? `${current} · ${facts}` : facts);
         });
         // A Home lists the versions it kept from before; the newest one is the document itself.

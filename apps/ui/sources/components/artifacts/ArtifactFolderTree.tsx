@@ -29,7 +29,7 @@ import {
   type DropdownMenuSelection,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { InboxRelativeTime } from '@/components/inbox/InboxRelativeTime';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -1050,7 +1050,7 @@ function RowTrailing(props: Readonly<{ node: Node; title: string }>) {
       <Text style={[styles.age, tree.wide ? styles.ageColumn : styles.ageInline]} numberOfLines={1}>
         {node.kind === 'leaf'
           // The same Edited column as the List view of this library: the bare tabular age (lab c-art T).
-          ? formatShortRelativeTime(node.row.artifact.updatedAt)
+          ? <InboxRelativeTime timestamp={node.row.artifact.updatedAt} />
           : count > 0
             ? String(count)
             : ''}

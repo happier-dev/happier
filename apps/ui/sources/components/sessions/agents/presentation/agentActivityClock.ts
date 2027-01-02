@@ -78,6 +78,15 @@ export function useRelativeTime(timestamp: number): string {
     return formatRelativeTime(timestamp, useRelativeLabelClockMs(timestamp, readRelativeTimeShortRefreshAtMs));
 }
 
+/** The time compact ages are read at, for a list that takes its texts ready-made: it wakes at the next change of any of them. */
+export function useCompactRelativeTimesNowMs(timestamps: readonly number[]): number {
+    const readNextChange = React.useCallback((_first: number, clockMs: number) => {
+        const changes = timestamps.flatMap(atMs => readRelativeTimeShortRefreshAtMs(atMs, clockMs) ?? []);
+        return changes.length === 0 ? null : Math.min(...changes);
+    }, [timestamps]);
+    return useRelativeLabelClockMs(timestamps[0] ?? 0, readNextChange);
+}
+
 /** How long something runs, read again once a minute. */
 export function useElapsedMs(startedAtMs: number): number {
     return Math.max(0, useRelativeLabelClockMs(startedAtMs, readRelativeTimeShortRefreshAtMs) - startedAtMs);

@@ -27,7 +27,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { formatRelativeTime, formatRelativeTimeShort, formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { formatRelativeTime, formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { ResultAccepted, ResultChecks } from '@/components/results/ResultChecks';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
@@ -35,6 +35,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { ArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
 import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { useCompactRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
 import { t } from '@/text';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -562,13 +563,15 @@ function ConnectedEditorNotice() {
 }
 
 function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, options: Readonly<{
+    /** How long ago it was edited, from the clock of the component that shows it. */
+    age: string;
     versionShown: boolean;
     result?: boolean;
     openThreadList?: () => void;
     fileFacts?: string;
     audience?: ArtifactAudience | null;
 }>): readonly PageHeaderMetaFact[] {
-    const { versionShown, result, openThreadList, fileFacts, audience = collaboration?.audience ?? null } = options;
+    const { age, versionShown, result, openThreadList, fileFacts, audience = collaboration?.audience ?? null } = options;
     const kind = artifactKindFact(classifyArtifactViewKind(artifact), readArtifactCodeLanguage(artifact));
     // A Doc with collaboration leads with the version being read and ends with who it reaches (K1-R);
     // a fact that is not known yet is left out rather than guessed.
@@ -590,7 +593,7 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
             ...(openThreadList ? { onPress: () => collaboration.openSuggestions(openThreadList) } : {}) }] : []),
         // Who accepted the edit that made this version is said once, on its thread's receipt (with Undo) and in History.
         { key: 'edited', text: snapshotAt !== null ? t('widgetDefinition.asOf', { time: formatAsOfTime(snapshotAt) })
-            : t('artifacts.browser.facts.edited', { age: formatRelativeTimeShort(artifact.updatedAt, Date.now()) }) },
+            : t('artifacts.browser.facts.edited', { age }) },
         ...(audience?.shared == null ? [] : [audience.shared
             ? { key: 'audience', icon: 'users' as const, text: audience.team
                 ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team })
@@ -653,7 +656,8 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps & Readonly<{ dated?: b
 /** The pane's identity line: where it came from, then its kind and age (the pane band holds the title). */
 function ArtifactFacts(props: ArtifactFactsProps) {
     const styles = stylesheet;
-    const facts = readFacts(props.artifact, props.collaboration, { versionShown: props.versionShown === true, fileFacts: props.fileFacts });
+    const age = useCompactRelativeTime(props.artifact.updatedAt);
+    const facts = readFacts(props.artifact, props.collaboration, { age, versionShown: props.versionShown === true, fileFacts: props.fileFacts });
     return (
         <View style={styles.facts}>
             <ArtifactProvenanceChip {...props} />
@@ -677,7 +681,8 @@ export function ArtifactResultFactsLine(props: Pick<ArtifactFactsProps, 'artifac
     & Readonly<{ openThreadList: () => void; audience: ArtifactAudience | null }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const facts = readFacts(props.artifact, props.collaboration, { versionShown: true, result: true, openThreadList: props.openThreadList, fileFacts: props.fileFacts, audience: props.audience });
+    const age = useCompactRelativeTime(props.artifact.updatedAt);
+    const facts = readFacts(props.artifact, props.collaboration, { age, versionShown: true, result: true, openThreadList: props.openThreadList, fileFacts: props.fileFacts, audience: props.audience });
     const audience = facts.find(fact => fact.key === 'audience');
     return <View style={styles.resultFactRow} testID="artifact:facts">
         <Text style={[styles.factLine, styles.resultFacts]}>{facts.filter(fact => fact !== audience).map((fact, index) => <React.Fragment key={fact.key}>
@@ -705,6 +710,7 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
     // A text that begins with its own title is the page's heading; the head still names the tab and a phone's bar.
     // Without that text, the head says what couldn't be opened.
     const namesItself = props.bodyState !== 'failed' && artifactTextNamesItself(props.artifact);
+    const age = useCompactRelativeTime(props.artifact.updatedAt);
     return (
         <PageHeader
             testID="artifact:header"
@@ -714,7 +720,7 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
             alwaysShowBack={props.result !== true}
             titleControl={namesItself ? <View /> : undefined}
             titlePending={namesItself === null && props.bodyState === 'loading'}
-            meta={props.result ? undefined : readFacts(props.artifact, props.collaboration, { versionShown: props.versionChoice !== null, openThreadList: props.openThreadList, fileFacts: props.fileFacts })}
+            meta={props.result ? undefined : readFacts(props.artifact, props.collaboration, { age, versionShown: props.versionChoice !== null, openThreadList: props.openThreadList, fileFacts: props.fileFacts })}
             navigationTrailing={props.versionChoice ?? undefined}
             {...(props.versionChoice === null || props.result && !namesItself ? {} : { actionsLayout: 'inline' as const })}
             details={props.result || !showsProvenanceChip(props.artifact, props.collaboration) ? undefined : (

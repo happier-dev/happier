@@ -14,7 +14,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { ITEM_ROW_WITH_SUBTITLE_PADDING_VERTICAL_PX } from '@/components/ui/lists/itemDensityMetrics';
 import { useItemDensityInputs } from '@/components/ui/lists/useResolvedItemDensity';
-import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+import { useCompactRelativeTime, useCompactRelativeTimesNowMs } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
@@ -134,6 +134,38 @@ function ArtifactHistoryNowBadge(props: Readonly<{ label: string }>) {
 const HISTORY_LIST_HOST: HappierArtifactRevisionListProps['host'] = { Item: ArtifactHistoryItem, ItemGroup: ArtifactHistoryItemGroup, Text, Badge: ArtifactHistoryNowBadge };
 const HISTORY_PANE_HOST: HappierArtifactRevisionListProps['host'] = { ...HISTORY_LIST_HOST, ItemGroup: ArtifactHistoryPaneItemGroup };
 
+/** Which version the preview shows, and its age. */
+function VersionSavedLine(props: Readonly<{ n: number; at: number }>) {
+    return <>{`${t('artifacts.browser.history.version', { n: props.n })} · ${useCompactRelativeTime(props.at)}`}</>;
+}
+
+/** The versions with their facts. Only this list follows the clock; the preview beside it isn't drawn again. */
+function HistoryVersionList({ earlier, writersByVersion, acceptedVersions, currentSavedAt, currentAuthor, currentRestoredFrom, currentAccepted, ...list }:
+    Omit<HappierArtifactRevisionListProps, 'revisions' | 'currentSubtitle'> & Readonly<{
+        earlier: readonly Revision[];
+        writersByVersion: ReadonlyMap<number, ArtifactHistoryWriterV1>;
+        acceptedVersions: ReadonlySet<number> | undefined;
+        currentSavedAt: number | undefined;
+        currentAuthor: ReturnType<typeof readArtifactHistoryAuthorV1>;
+        currentRestoredFrom: number | undefined;
+        currentAccepted: boolean;
+    }>) {
+    const savedAt = React.useMemo(() => [...(currentSavedAt === undefined ? [] : [currentSavedAt]), ...earlier.map(revision => revision.createdAt)],
+        [currentSavedAt, earlier]);
+    const nowMs = useCompactRelativeTimesNowMs(savedAt);
+    const revisions = React.useMemo(() => earlier.map(revision => ({
+        bodyVersion: revision.bodyVersion,
+        title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
+        subtitle: artifactRevisionFacts(revision.createdAt, readArtifactHistoryAuthorV1(writersByVersion.get(revision.bodyVersion), revision),
+            revision.provenance?.restoredFromBodyVersion, acceptedVersions?.has(revision.bodyVersion) === true, nowMs),
+        // A file's row holds only a reference to it; the reference states the file's own size.
+        detail: formatAppDataBytes(revision.body && typeof revision.body === 'object' ? revision.body.sizeBytes : revision.sizeBytes, { kind: 'storage' }),
+    })), [acceptedVersions, earlier, nowMs, writersByVersion]);
+    return <HappierArtifactRevisionList {...list} revisions={revisions}
+        currentSubtitle={currentSavedAt === undefined ? undefined
+            : artifactRevisionFacts(currentSavedAt, currentAuthor, currentRestoredFrom, currentAccepted, nowMs)} />;
+}
+
 /**
  * An artifact's History (lab A6): earlier versions newest first → preview → Restore. Restore is the one
  * primary action and adds the chosen body as a new version; history is never rewritten (ART-A1).
@@ -231,14 +263,6 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const historyWriters = history?.data?.historyWriters;
     const writersByVersion = React.useMemo(() =>
         new Map(historyWriters?.map(writer => [writer.bodyVersion, writer])), [historyWriters]);
-    const listedRevisions = React.useMemo(() => derivedHistory.earlier.map(revision => ({
-        bodyVersion: revision.bodyVersion,
-        title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
-        subtitle: artifactRevisionFacts(revision.createdAt, readArtifactHistoryAuthorV1(writersByVersion.get(revision.bodyVersion), revision),
-            revision.provenance?.restoredFromBodyVersion, props.acceptedVersions?.has(revision.bodyVersion) === true),
-        // A file's row holds only a reference to it; the reference states the file's own size.
-        detail: formatAppDataBytes(revision.body && typeof revision.body === 'object' ? revision.body.sizeBytes : revision.sizeBytes, { kind: 'storage' }),
-    })), [derivedHistory.earlier, props.acceptedVersions, writersByVersion]);
     const handleSelectVersion = React.useCallback((bodyVersion: number) => {
         void revisionCommands.invoke(`version:${bodyVersion}`);
     }, [revisionCommands]);
@@ -349,14 +373,19 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const showsNow = comparesBySide && comparedSide === 'now';
     const shownBody = showsNow ? currentBody : chosen?.body ?? null;
     const list = (
-        <HappierArtifactRevisionList
+        <HistoryVersionList
             sideBySide={sideBySide}
             title={t('artifacts.browser.history.versionsLabel')}
             currentTitle={t('artifacts.browser.history.current')}
-            currentSubtitle={artifact ? artifactRevisionFacts(artifact.updatedAt, currentAuthor, currentProvenance?.restoredFromBodyVersion, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
+            currentSavedAt={artifact?.updatedAt}
+            currentAuthor={currentAuthor}
+            currentRestoredFrom={currentProvenance?.restoredFromBodyVersion}
+            currentAccepted={current !== undefined && props.acceptedVersions?.has(current) === true}
             currentLabel={t('artifacts.browser.history.now')}
             retentionLabel={earlier.length === 0 ? t('artifacts.browser.history.empty') : t('artifacts.browser.history.keeps', { count: history.data.retentionCount })}
-            revisions={listedRevisions}
+            earlier={earlier}
+            writersByVersion={writersByVersion}
+            acceptedVersions={props.acceptedVersions}
             selectedVersion={chosen?.bodyVersion ?? null}
             onSelectVersion={handleSelectVersion}
             colors={listColors}
@@ -388,7 +417,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
                     activeTabId={comparedSide}
                     onSelectTab={setComparedSide}
                 /> : <Text style={[styles.caption, styles.previewCaption]}>
-                    {`${t('artifacts.browser.history.version', { n: versionNumber(chosen) })} · ${formatRelativeTimeShort(chosen.createdAt, Date.now())}`}
+                    <VersionSavedLine n={versionNumber(chosen)} at={chosen.createdAt} />
                 </Text>}
                 {/* Its own page: a link to exactly this version, with its Download. */}
                 {scope && chosen.bodyVersion !== compareFrom && !opensElsewhere ? <RoundButton

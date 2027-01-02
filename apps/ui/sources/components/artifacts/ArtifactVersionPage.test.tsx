@@ -46,7 +46,9 @@ import { t } from '@/text';
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { ArtifactDetailsTabView } from './ArtifactDetailsTabView';
+import { ArtifactResultFactsLine } from './ArtifactView';
 import { createArtifactActionsClient } from './artifactActionsClient';
 import { createArtifactDetailsTab } from './artifactDetailsTab';
 import { artifactViewRoute } from './artifactViewRoute';
@@ -708,6 +710,23 @@ describe('What can be done with an opened result', () => {
     });
 
     // A Document its agent wrote and then named in a report has no file behind it.
+    it('lets "Edited … ago" grow while the result stays open', async () => {
+        const artifact = { id: 'sale', title: 'Spring sale', isDecrypted: true, header: { title: 'Spring sale' }, headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: Date.now() - 7 * 3_600_000 } satisfies DecryptedArtifact;
+        const screen = await renderScreen(<ArtifactResultFactsLine artifact={artifact} collaboration={null} openThreadList={() => {}} audience={null} />);
+        expect(screen.getTextContent()).toContain(t('time.hoursAgoShort', { count: 7 }));
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            // The App's one clock takes up the timers of this test.
+            await act(async () => { sessionListRuntimeClock.requestWake({}, Date.now() + 1); vi.advanceTimersByTime(1); });
+            await act(async () => { vi.advanceTimersByTime(3_660_000); });
+            expect(screen.getTextContent()).toContain(t('time.hoursAgoShort', { count: 8 }));
+        } finally {
+            vi.useRealTimers();
+        }
+        await screen.unmount();
+    });
+
     it.each([false, true])('opens the conversation it names, and the Run inside that conversation by a link of its own (without a file: %s)', async withoutFile => {
         const { screen, serverId } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3, withoutFile,
             returns: { earlier: maker, later: maker },

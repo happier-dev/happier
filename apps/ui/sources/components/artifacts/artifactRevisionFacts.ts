@@ -4,8 +4,8 @@ import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 /** When a version was saved, by whom, and what it was made of: one line, the same wherever versions are listed. */
 export function artifactRevisionFacts(createdAt: number, author: ReturnType<typeof readArtifactHistoryAuthorV1>,
-    restoredFromBodyVersion: number | undefined, acceptedSuggestion: boolean): string {
-    const labels = [formatRelativeTimeShort(createdAt, Date.now())];
+    restoredFromBodyVersion: number | undefined, acceptedSuggestion: boolean, nowMs: number): string {
+    const labels = [formatRelativeTimeShort(createdAt, nowMs)];
     if (acceptedSuggestion) labels.push(t('artifacts.browser.history.acceptedSuggestion'));
     switch (author.kind) {
         case 'agent': labels.push(author.name ? t('artifacts.browser.history.savedByAgentSessionFor', { name: author.name })

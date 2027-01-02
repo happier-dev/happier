@@ -9,6 +9,7 @@ import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness'
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import type { DocPassageMarginThread } from './docPassageMargin';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -108,6 +109,25 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     const view = await mount({ thread: { ...source, root: message, replies: [{ ...message, id: 'reply', seq: 2 }] } });
     const expected = resolveAccountActorPresentation({ ...actor, serverId: 'home' }, { serverId: 'home', accountId: 'alice' }).avatar;
     expect(view.screen.findAllByType(Avatar).map(node => node.props.id)).toEqual([expected.id, expected.id]);
+  });
+
+  it('lets the ages of a comment and its latest reply grow while the thread stays beside the Doc', async () => {
+    const message = { ...root, createdAt: Date.now() - 7 * 3_600_000 };
+    const view = await mount({ thread: { ...thread({ state: 'exact', range: firstPassage.range }), root: message,
+      replies: [{ ...message, id: 'reply', seq: 2, createdAt: Date.now() - 3 * 3_600_000 }] } });
+    const text = () => view.screen.getTextContent();
+    expect(text()).toContain('time.compactAge.hours(count=7)');
+    expect(text()).toContain('time=time.compactAge.hours(count=3)');
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+        // The App's one clock takes up the timers of this test.
+        await act(async () => { sessionListRuntimeClock.requestWake({}, Date.now() + 1); vi.advanceTimersByTime(1); });
+        await act(async () => { vi.advanceTimersByTime(3_660_000); });
+      expect(text()).toContain('time.compactAge.hours(count=8)');
+      expect(text()).toContain('time=time.compactAge.hours(count=4)');
+    } finally {
+        vi.useRealTimers();
+    }
   });
 
   it('renders typed Discussion mentions through the shared chips beside the Doc passage', async () => {
@@ -262,8 +282,7 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
       };
       const view = await mount({ thread: { ...source, replies: [reply] } });
       const line = view.screen.findByTestId(`${id}.reply`);
-      const lineText = line!.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children).join(' ');
-      expect(lineText).toContain('Support runbook');
+      expect(view.screen.getTextContent(line!)).toContain('Support runbook');
     } finally {
       await act(async () => { storage.setState(previousState); });
     }

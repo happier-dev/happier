@@ -16,7 +16,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
-import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { InboxRelativeTime } from '@/components/inbox/InboxRelativeTime';
+import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useDiscussionRequesterApprovals, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { useDiscussionSessionAgentIdProjection, useDiscussionSessionLabelProjection } from '@/components/discussions/discussionSessionLabel';
 import { DiscussionSpeakerFace } from '@/components/discussions/DiscussionSpeakerFace';
@@ -31,6 +32,11 @@ import { HAPPIER_PRESS_FEEDBACK_V1, HappierPressable } from '@happier-dev/plugin
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { artifactViewRoute } from './artifactBrowserModel';
 import { docProposalSelections } from './docProposalSelection';
+
+/** Who replied last and how long ago. */
+function RepliedLine(props: Readonly<{ name: string; at: number }>) {
+  return <>{t('artifacts.browser.passage.replied', { name: props.name, time: useWorkRelativeTime(props.at) })}</>;
+}
 
 /**
  * One passage thread beside its passage in the Doc (C5 lab K1-A/R/ST): the passage it is about,
@@ -270,7 +276,7 @@ export function ArtifactPassageThreadCard(
             {guestName ? <Text testID={`${testID}.guest`} style={styles.timestamp}>{t('teams.role.guest')}</Text> : null}
             {root.createdAt > 0 ? (
               <Text style={styles.timestamp}>
-                {formatShortRelativeTime(root.createdAt)}
+                <InboxRelativeTime timestamp={root.createdAt} />
               </Text>
             ) : null}
           </>
@@ -290,11 +296,7 @@ export function ArtifactPassageThreadCard(
             agentId={readAgentId(latestReply)} size={16} markSize={ICON_SIZE.sm} testID={(kind) => `${testID}.reply.face-${kind}`} />
           <View style={styles.replyContent}>
             <Text variant="meta" numberOfLines={1} style={styles.replyText}>
-              {t('artifacts.browser.passage.replied', {
-                name:
-                  resolveSpeakerLabel(latestReply),
-                time: formatShortRelativeTime(latestReply.createdAt),
-              })}
+              <RepliedLine name={resolveSpeakerLabel(latestReply)} at={latestReply.createdAt} />
             </Text>
             <DiscussionMessageContent message={latestReply} serverId={serverId}
               resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} textStyle={styles.text} />
