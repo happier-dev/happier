@@ -724,7 +724,7 @@ it.each(['online', 'offline'] as const)("starts an encrypted guest's Workflow af
   const copiesMatch = async () => {
     const local = await readLocalBinding();
     const home = readHomeBinding();
-    return Boolean(local && 'v' in local && local.v === 1) && home !== undefined
+    return Boolean(local && typeof local === 'object' && 'v' in local && local.v === 1) && home !== undefined
       && createCanonicalJsonSigningInput(local) === createCanonicalJsonSigningInput(JSON.parse(home));
   };
   const recoveryApp = await connectUiActionClient({ ...fixture.personActionConnection, credentials: convertedAccount.converted });
