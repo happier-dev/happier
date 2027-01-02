@@ -746,9 +746,10 @@ export function HappierListItem({
   const treeRow = useContext(HappierCollectionTreeRowContext);
   const collectionRow = collectionItem !== null && pageSection === null && !navigationRow;
   const precisePointer = useHappierPrecisePointer();
-  const replaceTrailingValue = collectionItem !== null && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
+  const trailingValueStays = collectionItem?.trailingValueStays === true;
+  const replaceTrailingValue = collectionItem !== null && !trailingValueStays && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
   const overlayTouchActions = !rowActionsAtRest && collectionRow && overflow != null && authoredAccessory == null
-    && !precisePointer;
+    && !trailingValueStays && !precisePointer;
   // A busy row's ⋯ is disabled, so where it stands at rest the spinner takes its place and no cell moves.
   const busyInOverflow = rowActionsAtRest && overflow != null;
   const inFlowOverflow = !busyInOverflow ? overflow : (
@@ -1196,7 +1197,7 @@ export function HappierListItem({
     ? cardCorner : null;
   const revealsCardActions = cardCornerAccessory !== null && precisePointer && !actionsAtRest;
   const hoverRevealRowActions = !rowActionsAtRest && (collectionItem !== null || navigationRow) && hasSecondaryActions && cardCornerAccessory === null
-    && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || collectionItem?.table === true);
+    && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || (collectionItem?.table === true && !trailingValueStays));
   const trailingActionsRevealed = actionsFocused || accessoryHeld === true;
   const rowActionsRevealed = trailingActionsRevealed || selected === true || openRow;
   const fillCell = cardFillsCell && Platform.OS === 'web';

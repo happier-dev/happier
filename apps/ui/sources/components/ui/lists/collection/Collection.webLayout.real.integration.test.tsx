@@ -339,6 +339,56 @@ it.each([
     }
 });
 
+function FiguresTable() {
+    const model = useHappierCollection({ items, keyOf, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
+    return <CoreCollectionScope>
+        <Collection model={model} accessibilityLabel="Entries" presentation="table" detail="none"
+            minListWidth={300} minDetailWidth={300} preferredListRatio={0.5}
+            anatomy={{ ...anatomy, testID: keyOf, byline: undefined, age: undefined, fields: [
+                { key: 'requests', title: 'Requests', minWidth: 72, priority: 2, align: 'end', render: () => '912' },
+                { key: 'share', title: 'In database', minWidth: 72, priority: 1, align: 'end', render: () => '59%' },
+            ] }}
+            useRowActions={(item) => item.key === 'a' ? { secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => {},
+                secondaryActionAccessibilityLabel: 'Entry actions' } : {}} />
+    </CoreCollectionScope>;
+}
+
+// The captured endpoints at 1440: with the mouse on a row, the ⋯ stood on its last figure ("59%").
+it.each(['mouse', 'finger'] as const)('keeps the last figure of a table row beside its ⋯ with a %s', async (pointer) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    vi.stubGlobal('matchMedia', () => ({ matches: pointer === 'mouse', addEventListener() {}, removeEventListener() {} }));
+    try {
+        await act(async () => root.render(<View style={{ width: 1000, height: 400 }}><FiguresTable /></View>));
+        const options = { viewport: { width: 1000, height: 400 }, texts: ['59%', 'In database'], settle: (replay: () => Promise<void>) => act(replay) };
+        await measureWebLayout(host, options);
+        const row = host.querySelector<HTMLElement>('[data-testid="a"]')!;
+        const more = host.querySelector<HTMLElement>('[aria-label="Entry actions"]')!;
+        more.dataset.testid = 'row-more';
+        const shown = () => {
+            for (let node: HTMLElement | null = more; node && node !== host; node = node.parentElement)
+                if (getComputedStyle(node).opacity === '0') return false;
+            return true;
+        };
+        expect(shown()).toBe(pointer === 'finger');
+        if (pointer === 'mouse') await act(async () => { row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+        expect(shown()).toBe(true);
+        const layout = await measureWebLayout(host, options);
+        const figures = layout.textRects('59%');
+        expect(figures.length).toBeGreaterThan(1);
+        for (const figure of figures) {
+            expect(figure.right).toBeLessThanOrEqual(layout.rect('row-more').left);
+            // Every figure, with a menu beside it or not, ends under its title.
+            expect(figure.right).toBeCloseTo(layout.textRects('In database')[0]!.right, 0);
+        }
+    } finally {
+        await act(async () => root.unmount());
+        vi.unstubAllGlobals();
+        host.remove();
+    }
+});
+
 function SelectableCards({ presentation, ownActions, preview, flat }: { presentation: 'grid' | 'board'; ownActions: boolean; preview: boolean; flat?: boolean }) {
     const model = useHappierCollection({ items, keyOf, selection: 'multiple', window: { kind: 'complete' }, openKey: null, onOpenChange: () => {},
         ...(presentation === 'board' ? { groups } : {}) });

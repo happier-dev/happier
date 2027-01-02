@@ -561,6 +561,8 @@ export type HappierCollectionTableRowFacts = Readonly<{
    * with columns gives it too while its `⋯` stands in the row (always under a finger).
    */
   restingEndCell?: Readonly<{ slotPx: number; report: (width: number) => void }>;
+  /** The row ends in a figure to be read beside its `⋯` (a size, a share): the `⋯` takes its own place, never the figure's. */
+  trailingValueStays?: boolean;
 }>;
 export const HappierCollectionTableRowContext = createContext<HappierCollectionTableRowFacts | null>(null);
 

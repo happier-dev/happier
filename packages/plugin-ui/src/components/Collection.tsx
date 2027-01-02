@@ -1085,6 +1085,8 @@ type CollectionStage<Item> = Readonly<{
   reportAccessoryWidth: (width: number) => void;
   /** The widest control a table row has laid out (0 until one does); every table row holds that slot after its cells. */
   tableAccessorySlotPx: number;
+  /** The rows end in a figure that stays beside their `⋯` (not an age): their `⋯` stands in its own cell after it. */
+  trailingValueStays: boolean;
   onColumnFocus: (key: string, focused: boolean) => void;
   tableRuleStartPx: number;
   /** The Collection's own test id, which a kept group's loading rows name themselves by (`<id>:skeleton-row`). */
@@ -2522,8 +2524,9 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // A page list with columns ends its rows in that cell too wherever its ⋯ stands in the row (a finger has no hover to
   // reveal it): without it the values stood left of their titles by the ⋯'s width.
   const precisePointer = useHappierPrecisePointer();
-  const restingActions = geometry === 'table' ? rowActionsAtRest
-    : stage.pageSections && !catalog && stage.listColumns.length > 0 && (rowActionsAtRest || !precisePointer);
+  // Rows that end in a figure end in that cell on every pointer: laid over the figure, the ⋯ made "59%" unreadable.
+  const restingActions = geometry === 'table' ? rowActionsAtRest || stage.trailingValueStays
+    : stage.pageSections && !catalog && stage.listColumns.length > 0 && (rowActionsAtRest || stage.trailingValueStays || !precisePointer);
   // A page list's rows keep that slot too, so a row's ⋯ never pushes its figure off the edge the others' share (R4-15,
   // Processes at 390: "9 MiB" stood 41 px left of the Happier row's memory).
   const slotted = (geometry === 'table' || (geometry === 'list' && stage.pageSections && !catalog)) && !restingActions;
@@ -2687,14 +2690,15 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
     if (!restingActions && (ruleStartPx === undefined || ruleEndPx === undefined)) return facts;
     return {
       ...facts,
-      ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth } } : null),
+      ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth },
+        ...(stage.trailingValueStays ? { trailingValueStays: true } : null) } : null),
       ...(ruleStartPx === undefined || ruleEndPx === undefined ? null : { listRule: { startPx: ruleStartPx, endPx: ruleEndPx } }),
     };
   }, [
     ruleEndPx, ruleStartPx,
     catalog, geometry, props.beforeBand, restingActions,
     stage.directoryRow, stage.dividedKeys, stage.reportAccessoryWidth,
-    stage.restingRuled, stage.tableAccessorySlotPx, stage.tableRuleStartPx, stage.wrapTitles,
+    stage.restingRuled, stage.tableAccessorySlotPx, stage.tableRuleStartPx, stage.trailingValueStays, stage.wrapTitles,
   ]);
   const destinationRow = (
     <HappierCollectionTableRowContext.Provider value={tableRowContextValue}>
@@ -3663,6 +3667,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     () => fitColumns(anatomy, hiddenColumns, tableWidth, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth, heldWidths, draftColumn),
     [accessibility.textScale, anatomy, draftColumn, heldWidths, hiddenColumns, rowAccessoryWidth, tableWidth, treeLeadingWidth],
   );
+  const lastColumn = columns.at(-1);
+  const trailingValueStays = rowGeometry === 'table'
+    ? lastColumn?.align === 'end' && lastColumn.age !== true && !TRAILING_SLOT_KEYS.has(lastColumn.key)
+    : listColumns.at(-1)?.align === 'end';
   const tableCells = rowGeometry === 'table' ? props.tableCells : undefined;
   const hasTableCells = tableCells !== undefined;
   const { direction } = useHappierUiLocalization();
@@ -3756,6 +3764,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     useRowActions: props.useRowActions,
     reportAccessoryWidth,
     tableAccessorySlotPx: measuredAccessoryWidth,
+    trailingValueStays,
     onColumnFocus: updateFocusedColumn,
     // The rows' inset hairline runs on their content, from the glyph edge (lab polish-1130 r2table).
     tableRuleStartPx: TABLE.insetStart + treeLeadingWidth,
@@ -3765,7 +3774,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, listHasLeading, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, growTableRows, discloseDetail, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, listHasLeading, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, growTableRows, discloseDetail, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, trailingValueStays, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
