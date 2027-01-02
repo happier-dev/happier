@@ -17,7 +17,17 @@ export function useReviewImproveRun(input: Readonly<{
   lifetime: ServerAccountScopeLifetime | null;
   /** Only the Review's starter is told that no fix is running. To anybody else, a Run they may not open looks the same. */
   startedByViewer: boolean;
-}>) {
+}>): Readonly<{
+  runId: string | null;
+  continuationSourceRunId: string | null;
+  row: Pick<NonNullable<ReturnType<typeof useOpenedWorkflowRunRow>['row']>, 'detail' | 'summary'> | null;
+  running: boolean;
+  /** Not read yet, or not readable: nothing may be said or offered that needs a standing change. */
+  unknown: boolean;
+  /** Why it could not be read. */
+  unreadable: unknown;
+  refresh: () => void;
+}> {
   const { roundRunId, lifetime, startedByViewer } = input;
   const serverId = lifetime?.scope.serverId;
   const roundRun = useOpenedWorkflowRunRow(roundRunId, serverId, { includeUsage: false, accountLifetime: lifetime });
@@ -39,9 +49,7 @@ export function useReviewImproveRun(input: Readonly<{
     row: runId === roundRunId ? roundRun.row : continuation.detail
       ? { detail: continuation.detail, summary: continuation.detail.run } : null,
     running: continuation.runningRunId !== null || (state !== null && !ended),
-    /** Not read yet, or not readable: nothing may be said or offered that needs a standing change. */
     unknown: startedByViewer && (unreadable !== null || roundRun.loading || (ended && continuation.sourceRunId === null)),
-    /** Why it could not be read. */
     unreadable,
     refresh,
   };
