@@ -32,6 +32,7 @@ vi.mock('../deploymentReadTransport', async importOriginal => ({
 const { t } = await import('@/text');
 const { DeploymentTestsView, deploymentTestEntries } = await import('./DeploymentTestsView');
 const { projectDeploymentVersionReadRow } = await import('./deploymentVersionReadRow');
+const { VersionsToolbar } = await import('./VersionsToolbar');
 const { versionName, versionValueWords } = await import('./versionWords');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
@@ -94,6 +95,23 @@ it('searches rows by page, person, app and state with four running tests', async
         await act(async () => { screen.changeTextByTestId('visitor-tests.search', query); });
         expect.soft(screen.findByTestId(`visitor-tests.experiment-${matching}`), query).not.toBeNull();
         expect.soft(screen.findByTestId('visitor-tests.experiment-3'), query).toBeNull();
+    }
+});
+
+it('narrows many tests by app, page, state and person, in this order', async () => {
+    const change = createVisitorChanges()[1]!;
+    const entries = Array.from({ length: 5 }, (_, index) => ({ change: { ...change, key: `experiment-${index}`, title: `Example ${index}` }, version: createVisitorVersion({
+        key: `experiment-${index}`, test: createVisitorTest(index === 4 ? 'planned' : 'running'),
+        pageAddress: index === 1 ? 'https://shop.example/summer?from=mail' : 'https://shop.example/', changedByName: index === 2 ? 'Ada Woods' : 'Sam Lee', askedBy: [index === 0 ? 'phone' : 'website'],
+    }) }));
+    const screen = await renderScreen(<DeploymentTestsView entries={entries} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+    const filters = () => screen.tree.findByType(VersionsToolbar).props.filters as React.ComponentProps<typeof VersionsToolbar>['filters'];
+    expect(filters().map((filter) => filter.id)).toEqual(['app', 'page', 'state', 'person']);
+    expect(filters()[1]!.choices.map((choice) => choice.title)).toEqual(['/', '/summer']);
+    for (const [id, value, matching] of [['app', 'phone', 0], ['page', '/summer', 1], ['person', 'Ada Woods', 2], ['state', 'planned', 4]] as const) {
+        await act(async () => { filters().find((filter) => filter.id === id)!.onChange(value); });
+        expect.soft(entries.filter(({ change: { key } }) => screen.findByTestId(`visitor-tests.${key}`) !== null).map(({ change: { key } }) => key), id).toEqual([`experiment-${matching}`]);
+        await act(async () => { filters().find((filter) => filter.id === id)!.onChange(null); });
     }
 });
 

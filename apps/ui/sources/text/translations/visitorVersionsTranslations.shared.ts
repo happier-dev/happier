@@ -805,7 +805,6 @@ export type VisitorVersionsCopy = Readonly<{
     noneThisWeek: string;
     pointAgain: string;
     searchTests: string;
-    filterTestState: string;
     noTestFound: string;
     audienceNow: string;
     audienceThen: string;

@@ -447,7 +447,6 @@ export const visitorVersions = createVisitorVersionsTranslations({
     noneThisWeek: "Cap aquesta setmana",
     pointAgain: "Torna a assenyalar-ho",
     searchTests: "Cerca proves",
-    filterTestState: "En quin punt és",
     noTestFound: "No hi ha cap prova així",
     audienceNow: "Ara",
     audienceThen: "Mentre dura",

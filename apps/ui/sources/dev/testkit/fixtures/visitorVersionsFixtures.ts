@@ -335,7 +335,7 @@ export function createManyVisitorTests(): Readonly<{ changes: readonly Deploymen
         const key = title.toLowerCase().replaceAll(' ', '-');
         const state = index < 2 ? 'decide' as const : index < 7 ? 'running' as const : 'kept' as const;
         readings[key] = createVisitorReading(state === 'running' ? 'collecting' : index === 1 ? 'too-close' : 'one-winner', ['original', 'a']);
-        return createVisitorChange({ key, title, environments: [createVisitorVersion({ key, changedByName: index % 2 ? 'Sam' : 'Nora', test: { ...createVisitorTest(state), ...createVisitorTestDates(state !== 'running'),
+        return createVisitorChange({ key, title, environments: [createVisitorVersion({ key, changedByName: index % 2 ? 'Sam' : 'Nora', askedBy: [index === 2 ? 'phone' : 'website'], pageAddress: `https://shop.example${['/', '/basket', '/stories'][index % 3]}`, test: { ...createVisitorTest(state), ...createVisitorTestDates(state !== 'running'),
             ...(state === 'kept' ? { keptVersionId: 'a', endedAtMs: VISITOR_VERSIONS_NOW - 86_400_000 } : {}) } })] });
     });
     return { changes, readings };

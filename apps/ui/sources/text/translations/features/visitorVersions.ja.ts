@@ -447,7 +447,6 @@ export const visitorVersions = createVisitorVersionsTranslations({
     noneThisWeek: "今週はありません",
     pointAgain: "もう一度指す",
     searchTests: "テストを検索",
-    filterTestState: "状態",
     noTestFound: "該当するテストはありません",
     audienceNow: "今",
     audienceThen: "実行中",

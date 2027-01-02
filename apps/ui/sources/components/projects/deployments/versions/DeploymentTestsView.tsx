@@ -78,6 +78,11 @@ function groupTitle(group: TestGroup): string {
     }
 }
 
+/** The page a test is on, as the filter names it. */
+function testPagePath({ pageAddress }: DeploymentVersionView): string | null {
+    return pageAddress ? new URL(pageAddress).pathname : null;
+}
+
 /** More tests than this are searched and compared as a list. */
 const LARGE_TESTS = 9;
 const LARGE_RUNNING = 3;
@@ -104,9 +109,13 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const [query, setQuery] = React.useState('');
     const [state, setState] = React.useState<string | null>(null);
     const [person, setPerson] = React.useState<string | null>(null);
+    const [app, setApp] = React.useState<string | null>(null);
+    const [page, setPage] = React.useState<string | null>(null);
     const wanted = query.trim().toLocaleLowerCase();
     const found = React.useMemo(() => entries.filter(({ change, version }) => {
         if (person !== null && version.changedByName !== person) return false;
+        if (app !== null && !version.askedBy?.some((kind) => kind === app)) return false;
+        if (page !== null && testPagePath(version) !== page) return false;
         const group = deploymentTestGroup(version);
         if (state !== null && group !== state) return false;
         if (!wanted) return true;
@@ -115,7 +124,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
             ...(version.askedBy ?? []).map(flagAppName),
             ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice)]),
         ].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted);
-    }), [entries, wanted, state, person]);
+    }), [entries, wanted, state, person, app, page]);
     const versions = React.useMemo(() => found.map(({ version }) => version), [found]);
     const liveReadings = useDeploymentTestReadings(readingSource, versions);
     if (entries.length === 0) {
@@ -125,6 +134,8 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     for (const entry of found) groups[deploymentTestGroup(entry.version)].push(entry);
     const { waits, running, planned, done } = groups;
     const people = [...new Set(entries.flatMap(({ version }) => version.changedByName ?? []))].sort((a, b) => a.localeCompare(b));
+    const apps = [...new Set(entries.flatMap(({ version }) => version.askedBy ?? []))];
+    const pages = [...new Set(entries.flatMap(({ version }) => testPagePath(version) ?? []))].sort((a, b) => a.localeCompare(b));
     const partsOf = ({ change, version: saved }: DeploymentTestEntry) => {
         const reading = (readings ?? liveReadings)[change.key] ?? null;
         const choices = reading ? comparedVersionChoices(saved.choices, reading.comparison.versions) : saved.choices;
@@ -140,11 +151,13 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
                 {...(onNew ? { primaryAction: { title: t('visitorVersions.newTest'), icon: 'plus', testID: 'visitor-tests.new', onPress: onNew } } : {})} />
             <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.list}>
                 {many ? <VersionsToolbar testID="visitor-tests" query={query} onQueryChange={setQuery} placeholder={t('visitorVersions.searchTests')} anyLabel={t('visitorVersions.all')} filters={[
-                    { id: 'state', title: t('visitorVersions.filterTestState'), value: state, onChange: setState, choices: GROUPS.map((id) => ({ id, title: groupTitle(id) })) },
+                    { id: 'app', title: t('visitorVersions.filterApp'), value: app, onChange: setApp, choices: apps.map((id) => ({ id, title: flagAppName(id) })) },
+                    { id: 'page', title: t('visitorVersions.whyPage'), value: page, onChange: setPage, choices: pages.map((path) => ({ id: path, title: path })) },
+                    { id: 'state', title: t('visitorVersions.filterState'), value: state, onChange: setState, choices: GROUPS.map((id) => ({ id, title: groupTitle(id) })) },
                     { id: 'person', title: t('visitorVersions.filterPerson'), value: person, onChange: setPerson, choices: people.map((name) => ({ id: name, title: name })) },
                 ]} /> : null}
                 {found.length === 0 ? <EmptyState testID="visitor-tests.none" layout="centered" title={t('visitorVersions.noTestFound')}
-                    primaryAction={{ label: t('visitorVersions.showAll'), onPress: () => { setQuery(''); setState(null); setPerson(null); } }} /> : null}
+                    primaryAction={{ label: t('visitorVersions.showAll'), onPress: () => { setQuery(''); setState(null); setPerson(null); setApp(null); setPage(null); } }} /> : null}
                 {many ? GROUPS.map((id) => {
                     const rows = groups[id];
                     if (rows.length === 0) return null;

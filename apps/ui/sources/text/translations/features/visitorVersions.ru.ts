@@ -447,7 +447,6 @@ export const visitorVersions = createVisitorVersionsTranslations({
     noneThisWeek: "На этой неделе не было",
     pointAgain: "Указать ещё раз",
     searchTests: "Поиск тестов",
-    filterTestState: "На каком этапе",
     noTestFound: "Такого теста нет",
     audienceNow: "Сейчас",
     audienceThen: "Пока идёт тест",
