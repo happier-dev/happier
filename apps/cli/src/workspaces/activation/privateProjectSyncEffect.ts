@@ -10,7 +10,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import { resolveWorkspaceSyncNativeRuntime } from '@/workspaces/sync/workspaceSyncNativeRuntime';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
-import type { createWorkspaceEffectScmRegistry, WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext } from './workspaceEffect';
+import type { createWorkspaceEffectScmRegistry, WorkspaceCheckoutEffect, WorkspaceCheckoutEffectContext, WorkspaceEffectScmRegistrations } from './workspaceEffect';
 import { isPrivateProjectCheckoutRoot, privateProjectCheckoutRefusal } from './privateProjectCheckout';
 import type { WorkspaceSyncSourceRootLoan } from '@/workspaces/sync/workspaceSyncTypes';
 import type { WorkspaceSyncNativeCopyOwner } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
@@ -140,10 +140,9 @@ export type WorkspaceNativeCopyBaselineEffect = Readonly<{
   policyDigest: WorkspaceContentPolicyV1['policyDigest'];
 }>;
 
-/** Placement only: canonical target authority, SCM and native launcher all run
- * inside the one admitted member process, with their ordinary custody maps. */
+/** The target authority and SCM run together in the admitted placement. */
 export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyncEffect
-  | Readonly<{ checkout: WorkspaceCheckoutEffect; daemonFiles: DaemonProjectCopyFiles }>,
+  | Readonly<{ checkout: WorkspaceCheckoutEffect; daemonFiles: DaemonProjectCopyFiles; activeRegistry: WorkspaceEffectScmRegistrations }>,
   configuration: PrivateProjectSyncEffectConfiguration, network: PrivateProjectSyncNetwork,
   context: WorkspaceCheckoutEffectContext): Promise<PrivateProjectNativeSyncProcessPort> {
   const checkout = effect.checkout;
@@ -200,7 +199,8 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
   const createRegistry = async () => {
     const { createWorkspaceEffectScmRegistry } = await import('./workspaceEffect');
     return createWorkspaceEffectScmRegistry(checkout, { ...context,
-      managedGuestHome: configuration.localManagedTarget ? memberHome : undefined });
+      ...('daemonFiles' in effect ? { activeRegistry: effect.activeRegistry }
+        : { managedGuestHome: configuration.localManagedTarget ? memberHome : undefined }) });
   };
   let registryPromise: ReturnType<typeof createWorkspaceEffectScmRegistry> | undefined;
   const readScmRegistry = async () => {
@@ -284,7 +284,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
           },
         });
       },
-      // This process has no daemon plugin runtime of its own; a finished copy settles through the same SCM owner.
+      // A finished copy settles through the same admitted SCM registrations.
       rehydrateMaterializationFromReceiptPath: async input => {
         const { rehydrateWorkspaceTargetMaterializationFromReceiptPath } = await import('@/scm/workspace/workspaceExportMaterialization');
         return rehydrateWorkspaceTargetMaterializationFromReceiptPath({ ...input, registry: readScmRegistry });

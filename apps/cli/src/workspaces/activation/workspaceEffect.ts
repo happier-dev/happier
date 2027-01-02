@@ -104,11 +104,37 @@ export async function prepareAdmittedScmEffect(input: Readonly<{
     } } };
 }
 
-/** The admitted plugin projection is loaded once in the member process for
- * checkout or retained Sync; SCM never falls back to daemon-owned discovery. */
+export type WorkspaceEffectScmRegistrations = Pick<ResolvedExecutablePluginRuntimeRegistry,
+  'scmBackendsById' | 'scmBackendRegistrations' | 'scmHostingProvidersById' | 'envAllowedNamesByPluginId'>;
+
+/** Project the admitted SCM contributions for this effect. A child process
+ * owns its activations; an in-process copy borrows the daemon's held activations. */
 export async function createWorkspaceEffectScmRegistry(input: AdmittedScmEffect,
-  context: Pick<WorkspaceCheckoutEffectContext, 'connectedAccounts'> & Readonly<{ managedGuestHome?: string }>) {
+  context: Pick<WorkspaceCheckoutEffectContext, 'connectedAccounts'> & Readonly<{
+    managedGuestHome?: string;
+    activeRegistry?: WorkspaceEffectScmRegistrations;
+  }>) {
   const contributes = createResolvedContributionRegistry(input.contributions);
+  const projectScm = (registrations: WorkspaceEffectScmRegistrations, dispose: () => Promise<void>) => {
+    const hosting = { contributes,
+      scmHostingProvidersById: registrations.scmHostingProvidersById, envAllowedNamesByPluginId: registrations.envAllowedNamesByPluginId,
+      resolveConnectedAccountPurposeBindingOwner: () => context.connectedAccounts ?? null };
+    const projected = createPluginScmBackendRegistryFromRuntimeRegistry({ ...hosting,
+      scmBackendsById: registrations.scmBackendsById, scmBackendRegistrations: registrations.scmBackendRegistrations });
+    return { registry: createScmBackendRegistry(projected.backends),
+      hostingProviderServices: createHostScmHostingProviderRuntimeServices(hosting), dispose };
+  };
+  if (context.activeRegistry) {
+    const active = context.activeRegistry;
+    const occurrences = new Map(input.plugins.map(plugin => [plugin.target.pluginId, plugin.occurrenceId]));
+    const admitted = (entry: Readonly<{ pluginId: string; occurrenceId: string }>) =>
+      occurrences.get(entry.pluginId) === entry.occurrenceId;
+    return projectScm({
+      scmBackendRegistrations: (active.scmBackendRegistrations ?? [...(active.scmBackendsById?.values() ?? [])]).filter(admitted),
+      scmHostingProvidersById: new Map([...active.scmHostingProvidersById].filter(([, entry]) => admitted(entry))),
+      envAllowedNamesByPluginId: active.envAllowedNamesByPluginId,
+    }, async () => {});
+  }
   // No initialize(): the existing owner admits only this runtime's exact
   // first-party roots lazily. No guest Account discovery or watcher starts.
   const developmentRoots = context.managedGuestHome === undefined ? undefined : createDaemonPluginDevelopmentRootsOwner({
@@ -125,13 +151,7 @@ export async function createWorkspaceEffectScmRegistry(input: AdmittedScmEffect,
     .catch(async error => { await developmentRoots?.stop(); throw error; });
   const dispose = async () => { try { await loaded.dispose(); } finally { await developmentRoots?.stop(); } };
   try {
-    const hosting = { contributes,
-      scmHostingProvidersById: loaded.scmHostingProvidersById, envAllowedNamesByPluginId: loaded.envAllowedNamesByPluginId,
-      resolveConnectedAccountPurposeBindingOwner: () => context.connectedAccounts ?? null };
-    const projected = createPluginScmBackendRegistryFromRuntimeRegistry({ ...hosting,
-      scmBackendsById: loaded.scmBackendsById, scmBackendRegistrations: loaded.scmBackendRegistrations });
-    return { registry: createScmBackendRegistry(projected.backends),
-      hostingProviderServices: createHostScmHostingProviderRuntimeServices(hosting), dispose };
+    return projectScm(loaded, dispose);
   } catch (error) { await dispose(); throw error; }
 }
 

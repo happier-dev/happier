@@ -10,7 +10,7 @@ import { privateProjectCheckoutRefusal, type PrivateProjectCheckout } from './pr
 import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
 import { acquireGitHubAppCloneToken } from '@/providers/broker/githubAppCloneCredential';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { WorkspaceCheckoutEffect } from './workspaceEffect';
+import type { WorkspaceCheckoutEffect, WorkspaceEffectScmRegistrations } from './workspaceEffect';
 import type { WorkspaceEffectServices } from './workspaceEffectWorker';
 import { createWorkspaceEffectConnectedAccounts } from './workspaceEffectServices';
 import type { DaemonProjectCopyFiles, PrivateProjectNativeSync, PrivateProjectNativeSyncProcessPort, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
@@ -111,14 +111,16 @@ export async function startPrivateProjectSyncProcess(input: PrivateProjectNative
 export async function startDaemonProjectCopySync(input: Readonly<{
   effect: WorkspaceCheckoutEffect;
   daemonFiles: DaemonProjectCopyFiles;
+  activeRegistry: WorkspaceEffectScmRegistrations;
   configuration: PrivateProjectSyncEffectConfiguration;
   network: PrivateProjectSyncNetwork;
   signal: AbortSignal;
   onEffectsIssued(): void;
 }>): Promise<PrivateProjectNativeSync> {
   const { executePrivateProjectSyncEffect } = await import('./privateProjectSyncEffect');
-  const native = await executePrivateProjectSyncEffect({ checkout: input.effect, daemonFiles: input.daemonFiles },
-    input.configuration, input.network, { signal: input.signal, onEffectsIssued: input.onEffectsIssued });
+  const native = await executePrivateProjectSyncEffect({
+    checkout: input.effect, daemonFiles: input.daemonFiles, activeRegistry: input.activeRegistry,
+  }, input.configuration, input.network, { signal: input.signal, onEffectsIssued: input.onEffectsIssued });
   let end!: () => void;
   const running = new Promise<void>(resolve => { end = resolve; });
   return retainNativeSyncPort(native, async () => { end(); }, running);

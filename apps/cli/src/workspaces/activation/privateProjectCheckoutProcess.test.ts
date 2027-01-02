@@ -13,6 +13,7 @@ import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { materializePrivateProjectCheckoutProcess, startPrivateProjectSyncProcess } from './privateProjectCheckoutProcess';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '@happier-dev/plugins-scm-github';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { runWorkspaceEffectWorker } from './workspaceEffectWorker';
 import { workspaceCheckoutNativeBoundary as boundary } from './workspaceCheckoutNative.testkit';
@@ -58,6 +59,41 @@ vi.mock('node:fs/promises', async importOriginal => {
     }
     return Reflect.apply(filesystem.readdir, filesystem, args);
   } };
+});
+
+it('uses the active plugin registrations across consecutive workspace copy effects', async () => {
+  const github = GITHUB_PLUGIN_MANIFEST.id;
+  const fixture = await createAdmittedPluginRuntimeFixture({
+    runtimeOptions: { pluginIds: ['happier.scm.backend.git', github] },
+  });
+  try {
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: [] };
+    const target = join(fixture.happyHomeDir, 'copy');
+    const prepared = await prepareWorkspaceCheckoutEffect({
+      request: { serverId: 'home', machineId: 'receiver', source: { kind: 'workspace', workspaceId: 'source' },
+        materialization: { kind: 'sync', targetPath: target, workspaceAction: { kind: 'copy_once',
+          contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } },
+      workspaceRefId: 'copy', workspaceRoot: fixture.happyHomeDir, registry: fixture.registry,
+    });
+    expect(prepared.effect.plugins.find(plugin => plugin.target.pluginId === github)?.processEntry.loadMode).toBe('source-ts');
+    expect(fixture.registry.scmHostingProvidersById.size).toBeGreaterThan(0);
+
+    const context = { activeRegistry: fixture.registry, connectedAccounts: undefined };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const scm = await createWorkspaceEffectScmRegistry(prepared.effect, context);
+      try {
+        expect(scm.registry.listBackends()).toContainEqual(expect.objectContaining({ localId: 'git' }));
+        const remote = { remoteName: 'origin', remoteUrl: 'https://github.com/example/project.git' };
+        const hosting = await scm.hostingProviderServices.resolveScmHostingProviderRegistry({ statusRemotes: [remote] });
+        expect(hosting.detectRemote(remote)).toMatchObject({ kind: 'resolved', provider: { kind: 'github' } });
+      } finally {
+        await scm.dispose();
+      }
+    }
+    prepared.assertCurrent();
+  } finally {
+    await fixture.dispose();
+  }
 });
 
 it.skipIf(process.platform !== 'linux').each(['empty', 'same_machine', 'local_git', 'remote_git', 'linked_loan', 'source_traversal'] as const)('keeps private Sync bootstrap and rooted ingress in the admitted member child (%s)', async mode => {

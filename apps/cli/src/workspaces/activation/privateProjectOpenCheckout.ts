@@ -205,7 +205,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
       assertPluginCurrent = child.assertCurrent;
       if (daemonCopy && daemonFiles) {
         await verifyCurrent();
-        nativeSync = await startDaemonProjectCopySync({ effect: child.effect, daemonFiles, signal,
+        nativeSync = await startDaemonProjectCopySync({ effect: child.effect, daemonFiles, activeRegistry: lease.registry, signal,
           onEffectsIssued: input.onEffectsIssued, configuration, network });
       } else {
         if (!member || !agentIsolation) return refuse();
