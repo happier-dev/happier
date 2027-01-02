@@ -64,7 +64,7 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
                 selection: sameStrictJsonValue(current?.selection, selection, { omitUndefinedObjectMembers: true }) ? current!.selection : selection }));
         }).catch(error => {
             if (!controller.signal.aborted) setRead({ key: requestKey, selection: null,
-                problem: resolveWorkflowProblemPresentation(error) });
+                problem: resolveWorkflowProblemPresentation(error, 'definition') });
         });
         return () => { controller.abort(); retirement.dispose(); };
     }, [accountLifetime, project, requestKey, source]);

@@ -27370,8 +27370,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
     retry: 'Torna-ho a provar',
     contentUnavailable: 'El contingut privat no està disponible en aquest dispositiu.',
     readState: {
-        historyTitle: 'No es pot llegir l’historial',
-        historyBody: 'Aquesta execució es va registrar amb una versió de desenvolupament anterior de Happier i no se’n pot obrir l’historial. Inicia una nova execució per continuar.',
+        historyTitle: 'D’una versió de prova anterior',
+        historyBody: 'Aquesta execució es va fer amb una versió de prova anterior i ja no es pot obrir.',
         encryptionTitle: 'Cal configurar el xifratge',
         encryptionBody: 'Aquest contingut està xifrat d’extrem a extrem. Configura el xifratge d’aquest compte per obrir-lo.',
         keysTitle: 'Esperant les claus',
@@ -27386,6 +27386,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         missingBody: 'Falta la definició desada d’aquest flux de treball.',
         invalidBody: 'La definició desada d’aquest flux de treball no és vàlida.',
         notFound: 'Aquest flux de treball ja no està disponible.',
+        historyNotReadable: 'Aquest flux de treball es va fer amb una versió de prova anterior i ja no es pot obrir.',
     },
 
     sessionEntry: {

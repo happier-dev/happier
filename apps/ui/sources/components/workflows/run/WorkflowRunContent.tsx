@@ -245,8 +245,8 @@ export type WorkflowRunContentProps = Readonly<{
     ownComputerHours?: ManagedMachineIncludedHoursV1 | null;
     /** A failed Run's computer that is still there because the Run never started on it, with the one step that ends it. */
     failedStartComputer?: Readonly<{ line: string; action?: Readonly<{ label: string; busy?: boolean; onPress: () => void }> }> | null;
-    /** No map can be shown: its content is sealed from this device, or there is none to show. */
-    mapUnavailable?: 'locked' | 'absent';
+    /** No map can be shown: its content is sealed from this device, there is none to show, or no version reads it any more. */
+    mapUnavailable?: 'locked' | 'absent' | 'unreadable';
     /** Occurrence-owned delivery recovery and immutable cause/history, within this page's scroll owner. */
     occurrenceDetails?: React.ReactNode;
     /** The pull request start the occurrence's opened evidence names, for the origin fact. */
@@ -801,14 +801,16 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const itemsScrollRef = React.useRef<ScrollView | null>(null);
     const itemsScrollTracker = React.useMemo(() => createScrollViewNearViewportTracker(itemsScrollRef, false), []);
     const goesOverItems = React.useMemo(() => workflowGoesOverItems(props.definition, props.frozenChildren), [props.definition, props.frozenChildren]);
+    // Every view of a Run that can never be read is the same header, so there is nothing to switch between.
+    const viewsShown = props.mapUnavailable !== 'unreadable' || props.invocations.length > 0;
     const navigation = useWorkflowNavigation({ pageKind: 'workflowRun', runItemsAvailable: goesOverItems, identity: props.run.id, scope: navigationScope,
         activeId: props.view,
         // Under another page's title the pages stand in the page: a bar of their own would lie over that page's foot.
-        phone, phoneStepOpen: props.underTitle === true, presented: props.active !== false,
+        phone, phoneStepOpen: props.underTitle === true, presented: props.active !== false && viewsShown,
         selectPage });
     const executeNavigation = useMountedScopeActionCommand(navigationScope);
     // The navigation owner's one answer to whether page tabs show, so a row with nothing in it never keeps its space.
-    const navigationShown = useWorkflowPageNavigationShown(navigation, phone, props.underTitle === true);
+    const navigationShown = useWorkflowPageNavigationShown(navigation, phone, props.underTitle === true) && viewsShown;
     // One identity for the page tabs, so live progress does not re-render them.
     const selectNavigation = React.useCallback((id: string) => selectWorkflowNavigationItem(executeNavigation, navigation.model, id),
         [executeNavigation, navigation.model]);
@@ -1915,7 +1917,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         && !opensPermissionSession && !(dockRequest && props.onOpenPublicationRequest);
     const showCurrentWork = !isTerminalWorkflowRunState(props.run.state)
         && (!sourceFolded || (currentWork !== null && !dockOpensCurrentWork));
-    const showViewActions = !sourceFolded || showCurrentWork;
+    const showViewActions = showCurrentWork || (!sourceFolded
+        && (viewsShown || props.sourceAction != null || props.sourceActionPending === true));
     const showViewSwitch = navigationShown || showViewActions;
     const stopAvailable = props.run.availability.cancel && props.onCancel !== undefined;
     // The Wait card owns the paired Stop while it can act. During an exact read the Run header keeps Stop.
@@ -2431,7 +2434,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {showViewSwitch ? (
             <View testID={`${testIDPrefix}-view-switch`} style={[styles.viewSwitch, phone ? styles.viewSwitchPhone : styles.viewSwitchOnMark]}>
                 {/* A phone's pages usually live in the bottom bar; no wrapper, so an absent strip leaves no gap. */}
-                {phone ? <WorkflowPageNavigation navigation={navigation} phone inPage={props.underTitle === true}
+                {!viewsShown ? null : phone ? <WorkflowPageNavigation navigation={navigation} phone inPage={props.underTitle === true}
                     testIDPrefix={`${testIDPrefix}-view`}
                     onSelect={selectNavigation} /> : <View style={styles.viewTabs}>
                     <WorkflowPageNavigation navigation={navigation} phone={false}
@@ -2842,7 +2845,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const waitingForRunContent = runQueued
         && props.run.workflowCustodyState === 'pending' && props.definition === null;
     // Nor does a Run that ended before it started, or could not be read: its header says why.
-    const headerOnly = waitingForRunContent || (props.mapUnavailable === 'absent'
+    const headerOnly = waitingForRunContent || ((props.mapUnavailable === 'absent' || props.mapUnavailable === 'unreadable')
         && (props.view === 'flow' || activityInvocations.length === 0));
     const awaitingMap = props.view === 'flow' && !props.invocationsLoaded && activityInvocations.length === 0;
     const mapReady = flowProjection !== null && props.invocationsLoaded;

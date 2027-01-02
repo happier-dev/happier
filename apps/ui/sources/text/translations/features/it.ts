@@ -27353,8 +27353,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
     retry: 'Riprova',
     contentUnavailable: 'I contenuti privati non sono disponibili su questo dispositivo.',
     readState: {
-        historyTitle: 'Cronologia non leggibile',
-        historyBody: 'Questa esecuzione è stata registrata con una precedente versione di sviluppo di Happier, quindi la cronologia non può essere aperta. Avvia una nuova esecuzione per continuare.',
+        historyTitle: 'Da una versione di prova precedente',
+        historyBody: 'Questa esecuzione è stata fatta con una versione di prova precedente e non si può più aprire.',
         encryptionTitle: 'Configurazione della crittografia necessaria',
         encryptionBody: 'Questo contenuto è crittografato end-to-end. Configura la crittografia di questo account per aprirlo.',
         keysTitle: 'In attesa delle chiavi',
@@ -27369,6 +27369,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         missingBody: 'Manca la definizione salvata di questo flusso di lavoro.',
         invalidBody: 'La definizione salvata di questo flusso di lavoro non è valida.',
         notFound: 'Questo flusso di lavoro non è più disponibile.',
+        historyNotReadable: 'Questo flusso di lavoro è stato creato con una versione di prova precedente e non si può più aprire.',
     },
 
     sessionEntry: {

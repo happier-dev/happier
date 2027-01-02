@@ -26861,8 +26861,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
     retry: 'Erneut versuchen',
     contentUnavailable: 'Private Inhalte sind auf diesem Gerät nicht verfügbar.',
     readState: {
-        historyTitle: 'Verlauf nicht lesbar',
-        historyBody: 'Dieser Lauf wurde mit einer früheren Entwicklungsversion von Happier aufgezeichnet. Sein Verlauf kann nicht geöffnet werden. Starte einen neuen Lauf, um fortzufahren.',
+        historyTitle: 'Aus einer früheren Testversion',
+        historyBody: 'Dieser Lauf wurde mit einer früheren Testversion erstellt und kann nicht mehr geöffnet werden.',
         encryptionTitle: 'Verschlüsselung einrichten',
         encryptionBody: 'Dieser Inhalt ist Ende-zu-Ende-verschlüsselt. Richte die Verschlüsselung für dieses Konto ein, um ihn zu öffnen.',
         keysTitle: 'Warten auf Schlüssel',
@@ -26877,6 +26877,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         missingBody: 'Die gespeicherte Definition dieses Workflows fehlt.',
         invalidBody: 'Die gespeicherte Definition dieses Workflows ist ungültig.',
         notFound: 'Dieser Workflow ist nicht mehr verfügbar.',
+        historyNotReadable: 'Dieser Workflow wurde mit einer früheren Testversion erstellt und kann nicht mehr geöffnet werden.',
     },
 
     sessionEntry: {

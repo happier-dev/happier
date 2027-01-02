@@ -27289,8 +27289,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
     retry: '再試行',
     contentUnavailable: 'このデバイスではプライベートな内容を表示できません。',
     readState: {
-        historyTitle: '履歴を読み取れません',
-        historyBody: 'この実行は以前の開発版のHappierで記録されたため、履歴を開くことができません。続けるには新しい実行を開始してください。',
+        historyTitle: '以前のテスト版のもの',
+        historyBody: 'この実行は以前のテスト版で作成されたため、もう開けません。',
         encryptionTitle: '暗号化の設定が必要です',
         encryptionBody: 'この内容はエンドツーエンドで暗号化されています。開くには、このアカウントで暗号化を設定してください。',
         keysTitle: '暗号鍵を待っています',
@@ -27305,6 +27305,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         missingBody: 'このワークフローの保存された定義がありません。',
         invalidBody: 'このワークフローの保存された定義は無効です。',
         notFound: 'このワークフローは利用できなくなりました。',
+        historyNotReadable: 'このワークフローは以前のテスト版で作成されたため、もう開けません。',
     },
 
     sessionEntry: {

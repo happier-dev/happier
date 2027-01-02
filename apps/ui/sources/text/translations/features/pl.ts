@@ -27381,8 +27381,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
     retry: 'Spróbuj ponownie',
     contentUnavailable: 'Prywatna zawartość jest niedostępna na tym urządzeniu.',
     readState: {
-        historyTitle: 'Nie można odczytać historii',
-        historyBody: 'To uruchomienie zapisano we wcześniejszej wersji deweloperskiej Happier, dlatego nie można otworzyć jego historii. Rozpocznij nowe uruchomienie, aby kontynuować.',
+        historyTitle: 'Z wcześniejszej wersji testowej',
+        historyBody: 'To uruchomienie powstało we wcześniejszej wersji testowej i nie można go już otworzyć.',
         encryptionTitle: 'Wymagana konfiguracja szyfrowania',
         encryptionBody: 'Ta zawartość jest szyfrowana end-to-end. Skonfiguruj szyfrowanie na tym koncie, aby ją otworzyć.',
         keysTitle: 'Oczekiwanie na klucze',
@@ -27397,6 +27397,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         missingBody: 'Brakuje zapisanej definicji tego przepływu pracy.',
         invalidBody: 'Zapisana definicja tego przepływu pracy jest nieprawidłowa.',
         notFound: 'Ten przepływ pracy nie jest już dostępny.',
+        historyNotReadable: 'Ten przepływ pracy powstał we wcześniejszej wersji testowej i nie można go już otworzyć.',
     },
 
     sessionEntry: {

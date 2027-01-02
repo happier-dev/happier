@@ -153,7 +153,7 @@ const workflowProblemCopy = {
   contentUnavailable: { key: 'workflows.contentUnavailable', text: "The saved Workflow content is unavailable." },
   resultRecipientEncryptionRequired: { key: 'workflows.problem.resultRecipientEncryptionRequired',
     text: 'This result is end-to-end encrypted. Choose one of your own end-to-end encrypted Sessions.' },
-  historyBody: { key: 'workflows.readState.historyBody', text: "The Workflow history cannot be read on this device." },
+  historyBody: { key: 'workflows.readState.historyBody', text: "This run was made by an earlier test version and can’t be opened any more." },
   encryptionBody: { key: 'workflows.readState.encryptionBody', text: "Set up Account encryption before reading this Workflow." },
   keysBody: { key: 'workflows.readState.keysBody', text: "This device is waiting for the keys to open this Workflow." },
   storageBody: { key: 'workflows.readState.storageBody', text: "Happier could not reach Workflow storage." },

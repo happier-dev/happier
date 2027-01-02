@@ -964,6 +964,8 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         expect(h.screen.getTextContent()).toContain(problem.title);
         expect(h.screen.getTextContent()).toContain(problem.message);
         if (runReadError === 'history_not_readable') {
+            // A quiet fact about an old Run, not a failure that interrupts.
+            expect(h.screen.root.findAll(node => node.props.accessibilityRole === 'alert' || node.props.role === 'alert')).toHaveLength(0);
             expect(h.screen.findHostByTestId('workflow-run-load-failed-action')).toBeNull();
         } else {
             expect(h.screen.getTextContent()).toContain(problem.repairLabel);

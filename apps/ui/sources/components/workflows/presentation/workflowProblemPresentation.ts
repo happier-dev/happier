@@ -228,7 +228,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     // The Account-content owner already has this sentence; a second one here
     // would be the same concept said two ways.
     content_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
-    history_not_readable: { titleKey: 'workflows.readState.historyTitle', repair: 'none', accessibilitySemantics: 'alert' },
+    history_not_readable: { titleKey: 'workflows.readState.historyTitle', repair: 'none', accessibilitySemantics: 'status' },
     encryption_setup_required: { titleKey: 'workflows.readState.encryptionTitle', repair: 'settings', accessibilitySemantics: 'alert' },
     waiting_for_keys: { titleKey: 'workflows.readState.keysTitle', repair: 'retry', accessibilitySemantics: 'status' },
     storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
@@ -287,7 +287,7 @@ function workflowProblemShape(code: WorkflowOperationErrorCodeV1): WorkflowProbl
 const UNAVAILABLE_TARGET = workflowProblemShape('target_unavailable');
 
 const WORKFLOW_CONTENT_REASON_KEYS = {
-    history_not_readable: 'workflows.readState.historyBody',
+    history_not_readable: 'workflows.contentReasons.historyNotReadable',
     invalid_header: 'workflows.contentReasons.invalidHeader',
     revision_mismatch: 'workflows.contentReasons.revisionMismatch',
     missing_body: 'workflows.contentReasons.missingBody',
@@ -449,7 +449,7 @@ export function resolveSkipUndoProblem(error: unknown, current: WorkflowRunSumma
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(
     error: unknown,
-    scope?: 'run' | 'start' | 'schedule' | 'failedTests',
+    scope?: 'run' | 'start' | 'schedule' | 'failedTests' | 'definition',
     target?: Readonly<{
         machineName?: string | null;
         readPresetName?: (profileId: string) => string | null;
@@ -560,8 +560,9 @@ function resolveWorkflowProblemCopy(
      * revision conflict there says the Run moved on rather than the editor's reassurance.
      * `start`: a Run its computer should have started later, for which the Workflow changed meanwhile.
      * `schedule`: a saved Data View schedule's own editor.
+     * `definition`: the read of a saved Workflow, whose refusal names the Workflow and not a Run of it.
      */
-    scope?: 'run' | 'start' | 'schedule' | 'failedTests',
+    scope?: 'run' | 'start' | 'schedule' | 'failedTests' | 'definition',
     readPresetName?: (profileId: string) => string | null,
 ): WorkflowProblemPresentation {
     if (isDemoUnavailable(error)) return {
@@ -569,6 +570,9 @@ function resolveWorkflowProblemCopy(
         repair: 'none', repairLabel: null, accessibilitySemantics: 'status',
     };
     const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
+    if (scope === 'definition' && code === 'history_not_readable') return {
+        ...describeWorkflowOperationProblem(code), message: formatWorkflowDefinitionContentUnavailableReason(code),
+    };
     const accountPool = describeConnectedAccountPoolRefusal(error instanceof WorkflowActionError ? error.actionFailure : error);
     if (accountPool) return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: accountPool };
     const scheduleCopy = scope === 'schedule' && error instanceof WorkflowActionError ? SCHEDULE_EDIT_COPY[error.rawCode ?? ''] : undefined;

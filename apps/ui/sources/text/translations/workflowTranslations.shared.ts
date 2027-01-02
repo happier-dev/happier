@@ -639,8 +639,8 @@ export const en = {
     retry: 'Try again',
     contentUnavailable: 'Private content is unavailable on this device.',
     readState: {
-        historyTitle: 'History not readable',
-        historyBody: 'This run was recorded by an earlier development build of Happier, so its history cannot be opened. Start a new run to continue.',
+        historyTitle: 'From an earlier test version',
+        historyBody: 'This run was made by an earlier test version and can’t be opened any more.',
         encryptionTitle: 'Needs encryption setup',
         encryptionBody: 'This is end-to-end encrypted. Set up encryption on this account to open it.',
         keysTitle: 'Waiting for keys',
@@ -655,6 +655,7 @@ export const en = {
         missingBody: 'This workflow’s saved definition is missing.',
         invalidBody: 'This workflow’s saved definition is invalid.',
         notFound: 'This workflow is no longer available.',
+        historyNotReadable: 'This workflow was made by an earlier test version and can’t be opened any more.',
     },
 
     /**

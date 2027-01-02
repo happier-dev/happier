@@ -3678,14 +3678,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // Preserve the owner's typed reason; a transport failure alone is not
     // proof the definition is unavailable or deleted.
     if (hydrationFailure !== null) {
-        const problem = resolveWorkflowProblemPresentation(hydrationFailure.error);
+        const problem = resolveWorkflowProblemPresentation(hydrationFailure.error, 'definition');
         if (problem.missingDefinition) {
             return <WorkflowMissingDefinitionState onOpenCollection={() => openSection('/workflows', true)} />;
         }
         return (
             <SurfaceStateCard
                 testID="workflow-editor-error"
-                kind={problem.code === 'content_unavailable' ? 'unavailable' : 'error'}
+                kind={problem.code === 'content_unavailable' || problem.code === 'history_not_readable' ? 'unavailable' : 'error'}
                 title={problem.title}
                 reason={problem.message}
                 action={problem.repairLabel === null ? undefined : { label: problem.repairLabel, onPress: retryHydration }}

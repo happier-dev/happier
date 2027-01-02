@@ -27250,8 +27250,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
     retry: '重試',
     contentUnavailable: '這台裝置無法顯示私密內容。',
     readState: {
-        historyTitle: '無法讀取歷史記錄',
-        historyBody: '此執行由較早的 Happier 開發版本記錄，因此無法開啟其歷史記錄。請開始新的執行以繼續。',
+        historyTitle: '來自較早的測試版本',
+        historyBody: '此執行由較早的測試版本建立，已無法再開啟。',
         encryptionTitle: '需要設定加密',
         encryptionBody: '此內容採用端對端加密。請為此帳戶設定加密後再開啟。',
         keysTitle: '正在等待金鑰',
@@ -27266,6 +27266,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         missingBody: '此工作流程儲存的定義遺失。',
         invalidBody: '此工作流程儲存的定義無效。',
         notFound: '此工作流程已無法使用。',
+        historyNotReadable: '此工作流程由較早的測試版本建立，已無法再開啟。',
     },
 
     sessionEntry: {

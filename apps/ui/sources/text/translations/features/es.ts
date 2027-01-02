@@ -27292,8 +27292,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
     retry: 'Reintentar',
     contentUnavailable: 'El contenido privado no está disponible en este dispositivo.',
     readState: {
-        historyTitle: 'No se puede leer el historial',
-        historyBody: 'Esta ejecución se registró con una versión de desarrollo anterior de Happier, por lo que no se puede abrir su historial. Inicia una nueva ejecución para continuar.',
+        historyTitle: 'De una versión de prueba anterior',
+        historyBody: 'Esta ejecución se hizo con una versión de prueba anterior y ya no se puede abrir.',
         encryptionTitle: 'Hay que configurar el cifrado',
         encryptionBody: 'Este contenido está cifrado de extremo a extremo. Configura el cifrado de esta cuenta para abrirlo.',
         keysTitle: 'Esperando las claves',
@@ -27308,6 +27308,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         missingBody: 'Falta la definición guardada de este flujo de trabajo.',
         invalidBody: 'La definición guardada de este flujo de trabajo no es válida.',
         notFound: 'Este flujo de trabajo ya no está disponible.',
+        historyNotReadable: 'Este flujo de trabajo se hizo con una versión de prueba anterior y ya no se puede abrir.',
     },
 
     sessionEntry: {

@@ -27229,8 +27229,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
     retry: '重试',
     contentUnavailable: '此设备上无法显示私密内容。',
     readState: {
-        historyTitle: '无法读取历史记录',
-        historyBody: '此运行由较早的 Happier 开发版本记录，因此无法打开其历史记录。请开始新的运行以继续。',
+        historyTitle: '来自较早的测试版本',
+        historyBody: '此运行由较早的测试版本创建，已无法再打开。',
         encryptionTitle: '需要设置加密',
         encryptionBody: '此内容采用端到端加密。请为此账户设置加密后再打开。',
         keysTitle: '正在等待密钥',
@@ -27245,6 +27245,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         missingBody: '此工作流保存的定义缺失。',
         invalidBody: '此工作流保存的定义无效。',
         notFound: '此工作流已不可用。',
+        historyNotReadable: '此工作流由较早的测试版本创建，已无法再打开。',
     },
 
     sessionEntry: {

@@ -4841,6 +4841,22 @@ describe('WorkflowRunContent', () => {
     expect(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
   });
 
+  it('offers no views of a Run that can never be read, and keeps the way to its Workflow', async () => {
+    const unreadable = { run: createWorkflowRunSummaryFixture({ state: 'succeeded' }), definition: null, invocationsLoaded: false, mapUnavailable: 'unreadable' as const,
+      errorLabel: 'From an earlier version', errorSemantics: 'status' as const };
+    for (const view of ['flow', 'steps', 'activity'] as const) {
+      const screen = await renderContent({ ...unreadable, view });
+      expect(screen.findByTestId('workflow-run-error')?.props).toMatchObject({ children: 'From an earlier version', role: 'status' });
+      expect(screen.findByTestId('workflow-run-view-switch')).toBeNull();
+      expect(screen.findByTestId('workflow-run-view:steps')).toBeNull();
+      expect(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
+      await screen.unmount();
+    }
+    const fromWorkflow = await renderContent({ ...unreadable, view: 'flow', sourceAction: { kind: 'edit', onPress: () => {} } });
+    expect(fromWorkflow.findByTestId('workflow-run-edit-workflow')).not.toBeNull();
+    expect(fromWorkflow.findByTestId('workflow-run-view:steps')).toBeNull();
+  });
+
   it('keeps the Map header mounted and resets scroll while the next Run loads', async () => {
     const screen = await renderContent({ view: 'flow', title: 'Run A' });
     const header = screen.findByTestId('workflow-run-header');

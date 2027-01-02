@@ -3851,6 +3851,19 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId('workflow-run-back')).toBeNull();
     });
 
+    it('says quietly that a Run an earlier version made cannot be opened, with nothing to try again', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled' });
+        await renderRunScreen({ run, getRunFailure: new WorkflowActionError({ message: 'history_not_readable', rawCode: 'history_not_readable',
+            failure: { ok: false, errorCode: 'history_not_readable', error: 'history_not_readable' } }), wrap: element => {
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, null)]);
+                return element;
+            } });
+        await vi.waitFor(() => expect(readContentProps()?.errorLabel).toBe('workflows.readState.historyBody'));
+        expect(readContentProps()).toMatchObject({ errorSemantics: 'status', mapUnavailable: 'unreadable' });
+        expect(readContentProps()?.onReload).toBeUndefined();
+        expect(readContentProps()?.onRunAgain).toBeUndefined();
+    });
+
     it('names the computer a missing Agent belongs on and offers setup there while the person manages it', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
         const automationId = '66666666-6666-4666-8666-666666666666';

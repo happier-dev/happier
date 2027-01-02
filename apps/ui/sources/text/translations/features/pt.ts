@@ -27338,8 +27338,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
     retry: 'Tentar de novo',
     contentUnavailable: 'O conteúdo privado não está disponível neste dispositivo.',
     readState: {
-        historyTitle: 'Não é possível ler o histórico',
-        historyBody: 'Esta execução foi registada numa versão de desenvolvimento anterior do Happier, por isso não é possível abrir o histórico. Inicie uma nova execução para continuar.',
+        historyTitle: 'De uma versão de teste anterior',
+        historyBody: 'Esta execução foi feita numa versão de teste anterior e já não pode ser aberta.',
         encryptionTitle: 'É necessário configurar a encriptação',
         encryptionBody: 'Este conteúdo está encriptado de ponta a ponta. Configure a encriptação desta conta para o abrir.',
         keysTitle: 'À espera das chaves',
@@ -27354,6 +27354,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         missingBody: 'A definição salva deste fluxo de trabalho está ausente.',
         invalidBody: 'A definição salva deste fluxo de trabalho é inválida.',
         notFound: 'Este fluxo de trabalho não está mais disponível.',
+        historyNotReadable: 'Este fluxo de trabalho foi criado numa versão de teste anterior e já não pode ser aberto.',
     },
 
     sessionEntry: {

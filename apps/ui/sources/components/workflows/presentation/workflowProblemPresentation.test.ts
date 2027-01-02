@@ -35,6 +35,7 @@ vi.mock('@/text', async () => {
 
 import {
     describeKnownWorkflowRunFailure,
+    formatWorkflowDefinitionContentUnavailableReason,
     formatWorkflowReasonDetails,
     describeWorkflowStepSignInRefusal,
     describeWorkflowStepEnding,
@@ -726,7 +727,7 @@ describe('workflowProblemPresentation', () => {
     });
     it('keeps unreadable history, encryption setup, key waiting and storage recovery distinct', () => {
         const states = [
-            ['history_not_readable', 'none', 'alert'],
+            ['history_not_readable', 'none', 'status'],
             ['encryption_setup_required', 'settings', 'alert'],
             ['waiting_for_keys', 'retry', 'status'],
             ['storage_unavailable', 'retry', 'alert'],
@@ -738,6 +739,13 @@ describe('workflowProblemPresentation', () => {
             messages.add(problem.message);
         }
         expect(messages.size).toBe(4);
+    });
+    it('names the Workflow, never a run, when a saved Workflow cannot be read any more', () => {
+        const workflow = 'workflows.contentReasons.historyNotReadable';
+        expect(formatWorkflowDefinitionContentUnavailableReason('history_not_readable')).toBe(workflow);
+        expect(resolveWorkflowProblemPresentation(actionError('history_not_readable'), 'definition')).toMatchObject({
+            code: 'history_not_readable', message: workflow, repair: 'none', accessibilitySemantics: 'status' });
+        expect(resolveWorkflowProblemPresentation(actionError('history_not_readable')).message).toBe('workflows.readState.historyBody');
     });
     it('keeps the same typed unreadable state in list names and exact Run recovery', () => {
         for (const reason of ['history_not_readable', 'encryption_setup_required', 'waiting_for_keys', 'storage_unavailable'] as const) {

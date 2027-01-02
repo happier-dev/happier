@@ -116,7 +116,7 @@ function SavedWorkflowStartPreview(props: Readonly<{ header: SavedWorkflowHeader
         void props.readSelection(props.header).then(value => {
             if (active) setSelection(value);
         }, error => {
-            if (active) setFailure(resolveWorkflowProblemPresentation(error).message);
+            if (active) setFailure(resolveWorkflowProblemPresentation(error, 'definition').message);
         });
         return () => { active = false; };
     }, [props.header, props.readSelection]);
@@ -347,7 +347,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                         selection = await pending;
                     } catch (error) {
                         if (mounted.current && request?.lifetime.isCurrent() && !request.controller.signal.aborted) {
-                            setSelectionFailure(resolveWorkflowProblemPresentation(error).message);
+                            setSelectionFailure(resolveWorkflowProblemPresentation(error, 'definition').message);
                         }
                         return;
                     }

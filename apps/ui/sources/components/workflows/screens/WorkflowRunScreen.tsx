@@ -3401,7 +3401,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 {loadState === 'failed' ? <View style={styles.centered}>
                     <SurfaceStateCard
                         testID="workflow-run-load-failed"
-                        kind="error"
+                        kind={visibleProblem?.code === 'history_not_readable' ? 'unavailable' : 'error'}
                         title={visibleProblem?.title ?? t('workflows.destination.history.loadFailedTitle')}
                         reason={visibleProblem?.message ?? t('workflows.destination.history.loadFailedBody')}
                         action={repairVisibleProblem && visibleProblem?.repairLabel
@@ -3478,7 +3478,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 definition={shownDefinition}
                 // Before its Machine accepts a Run there is nothing to load: its header says what it waits for.
                 mapUnavailable={visibleDefinition !== null || loadState === 'loading' ? undefined
-                    : loadProblem?.code === 'content_unavailable' ? 'locked' : 'absent'}
+                    : loadProblem?.code === 'content_unavailable' ? 'locked'
+                    : loadProblem?.code === 'history_not_readable' ? 'unreadable' : 'absent'}
                 frozenChildren={visibleAcceptedContext?.frozenChildren}
                 suiteResults={suiteResults}
                 testBasis={testBasis}

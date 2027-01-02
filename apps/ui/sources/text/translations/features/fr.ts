@@ -27430,8 +27430,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
     retry: 'Réessayer',
     contentUnavailable: 'Le contenu privé n’est pas disponible sur cet appareil.',
     readState: {
-        historyTitle: 'Historique illisible',
-        historyBody: 'Cette exécution a été enregistrée avec une ancienne version de développement de Happier. Son historique ne peut pas être ouvert. Lance une nouvelle exécution pour continuer.',
+        historyTitle: 'D’une ancienne version de test',
+        historyBody: 'Cette exécution a été faite avec une ancienne version de test et ne peut plus être ouverte.',
         encryptionTitle: 'Chiffrement à configurer',
         encryptionBody: 'Ce contenu est chiffré de bout en bout. Configure le chiffrement de ce compte pour l’ouvrir.',
         keysTitle: 'En attente des clés',
@@ -27446,6 +27446,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         missingBody: 'La définition enregistrée de ce workflow est manquante.',
         invalidBody: 'La définition enregistrée de ce workflow n’est pas valide.',
         notFound: 'Ce workflow n’est plus disponible.',
+        historyNotReadable: 'Ce workflow a été créé avec une ancienne version de test et ne peut plus être ouvert.',
     },
 
     sessionEntry: {
