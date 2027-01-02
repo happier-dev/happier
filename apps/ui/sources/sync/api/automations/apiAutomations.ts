@@ -61,6 +61,7 @@ import {
     type AutomationDeleteResponse,
     type AutomationDefinitionDetail,
     type AutomationDefinitionListRequest,
+    type AutomationDefinitionDetailsRequest,
     type AutomationDefinitionListResponse,
     type AutomationDefinitionDetailsResponse,
     type AutomationDefinitionCreateRequest,
@@ -306,7 +307,7 @@ export async function readAutomationTriggerSuccessor(credentials: AuthCredential
 
 export async function listAutomationDefinitionDetails(
     credentials: AuthCredentials,
-    params: Readonly<Partial<AutomationDefinitionListRequest>> = {},
+    params: Readonly<Partial<Omit<AutomationDefinitionDetailsRequest, 'details'>>> = {},
     context?: AutomationRequestContext,
     options?: Readonly<{ hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetailsPage> {

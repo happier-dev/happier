@@ -1342,6 +1342,8 @@ export type AutomationTriggerEventDeclarationsResponse = z.infer<typeof Automati
 /** Explicit private-content demand; ordinary definition queries remain bodyless summaries. */
 export const AutomationDefinitionDetailsRequestSchema = lazyZodSchema(() => z.safeExtend(AutomationDefinitionListRequestSchema, {
   details: z.literal(true),
+  /** Private details for enabled Workflows eligible for background renewal. */
+  renewalCandidates: z.optional(z.literal(true)),
 }).check(z.refine(value => value.subject === undefined && value.actionId === undefined && value.workflowSummaries === undefined, 'Selected attachments return list-safe rows only')));
 export type AutomationDefinitionDetailsRequest = z.infer<typeof AutomationDefinitionDetailsRequestSchema>;
 

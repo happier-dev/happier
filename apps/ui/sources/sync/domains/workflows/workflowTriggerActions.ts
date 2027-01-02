@@ -211,8 +211,8 @@ async function callTriggerAction<TResult>(
         const active = getActiveServerAccountScope();
         if (!active || !sameTriggerAccountScope(active, options.accountLifetime.scope)) return result;
     }
-    // Exact set/detail reads and deliberate private reviews are not list membership observations.
-    if (actionId === 'workflow.trigger.list' && ('automationId' in request || 'homeViewCheckSource' in request || 'healthSource' in request || 'fixedReadReview' in request)) return result;
+    // Renewal candidates, exact reads, and private reviews do not establish list membership.
+    if (actionId === 'workflow.trigger.list' && (options.renewal || 'automationId' in request || 'homeViewCheckSource' in request || 'healthSource' in request || 'fixedReadReview' in request)) return result;
     const lifetimeSession = 'lifetimeSession' in request && typeof request.lifetimeSession === 'object' && request.lifetimeSession !== null
         ? request.lifetimeSession : null;
     const sessionId = lifetimeSession && 'sessionId' in lifetimeSession && typeof lifetimeSession.sessionId === 'string'
@@ -283,7 +283,8 @@ export async function listWorkflowTriggerPage(
             value => WorkflowTriggerListResultV1Schema.parse(value), { ...options,
                 focusedAccountRead,
                 isTriggerListCurrent: () => publication.current && !options.signal?.aborted
-                    && options.isTriggerListCurrent?.() !== false });
+                    && options.isTriggerListCurrent?.() !== false },
+            options.renewal ? { renewal: true } : undefined);
         throwIfAborted(options.signal);
         if (lifetime && !options.renewal && result.sets.some(set => set.armedWorkflowOutdated || set.context?.armedWorkflow?.accounts
             || set.context?.armedWorkflow?.launchPresets?.length || readHeldStartRenewalV1(set) === 'again')) {

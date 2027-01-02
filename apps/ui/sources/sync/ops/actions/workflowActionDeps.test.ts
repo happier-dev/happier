@@ -3998,6 +3998,30 @@ describe('UI Workflow Action front door', () => {
         } finally { retirePresentationNotice(); h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
     });
 
+    it('requests only renewal candidates on each page of a background trigger list', async () => {
+        const h = await createHarness('e2ee');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const home = runtimeFetch.getMockImplementation()!;
+        const bodies: unknown[] = [];
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            if (new URL(String(url)).pathname !== '/v3/automations/query') return home(url, init);
+            const query = JSON.parse(String(init?.body));
+            if (query.details !== true) return home(url, init);
+            bodies.push(query);
+            return json({ automations: [], nextCursor: query.cursor ? null : 'page-2' });
+        });
+        try {
+            expect(await listWorkflowTriggerSets({ scope: 'account_all' }, {
+                accountLifetime: h.account.accountLifetime,
+                renewal: true,
+            })).toEqual([]);
+            expect(bodies).toMatchObject([
+                { details: true, renewalCandidates: true },
+                { details: true, renewalCandidates: true, cursor: 'page-2' },
+            ]);
+        } finally { h.account.dispose(); }
+    });
+
     it('gives another person’s computer the AI account again once it changed, and takes a disconnected one out at once', async () => {
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');

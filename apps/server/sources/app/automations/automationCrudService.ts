@@ -5192,6 +5192,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     homeViewCheckSource?: AutomationDefinitionListRequest['homeViewCheckSource'];
     /** The explicit private-detail query uses the canonical full definition selection. */
     details?: true;
+    renewalCandidates?: true;
     legacySessionLifecycleSelections?: true;
 }>): Promise<Readonly<{
     automations: AutomationListItem[];
@@ -5255,6 +5256,14 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
         ...(exactHealthSources ? { id: { in: exactHealthSources.map(source => source.triggerId) } } : {}),
     } : undefined;
     const andClauses: Prisma.AutomationWhereInput[] = [...listedAutomationVisibility.AND];
+    if (params.renewalCandidates) {
+        // Hosted arms and Restricted computer grants have an explicit grant. A Full computer can
+        // keep the start in the sealed recipe, so use the assignment to discover it without opening recipes.
+        andClauses.push({ enabled: true, OR: [
+            { armedWorkflowGrant: { not: prismaRuntime.DbNull } },
+            { assignments: { some: { enabled: true, machine: { accountId: { not: params.accountId } } } } },
+        ] });
+    }
     if (previewEnrollment) {
         andClauses.push({ OR: [
             { deploymentPreviewRole: 'preview_admission' },

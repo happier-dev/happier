@@ -94,8 +94,10 @@ export function selectWorkflowAutomationListFixture(rows: readonly AutomationDef
 
 /** Private detail demand uses the same selection and page boundary as the public census. */
 export function selectWorkflowAutomationDetailsFixture(rows: readonly AutomationDefinitionDetail[], raw: unknown): AutomationDefinitionDetailsResponse {
-    const { details: _details, ...selection } = AutomationDefinitionDetailsRequestSchema.parse(raw);
-    const page = selectWorkflowAutomationListFixture(rows, selection);
+    const { details: _details, renewalCandidates, ...selection } = AutomationDefinitionDetailsRequestSchema.parse(raw);
+    // This boundary represents held grants through their arming readback.
+    const candidates = renewalCandidates ? rows.filter(row => row.enabled && row.arming !== undefined) : rows;
+    const page = selectWorkflowAutomationListFixture(candidates, selection);
     const byId = new Map(rows.map(row => [row.id, row]));
     return AutomationDefinitionDetailsResponseSchema.parse({
         automations: page.automations.map(row => byId.get(row.id)), nextCursor: page.nextCursor,

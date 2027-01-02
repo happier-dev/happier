@@ -320,6 +320,7 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
     const account = params.account;
+    const renewsTrigger = params.workflowTriggerArmingPreset !== undefined && 'renewal' in params.workflowTriggerArmingPreset;
     const ordinaryAccountCredential = account.credentialAuthorityKind === 'account' || account.credentialAuthorityKind === 'terminal';
     const executeRelay = createUiAccountAction(params);
     const resolveOriginSessionProject = async ({ context, input, signal }: WorkflowActionExecuteArgs<'workflow.run.start'>) => {
@@ -559,6 +560,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const automations: WorkflowTriggerAutomationOperations = {
         list: (input) => current(() => listAutomationDefinitions(account.credentials, input, account)),
         listDetails: (input) => current(async () => {
+            if (renewsTrigger && isUnfilteredAccountDetailCensusRequest({ ...input, cursor: undefined })) {
+                return listAutomationDefinitionDetails(account.credentials, { ...input, renewalCandidates: true }, account, { hostedWorkflowSite: true });
+            }
             if (isUnfilteredAccountDetailCensusRequest(input)
                 && areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
                 const completeCensus = await sync.ensureCompleteFocusedAutomationDetails(account.accountLifetime, {
@@ -819,7 +823,6 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         randomBytes: getRandomBytes,
     });
     const turnOffPrivateProvisionWorkflows = (signal?: AbortSignal) => triggers.turnOffPrivateProvisionWorkflows(signal ? { signal } : undefined);
-    const renewsTrigger = params.workflowTriggerArmingPreset !== undefined && 'renewal' in params.workflowTriggerArmingPreset;
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
         readHostedPushWebhookVerifier: (endpointId, signal) =>
             readHostedPushWebhookVerifier(account.request, endpointId, signal),

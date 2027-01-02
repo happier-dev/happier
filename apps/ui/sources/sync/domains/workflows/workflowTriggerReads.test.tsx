@@ -422,6 +422,32 @@ describe('Account trigger reads through real Action and Automation owners', () =
         });
     });
 
+    it('returns fresh renewal candidates without replacing the Account trigger window', async () => {
+        const candidate = automation('renewal-candidate');
+        const other = automation('other-workflow', 1, false);
+        const freshCandidate = automation(candidate.id, 2);
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({
+            body: {
+                automations: input && typeof input === 'object' && 'renewalCandidates' in input
+                    ? [freshCandidate] : [candidate, other],
+                nextCursor: null,
+            },
+        }) });
+        const scope = { scope: 'account_all' } as const;
+        const sets = await listWorkflowTriggerSets(scope);
+        expect(sets.map(set => set.automationId)).toEqual([candidate.id, other.id]);
+        const beforeRenewal = storage.getState();
+        expect(beforeRenewal.workflowTriggerSetIdsByQuery.account_all).toEqual([candidate.id, other.id]);
+
+        const candidates = await listWorkflowTriggerSets(scope, { renewal: true });
+
+        expect(candidates.map(({ automationId, revision }) => ({ automationId, revision })))
+            .toEqual([{ automationId: candidate.id, revision: 2 }]);
+        const afterRenewal = storage.getState();
+        expect(afterRenewal.workflowTriggerSetIdsByQuery.account_all).toEqual([candidate.id, other.id]);
+        expect(afterRenewal.workflowTriggerSetsById).toBe(beforeRenewal.workflowTriggerSetsById);
+    });
+
     it('opens a cold seventy-row trigger census in one demanded detail page and delivers a changed recipe', async () => {
         let rows = Array.from({ length: 70 }, (_, index) => {
             const row = automation(`cold-rule-${index}`);

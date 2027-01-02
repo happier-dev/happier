@@ -468,7 +468,8 @@ export function registerAutomationV3Routes(
                 ...(query.retainedPreviewEnrollments === undefined ? {} : { retainedPreviewEnrollments: query.retainedPreviewEnrollments }),
                 ...(query.hostedDataViewArtifactId !== undefined ? { hostedDataViewArtifactId: query.hostedDataViewArtifactId } : {}),
                 ...(query.homeViewCheckSource ? { homeViewCheckSource: query.homeViewCheckSource } : {}),
-                ...('details' in query ? { details: true as const } : {}),
+                ...('details' in query ? { details: true as const,
+                    ...(query.renewalCandidates ? { renewalCandidates: true as const } : {}) } : {}),
                 ...(query.legacySessionLifecycleSelections ? { legacySessionLifecycleSelections: true as const } : {}),
             });
             if (page.legacySessionLifecycleSelections !== undefined) return page;

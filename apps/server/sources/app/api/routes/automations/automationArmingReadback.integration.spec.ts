@@ -160,6 +160,44 @@ describe("saved arm readback", () => {
         }
     });
 
+    it("reads private definition bodies only for enabled automatic renewal candidates", async () => {
+        const owner = await createAccountWithDefinitions(["none", "none", "none", "hosted", "kept", "own"]);
+        const other = await createAccountWithDefinitions(["hosted"]);
+        const unarmed = [...owner.ids].filter(([, arm]) => arm === "none").map(([id]) => id);
+        const [ownComputer, foreignComputer, disabledAssignment] = unarmed;
+        const [hosted, kept, disabledArm] = [...owner.ids].filter(([, arm]) => arm !== "none").map(([id]) => id);
+        const foreignMachine = await db.machine.findFirstOrThrow({ where: { accountId: other.accountId } });
+        await db.automationAssignment.createMany({ data: [
+            { automationId: foreignComputer!, machineId: foreignMachine.id, enabled: true },
+            { automationId: disabledAssignment!, machineId: foreignMachine.id, enabled: false },
+        ] });
+        await db.automation.update({ where: { id: disabledArm! }, data: { enabled: false } });
+
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const query = (payload: Record<string, unknown>) => app.inject({ method: "POST", url: "/v3/automations/query",
+                headers: { "x-test-user-id": owner.accountId }, payload: { details: true, ...payload } });
+            const full = await query({});
+            expect(full.statusCode, full.body).toBe(200);
+            expect(AutomationDefinitionDetailsResponseSchema.parse(full.json()).automations.map(row => row.id))
+                .toEqual(expect.arrayContaining([ownComputer, disabledAssignment, disabledArm]));
+
+            const response = await query({ renewalCandidates: true, limit: 1 });
+            expect(response.statusCode, response.body).toBe(200);
+            const ids: string[] = [];
+            let page = AutomationDefinitionDetailsResponseSchema.parse(response.json());
+            ids.push(...page.automations.map(row => row.id));
+            while (page.nextCursor) {
+                const next = await query({ renewalCandidates: true, limit: 1, cursor: page.nextCursor });
+                expect(next.statusCode, next.body).toBe(200);
+                expect(next.body).not.toContain(ARM_BYTES);
+                page = AutomationDefinitionDetailsResponseSchema.parse(next.json());
+                ids.push(...page.automations.map(row => row.id));
+            }
+            expect(response.body).not.toContain(ARM_BYTES);
+            expect(ids.sort()).toEqual([hosted, kept, foreignComputer].sort());
+        });
+    });
+
     it("withdraws the signed-out Account's Home and Broker arms while keeping device and other Accounts' arms", async () => {
         const owner = await createAccountWithDefinitions(["hosted", "broker", "own"]);
         const other = await createAccountWithDefinitions(["hosted", "broker"]);
