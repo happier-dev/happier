@@ -63,11 +63,12 @@ export async function ensureAccountActionExecutable(input: Readonly<{
     const accountLifetime = readServerAccountScopeOwnerLifetime(input.accountLifetime);
     if (!accountLifetime.isCurrent()) return false;
     const focusedScope = getActiveServerAccountScope();
-    // Without a Home on screen the Action runs from AppShell's publication too.
-    if (focusedScope === null || areServerAccountScopesEqual(focusedScope, accountLifetime.scope)) {
-        const scope = accountLifetime.scope;
+    const scope = accountLifetime.scope;
+    const readProjection = () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
+    // While the App names no Home as its own, what AppShell published for this Account still decides.
+    if (areServerAccountScopesEqual(focusedScope, scope) || focusedScope === null && readProjection() !== null) {
         return (await acquireCurrentContributedAction({
-            readProjection: () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
+            readProjection,
             identity: input.identity, expectedAction: input.action, waitForExpectedDeclaration: true,
             admission: readCommittedAppShellClientActionAdmission(), scope, callerLifetime: input.accountLifetime,
             signal: input.signal, isCurrent: input.isCurrent,
