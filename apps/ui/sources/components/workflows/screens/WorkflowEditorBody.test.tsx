@@ -5902,6 +5902,97 @@ describe('the Sentence view (round 1116c)', () => {
 });
 
 describe('Step I/O overlay (Plan D UD4)', () => {
+    it.each([
+        { count: 2, width: 1440 }, { count: 20, width: 1440 },
+        { count: 2, width: 390 }, { count: 20, width: 390 },
+    ])('suspends List row work while typing on the Canvas with $count steps at $width px', async ({ count, width }) => {
+        viewport.window = { width, height: 900 };
+        paneState.detailsAvailable = width > 390;
+        const harness = await loadHarness();
+        const home = await serveActionHomes({
+            homes: [{ key: 'canvas', serverUrl: `https://workflow-hidden-list-${count}-${width}.test`, accountId: 'canvas-account' }],
+            route: request => createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined,
+        });
+        bindingBoundaries.push(() => home.dispose());
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const rowPresentation = await import('../editor/workflowActionRowPresentation');
+        const { WorkflowBlockHeading } = await import('../editor/WorkflowBlockHeading');
+        const { WorkflowStepPrompt } = await import('../editor/WorkflowStepEditor');
+        const prompt = 'Analyze the repository';
+        const draft = buildDraft(harness, { text: prompt });
+        const selectedId = 'analyze';
+        const store = harness.createWorkflowEditorReadable<WorkflowEditorDraft>({
+            ...draft,
+            blocks: [draft.blocks[0]!, ...Array.from({ length: count - 1 }, (_, index) => ({
+                ...draft.blocks[0]!, id: `another-${index}`,
+            }))],
+        });
+        let selected: string | null = null;
+        let bound = false;
+        function Editor() {
+            const { binding } = useServerCredentialAccountScopeBinding(home.homes.canvas!.id);
+            bound = Boolean(binding);
+            const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
+            const [view, setView] = React.useState<React.ComponentProps<typeof harness.StoreWorkflowEditorBody>['view']>('steps');
+            selected = selectedBlockId;
+            return <harness.StoreWorkflowEditorBody accountLifetime={binding} draftStore={store} onChange={store.set} machineName="Mac Studio"
+                composerScope={MACHINE_COMPOSER_SCOPE} selectedBlockId={selectedBlockId} onSelectBlock={selectBlock}
+                onCustomizeBlock={() => {}} view={view} onChangeView={setView} onSave={() => {}} saveStatus={{ kind: 'unsaved' }} />;
+        }
+
+        // This projection visits every unselected step in the List, including on phone.
+        // Count only this consumer. The actual row projection still executes.
+        const visits = vi.spyOn(rowPresentation, 'projectWorkflowStepRowPresentation');
+        const screen = await renderScreen(<Editor />);
+        try {
+            await vi.waitFor(() => expect(bound).toBe(true));
+            expect(visits.mock.calls.length).toBeGreaterThanOrEqual(count - 1);
+            await screen.pressByTestIdAsync('workflow-editor-view:flow');
+            await screen.pressByTestIdAsync('workflow-editor-flow-node-analyze');
+            if (screen.findByTestId('workflow-editor-step-io-tabs:step') &&
+                !screen.findByTestId('workflow-editor-step-io-step-prompt')) {
+                await screen.pressByTestIdAsync('workflow-editor-step-io-tabs:step');
+            }
+            await flushHookEffects();
+            const steps = () => screen.findByTestId('workflow-editor-steps-presentation');
+            expect(steps()?.props.accessibilityElementsHidden).toBe(true);
+            expect(selected).toBe(selectedId);
+            const stepInput = () => screen.findHostByTestId('workflow-editor-step-io-step-prompt')!.findAll(node =>
+                node.props.testID === 'new-session-composer-input' && typeof node.props.onComposerChange === 'function').at(-1)!;
+            visits.mockClear();
+            const suffix = ' now';
+            for (let index = 1; index <= suffix.length; index += 1) {
+                const text = prompt + suffix.slice(0, index);
+                await act(async () => stepInput().props.onComposerChange({ nativeEvent: {
+                    text, selection: { start: text.length, end: text.length }, eventCount: index, references: [],
+                } }));
+                expect(harness.findWorkflowBlock(store.get(), selectedId)).toMatchObject({ document: { text } });
+            }
+            const hiddenVisits = visits.mock.calls.length;
+            console.info(`Canvas typing at ${width}px, ${count} steps: ${hiddenVisits} hidden List row projections over ${suffix.length} edits`);
+            expect(hiddenVisits).toBe(0);
+            await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+            await screen.pressByTestIdAsync('workflow-editor-view:steps');
+            expect(steps()?.props.accessibilityElementsHidden).toBeUndefined();
+            expect(selected).toBe(selectedId);
+            if (width === 390) {
+                await screen.pressByTestIdAsync('workflow-editor-step-analyze-open');
+                const field = screen.findAllByType(WorkflowStepPrompt)
+                    .find(node => node.props.testID === 'workflow-editor-step-io-step-prompt');
+                expect(field?.props.step.document.text).toBe(prompt + suffix);
+            } else {
+                const heading = screen.findAllByType(WorkflowBlockHeading).find(node => node.props.testID === 'workflow-editor-step-analyze-label');
+                expect(heading?.props.selected).toBe(true);
+                const field = screen.findAllByType(WorkflowStepPrompt)
+                    .find(node => node.props.testID === 'workflow-editor-step-analyze-prompt');
+                expect(field?.props.step.document.text).toBe(prompt + suffix);
+            }
+        } finally {
+            visits.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('keeps the Step I/O side panes still while typing a prompt, and the Canvas above follows once per change', async () => {
         const harness = await loadHarness();
         const { buildWorkflowResultFieldsContract } = await import('@happier-dev/protocol/workflows/workflowResultFieldsV1');

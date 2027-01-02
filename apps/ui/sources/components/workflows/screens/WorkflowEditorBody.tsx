@@ -857,22 +857,23 @@ export function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation:
 }
 
 /** The document: the one region that reads the whole draft, so its rows resolve their own edits. */
-function WorkflowEditorBlockList(props: Omit<React.ComponentProps<typeof WorkflowBlockListEditor>, 'draft' | 'blocks' | 'validation' | 'onUseExample'> & Readonly<{
+const WorkflowEditorBlockList = React.memo(function WorkflowEditorBlockList(props: Omit<React.ComponentProps<typeof WorkflowBlockListEditor>, 'draft' | 'blocks' | 'validation' | 'onUseExample'> & Readonly<{
     draftStore: WorkflowEditorDraftStore;
     readValidation: ReadWorkflowEditorValidation;
+    presented?: boolean;
     onUseExample: React.ComponentProps<typeof WorkflowBlockListEditor>['onUseExample'];
     /** The workflow's place, for a step card's Workspace chip. */
     stepPlace: WorkflowStepPlace;
 }>) {
-    const { draftStore, readValidation, onUseExample, stepPlace, ...list } = props;
-    const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
+    const { draftStore, readValidation, presented, onUseExample, stepPlace, ...list } = props;
+    const draft = useWorkflowEditorSelector(draftStore, readWholeDraft, Object.is, presented);
     return (
         <WorkflowStepPlaceContext.Provider value={stepPlace}>
             <WorkflowBlockListEditor {...list} draft={draft} readDraft={draftStore.get} blocks={draft.blocks} validation={readValidation(draft)}
                 {...(documentIsUntouched(draft) && onUseExample !== undefined ? { onUseExample } : {})} />
         </WorkflowStepPlaceContext.Provider>
     );
-}
+});
 
 type WorkflowEditorInspectorProps = Omit<React.ComponentProps<typeof WorkflowInspector>, 'draft' | 'readDraft' | 'validation'> & Readonly<{
     draftStore: WorkflowEditorDraftStore;
@@ -2079,7 +2080,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         documentEditable,
         useExample,
     ]);
-    const blockList = <WorkflowEditorBlockList {...blockListProps} rootFoot={resultFoot} rootAddRow
+    const blockList = <WorkflowEditorBlockList {...blockListProps} presented={!hasPageCommands || !stepsHidden} rootFoot={resultFoot} rootAddRow
         {...(!detailsPaneAvailable ? { onOpenStep: openStep } : {})} />;
 
     // The Sentence view (round 1116c): the same draft, triggers, Where, step cards and Result owners.

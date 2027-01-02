@@ -9076,6 +9076,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             </React.StrictMode>;
             const screen = await renderRunEditor(editor(first.source));
             expect(first.consumed()).toBe(true);
+            await act(async () => readBodyProps()!.onChangeView('steps'));
             // The web step starts as a resting card. Open its prompt once and
             // keep that editor open while the second handoff replaces its content.
             await screen.pressByTestIdAsync('workflow-editor-step-prompt-summary-prompt');
@@ -9083,6 +9084,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             const second = makeSource('SECOND');
             await screen.update(editor(second.source));
             expect(second.consumed()).toBe(true);
+            await act(async () => readBodyProps()!.onChangeView('steps'));
             const acceptedId = readBodyProps()!.draftStore.get().draftId;
             const assertSecond = () => {
                 expect(readBodyProps()!.draftStore.get()).toMatchObject({ draftId: acceptedId, blocks: [{ document: { text: 'SECOND' } }] });
