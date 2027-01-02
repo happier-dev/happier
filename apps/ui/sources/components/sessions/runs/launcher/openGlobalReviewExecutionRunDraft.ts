@@ -10,12 +10,12 @@ export async function openGlobalReviewExecutionRunDraft(
     commandBridge?: ComponentType<ModalCommandBridgeProps>,
     isRequestCurrent: () => boolean = () => true,
 ): Promise<'opened' | 'stale' | 'unavailable'> {
-    if (seed.sessionId !== null || !areServerAccountScopesEqual(lifetime.scope, seed.scope)) return 'stale';
+    if (!areServerAccountScopesEqual(lifetime.scope, seed.scope)) return 'stale';
     const { presentReviewExecutionRunLaunchSelection } = await import('./reviewExecutionRunLaunchSelection');
     if (!lifetime.isCurrent() || !isRequestCurrent()) return 'stale';
     const modal = presentReviewExecutionRunLaunchSelection({
-        sessionId: null, serverId: seed.scope.serverId, draft: seed.input, isCurrent: lifetime.isCurrent,
-        workspace: seed.workspace, commandBridge,
+        serverId: seed.scope.serverId, draft: seed.input ?? {}, isCurrent: lifetime.isCurrent, commandBridge,
+        ...(seed.sessionId === null ? { sessionId: null, workspace: seed.workspace, comparisonReview: seed.comparisonReview } : { sessionId: seed.sessionId, runQa: true }),
     });
     if (!modal.presented) return 'unavailable';
     const retirement = lifetime.onRetire(modal.close);

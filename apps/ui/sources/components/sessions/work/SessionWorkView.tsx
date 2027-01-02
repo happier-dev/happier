@@ -21,6 +21,9 @@ import { SessionGoalValueRow } from '@/components/sessions/workState/SessionGoal
 import { SessionAgentStartDraftRows } from '@/components/sessions/agents/launch/SessionAgentStartDraftRows';
 import { useReadRetainedComparisonReviewDraft, useSessionRetainedLauncherDraftKeys } from '@/components/sessions/agents/launch/useSessionRetainedLauncherDraftKeys';
 import { createComparisonReviewExecutionRunDraftDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
+import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { projectAgentStartDrafts, type AgentStartDraft } from '@/components/sessions/agents/launch/agentStartDrafts';
 import { useSessionAgentLauncher, type SessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
 import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS } from '@/hooks/session/useSessionExecutionRunLaunchability';
@@ -381,8 +384,15 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
     const openLauncherStartDraft = launcher.openStartDraft;
     const openLauncherConversation = launcher.openConversation;
     const openLauncherRun = launcher.openRun;
+    const openLauncherDraft = useOpenExecutionRunLauncherDraft();
     const openStartDraft = React.useCallback((draft: AgentStartDraft) => {
         if (draft.tabKey === null) {
+            if (draft.runQa) {
+                // The Session's own sheet, with what was filled in there.
+                const scope = sessionServerId ? readCurrentServerCredentialAccountScopeLifetime(sessionServerId)?.scope : undefined;
+                if (scope) void openLauncherDraft(reviewQaStartSeed({ scope, sessionId: props.sessionId }));
+                return;
+            }
             if (draft.comparison) {
                 const comparisonReview = readComparisonReview(draft.key);
                 if (comparisonReview) openLauncherStartDraft(createComparisonReviewExecutionRunDraftDetailsTab(comparisonReview));
@@ -401,7 +411,7 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
         const tabs = details?.groups?.flatMap(group => group.tabs) ?? details?.tabs;
         const tab = tabs?.find(candidate => candidate.key === draft.tabKey);
         if (tab) openLauncherStartDraft(tab);
-    }, [details, openLauncherConversation, openLauncherRun, openLauncherStartDraft, readComparisonReview, roles]);
+    }, [details, openLauncherConversation, openLauncherDraft, openLauncherRun, openLauncherStartDraft, props.sessionId, readComparisonReview, roles, sessionServerId]);
     const hasReports = (projection?.summary.sessions ?? 0) > 0;
     // A workflow step's checks are the workflow's (lab `session-F`): no List | Map, ⤢ or "+".
     const stepRunId = readSessionWorkflowStepRunId(session);

@@ -9,6 +9,7 @@ import type { CustomModalInjectedProps, ModalCommandBridgeProps } from '@/modal/
 
 import type { ReviewInputSelection, ReviewInputSelectionProjection } from './useReviewExecutionRunLaunchOptions';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
+import { askFirstReviewStep, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import { readReviewLauncherSteps } from './reviewLauncherSelection';
 import { createReviewStartSheetChrome, type ReviewStartSheetHead } from './reviewStartSheetChrome';
 
@@ -20,6 +21,8 @@ export type ReviewInputSelectionRequest = Readonly<{
     serverId: string;
     workspace?: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['workspace'];
     draft: Readonly<Record<string, unknown>>;
+    /** The Session's Run QA keeps its own draft beside the ordinary Review's. */
+    runQa?: boolean;
     /** The Review reads exactly this comparison; there is no Changes choice. */
     comparisonReview?: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['comparisonReview'];
     capturedSubjectLabel?: string | undefined;
@@ -45,7 +48,7 @@ export function ReviewExecutionRunLaunchSelectionModal(props: CustomModalInjecte
     return <View testID="review-execution-run-launch-selection">
         <SessionInteractiveExecutionRunDraftView sessionId={props.sessionId} serverId={props.serverId} workspace={props.workspace}
             intent="review" initialActionInput={initialActionInput} capturedSubjectLabel={props.capturedSubjectLabel}
-            comparisonReview={props.comparisonReview}
+            comparisonReview={props.comparisonReview} runQa={props.runQa}
             reviewSelectionProjection={props.projection} selectionIsCurrent={props.isCurrent} onLaunchSelection={onResolve}
             onStartAccepted={cancel} onRunStarted={cancel} sheet={sheet} />
     </View>;
@@ -83,7 +86,7 @@ export function presentReviewExecutionRunLaunchSelection(request: ReviewInputSel
 
 function seedReviewLauncherFocus(draft: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
     const instructions = typeof draft.instructions === 'string' ? draft.instructions.trim() : '';
-    if (!instructions || Array.isArray(draft.steps)) return draft;
-    const [first, ...rest] = readReviewLauncherSteps({ ...draft });
-    return { ...draft, steps: [{ ...first!, instructions }, ...rest] };
+    if (!instructions) return draft;
+    const steps: readonly ReviewDraftStep[] = readReviewLauncherSteps({ ...draft });
+    return { ...draft, steps: askFirstReviewStep(steps, instructions) };
 }

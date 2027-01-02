@@ -161,6 +161,8 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   savedWorkflowCommands?: readonly Command[];
   keyboardCommands?: KeyboardCommandControls;
   projectScripts?: Readonly<{ open: () => void | Promise<void>; runLast: () => void | Promise<void> }>;
+  /** The Project in front when no Session is: a Review or Run QA started here begins in its folder. */
+  projectPlace?: Readonly<{ machineId: string; cwd: string }>;
   petControls?: PetCommandControls;
   paneControls?: PaneCommandControls;
   fileViewControls?: FileViewCommandControls;
@@ -604,8 +606,8 @@ export function buildCommandPaletteCommands(
       const openStart = async (qa = false) => {
         if (!activeSessionId && entry.spec.id === REVIEW_START_ACTION_ID_V1) {
           if (!actionDraftAccountScope) return;
-          await nav.openExecutionRunDraft?.(qa ? reviewQaStartSeed({ scope: actionDraftAccountScope, sessionId: null })
-            : detachedReviewStartSeed(actionDraftAccountScope));
+          await nav.openExecutionRunDraft?.(qa ? reviewQaStartSeed({ scope: actionDraftAccountScope, sessionId: null, workspace: params.projectPlace })
+            : detachedReviewStartSeed(actionDraftAccountScope, params.projectPlace));
           return;
         }
         const sessionId = await requireSession(activeSessionId, alert);

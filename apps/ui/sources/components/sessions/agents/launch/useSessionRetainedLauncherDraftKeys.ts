@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { readExecutionRunLauncherComparisonReview } from '@/components/sessions/runs/launcher/useExecutionRunLauncherDraft';
+import { RUN_QA_DRAFT_KEY } from './agentStartDrafts';
+import { readExecutionRunLauncherComparisonReview, readRetainedRunQaWords } from '@/components/sessions/runs/launcher/useExecutionRunLauncherDraft';
 
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
@@ -34,7 +35,8 @@ export function useSessionRetainedLauncherDraftKeys(input: Readonly<{ sessionId:
         if (!scope) return NONE;
         const document = getSessionDraftSnapshot(scope, address)?.document ?? null;
         if (lastRef.current.document === document) return lastRef.current.keys;
-        const next = readSessionLauncherDraftKeysFromDraft(document);
+        const texts = readSessionLauncherDraftKeysFromDraft(document);
+        const next = readRetainedRunQaWords(document) ? [...texts, RUN_QA_DRAFT_KEY] : texts;
         const previous = lastRef.current.keys;
         // Keep the reference while the keys are equal, so typing in a launcher does not re-render Work.
         const keys = next.length === previous.length && next.every((key, index) => key === previous[index])
@@ -52,9 +54,11 @@ export function useSessionRetainedLauncherDraftKeys(input: Readonly<{ sessionId:
  */
 export function useSessionLauncherDraftPreview(input: Readonly<{ sessionId: string; serverId?: string | null; draftKey: string }>): string {
     const { scope, address, subscribe } = useSessionLauncherDraftSource(input);
-    const read = React.useCallback((): string => (
-        scope ? readSessionLauncherDraftPreviewFromDraft(getSessionDraftSnapshot(scope, address)?.document, input.draftKey) : ''
-    ), [address, input.draftKey, scope]);
+    const read = React.useCallback((): string => {
+        const document = scope ? getSessionDraftSnapshot(scope, address)?.document ?? null : null;
+        return input.draftKey === RUN_QA_DRAFT_KEY ? readRetainedRunQaWords(document)
+            : readSessionLauncherDraftPreviewFromDraft(document, input.draftKey);
+    }, [address, input.draftKey, scope]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
 

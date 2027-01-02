@@ -74,6 +74,8 @@ export type WorkspaceScmReviewBodyProps = Readonly<{
     onProposeCommits?: (() => void) | null;
     proposeCommits?: React.ReactNode;
     onStartReview?: () => void;
+    /** Run QA on exactly this comparison; a row of the menu, under the same conditions as Start review. */
+    onRunQa?: () => void;
     reviewDisabled?: boolean;
     reviewDisabledReason?: string | null;
     renderFiles: (chrome: ScmReviewComparisonChrome) => React.ReactNode;
@@ -211,6 +213,14 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         // A comparison with no changes has nothing to review or to commit: no action is offered for it.
         const noChanges = props.fileCount === 0;
         const onStartReview = noChanges ? undefined : props.onStartReview;
+        const onRunQa = noChanges ? undefined : props.onRunQa;
+        const runQaSection: ScmComparisonMenuSection | null = onRunQa ? {
+            id: 'run-qa',
+            items: [{ id: 'start', testID: 'scm-comparison-run-qa', title: t('reviewWalkthrough.start.tryIt.runQa'),
+                disabled: props.reviewDisabled, subtitle: props.reviewDisabledReason ?? undefined }],
+            onSelect: () => { if (!props.reviewDisabled) onRunQa(); },
+        } : null;
+        const withRunQa = (sections?: readonly ScmComparisonMenuSection[]) => runQaSection ? [runQaSection, ...(sections ?? [])] : sections;
         const proposeCommits = noChanges ? null : props.proposeCommits;
         const onProposeCommits = noChanges ? null : props.onProposeCommits;
         const trailing = <>
@@ -236,12 +246,12 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
             onStartReview={noChanges ? null : onStartReview ?? (() => {})} reviewDisabled={props.reviewDisabled || !onStartReview || !fileActions}
             reviewDisabledReason={props.reviewDisabledReason} onProposeCommits={fileActions ? onProposeCommits : null} extraActions={actions} sections={sections} />;
         // The host's actions belong to the files they act on (the review comments panel opens over Files).
-        const withBarMenu = (sections?: readonly ScmComparisonMenuSection[]) => props.barMenuSection ? [props.barMenuSection, ...(sections ?? [])] : sections;
+        const withBarMenu = (sections?: readonly ScmComparisonMenuSection[]) => withRunQa(props.barMenuSection ? [props.barMenuSection, ...(sections ?? [])] : sections);
         const renderBar = (actions?: React.ReactNode, sections?: readonly ScmComparisonMenuSection[], review?: React.ReactNode) => {
             if (hosted) return <ScmComparisonBar leading={renderLeading(null)}
                 trailing={<>{actions}{sections ? <ScmComparisonMoreMenu sections={sections} interactiveTargetGapPx={SCM_COMPARISON_ACTIONS_GAP_PX} /> : null}</>} />;
-            if (stacked) return renderPhoneHeader(props.fileCount ?? readingHeader?.source.fileCount ?? null, <>{actions}{review}</>, sections);
-            const menu = review && startReviewSection ? [startReviewSection, ...(sections ?? [])] : sections;
+            if (stacked) return renderPhoneHeader(props.fileCount ?? readingHeader?.source.fileCount ?? null, <>{actions}{review}</>, withRunQa(sections));
+            const menu = review && startReviewSection ? [startReviewSection, ...(withRunQa(sections) ?? [])] : withRunQa(sections);
             return <ScmComparisonBar leading={renderLeading(props.fileCount ?? null)}
                 trailing={<>{actions}{review ? <>{review}{proposeCommits}</> : trailing}{menu ? <ScmComparisonMoreMenu sections={menu} interactiveTargetGapPx={SCM_COMPARISON_ACTIONS_GAP_PX} /> : null}</>} />;
         };
@@ -256,7 +266,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
             renderBarLeading: (coverage) => renderLeading(coverage.fileCount),
             barTrailing: <>{props.barActions}{trailing}</>,
             belowBar: props.barPanel,
-            menuSections: props.barMenuSection ? [props.barMenuSection] : undefined,
+            menuSections: withBarMenu(),
             // An empty comparison has nothing to head or explain: the review's own empty state stands alone.
             renderHeader: (coverage, facts) => coverage.fileCount === 0 && !readingHeader ? null : <><ScmComparisonHeader
                 viewLabel={resolveSessionScmReviewViewLabel(props.view)} scopeLabel={props.scopeLabel} scopeDetail={props.scopeDetail} hosted={hosted}
@@ -299,7 +309,7 @@ export const WorkspaceScmReviewBody = React.memo(function WorkspaceScmReviewBody
         return { chrome, renderBar, renderStateBar };
     }, [stacked, hosted, rail, views, props.viewSwitch, reading, readingHeader, stopCount, readInWalkthrough, props.hostSwitch, props.view, props.onSelectView,
         props.commitsCount, props.scopeOptions, props.comparison, props.scopeLabel, props.evidenceSessionId,
-        props.onSelectComparison, props.onLoadMoreEvidenceSessions, props.fileCount, props.onStartReview, props.proposeCommits, props.onProposeCommits,
+        props.onSelectComparison, props.onLoadMoreEvidenceSessions, props.fileCount, props.onStartReview, props.onRunQa, props.proposeCommits, props.onProposeCommits,
         props.reviewDisabled, props.reviewDisabledReason, props.barMenuSection, props.barActions, props.barPanel,
         props.scopeDetail, props.changeCount, props.modelLabel, props.analysisMark, props.marksAvailable,
         props.marksPending, props.explain, props.explainEvidence, props.onExplainChange, props.onExplainDraft, props.rootPath, captioned, captionFocus]);

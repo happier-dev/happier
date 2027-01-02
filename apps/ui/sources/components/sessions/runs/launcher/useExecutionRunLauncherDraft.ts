@@ -8,6 +8,8 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import type { ParticipantComposerDocument } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import type { ComparisonReviewDraftInput } from './useComparisonReviewDraft';
+import { RUN_QA_DRAFT_KEY } from '@/components/sessions/agents/launch/agentStartDrafts';
+import { isReviewTryItStep, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import { ScmReviewComparisonSelectorSchema } from '@/sync/domains/scm/diffSummary/selection';
 import { paneDetailsTabSchema } from '@/components/appShell/panes/model/paneScopePersistenceSchema';
 import { randomUUID } from '@/platform/randomUUID';
@@ -53,6 +55,16 @@ export function readExecutionRunLauncherComparisonReview(
     const selection = SelectionSchema.safeParse(getSessionDraftDocumentField(document,
         executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value);
     return selection.success ? selection.data.comparisonReview ?? null : null;
+}
+
+/** What an unsent Run QA asks to check. Its sheet keeps the words in its step, so Work reads them from there. */
+export function readRetainedRunQaWords(document: SessionDraftDocumentV2 | null): string {
+    const selection = SelectionSchema.safeParse(getSessionDraftDocumentField(document,
+        executionRunLauncherDraftFieldPath(RUN_QA_DRAFT_KEY, 'selection'))?.value);
+    const steps = selection.success ? selection.data.actionInput.steps : null;
+    if (!Array.isArray(steps)) return '';
+    return (steps as readonly ReviewDraftStep[]).filter(isReviewTryItStep)
+        .map(step => step.instructions?.trim() ?? '').filter(Boolean).join(' ').replace(/\s+/g, ' ');
 }
 
 /** Session launchers reuse their Session draft; detached launchers retain only mounted state. */

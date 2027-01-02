@@ -21,6 +21,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { CurrentSessionPresentationActionInputV1Schema, type CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
 import type { WorkPieceSource } from './workPieces';
+import { createReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { PresentationService } from '@happier-dev/plugin-sdk/interactions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -99,6 +100,8 @@ const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { createExecutionRunLauncherDetailsTab, createInteractiveExecutionRunDraftDetailsTab, createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab } = await import('@/components/sessions/runs/launcher/executionRunLauncherModel');
+// The Run QA sheet is loaded at the first press; here it loads with the file, so no wait depends on how busy the computer is.
+await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
 const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ensureSessionDraftRepositoryHydrated, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 
@@ -1533,6 +1536,22 @@ describe('phone Work List → Map', () => {
             expect(screen.findByTestId('session-work-start-draft:execution-run-launcher:plan')).toBeTruthy();
             await act(async () => writeExistingSessionDraft({ scope: draftScope, sessionId: 'lead', patch: { executionRunLauncher: { key: 'plan', patch: { text: '' } } } }));
             expect(screen.findByTestId('session-work-start-draft:plan')).toBeFalsy();
+            // An unsent Run QA is listed like any other start, and opens again as its sheet.
+            const fillRunQa = (instructions: string) => act(async () => writeExistingSessionDraft({ scope: draftScope, sessionId: 'lead', patch: { executionRunLauncher: { key: 'run-qa', patch: { selection: {
+                identity: { correlationId: 'qa-draft', inputLocalId: 'qa-input' }, actionInput: { steps: [{ ...createReviewTryItStep(), instructions }] } } } } } }));
+            await fillRunQa('Save and reload.');
+            expect(screen.getTextContent()).toContain('reviewWalkthrough.start.tryIt.runQa');
+            expect(screen.getTextContent()).toContain('Save and reload.');
+            const { Modal } = await import('@/modal');
+            const show = vi.mocked(Modal.show);
+            show.mockClear();
+            await screen.pressByTestIdAsync('session-work-start-draft:run-qa');
+            await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+            expect(show.mock.lastCall![0].props).toMatchObject({ sessionId: 'lead', serverId: draftScope.serverId, runQa: true });
+            expect(routerPush).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).toContain('Save and reload.');
+            await fillRunQa('');
+            expect(screen.findByTestId('session-work-start-draft:run-qa')).toBeFalsy();
         } finally {
             await screen.unmount();
             storage.setState(initial, true);

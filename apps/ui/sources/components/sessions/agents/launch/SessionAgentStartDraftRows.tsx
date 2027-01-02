@@ -19,7 +19,7 @@ const DRAFT_ICON: Readonly<Record<'conversation' | 'review' | 'plan' | 'delegate
 
 function presentDraft(draft: AgentStartDraft, preview: string): SessionAgentActivityPresentation {
     const kind = draft.intent ?? 'conversation';
-    const title = t(`agentStart.startRow.${kind}` as const);
+    const title = draft.runQa ? t('reviewWalkthrough.start.tryIt.runQa') : t(`agentStart.startRow.${kind}` as const);
     // Text in the draft says which unsent start this is, in the Session list's words ("Draft · …").
     const subtitle = preview ? `${t('sessionDrafts.badge')} · ${preview}` : t('agentStart.startRow.subtitle');
     return {

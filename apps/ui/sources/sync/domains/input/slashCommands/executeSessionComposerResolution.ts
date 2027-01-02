@@ -319,8 +319,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     if (qa || instructions.length === 0) {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
       if (qa) {
-        const seed = reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions });
-        args.openExecutionRunDraft(seed.sessionId === null ? seed : { ...seed, appendInstructions: true });
+        args.openExecutionRunDraft(reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions }));
       } else {
         args.openExecutionRunDraft({ scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
       }

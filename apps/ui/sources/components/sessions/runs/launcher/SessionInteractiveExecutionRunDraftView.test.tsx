@@ -132,6 +132,9 @@ import { MachineSelector } from '@/components/sessions/new/components/MachineSel
 import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
+import { useOpenExecutionRunLauncherDraft } from './useOpenExecutionRunLauncherDraft';
+import { readRetainedRunQaWords } from './useExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 import { useSessionAgentLauncher, type SessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
 import { SessionViewerSourceAccountScopeProvider } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { ActionInputFields, MarkedActionChoice } from '@/components/sessions/actions/ActionInputFields';
@@ -5843,6 +5846,116 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             { kind: 'review', reviewers: [{ kind: 'engine', engineId: 'claude' }] },
             { kind: 'try', reviewers: [{ kind: 'model' }], tryIt: { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser' }] } },
         ] }]);
+    });
+    it.each(['accepted', 'refused'] as const)('starts Run QA from a Session in the sheet, beside an unsent ordinary Review (%s)', async outcome => {
+        if (outcome === 'refused') answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+        const scope = { serverId, accountId: 'account_1' };
+        writeExistingSessionDraft({ scope, sessionId: 'session_1',
+            patch: { executionRunLauncher: { key: 'review', patch: { text: 'Check the migration' } } } });
+        let asked: Readonly<{ instructions?: string; address?: string }> = { instructions: 'Save and reload.', address: 'http://localhost:5173/' };
+        function RunQaEntry() {
+            const open = useOpenExecutionRunLauncherDraft();
+            return React.createElement('RunQaEntry', { testID: 'run-qa-entry', onPress: () => open(reviewQaStartSeed({ scope, sessionId: 'session_1', ...asked })) });
+        }
+        await mount({}, () => <ModalProvider><RunQaEntry /></ModalProvider>);
+        const whatToCheck = () => screen.findHostByTestId('review-start-step:0:focus');
+        const unsentWords = () => readRetainedRunQaWords(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session_1' })?.document ?? null);
+        const openSheet = async () => {
+            await screen.pressByTestIdAsync('run-qa-entry');
+            await waitFor(() => expect(whatToCheck()?.props.value).toBe('Save and reload.'));
+        };
+        // What the sheet shows a person: each chosen tester's row, ticked, with its name and sizes, and the app.
+        const shown = () => ({ testers: whoList().props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : [])
+            .filter((option: SelectionListOption) => option.id.startsWith('who:added:'))
+            .map((option: SelectionListOption) => ({ name: option.label, line: option.subtitle, ticked: whoList().props.selection.selectedIds.has(option.id) })),
+        app: screen.findByType(ReviewTryItApp).props.appUrl });
+        await openSheet();
+        await selectEngine(agentRows().find(row => row.testID === 'contextual-start-agent:codex')!.id);
+        await screen.pressByTestIdAsync('second-opinion.change-model');
+        const sizes = () => screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'review-start-tester:0:sizes')!;
+        await waitFor(() => expect(sizes()).toBeDefined());
+        await act(async () => { sizes().props.onSelect('phone'); });
+        await waitFor(() => expect(screen.findByTestId('review-start-footer-start')?.props.disabled).toBe(false));
+        await waitFor(() => expect(shown()).toEqual({ app: 'http://localhost:5173/', testers: [{ ticked: true, name: expect.stringMatching(/codex/i),
+            line: expect.stringContaining(t('reviewWalkthrough.start.tryIt.sizeCount', { count: 2 })) }] }));
+        const filledIn = shown();
+        await screen.pressByTestIdAsync('review-start-footer-start');
+        await waitFor(() => expect(relayedReviewStarts).toMatchObject([{ steps: [{ kind: 'try', instructions: 'Save and reload.',
+            reviewers: [{ kind: 'model' }], tryIt: { app: { url: 'http://localhost:5173/' } } }] }]));
+        if (outcome === 'accepted') {
+            // The sheet makes way for the Review page, where the test runs.
+            await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId })));
+            expect(whatToCheck()).toBeNull();
+            expect(unsentWords()).toBe('');
+        } else {
+            await waitFor(() => expect(screen.getTextContent()).toContain(t('errors.permissionDenied')));
+            expect(whatToCheck()?.props.value).toBe('Save and reload.');
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('review-execution-run-launch-cancel');
+            await waitFor(() => expect(whatToCheck()).toBeNull());
+            expect(unsentWords()).toBe('Save and reload.');
+            asked = {};
+            await openSheet();
+            // Everything chosen before is in sight again, and it is what starts. The Agent's name is read anew.
+            await waitFor(() => expect(shown()).toEqual(filledIn));
+            await waitFor(() => expect(screen.findByTestId('review-start-footer-start')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('review-start-footer-start');
+            await waitFor(() => expect(relayedReviewStarts).toHaveLength(2));
+            expect(relayedReviewStarts[1]!.steps).toEqual(relayedReviewStarts[0]!.steps);
+        }
+        expect(getSessionDraftDocumentField(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath('review', 'text'))?.value).toBe('Check the migration');
+    });
+    it.each([
+        ['a commit', { kind: 'commit', commit: 'd'.repeat(40) }],
+        ['a branch against its base', { kind: 'branch', base: 'main', head: 'feature/selected' }],
+    ] as const)('starts Run QA on %s chosen in a Project\'s Changes, in the sheet', async (_name, chosen) => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { WorkspaceScmReviewDetailsView } = await import('@/components/projects/panes/details/views/WorkspaceScmReviewDetailsView');
+        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
+        const capturedSources: unknown[] = [];
+        const fallback = transport.call.getMockImplementation()!;
+        transport.call.mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return fallback(request);
+            const source = ScmComparisonCaptureInputSchema.parse(request.payload).source ?? chosen;
+            capturedSources.push(source);
+            return ScmComparisonCaptureOutputSchema.parse({ success: true, metadata: { source, sourceKey: capturedBranchComparisonId },
+                comparison: { id: capturedBranchComparisonId, source, repository: { rootPath: '/repo' }, endpoints: { before: 'before-head', after: 'after-head' },
+                    inventory: { state: 'complete', reasons: [], files: [{ path: 'src/chosen.ts', changeKind: 'modified', binary: false, generated: false,
+                        lockfile: false, linesAdded: 1, linesRemoved: 1, occurrences: [], evidence: { state: 'available',
+                            unifiedDiff: 'diff --git a/src/chosen.ts b/src/chosen.ts\n--- a/src/chosen.ts\n+++ b/src/chosen.ts\n@@ -1 +1 @@\n-before\n+after\n' } }] } } });
+        });
+        const scopeId = 'project:run-qa';
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        function Control() { pane = useAppPaneScope(scopeId); return null; }
+        await mount({}, () => <ModalProvider><AppPaneProvider><Control />
+            <WorkspaceScmReviewDetailsView scopeId={scopeId} machineId="machine_1" rootPath="/repo" comparison={chosen} view="files" serverId={serverId} />
+        </AppPaneProvider></ModalProvider>);
+        // Supply the viewport's measured demand at the renderer boundary.
+        await act(async () => { screen.findByType(WorkspaceScmReviewBody).props.onVisibleFileRowCountChange(2); });
+        await waitFor(() => expect(screen.findByType(WorkspaceScmReviewBody).props).toMatchObject({ fileCount: 1, reviewDisabled: false }));
+        const { scopeLabel } = screen.findByType(WorkspaceScmReviewBody).props;
+        const isRunQa = (item: { testID?: string }) => item.testID === 'scm-comparison-run-qa';
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items.some(isRunQa))!;
+        await act(async () => { menu.props.onSelect(menu.props.items.find(isRunQa).id); });
+        await waitFor(() => expect(screen.findByTestId('review-start-subject-field')).not.toBeNull());
+        expect(pane.scopeState?.details?.tabs ?? []).toEqual([]);
+        expect(screen.findByTestId('review-start-subject-field')!.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ')).toContain(scopeLabel);
+        await selectEngine(agentRows().find(row => row.testID === 'contextual-start-agent:codex')!.id);
+        await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+        await waitFor(() => expect(screen.findByTestId('review-start-footer-start')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('review-start-footer-start');
+        await waitFor(() => expect(relayedReviewStarts).toMatchObject([{ comparisonId: capturedBranchComparisonId, cwd: '/repo',
+            steps: [{ kind: 'try', reviewers: [{ kind: 'model' }], tryIt: { app: { url: 'http://localhost:5173/' } } }] }]));
+        expect(relayedReviewStarts[0]?.sessionId ?? null).toBeNull();
+        expect(capturedSources[0]).toMatchObject(chosen);
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId })));
+        expect(screen.findByTestId('review-start-subject-field')).toBeNull();
+        // The ordinary Review of the same comparison keeps its pane.
+        await screen.pressByTestIdAsync('scm-comparison-start-review');
+        expect(pane.scopeState?.details?.tabs.map(tab => tab.kind)).toEqual(['executionRunLauncher']);
     });
     async function featureSuggestionFixture(empty = false) {
         const { ReviewStartBody } = await import('./ReviewStartBody');

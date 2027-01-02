@@ -57,6 +57,9 @@ import { Modal } from '@/modal';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useSessionScmDiffSummaryBinding';
 import { createComparisonReviewExecutionRunDraftDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
+import type { ComparisonReviewDraftInput } from '@/components/sessions/runs/launcher/useComparisonReviewDraft';
+import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 import { WorkspaceCommitsView } from '@/components/projects/scm/WorkspaceCommitsView';
 import { ScmComparisonProposeCommits } from '@/components/sessions/files/comparison/ScmComparisonBar';
 import { readSessionScmReviewTarget } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -358,16 +361,25 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
         : { machineId: props.machineId, cwd: props.rootPath }, pendingComparison && !props.workspace ? comparison : null, 'commitPlan', props.serverId, bound.restoration);
     const startedReviewRunIds = Array.isArray(persistedReviewTabState?.reviewRunIds)
         ? persistedReviewTabState.reviewRunIds.filter((id): id is string => typeof id === 'string') : null;
+    // What both starts from this page read: exactly the comparison it shows.
+    const readShownComparison = (): ComparisonReviewDraftInput => ({
+        originRunId: displayedSelector.kind === 'revisionRange' && !props.host.sessionId ? props.originRunId : undefined,
+        cwd: props.rootPath, comparison: displayedSelector, scopeLabel,
+        scopeDetail: capturedFileCount === null ? scopeDetail : t('scmComparison.fileCount', { count: capturedFileCount }),
+        defaultWalkthrough: Boolean(props.host.sessionId),
+    });
+    const openStart = useOpenExecutionRunLauncherDraft();
+    const startRunQa = useEventCallback(() => {
+        if (props.workspace || !bound.scope || !bound.machine || !bound.isCurrent()) return;
+        void openStart(reviewQaStartSeed({ scope: bound.scope, sessionId: null,
+            workspace: { machineId: props.machineId, cwd: props.rootPath }, comparisonReview: readShownComparison() }));
+    });
     const startReview = useEventCallback(() => {
         if (props.workspace || !bound.scope || !bound.machine || !bound.isCurrent()) return;
-        const originRunId = displayedSelector.kind === 'revisionRange' && !props.host.sessionId
-            ? props.originRunId : undefined;
+        const shown = readShownComparison();
         pane.openDetailsTab(createComparisonReviewExecutionRunDraftDetailsTab({
-            originRunId,
-            cwd: props.rootPath, comparison: displayedSelector, scopeLabel,
-            scopeDetail: capturedFileCount === null ? scopeDetail : t('scmComparison.fileCount', { count: capturedFileCount }),
-            defaultWalkthrough: Boolean(props.host.sessionId),
-            origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ comparison, view, explain, evidenceSessionId: props.evidenceSessionId, originRunId }) },
+            ...shown,
+            origin: { scopeId: props.scopeId, tab: createSessionScmReviewDetailsTab({ comparison, view, explain, evidenceSessionId: props.evidenceSessionId, originRunId: shown.originRunId }) },
         }, props.host.sessionId ? undefined : { machineId: props.machineId, cwd: props.rootPath },
         props.host.sessionId ?? undefined), { intent: 'preview', start: true });
     });
@@ -475,6 +487,8 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                 views={props.workspace ? MANAGED_REVIEW_VIEWS : pendingComparison ? PENDING_REVIEW_VIEWS : CAPTURED_REVIEW_VIEWS}
                 commitsCount={commitPlan?.outputs?.commitPlan?.value?.groups.length ?? null}
                 onStartReview={startReview} reviewDisabled={reviewDisabled}
+                // A Session's comparison is tried from that Session, whose menu has its own Run QA.
+                onRunQa={props.host.sessionId ? undefined : startRunQa}
                 reviewDisabledReason={reviewDisabledReason}
                 onProposeCommits={!props.workspace && pendingComparison ? onProposeCommits : undefined}
                 proposeCommits={proposeCommits}

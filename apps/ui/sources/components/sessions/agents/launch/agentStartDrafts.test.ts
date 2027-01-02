@@ -119,6 +119,10 @@ describe('projectAgentStartDrafts', () => {
             { key: 'conversation', tabKey: null, intent: null, roleId: null, active: false },
             { key: 'plan:role_a', tabKey: null, intent: 'plan', roleId: 'role_a', active: false },
         ]);
+        expect(projectAgentStartDrafts(null, ['run-qa', 'review'])).toEqual([
+            { key: 'run-qa', tabKey: null, intent: 'review', roleId: null, runQa: true, active: false },
+            { key: 'review', tabKey: null, intent: 'review', roleId: null, active: false },
+        ]);
         expect(projectAgentStartDrafts(null, ['conversation'])).toEqual([
             { key: 'conversation', tabKey: null, intent: null, roleId: null, active: false },
         ]);

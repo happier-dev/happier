@@ -276,7 +276,7 @@ it('opens Search with legacy gates off while honoring individual command opt-out
     }
 });
 
-it.each(['checkout', 'idle', 'focus'] as const)('opens Text in files from the presented Project: %s', async contract => {
+it.each(['checkout', 'idle', 'focus', 'run-qa'] as const)('opens Search from the presented Project, for its files and for Run QA: %s', async contract => {
     const restoreLocks = installBrowserStorageLockBoundary();
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://project-text-search.test',
         serverIdentityId: 'srv_project_text_search', accountId: 'alice', currentAccount: true,
@@ -291,6 +291,7 @@ it.each(['checkout', 'idle', 'focus'] as const)('opens Text in files from the pr
     const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
     const { resolveKeyboardPlatform } = await import('@/keyboard/runtime');
     const { t } = await import('@/text');
+    const { Modal } = await import('@/modal');
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -318,13 +319,33 @@ it.each(['checkout', 'idle', 'focus'] as const)('opens Text in files from the pr
         container.querySelector<HTMLButtonElement>('button')!.focus();
         const command = ['macos', 'ios'].includes(resolveKeyboardPlatform());
         await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'H', code: 'KeyH', altKey: !command, metaKey: command, shiftKey: true, bubbles: true, cancelable: true,
+            ...(contract === 'run-qa' ? { key: 'k', code: 'KeyK', ctrlKey: !command } : { key: 'H', code: 'KeyH', altKey: !command, shiftKey: true }),
+            metaKey: command, bubbles: true, cancelable: true,
         })));
         const host = () => document.querySelector('[data-testid="universal-search-host"]');
         await vi.waitFor(() => expect(host()).not.toBeNull());
         if (contract === 'checkout') await vi.waitFor(() => expect(host()!.textContent).toContain('Search project'));
         if (contract === 'idle') expect(host()!.textContent).not.toContain(t('selectionList.emptyMatch'));
         if (contract === 'focus') expect(document.activeElement).toBe(host()!.querySelector('input'));
+        if (contract === 'run-qa') {
+            const runQa = t('reviewWalkthrough.start.tryIt.runQa');
+            const input = host()!.querySelector('input')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, runQa);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await vi.waitFor(() => expect(document.getElementById(input.getAttribute('aria-activedescendant') ?? '')?.textContent).toContain(runQa));
+            // The sheet has its own journeys; here it only matters which folder it is opened with.
+            const sheet = vi.spyOn(Modal, 'show').mockReturnValue('');
+            try {
+                await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
+                })));
+                await vi.waitFor(() => expect(sheet).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+                    sessionId: null, workspace: { machineId: 'studio', cwd: '/repo' },
+                }) })));
+            } finally { sheet.mockRestore(); }
+        }
     } finally {
         await act(async () => root.unmount());
         container.remove();

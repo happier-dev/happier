@@ -364,6 +364,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     roleId?: string | null;
     /** The Subagent row of this Session's crew a delegated task starts as. Its own Setup runs until the person picks an Agent. */
     crewRowId?: string | null;
+    /** The Session's Run QA sheet, whose unsent work is kept apart from the ordinary Review's. */
+    runQa?: boolean;
     /** What the tab calls this start ("Second opinion"); the heading says the same, never a second name. */
     heading?: string | null;
     /**
@@ -466,6 +468,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         crewRowId: props.crewRowId,
         discussionCorrelationId: props.launchOrigin?.draftCorrelationId,
         comparisonReview: props.comparisonReview ?? undefined,
+        runQa: props.runQa,
     });
     const launcherDraft = useExecutionRunLauncherDraft({
         lifetime: accountLifetime,

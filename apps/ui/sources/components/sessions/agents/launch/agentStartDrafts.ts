@@ -26,11 +26,15 @@ export type AgentStartDraft = Readonly<{
     /** The Subagent row of the Session's crew this delegated task starts as. */
     crewRowId?: string;
     comparison?: true;
+    /** The Session's Run QA, which opens in its sheet instead of a tab. */
+    runQa?: true;
     /** The tab the person is looking at. */
     active: boolean;
 }>;
 
 const CREW_ROW_KEY = 'crew-row:';
+/** Where the Session's Run QA sheet keeps its unsent work, apart from the ordinary Review's. */
+export const RUN_QA_DRAFT_KEY = 'run-qa';
 
 /**
  * Where a launcher keeps its unsent text on the Session's draft: the start's intent (a plain
@@ -43,7 +47,10 @@ export function executionRunLauncherDraftKey(start: Readonly<{
     crewRowId?: string | null;
     discussionCorrelationId?: string | null;
     comparisonReview?: ComparisonReviewDraftInput | null;
+    /** The Session's Run QA sheet. */
+    runQa?: boolean;
 }>): string {
+    if (start.runQa) return RUN_QA_DRAFT_KEY;
     if (start.discussionCorrelationId) return `discussion:${start.discussionCorrelationId}`;
     if (start.comparisonReview) {
         const { cwd, comparison, comparisonId } = start.comparisonReview;
@@ -55,7 +62,8 @@ export function executionRunLauncherDraftKey(start: Readonly<{
 }
 
 /** The start a retained launcher draft key names; `null` for a Discussion draft (its selection owns it) or an unknown key. */
-function readRetainedStart(key: string): Pick<AgentStartDraft, 'intent' | 'roleId' | 'crewRowId' | 'comparison'> | null {
+function readRetainedStart(key: string): Pick<AgentStartDraft, 'intent' | 'roleId' | 'crewRowId' | 'comparison' | 'runQa'> | null {
+    if (key === RUN_QA_DRAFT_KEY) return { intent: 'review', roleId: null, runQa: true };
     if (key.startsWith(CREW_ROW_KEY)) {
         const crewRowId = key.slice(CREW_ROW_KEY.length);
         return crewRowId ? { intent: 'delegate', roleId: null, crewRowId } : null;

@@ -1169,6 +1169,22 @@ describe('buildCommandPaletteCommands', () => {
     expect(createSessionActionDraftSpy).toHaveBeenCalled();
   });
 
+  it.each(['Run QA', 'Start a review'])('starts %s from a Project in that Project\'s folder', async title => {
+    mockedState = { profileScope: { serverId: 'home-b', accountId: 'account-b' }, settings: buildSettingsWithExecutionRunsEnabled() };
+    const openExecutionRunDraft = vi.fn();
+    const commands = buildCommandPaletteCommands({
+      sessionsById: {}, isDev: false, activeSessionId: null,
+      features: { executionRunsEnabled: true, voiceEnabled: false },
+      projectPlace: { machineId: 'studio', cwd: '/repo' },
+      nav: { openExecutionRunDraft, push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: async () => {},
+    });
+    await commands.find(command => command.title === title)!.action();
+    expect(openExecutionRunDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: null, actionId: 'review.start', workspace: { machineId: 'studio', cwd: '/repo' },
+    }));
+  });
+
   it('offers Voice controls through Actions and captures the current attempt when invoked', async () => {
     const calls: Array<{ actionId: string; input: unknown }> = [];
     mockedState = { settings: {} };

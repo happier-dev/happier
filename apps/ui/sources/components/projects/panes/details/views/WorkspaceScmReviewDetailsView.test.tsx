@@ -50,6 +50,14 @@ async function renderMeasuredReview(element: React.ReactElement) {
     return screen;
 }
 
+/** Chooses Run QA in the comparison's own menu. */
+async function chooseRunQa(screen: Awaited<ReturnType<typeof fixture.render>>) {
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { testID?: string }) => item.testID === 'scm-comparison-run-qa'))!;
+    const row = menu.props.items.find((item: { testID?: string }) => item.testID === 'scm-comparison-run-qa');
+    await act(async () => { menu.props.onSelect(row.id); });
+}
+
 async function mountWithRows(kind: 'exact' | 'missing' | 'ambiguous') {
     const grants: unknown[] = [];
     const snapshot = fileViewSnapshot({ rootPath: '/repo' });
@@ -434,6 +442,26 @@ describe('WorkspaceScmReviewDetailsView', () => {
         expect(opened?.resource).toHaveProperty('sessionId', null);
         expect(fixture.requests.some(request => request.targetId === 's1')).toBe(false);
     });
+    it('opens Run QA on the uncommitted changes of a Project as the sheet, without a Start pane', async () => {
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request =>
+            request.method === 'scm.status.snapshot' ? { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo', entries: CHANGED_ENTRIES }) } : undefined });
+        fixture.storage.setState({ sessions: {} });
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { Modal } = await import('@/modal');
+        const show = vi.mocked(Modal.show);
+        show.mockClear();
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        function Control() { pane = useAppPaneScope('project:wr'); return null; }
+        const screen = await renderMeasuredReview(<><Control /><WorkspaceScmReviewDetailsView scopeId="project:wr"
+            machineId="m1" serverId={fixture.home.id} rootPath="/repo" /></>);
+        await chooseRunQa(screen);
+        await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        expect(show.mock.lastCall![0].props).toMatchObject({ sessionId: null, serverId: getActiveServerAccountScope()!.serverId,
+            workspace: { machineId: 'm1', cwd: '/repo' }, draft: { steps: [{ kind: 'try' }] },
+            comparisonReview: { cwd: '/repo', comparison: { kind: 'workingTree' } } });
+        expect(pane.scopeState?.details?.tabs ?? []).toEqual([]);
+    });
     it('says a remote workspace is reviewed from a Session in it instead of a bare refusal', async () => {
         const rootPath = '/home/member/review-remote';
         const serverUrl = 'https://managed-review-start.test';
@@ -459,6 +487,9 @@ describe('WorkspaceScmReviewDetailsView', () => {
         expect(screen.findByTestId('scm-comparison-bar')).toBeTruthy();
         expect(screen.findByTestId('scm-comparison-start-review')).toBeNull();
         expect(screen.findByTestId('scm-comparison-propose-commits')).toBeNull();
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        expect(screen.findAllByType(DropdownMenu).flatMap(node => node.props.items)
+            .filter((item: { testID?: string }) => item.testID === 'scm-comparison-run-qa')).toEqual([]);
     });
     it('captures separately authorized Session evidence with Session qualification on its admitted Machine', async () => {
         const captured = { id: 'session-evidence', source: { kind: 'session' as const, sessionId: 's1' },

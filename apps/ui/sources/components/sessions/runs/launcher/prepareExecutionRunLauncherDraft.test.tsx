@@ -7,14 +7,17 @@ import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDr
 import { resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
 import { executeSessionComposerResolution } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
-import { useExecutionRunLauncherDraft } from './useExecutionRunLauncherDraft';
+import { readRetainedRunQaWords, useExecutionRunLauncherDraft } from './useExecutionRunLauncherDraft';
 import { prepareExecutionRunLauncherDraft } from './prepareExecutionRunLauncherDraft';
 import { useOpenExecutionRunLauncherDraft } from './useOpenExecutionRunLauncherDraft';
+// The sheet is loaded at the first press; here it loads with the file, so no wait depends on how busy the computer is.
+import './reviewExecutionRunLaunchSelection';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storageStore';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -22,7 +25,31 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const scope = { serverId: 'seed-home', accountId: 'seed-account' };
 afterEach(async () => { await standardCleanup(); resetSessionDraftRepositoryForTests(); });
 
-it.each([undefined, 'Check keyboard focus.'])('hands /qa to the Review sheet without deleting the Session draft (existing Review: %s)', async existingReviewText => {
+/** The signed-in Account every start of this file belongs to. */
+function activateAccount() {
+    const previousScope = storage.getState().profileScope;
+    const previousRuntime = getAppliedActiveServerSnapshot();
+    const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+    publishAppliedActiveServerSnapshot({ ...previousRuntime, serverId: scope.serverId }, true);
+    storage.setState({ profileScope: scope });
+    vi.mocked(Modal.show).mockClear();
+    vi.mocked(Modal.hide).mockClear();
+    return () => {
+        storage.setState({ profileScope: previousScope });
+        publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable);
+    };
+}
+
+/** What the Session's Run QA sheet opens with, read through the form's own draft. */
+async function readRunQaSteps(sessionId: string) {
+    const form = await renderHook(() => useExecutionRunLauncherDraft({ lifetime: { scope, isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }) }, sessionId, draftKey: 'run-qa', createDefaultInput: () => ({}) }));
+    const steps = form.getCurrent().actionInput.steps;
+    await form.unmount();
+    return steps;
+}
+
+it.each([undefined, 'Check keyboard focus.'])('hands /qa to the Run QA sheet and leaves every other unsent start alone (existing Review: %s)', async existingReviewText => {
     const sessionId = 's1';
     const address = { kind: 'session' as const, sessionId };
     const write = (patch: Parameters<typeof writeExistingSessionDraft>[0]['patch']) =>
@@ -31,6 +58,8 @@ it.each([undefined, 'Check keyboard focus.'])('hands /qa to the Review sheet wit
     write({ text: input, executionRunLauncher: { key: 'plan', patch: { text: 'Keep my plan draft' } } });
     if (existingReviewText) write({ executionRunLauncher: { key: 'review', patch: { text: existingReviewText } } });
     const deletions: Promise<boolean>[] = [];
+    const restore = activateAccount();
+    const hook = await renderHook(() => useOpenExecutionRunLauncherDraft());
     const action = { execute: vi.fn() };
     expect(await executeSessionComposerResolution({
         resolved: resolveSessionComposerSend({ input, executionRunsEnabled: true, sessionId }),
@@ -42,35 +71,60 @@ it.each([undefined, 'Check keyboard focus.'])('hands /qa to the Review sheet wit
             // The Session composer starts the repository deletion without awaiting storage.
             deletions.push(Promise.resolve().then(() => deleteSessionDraft({ scope, address })));
         },
-        openExecutionRunDraft: seed => {
-            if (seed.sessionId !== null) prepareExecutionRunLauncherDraft({ ...seed, sessionId: seed.sessionId });
-        },
+        openExecutionRunDraft: hook.getCurrent(),
         trackMessageSent: vi.fn(), navigateToRuns: vi.fn(), modalAlert: vi.fn(),
     })).toBe(true);
     await Promise.all(deletions);
+    try {
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        expect(vi.mocked(Modal.show).mock.calls[0]?.[0]).toMatchObject({ props: { sessionId, serverId: scope.serverId } });
+    } finally { await hook.unmount(); restore(); }
+    expect(await readRunQaSteps(sessionId)).toEqual([expect.objectContaining({ kind: 'try', instructions: 'Save and reload.' })]);
     const draft = getSessionDraftSnapshot(scope, address)?.document;
-    expect(getSessionDraftDocumentField(draft ?? null, executionRunLauncherDraftFieldPath('review', 'text'))?.value).toBe(
-        existingReviewText ? `${existingReviewText}\n\nSave and reload.` : 'Save and reload.',
-    );
+    expect(getSessionDraftDocumentField(draft ?? null, executionRunLauncherDraftFieldPath('review', 'text'))?.value).toBe(existingReviewText);
     expect(readSessionLauncherDraftPreviewFromDraft(draft, 'plan')).toBe('Keep my plan draft');
     expect(getSessionDraftDocumentField(draft ?? null, { kind: 'composer', field: 'text' })?.value ?? '').toBe('');
 });
 
-it.each([undefined, 'https://example.test/qa'])('applies the Try it prefill with address %s while keeping unsent instructions', async address => {
+it('opens Run QA from a Session as the sheet, and keeps what was filled in when it is opened again', async () => {
     const sessionId = 's1';
-    writeExistingSessionDraft({ scope, sessionId, patch: {
-        executionRunLauncher: { key: 'review', patch: { text: 'Keep my unsent instructions' } },
-    } });
-    const seed = reviewQaStartSeed({ scope, sessionId, address });
-    if (seed.sessionId === null) throw new Error('Expected a Session launcher');
-    prepareExecutionRunLauncherDraft({ ...seed, sessionId: seed.sessionId });
-    const hook = await renderHook(() => useExecutionRunLauncherDraft({ lifetime: { scope, isCurrent: () => true,
-        onRetire: () => ({ dispose() {} }) }, sessionId, draftKey: 'review', createDefaultInput: () => ({}) }));
-    expect(hook.getCurrent().actionInput.steps).toEqual([expect.objectContaining({
-        kind: 'try', ...(address ? { tryIt: expect.objectContaining({ app: { url: address } }) } : {}),
-    })]);
-    expect(readSessionLauncherDraftPreviewFromDraft(getSessionDraftSnapshot(scope, { kind: 'session', sessionId })?.document, 'review'))
-        .toBe('Keep my unsent instructions');
+    const restore = activateAccount();
+    const paneScopeId = createSessionPaneScopeId(sessionId, scope.serverId, null);
+    const hook = await renderHook(() => ({ open: useOpenExecutionRunLauncherDraft(), pane: useAppPaneScope(paneScopeId) }),
+        { wrapper: ({ children }) => <AppPaneProvider>{children}</AppPaneProvider> });
+    const open = (start: Readonly<{ instructions?: string; address?: string }> = {}) =>
+        act(async () => hook.getCurrent().open(reviewQaStartSeed({ scope, sessionId, ...start })));
+    try {
+        await open({ instructions: 'Save and reload.' });
+        expect(Modal.show).toHaveBeenCalledOnce();
+        expect(hook.getCurrent().pane.scopeState?.details?.tabs ?? []).toEqual([]);
+        await open();
+        expect(await readRunQaSteps(sessionId)).toEqual([expect.objectContaining({ kind: 'try', instructions: 'Save and reload.' })]);
+        await open({ instructions: 'Then sign out.', address: 'https://example.test/qa' });
+        expect(await readRunQaSteps(sessionId)).toEqual([expect.objectContaining({ kind: 'try',
+            instructions: 'Save and reload.\n\nThen sign out.',
+            tryIt: expect.objectContaining({ app: { url: 'https://example.test/qa' }, targets: [expect.objectContaining({ kind: 'browser' })] }) })]);
+        // What is still unsent there is what Work lists.
+        expect(readRetainedRunQaWords(getSessionDraftSnapshot(scope, { kind: 'session', sessionId })?.document ?? null))
+            .toBe('Save and reload. Then sign out.');
+    } finally { await hook.unmount(); restore(); }
+});
+
+it.each(['Session', 'Project'] as const)('opens Run QA for a %s of another connected Home with that Home\'s own Account', async owner => {
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://connected-run-qa.test',
+        serverIdentityId: 'srv_connected_run_qa', accountId: 'connected-account' });
+    const resolution = await resolveServerCredentialAccountScope(connection.home.id);
+    const connected = resolution.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(resolution) : null;
+    if (!connected) throw new Error('Expected the connected Home Account');
+    const restore = activateAccount();
+    const hook = await renderHook(() => useOpenExecutionRunLauncherDraft(), { wrapper: ({ children }) => <AppPaneProvider>{children}</AppPaneProvider> });
+    try {
+        await act(async () => hook.getCurrent()(reviewQaStartSeed({ scope: connected.scope,
+            ...(owner === 'Session' ? { sessionId: 's1' } : { sessionId: null, workspace: { machineId: 'm1', cwd: '/repo' } }) })));
+        expect(Modal.show).toHaveBeenCalledOnce();
+        expect(vi.mocked(Modal.show).mock.lastCall![0].props).toMatchObject({ serverId: connected.scope.serverId, sessionId: owner === 'Session' ? 's1' : null });
+    } finally { await hook.unmount(); restore(); await connection.dispose(); }
 });
 
 it('opens a Review and Try it draft with separate reviewer and tester steps', async () => {
@@ -132,17 +186,11 @@ it('opens the form without touching a kept draft when nothing was prefilled', as
 });
 
 it('opens global Review authoring in the existing modal and closes it when its Account retires', async () => {
-    const previousScope = storage.getState().profileScope;
-    const previousRuntime = getAppliedActiveServerSnapshot();
-    const previousAvailable = isAppliedActiveServerRuntimeAvailable();
-    publishAppliedActiveServerSnapshot({ ...previousRuntime, serverId: scope.serverId }, true);
-    storage.setState({ profileScope: scope });
+    const restore = activateAccount();
     const hook = await renderHook(() => useOpenExecutionRunLauncherDraft());
     const input = buildExecutionRunActionDraftInputForUi({ actionId: 'review.start', sessionId: null,
         extra: { target: { kind: 'detached' } } });
     try {
-        vi.mocked(Modal.show).mockClear();
-        vi.mocked(Modal.hide).mockClear();
         await act(async () => hook.getCurrent()(reviewQaStartSeed({ scope, sessionId: null,
             exploreApp: { machineId: 'qa-machine', cwd: '/checkout/ledger' }, address: 'http://localhost:5173',
             instructions: 'Start with payments.' })));
@@ -159,7 +207,6 @@ it('opens global Review authoring in the existing modal and closes it when its A
         expect(Modal.hide).toHaveBeenCalledWith('modal-id');
     } finally {
         await hook.unmount();
-        storage.setState({ profileScope: previousScope });
-        publishAppliedActiveServerSnapshot(previousRuntime, previousAvailable);
+        restore();
     }
 });

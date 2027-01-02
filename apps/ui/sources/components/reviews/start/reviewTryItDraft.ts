@@ -39,6 +39,19 @@ export function isStartedReviewStep(step: ReviewDraftStep): step is ReviewStepV1
   return !isReviewTryItStep(step) || step.tryIt.app !== undefined;
 }
 
+/** Only testers, no reviewer: what every surface calls Run QA. */
+export function isRunQaReviewInput(input: Readonly<Record<string, unknown>> | undefined): boolean {
+  const steps = input?.steps;
+  return Array.isArray(steps) && steps.length > 0
+    && steps.every((step: unknown) => step !== null && typeof step === 'object' && 'kind' in step && step.kind === 'try');
+}
+
+/** The person's words, asked of the first step unless that step already asks something. */
+export function askFirstReviewStep<Step extends Readonly<{ instructions?: string | undefined }>>(steps: readonly Step[], words: string): readonly Step[] {
+  const [first, ...rest] = steps;
+  return !first || !words.trim() || first.instructions?.trim() ? steps : [{ ...first, instructions: words.trim() }, ...rest];
+}
+
 export function createReviewTryItStep(): ReviewTryItStep {
   return { kind: 'try', reviewers: [], instructions: '', tryIt: { targets: [sizeTarget(REVIEW_TRY_IT_DEFAULT_SIZE)] } };
 }

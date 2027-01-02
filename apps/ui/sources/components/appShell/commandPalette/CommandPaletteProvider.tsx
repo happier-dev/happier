@@ -99,7 +99,8 @@ import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRow
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
-function readScriptCheckout(sessionId: string | null, requestedScope?: UniversalSearchScopeSeed): WorkspaceAddressV1 | null {
+/** The folder on a computer that the page in front works in; a managed workspace has none. */
+function readPresentedCheckout(sessionId: string | null, requestedScope?: UniversalSearchScopeSeed): Readonly<{ serverId: string; machineId: string; rootPath: string }> | null {
     const projectScope = !requestedScope ? readShellColumnActionOwner('main')?.searchScope : null;
     const machine = sessionId ? readMachineControlTargetForSession(sessionId) : null;
     const session = sessionId ? storage.getState().sessions[sessionId] : null;
@@ -108,12 +109,23 @@ function readScriptCheckout(sessionId: string | null, requestedScope?: Universal
     } : null);
     if (!scope?.serverId || !scope.machineId || !scope.rootPath || ('workspace' in scope && scope.workspace)) return null;
     if ('accountId' in scope && scope.accountId && scope.accountId !== storage.getState().profileScope?.accountId) return null;
-    const ref = findWorkspaceRefByScope(readProjectWorkspaceRefs(storage.getState()), {
-        serverId: scope.serverId, machineId: scope.machineId, rootPath: scope.rootPath,
-    });
+    return { serverId: scope.serverId, machineId: scope.machineId, rootPath: scope.rootPath };
+}
+
+function readScriptCheckout(sessionId: string | null, requestedScope?: UniversalSearchScopeSeed): WorkspaceAddressV1 | null {
+    const checkout = readPresentedCheckout(sessionId, requestedScope);
+    const ref = checkout && findWorkspaceRefByScope(readProjectWorkspaceRefs(storage.getState()), checkout);
     if (!ref) return null;
     const address = workspaceAddressFromRefV2(ref);
     return address.kind === 'managed' ? null : address;
+}
+
+/** Where a start without a Session begins: the Project in front, while it lives on the Home the start goes to. */
+function readProjectStartPlace(requestedScope?: UniversalSearchScopeSeed): Readonly<{ machineId: string; cwd: string }> | undefined {
+    const checkout = readPresentedCheckout(null, requestedScope);
+    return checkout && resolveServerProfileScopeIdForIdentifier(checkout.serverId)
+        === resolveServerProfileScopeIdForIdentifier(storage.getState().profileScope?.serverId ?? null)
+        ? { machineId: checkout.machineId, cwd: checkout.rootPath } : undefined;
 }
 
 async function openScripts(workspace: WorkspaceAddressV1, runLastScript = false) {
@@ -412,6 +424,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         const listTarget = sessionActionTargets[0];
         const scriptCheckout = readScriptCheckout(requestedActiveSessionId, requestedScope);
         return buildCommandPaletteCommands({
+            projectPlace: requestedActiveSessionId ? undefined : readProjectStartPlace(requestedScope),
             sessionsById: storage.getState().sessions,
             includeRecentSessions,
             isDev: __DEV__ === true,

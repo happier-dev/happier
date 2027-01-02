@@ -12,11 +12,16 @@ import { useExecutionRunLauncherDraft } from '@/components/sessions/runs/launche
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
+import { Modal } from '@/modal';
 import { SessionReviewSuggestion } from './SessionReviewSuggestion';
+// The sheet is loaded at the first press; here it loads with the file, so no wait depends on how busy the computer is.
+import '@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -126,9 +131,9 @@ describe('SessionReviewSuggestion after a turn that changed the interface', () =
         const offers = () => ['try', 'review-and-try', 'try-habit', 'review', 'habit']
             .filter(offer => screen.findHostByTestId(`session-review-suggestion:${offer}`) !== null);
         /** The steps the start form opens with, read through the form's own draft. */
-        const openedSteps = async () => {
+        const openedSteps = async (draftKey: string) => {
             const lifetime = captureActiveServerAccountScopeLifetime()!;
-            const form = await renderHook(() => useExecutionRunLauncherDraft({ lifetime, sessionId, draftKey: 'review', createDefaultInput: () => ({}) }));
+            const form = await renderHook(() => useExecutionRunLauncherDraft({ lifetime, sessionId, draftKey, createDefaultInput: () => ({}) }));
             const steps = form.getCurrent().actionInput.steps as readonly { kind: string }[] | undefined;
             await form.unmount();
             return steps?.map(step => step.kind);
@@ -155,11 +160,13 @@ describe('SessionReviewSuggestion after a turn that changed the interface', () =
         } finally { await view.dispose(); }
     });
 
-    it.each([['try', ['try']], ['review-and-try', ['review', 'try']]] as const)('opens the start form from %s with its steps', async (offer, steps) => {
+    it.each([['try', 'run-qa', ['try'], 1], ['review-and-try', 'review', ['review', 'try'], 0]] as const)('opens the start form from %s with its steps, Run QA as the sheet', async (offer, draftKey, steps, sheets) => {
         const view = await openSession(`opens-${offer}`, [{ turnId: 'latest', paths: ['src/Page.tsx'] }]);
+        vi.mocked(Modal.show).mockClear();
         try {
             await view.screen.pressByTestIdAsync(`session-review-suggestion:${offer}`);
-            expect(await view.openedSteps()).toEqual(steps);
+            expect(await view.openedSteps(draftKey)).toEqual(steps);
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(sheets));
         } finally { await view.dispose(); }
     });
 

@@ -10,18 +10,22 @@ import { executionRunLauncherDraftKey } from '@/components/sessions/agents/launc
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readKnownRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
+import { askFirstReviewStep, isReviewTryItStep, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
+import type { ComparisonReviewDraftInput } from './useComparisonReviewDraft';
 import { createExecutionRunLauncherDetailsTab, resolveExecutionRunLauncherIntentForAction } from './executionRunLauncherModel';
 
 export type ExecutionRunLauncherDraftSeed = Readonly<{ scope: ServerAccountScope }> & (
     /** `input` prefills the form. A seed without instructions keeps the person's draft text. */
-    | Readonly<{ sessionId: string; actionId: ActionId; input?: Record<string, unknown>; appendInstructions?: true }>
+    | Readonly<{ sessionId: string; actionId: ActionId; input?: Record<string, unknown> }>
     | Readonly<{ sessionId: null; actionId: 'review.start'; input: Record<string, unknown>;
-        workspace?: Readonly<{ machineId: string; cwd: string; workspaceId?: string }> }>
+        workspace?: Readonly<{ machineId: string; cwd: string; workspaceId?: string }>;
+        /** The comparison chosen where this starts: it is what the start reads, so its Changes aren't asked. */
+        comparisonReview?: ComparisonReviewDraftInput }>
 );
 
 /** The Review start sheet with no Session: what every global "Start a review" entry opens. */
-export function detachedReviewStartSeed(scope: ServerAccountScope): ExecutionRunLauncherDraftSeed {
-    return { scope, sessionId: null, actionId: 'review.start', input: buildExecutionRunActionDraftInputForUi({
+export function detachedReviewStartSeed(scope: ServerAccountScope, workspace?: Readonly<{ machineId: string; cwd: string }>): ExecutionRunLauncherDraftSeed {
+    return { scope, sessionId: null, actionId: 'review.start', ...(workspace ? { workspace } : {}), input: buildExecutionRunActionDraftInputForUi({
         actionId: 'review.start', sessionId: null, instructions: '', extra: { target: { kind: 'detached' } } }) };
 }
 
@@ -38,17 +42,9 @@ export function prepareExecutionRunLauncherDraft(seed: ExecutionRunLauncherDraft
     const roleId = typeof seed.input.roleId === 'string' ? seed.input.roleId : null;
     const instructions = typeof seed.input.instructions === 'string' ? seed.input.instructions : '';
     const key = executionRunLauncherDraftKey({ intent, roleId });
-    let text = instructions;
-    if (instructions.trim() && seed.appendInstructions) {
-        const document = getSessionDraftSnapshot(seed.scope, { kind: 'session', sessionId: seed.sessionId })?.document;
-        const existing = getSessionDraftDocumentField(document ?? null, executionRunLauncherDraftFieldPath(key, 'text'))?.value;
-        if (typeof existing === 'string' && existing.trim() && existing !== instructions) {
-            text = `${existing}\n\n${instructions}`;
-        }
-    }
     writeExistingSessionDraft({ scope: seed.scope, sessionId: seed.sessionId, patch: {
         executionRunLauncher: { key, patch: {
-            ...(text.trim() ? { text } : {}),
+            ...(instructions.trim() ? { text: instructions } : {}),
             selection: StrictJsonValueSchema.parse({
                 identity: { correlationId: randomUUID(), inputLocalId: randomUUID() },
                 actionInput: seed.input,
@@ -60,4 +56,37 @@ export function prepareExecutionRunLauncherDraft(seed: ExecutionRunLauncherDraft
         roleId, title: findRoleDisplayName(roleId, undefined, readKnownRoleCatalogEntry(seed.scope, roleId))
             ?? createExecutionRunLauncherDetailsTab(intent).title,
     } : undefined);
+}
+
+function record(value: unknown): Readonly<Record<string, unknown>> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
+}
+
+/**
+ * The Session's Run QA sheet keeps one draft beside its ordinary Review draft. What a person filled in there
+ * stays; new words join its "What to check", and a named app replaces the one it had.
+ */
+export function prepareSessionRunQaDraft(seed: ExecutionRunLauncherDraftSeed & Readonly<{ sessionId: string; input: Record<string, unknown> }>): void {
+    const key = executionRunLauncherDraftKey({ intent: 'review', runQa: true });
+    const words = typeof seed.input.instructions === 'string' ? seed.input.instructions.trim() : '';
+    const seeded = seed.input.steps as readonly ReviewDraftStep[];
+    const document = getSessionDraftSnapshot(seed.scope, { kind: 'session', sessionId: seed.sessionId })?.document;
+    const kept = record(record(getSessionDraftDocumentField(document ?? null,
+        executionRunLauncherDraftFieldPath(key, 'selection'))?.value)?.actionInput);
+    const keptSteps = Array.isArray(kept?.steps) ? kept.steps as readonly ReviewDraftStep[] : [];
+    const app = seeded.find(isReviewTryItStep)?.tryIt.app;
+    const tryIndex = keptSteps.findIndex(isReviewTryItStep);
+    if (tryIndex >= 0 && !words && !app) return;
+    const actionInput = tryIndex < 0 ? { ...seed.input, instructions: '', steps: askFirstReviewStep(seeded, words) }
+        : { ...kept, steps: keptSteps.map((step, index) => {
+            if (index !== tryIndex || !isReviewTryItStep(step)) return step;
+            const asked = step.instructions?.trim() ?? '';
+            return { ...step,
+                instructions: words && words !== asked ? [asked, words].filter(Boolean).join('\n\n') : asked,
+                tryIt: { ...step.tryIt, ...(app ? { app } : {}) } };
+        }) };
+    writeExistingSessionDraft({ scope: seed.scope, sessionId: seed.sessionId, patch: {
+        executionRunLauncher: { key, patch: { selection: StrictJsonValueSchema.parse({
+            identity: { correlationId: randomUUID(), inputLocalId: randomUUID() }, actionInput }) } },
+    } });
 }
