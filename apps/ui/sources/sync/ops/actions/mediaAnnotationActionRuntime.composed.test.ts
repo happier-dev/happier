@@ -52,6 +52,7 @@ const { createBrowserRuntimeActionExecutor } = await import('@/sync/domains/brow
 const { executeMediaAnnotationAction } = await import('./mediaAnnotationActionRuntime');
 const { registerComposerPresentationTarget, registerSessionComposerPresentationTarget, useStableComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+const { warmUiActionAutomationIndexV1 } = await import('./actionAutomations');
 const { createImageAnnotator } = await import('@/components/ui/media/annotation/annotatorStore');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { useAttachmentDraftManager } = await import('@/components/sessions/attachments/useAttachmentDraftManager');
@@ -162,6 +163,8 @@ describe('annotation Actions through the real composer occurrence', () => {
             onStateChange: next => { state = next; publications += 1; },
         });
         const registration = { scope, browserSessionId: view.browserSessionId, viewId: view.viewId, adapter };
+        await warmUiActionAutomationIndexV1(scope);
+        expect(home.requests.filter(({ path }) => path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toHaveLength(1);
         const unregister = registerBrowserContextAnnotationAdapter(registration);
         const requests = home.requests.length;
         const initial = state;
@@ -180,8 +183,8 @@ describe('annotation Actions through the real composer occurrence', () => {
                 .toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
             expect(state).toBe(initial);
             expect(canvas.encodeCount()).toBe(0);
-            // The Home is asked once which Actions start automations; nothing about the drawing leaves.
-            expect(home.requests.slice(requests).map(({ path }) => path)).toEqual([AUTOMATION_ACTION_INDEX_HTTP_PATH_V1]);
+            // Once the Home's Automation index is ready, annotation Actions stay local.
+            expect(home.requests).toHaveLength(requests);
 
             expect(await executor.execute('media.annotation.apply', { ...request, operations: [operation] }, context()))
                 .toEqual({ ok: true, result: { status: 'replaced' } });
@@ -190,7 +193,7 @@ describe('annotation Actions through the real composer occurrence', () => {
             ]);
             expect(publications).toBe(1);
             expect(canvas.encodeCount()).toBe(0);
-            expect(home.requests).toHaveLength(requests + 1);
+            expect(home.requests).toHaveLength(requests);
             const applied = state;
             expect(await executor.execute('media.annotation.apply', { ...request, scope: foreignScope, reset: true }, context()))
                 .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'annotation.targetUnavailable' } });
@@ -201,7 +204,7 @@ describe('annotation Actions through the real composer occurrence', () => {
             expect(state.annotationDraftByViewId[view.viewId]?.source).toBe(initial.annotationDraftByViewId[view.viewId]!.source);
             expect(publications).toBe(2);
             expect(canvas.encodeCount()).toBe(0);
-            expect(home.requests).toHaveLength(requests + 1);
+            expect(home.requests).toHaveLength(requests);
             const reset = state;
 
             const browser = createBrowserRuntimeActionExecutor({ resolveAnnotation: readRegisteredBrowserContextAnnotationAdapter });
