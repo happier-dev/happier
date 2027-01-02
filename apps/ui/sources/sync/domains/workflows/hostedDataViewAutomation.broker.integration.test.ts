@@ -1404,6 +1404,11 @@ it.each([
                     const remaining = [...automations.rows.keys()];
                     const approvalWindow = await renderScreen(createElement(ModalProvider, null, null));
                     try {
+                        const kept = expect(stopped.undo(), 'canceling the approval is no failure').resolves.toBe(false);
+                        await vi.waitFor(() => expect(approvalWindow.findByTestId('hosted-terms-cancel')).not.toBeNull());
+                        await approvalWindow.pressByTestIdAsync('hosted-terms-cancel');
+                        await kept;
+                        expect([...automations.rows.keys()]).toEqual(remaining);
                         const undone = stopped.undo();
                         await approve(approvalWindow);
                         await undone;
@@ -1489,7 +1494,7 @@ it.each([
                 const approvalWindow = await renderScreen(createElement(ModalProvider, null, null));
                 try {
                     const declined = resumeMonitoringMetricCheck(monitoringRow, accountLifetime);
-                    const canceled = expect(declined).rejects.toMatchObject({ rawCode: 'approval_canceled' });
+                    const canceled = expect(declined, 'canceling the approval is no failure').resolves.toBeUndefined();
                     await vi.waitFor(() => expect(approvalWindow.findByTestId('hosted-terms-cancel')).not.toBeNull());
                     await approvalWindow.pressByTestIdAsync('hosted-terms-cancel');
                     await canceled;

@@ -82,13 +82,15 @@ export function useMetricCheckRowActions(row: MetricCheckListRow | null, onLook?
   const stop = async () => {
     const result = await actions.stop(metric);
     const key = `metric-check-stopped:${metric.key}`;
-    publishPresentationNotice({ key, severity: 'info', message: t(`${n}.stoppedNotice`, { name }), emphasis: name,
+    const showStopped = () => publishPresentationNotice({ key, severity: 'info', message: t(`${n}.stoppedNotice`, { name }), emphasis: name,
       ...(result.kind === 'removed' ? { undo: {
         label: t('common.undo'),
-        run: () => void result.undo().catch((error: unknown) => publishPresentationNotice({ key, severity: 'error',
+        // Its approval canceled: the check is still stopped, so Undo stays.
+        run: () => void result.undo().then((done) => { if (done === false) showStopped(); }).catch((error: unknown) => publishPresentationNotice({ key, severity: 'error',
           message: [t(`${n}.undoFailed`), resolveWorkflowProblemPresentation(error).message].filter(Boolean).join('. ') })),
       } } : {}),
     });
+    showStopped();
     if (result.receipt) publishWorkflowTriggerPostWriteFailure(result.receipt);
   };
   const { kind } = metric.state;

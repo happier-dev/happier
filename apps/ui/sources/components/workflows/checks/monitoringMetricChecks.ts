@@ -39,8 +39,11 @@ import { listPluginCheckReadings } from './checkPluginReadings';
 import { CHECK_LOOK_STEP_ID, readCheckImproveInvestigation, readCheckedViewId, readQualifiedCheckOperands, readViewChecks, readPausedUntil, type CheckStart } from './viewCheck';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
+/** Puts a removed check back. `false`: the person canceled its approval, so it is still removed. */
+export type MetricCheckUndo = () => Promise<void | false>;
+
 export type MetricCheckStopResult =
-    | Readonly<{ kind: 'removed'; undo: () => Promise<void>; receipt?: WorkflowTriggerWriteResult }>
+    | Readonly<{ kind: 'removed'; undo: MetricCheckUndo; receipt?: WorkflowTriggerWriteResult }>
     | Readonly<{ kind: 'stopped'; receipt?: WorkflowTriggerWriteResult }>;
 export type MetricCheckValue<T> = Readonly<{ kind: 'available'; value: T }> | Readonly<{ kind: 'unavailable' }>;
 export type MetricCheckReadingState = 'fine' | 'crossed' | 'crossed_second_limit' | 'not_enough_data' | 'source_not_reachable';
@@ -495,7 +498,7 @@ async function reenableMonitoringTrigger(
 
 async function prepareMetricCheckRemoval(
     set: WorkflowTriggerSetV1, trigger: WorkflowTriggerSetV1['triggers'][number], lifetime: ServerAccountScopeLifetime,
-): Promise<Readonly<{ undo: () => Promise<void>; removeLook?: () => Promise<void> }>> {
+): Promise<Readonly<{ undo: MetricCheckUndo; removeLook?: () => Promise<void> }>> {
     const artifactId = set.hostedDataViewArtifactId;
     if (artifactId) {
         const { newHostedDataViewAutomationDraft, readHostedDataViewScheduleEdit, saveHostedDataViewAutomation } =
@@ -515,9 +518,7 @@ async function prepareMetricCheckRemoval(
                 undo: async () => {
                     if (!await saveHostedDataViewAutomation(draft, { kind: 'schedule', enabled: true, schedule,
                         ...(overlapPolicy === undefined ? {} : { overlapPolicy }),
-                        ...(chartRef === undefined ? {} : { chartRef }) }, lifetime, set.name)) {
-                        throw new WorkflowActionError({ rawCode: 'approval_canceled', message: 'approval_canceled' });
-                    }
+                        ...(chartRef === undefined ? {} : { chartRef }) }, lifetime, set.name)) return false;
                     const restored = deriveWorkflowObservationTriggerIdentityV1(lifetime.scope.accountId, draft.actionRequestId);
                     // Home validates that the source is enabled when the companion is armed.
                     await look?.restore(restored);
@@ -622,5 +623,10 @@ export async function resumeMonitoringMetricCheck(row: MetricCheckIdentity, life
         await openMonitoringMetricCheck(row, lifetime);
         return;
     }
-    await reenableMonitoringTrigger(set, trigger.id, lifetime);
+    try {
+        await reenableMonitoringTrigger(set, trigger.id, lifetime);
+    } catch (error) {
+        // The person canceled its approval: the check stays as it was, and nothing failed.
+        if (!(error instanceof WorkflowActionError && error.rawCode === 'approval_canceled')) throw error;
+    }
 }

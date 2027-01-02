@@ -52,7 +52,7 @@ import { CheckComputerSends, CheckHomeSecret } from './CheckHomeSecret';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckSettings, checkLooksText } from './CheckSettings';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod, readCheckPeriodMoment } from './checkFormat';
-import { stopMonitoringMetricCheck, type MetricCheckIdentity } from './monitoringMetricChecks';
+import { stopMonitoringMetricCheck, type MetricCheckIdentity, type MetricCheckUndo } from './monitoringMetricChecks';
 import { SharedChecksPlace, useSharedViewChecks } from './SharedCheckRows';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
 import { checkMessageWith, defaultCheckTexts, HOME_CHANNEL, useCheckEdit, withHomeChannel, type WindowCheckRecord } from './useCheckEdit';
@@ -286,7 +286,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
         if (lifetime?.isCurrent() && workMachineId !== null) openCheckImproveStart({ setup: edit.improveSetup, saved, answerFrom, machineId: workMachineId, accountLifetime: lifetime,
             onConfigure: edit.configureImprove, onAsked: () => setAsked(true), visitorSubject: props.visitorSubject });
     }, t('viewChecks.saveFailed'));
-    const [undoStop, setUndoStop] = React.useState<(() => Promise<void>) | null>(null);
+    const [undoStop, setUndoStop] = React.useState<MetricCheckUndo | null>(null);
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
     const sendsFurther = edit.canSendFurther;
     const everyPlace = channels.result?.kind === 'ready' ? channels.result.options : [];
