@@ -430,7 +430,7 @@ it.each(['ready', 'decision-before-create-ack'] as const)('delivers authenticate
   }
 });
 
-it('settles installed-policy Start when its terminal origin disconnects', async () => {
+it('keeps the installed-policy Start Ask open when its terminal origin disconnects', async () => {
   const f = await fixture();
   const lifetime = new AbortController();
   let pending: Promise<unknown> | undefined;
@@ -510,13 +510,12 @@ it('settles installed-policy Start when its terminal origin disconnects', async 
         .toMatchObject({ ok: false, errorCode: 'present_user_required' });
       const decide = () => deciding.execute('approval.request.decide', { artifactId, decision: 'approve' },
         { ...f.context, surface: 'ui', authority: 'present_user', actionRequestId: 'app-decision' });
-      await decide();
-      const settled = ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }));
-      expect(settled).toMatchObject({ status: 'failed', decision: { kind: 'approve' },
-        execution: { ok: false, effectAttempted: false, errorCode: 'approval_origin_unavailable',
-          details: { reason: 'live_invocation_unavailable' } } });
-      await decide();
-      expect(ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }))).toEqual(settled);
+      const refusal = { ok: false, effectAttempted: false, errorCode: 'approval_origin_unavailable',
+        details: { reason: 'live_invocation_unavailable' } };
+      expect(await decide()).toMatchObject(refusal);
+      expect(ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }))).toEqual(original);
+      expect(await decide()).toMatchObject(refusal);
+      expect(ApprovalRequestV2Schema.parse(await f.store.approvalsGet({ artifactId }))).toEqual(original);
       expect(routes).toBe(0);
       expect(startNative).not.toHaveBeenCalled();
     });
