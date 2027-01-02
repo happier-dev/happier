@@ -25,7 +25,7 @@ import {
     type TrackedEnvSnapshot,
 } from "@/app/features/catalog/resolveServerFeaturePayload";
 import { readHomeGovernancePolicyInTx, resolveTeamProviderKindPolicy, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
-import { applyHomeAuthenticationPolicyToEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
+import { applyHomeAuthenticationPolicyToEnv, projectHomeSignInEnvAfterRestart } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { readTeamIdentityConnectionInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import type { TeamOAuthAdmissionSource } from "@/app/teams/memberships/teamOAuthAdmissionSource";
@@ -70,6 +70,7 @@ function buildEffectiveHomeAuthMethodsFromDescriptors(input: Readonly<{
     env: NodeJS.ProcessEnv;
     homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1;
     providerDescriptors: readonly ProviderDescriptorResolution[];
+    afterRestartEnv?: NodeJS.ProcessEnv;
     emailDeliveryReady?: boolean;
     nativeEmailProvisionProof?: "verified";
     admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
@@ -79,6 +80,7 @@ function buildEffectiveHomeAuthMethodsFromDescriptors(input: Readonly<{
     const baseDecisions = resolveEffectiveAuthMethodDecisions({
         env,
         homeAuthenticationPolicy: input.homeAuthenticationPolicy,
+        ...(input.afterRestartEnv === undefined ? {} : { afterRestartEnv: input.afterRestartEnv }),
         ...(input.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: input.nativeEmailProvisionProof }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
@@ -170,7 +172,6 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
     const running = project(env);
     if (!includePendingRestart) return { ...running, loginDecisions: null };
 
-    const { projectHomeSignInEnvAfterRestart } = await import("@/app/home/settings/homeSettings");
     const afterRestartEnv = projectHomeSignInEnvAfterRestart(input.env, input.homeAuthenticationPolicy);
     const afterRestart = afterRestartEnv
         ? project(applyHomeAuthenticationPolicyToEnv(afterRestartEnv, input.homeAuthenticationPolicy)).effectiveHome
@@ -308,6 +309,9 @@ export async function resolveEffectiveHomeAuthMethods(
             return { status: "unavailable" };
         }
         const env = applyHomeAuthenticationPolicyToEnv(input.env, authentication);
+        // Tracked reads describe the running env. A saved restart value can
+        // change certificate provision without changing that env.
+        const afterRestartEnv = projectHomeSignInEnvAfterRestart(env, authentication);
         const policyKey = authentication.status === "inherited"
             ? "inherited"
             : JSON.stringify(authentication.policy);
@@ -317,7 +321,7 @@ export async function resolveEffectiveHomeAuthMethods(
                 ? 0
                 : -1;
         const admissionKey = input.admission?.kind ?? "";
-        for (let i = 0; i < staticHomeAuthMethodsCache.length; i += 1) {
+        for (let i = 0; afterRestartEnv === undefined && i < staticHomeAuthMethodsCache.length; i += 1) {
             const entry = staticHomeAuthMethodsCache[i]!;
             if (
                 entry.policyKey !== policyKey
@@ -333,17 +337,19 @@ export async function resolveEffectiveHomeAuthMethods(
             }
             return entry.result;
         }
-        const tracker = createTrackedEnvProxy(env);
-        const staticDescriptors = listStaticHomeProviderDescriptorsIfComplete(tracker.proxy);
+        const tracker = afterRestartEnv === undefined ? createTrackedEnvProxy(env) : undefined;
+        const methodEnv = tracker?.proxy ?? env;
+        const staticDescriptors = listStaticHomeProviderDescriptorsIfComplete(methodEnv);
         if (staticDescriptors !== null) {
             const effectiveHome = Object.freeze(buildEffectiveHomeAuthMethodsFromDescriptors({
-                env: tracker.proxy,
+                env: methodEnv,
                 homeAuthenticationPolicy: authentication,
                 providerDescriptors: staticDescriptors,
+                ...(afterRestartEnv === undefined ? {} : { afterRestartEnv }),
                 ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
                 ...(input.admission === undefined ? {} : { admission: input.admission }),
             }).effectiveHome);
-            const snapshot = tracker.snapshot(false);
+            const snapshot = tracker?.snapshot(false);
             if (snapshot) {
                 staticHomeAuthMethodsCache.unshift({
                     policyKey,

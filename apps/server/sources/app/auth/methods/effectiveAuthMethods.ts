@@ -18,7 +18,7 @@ import { resolveDeploymentAuthProviderFeatures } from "@/app/auth/providers/depl
 import type { AuthProviderFeatures } from "@/app/auth/providers/types";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { applyHomeAuthenticationPolicyToEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
+import { applyHomeAuthenticationPolicyToEnv, projectHomeSignInEnvAfterRestart } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 
 export type EffectiveAuthMethodDecision = Readonly<{
     id: string;
@@ -75,6 +75,10 @@ export type EffectiveAuthMethodInputs = Readonly<{
     emailDeliveryReady?: boolean;
     /** Mailbox proof already validated for this native email provisioning request. */
     nativeEmailProvisionProof?: "verified";
+    /** Console Test evaluates the certificate route as if its switch were on. */
+    simulateCertificateMethodEnabled?: true;
+    /** Captured before the running env is wrapped for cache tracking. */
+    afterRestartEnv?: NodeJS.ProcessEnv;
     /** A server-validated bounded Team source may admit provisioning under a closed Home. */
     admission?: Readonly<{
         kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity";
@@ -132,7 +136,7 @@ export function createProviderAuthMethodActionTable(
 }
 
 export function isAuthMethodActionEnabled(
-    decision: EffectiveAuthMethodDecision | undefined,
+    decision: Pick<EffectiveAuthMethodDecision, "actions"> | undefined,
     actionId: AuthMethodActionId,
     mode?: EffectiveAuthMethodAction["mode"],
 ): boolean {
@@ -266,20 +270,40 @@ export function resolveEffectiveAuthMethodDecisions(
     const recommendedProvisionMode = resolveRecommendedAccountProvisionMode(env);
 
     const coreDecisions: EffectiveAuthMethodDecision[] = resolveAuthMethodRegistry(env).map((module) => {
+        const methodEnv = (source: NodeJS.ProcessEnv) => inputs.simulateCertificateMethodEnabled && module.id === "mtls"
+            ? { ...source, HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1" }
+            : source;
         const resolved = module.resolveAuthMethod({
-            env,
+            env: methodEnv(env),
             policy,
             ...(inputs.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: inputs.emailDeliveryReady }),
             ...(inputs.nativeEmailProvisionProof === undefined ? {} : { nativeEmailProvisionProof: inputs.nativeEmailProvisionProof }),
             ...(inputs.admission ? { admission: inputs.admission } : {}),
         });
-        return applyHomePolicyToAuthMethodDecision({
+        const decision = applyHomePolicyToAuthMethodDecision({
             id: normalizeId(resolved.id),
             actions: resolved.actions as readonly EffectiveAuthMethodAction[],
             allowedProvisionModes,
             recommendedProvisionMode,
             ...(resolved.ui ? { ui: resolved.ui } : {}),
         }, inputs.homeAuthenticationPolicy, inputs.admission);
+        if (decision.id !== "mtls" || !inputs.homeAuthenticationPolicy
+            || !isAuthMethodActionEnabled(decision, "provision", "keyless")) return decision;
+
+        // A fresh Plain Account starts with only this certificate. The running
+        // method is already allowed by Home policy; check the same login after
+        // pending gateway or storage settings take effect.
+        const afterRestart = inputs.afterRestartEnv ?? projectHomeSignInEnvAfterRestart(env, inputs.homeAuthenticationPolicy);
+        if (!afterRestart || isAuthMethodActionEnabled(module.resolveAuthMethod({
+            env: methodEnv(afterRestart),
+            policy: resolveAuthPolicyFromEnv(afterRestart),
+        }), "login", "keyless")) return decision;
+        return {
+            ...decision,
+            actions: decision.actions.map(action => action.id === "provision" && action.mode === "keyless" && action.enabled
+                ? { ...action, enabled: false, reason: "provisioning_not_enabled" as const }
+                : action),
+        };
     });
 
     // External provider contributions share the same decision surface so that a

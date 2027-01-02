@@ -1,10 +1,11 @@
 import { readServerConfigRaw, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HOME_AUTH_METHOD_ENABLE_KEYS, HOME_CERTIFICATE_SETTING_KEYS, HOME_ANONYMOUS_SIGNUP_KEY, HOME_STORAGE_POLICY_KEY, HOME_KEYLESS_ACCOUNTS_KEY } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { type HomeAuthenticationPolicyReadV1 } from '@happier-dev/protocol/home/governance';
-import { type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
+import { type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
+import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import { composeHomeConfigEnv, readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
-import { readHomeDeploymentEnv, readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
+import { buildStartupHomeEnv, readHomeDeploymentEnv, readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/settings/startupHomeSettingsRead";
 export { homeAuthenticationPolicyConfigValues };
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
@@ -91,4 +92,35 @@ export function homeAuthenticationCeilingEnv(env: ServerConfigEnv): NodeJS.Proce
         { base: readHomeConfigEnvOrigin(env)?.base ?? env, settingsValues: readHomeConfigEnvOrigin(env)?.settingsValues ?? {}, policyValues: values, openedSecrets: readHomeConfigEnvOrigin(env)?.openedSecrets ?? {} },
         { register: false },
     ) as NodeJS.ProcessEnv;
+}
+
+/**
+ * Project the restart values that decide sign-in (the certificate gateway and the storage policy)
+ * using the startup overlay, without changing the running view. `undefined` when none is pending.
+ */
+export function projectHomeSignInEnvAfterRestart(
+    env: ServerConfigEnv,
+    authenticationPolicy: HomeAuthenticationPolicyReadV1,
+    registry: ServerConfigRegistry = SERVER_CONFIG_REGISTRY,
+): ServerConfigEnv | undefined {
+    const origin = readHomeConfigEnvOrigin(env);
+    if (!origin) return undefined;
+    const deploymentEnv = readHomeAuthenticationLockEnv(env);
+    const policyValues = homeAuthenticationPolicyConfigValues(authenticationPolicy);
+    const keys = [API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key, HOME_STORAGE_POLICY_KEY]
+        .filter((key) => hasOwn(registry, key) && (
+            hasOwn(policyValues, key) || hasOwn(origin.settingsValues, key) || deploymentEnv[key] !== origin.base[key]
+        ));
+    if (keys.length === 0) return undefined;
+    const startup = buildStartupHomeEnv({
+        env: deploymentEnv,
+        stored: { values: { ...origin.settingsValues, ...policyValues }, secrets: {} },
+        registry: Object.fromEntries(keys.map((key) => [key, registry[key]!])),
+        now: new Date(),
+    }).env;
+    const pending = Object.fromEntries(keys.filter((key) => startup[key] !== origin.base[key]).map((key) => [key, startup[key]]));
+    if (Object.keys(pending).length === 0) return undefined;
+    return composeHomeConfigEnv({
+        ...origin, base: { ...origin.base, ...pending }, policyValues,
+    }, { registry, snapshot: true });
 }

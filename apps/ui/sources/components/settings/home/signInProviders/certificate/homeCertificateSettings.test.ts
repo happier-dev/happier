@@ -139,7 +139,8 @@ describe('Certificate Save', () => {
         const key = `${MTLS}FORWARDED_FORMAT`;
         const { entries: headers } = certificateSettings({ [key]: { value: 'legacy_headers' } });
         const { entries: whole } = certificateSettings({ [key]: { value: 'rfc9440_client_cert' } });
-        expect(homeCertificateSetupKey(whole)).not.toBe(homeCertificateSetupKey(headers));
+        const projection = projectionWithMethod();
+        expect(homeCertificateSetupKey(whole, projection)).not.toBe(homeCertificateSetupKey(headers, projection));
         expect(homeCertificateDirtySections(headers, { [key]: { kind: 'value', value: 'rfc9440_client_cert' } })).toEqual(new Set(['gateway']));
     });
 

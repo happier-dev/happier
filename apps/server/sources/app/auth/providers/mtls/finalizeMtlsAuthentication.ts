@@ -8,14 +8,13 @@ import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthe
 import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import { auth } from "@/app/auth/auth";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
-import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
 import { resolveMtlsHomeAdmission } from "@/app/auth/methods/mtlsHomeAdmission";
 import { applyMtlsIdentityChangesInTx, linkIdentityInTx, MtlsIdentitySnapshotStaleError } from "@/app/auth/providers/accountIdentityLifecycle";
 import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, resolveNewMtlsMappingAdmissionInTx, type MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
-import { projectHomeSignInEnvAfterRestart, readHomeConfigEnvAndPolicyInTx, recordFirstMtlsMappingInTx } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnvAndPolicyInTx, recordFirstMtlsMappingInTx } from "@/app/home/settings/homeSettings";
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { requireTeamInvitationFreshAccountAdmissionReferenceInTx } from "@/app/teams/invitations/freshAccountAdmission";
 import { readActiveTeamInvitationAdmissionReferenceInTx } from "@/app/teams/invitations/invitationLifecycle";
@@ -234,15 +233,6 @@ export async function finalizeMtlsAuthenticationInTx(
                 methodId: "mtls",
                 mode: "keyless",
             }))) abort("not-eligible");
-        // A fresh Plain Account starts with only this certificate. A saved gateway or
-        // storage policy change can already have made that route unavailable at the next startup.
-        const afterRestart = projectHomeSignInEnvAfterRestart(env, homeGovernancePolicy.authentication);
-        if (afterRestart && !resolveMtlsHomeAdmission({
-            env: afterRestart,
-            homeAuthenticationPolicy: homeGovernancePolicy.authentication,
-        }).keylessLogin) abort("not-eligible");
-        const eligibility = resolveKeylessAutoProvisionEligibility(env);
-        if (!eligibility.ok) abort(eligibility.error);
         const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, params.identity.profile, mapping);
         if (newMapping === "inherited") abort("not-eligible");
         if (!directory && !params.provisionPlain) {
@@ -254,7 +244,7 @@ export async function finalizeMtlsAuthenticationInTx(
         await provisionFreshAccountInTx(tx, {
             insertSemantics: { kind: "must_create", accountId },
             publicKey: null,
-            encryptionMode: eligibility.encryptionMode,
+            encryptionMode: "plain",
             ...(directory ? {
                 directoryPreparation: directory.preparation,
                 requireSameServiceHomeEntry: true,

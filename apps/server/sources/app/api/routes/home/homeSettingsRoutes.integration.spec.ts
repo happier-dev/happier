@@ -56,6 +56,7 @@ import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema, HomeMtlsMappingReviewV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
+import { FeaturesResponseSchema } from "@happier-dev/protocol/features/payload/featuresResponseSchema";
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 
@@ -1013,6 +1014,140 @@ describe("Home settings routes", () => {
             expect(await readEffects()).toEqual(before);
         } finally {
             vi.unstubAllEnvs();
+        }
+    });
+
+    it("lets a settings reader test only the saved certificate setup on their trusted connection", async () => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "192.0.2.10");
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        const member = await createAccount("member");
+        const app = createTestApp("certificate_gateway");
+        registerExternalActionRoutes(app);
+        const write = { expectedRevision: 0, values: { HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true } };
+        expect((await post(app, "/v1/home/settings/set", owner.token, write)).statusCode).toBe(200);
+        expect((await post(app, "/v1/home/settings/get", admin.token, {})).statusCode).toBe(200);
+        expect((await post(app, "/v1/home/settings/get", member.token, {})).statusCode).toBe(403);
+        expect((await post(app, "/v1/home/settings/set", admin.token, { ...write, expectedRevision: 1 })).statusCode).toBe(403);
+        const subject = "operator@example.test";
+        const diagnose = (token: string, remoteAddress = "192.0.2.10", payload: InjectOptions["payload"] = {}) => app.inject({
+            method: "POST", url: "/v1/home/mtls/test", remoteAddress, payload,
+            headers: { authorization: `Bearer ${token}`, "x-happier-client-cert-email": subject },
+        });
+        expect((await diagnose(owner.token)).json()).toEqual({
+            status: "recognized", identity: { displayName: subject }, eligibility: "not_connected",
+        });
+        const saved = await diagnose(admin.token);
+        expect.soft(saved.statusCode, saved.body).toBe(200);
+        expect.soft(saved.json()).toEqual({
+            status: "recognized", identity: { displayName: subject }, eligibility: "not_connected",
+        });
+        const wrongPeer = await diagnose(admin.token, "192.0.2.11");
+        expect.soft(wrongPeer.json()).toEqual({ status: "unavailable", reason: "connection_required" });
+        expect((await diagnose(member.token)).statusCode).toBe(403);
+        expect((await diagnose(admin.token, "192.0.2.10", write)).statusCode).toBe(400);
+        const action = await app.inject({
+            method: "POST", url: "/v1/actions/home.mtls.test", remoteAddress: "192.0.2.10",
+            headers: { authorization: `Bearer ${admin.token}`, "x-happier-client-cert-email": subject },
+            payload: { v: 1, input: {} },
+        });
+        expect.soft(action.json()).toMatchObject({
+            execution: { ok: true, result: {
+                status: "recognized", identity: { displayName: subject }, eligibility: "not_connected",
+            } },
+        });
+        const demotion = await post(app, "/v1/home/accounts/role/set", owner.token, {
+            accountId: admin.accountId, homeRole: "member",
+        });
+        expect(demotion.statusCode, demotion.body).toBe(200);
+        expect((await diagnose(admin.token)).statusCode).toBe(403);
+    });
+
+    it("agrees on Plain certificate signup after saving required storage and after applying it at startup", async () => {
+        for (const [key, value] of Object.entries({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: undefined,
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
+            AUTH_SIGNUP_PROVIDERS: "mtls",
+        })) vi.stubEnv(key, value);
+        const deployment = { ...process.env };
+        const owner = await createAccount("owner");
+        await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: "e2ee" } });
+        const buildServer = () => {
+            const app = createTestApp("certificate_gateway");
+            featuresRoutes(app, { resolveHomeHostFact: async () => ({ kind: "unknown" }) });
+            registerMtlsAuthRoutes(app);
+            return app;
+        };
+        const certificate = (subject: string) => ({
+            remoteAddress: "192.0.2.10",
+            headers: { "x-happier-client-cert-email": subject },
+        });
+        const inspect = async (app: ReturnType<typeof buildServer>, subject: string, provisionPlain?: true) => {
+            const connection = certificate(subject);
+            const test = await app.inject({
+                method: "POST", url: "/v1/home/mtls/test", payload: {}, ...connection,
+                headers: { ...connection.headers, authorization: `Bearer ${owner.token}` },
+            });
+            expect(test.statusCode, test.body).toBe(200);
+            const offers = await app.inject({ url: "/v1/features" });
+            expect(offers.statusCode).toBe(200);
+            const methods = FeaturesResponseSchema.parse(offers.json()).capabilities.auth?.methods;
+            const canCreate = methods?.find(({ id }) => id === "mtls")?.actions.some(
+                ({ id, enabled }) => id === "provision" && enabled,
+            ) ?? false;
+            const admission = await app.inject({
+                method: "POST", url: "/v1/auth/mtls", payload: { provisionPlain }, ...connection,
+            });
+            return { diagnostic: test.json().eligibility, canCreate, admission };
+        };
+        try {
+            const startup = await loadStartupHomeEnv({
+                env: deployment, readStored: async () => ({
+                    values: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" }, secrets: {},
+                }), log: () => {},
+            });
+            freezeRuntimeHomeBaseEnv(startup.env);
+            const running = buildServer();
+            const save = (expectedRevision: number, storagePolicy: "optional" | "required_e2ee") => post(
+                running, "/v1/home/policy/set", owner.token, { expectedRevision, authenticationPolicy: {
+                    v: 1, permittedAccountModes: ["plain"], storagePolicy,
+                } },
+            );
+            const plain = await save(0, "optional");
+            expect(plain.statusCode, plain.body).toBe(200);
+            const eligible = await inspect(running, "baseline@example.test");
+            expect(eligible.diagnostic).toBe("would_provision");
+            expect(eligible.canCreate).toBe(true);
+            expect(eligible.admission.statusCode).toBe(403);
+            expect(eligible.admission.json()).toEqual({ error: "keyed-authentication-required" });
+
+            const pending = await save(1, "required_e2ee");
+            expect(pending.statusCode, pending.body).toBe(200);
+            const assertRefused = async (app: ReturnType<typeof buildServer>) => {
+                const result = await inspect(app, "operator@example.test", true);
+                expect.soft(result.diagnostic).toBe("not_connected");
+                expect.soft(result.canCreate).toBe(false);
+                expect(result.admission.statusCode).toBe(403);
+                expect(result.admission.json()).toEqual({ error: "not-eligible" });
+                expect(await db.account.count({ where: { encryptionMode: "plain" } })).toBe(0);
+            };
+            await assertRefused(running);
+
+            await running.close();
+            const restart = await loadStartupHomeEnv({ env: deployment, readStored: readStoredHomeSettingsForStartup, log: () => {} });
+            expect(restart.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY).toBe("required_e2ee");
+            freezeRuntimeHomeBaseEnv(restart.env);
+            await assertRefused(buildServer());
+        } finally {
+            clearRuntimeHomeBaseEnv();
+            await db.homeGovernancePolicy.deleteMany({});
+            vi.unstubAllEnvs();
+            await loadStartupHomeEnv({ env: process.env, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
         }
     });
 

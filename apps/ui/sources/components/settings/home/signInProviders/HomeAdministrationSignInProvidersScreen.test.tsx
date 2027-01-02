@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
     homeGovernanceProjectionFixture,
@@ -1905,6 +1906,81 @@ describe('Certificate on Sign-in platforms', () => {
         }) }) });
         await screen.pressByTestIdAsync(`${ROW}.save`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed'));
+    });
+
+    it('lets a read-only administrator Test the saved setup without offering edits', async () => {
+        const accountId = 'admin-1';
+        const serverId = await harness.addHome({
+            name: 'Harbor', serverUrl: 'https://harbor-admin-test.example', accountId, serverIdentityId: 'srv_harbor-admin-test',
+        });
+        const projection = governanceWithCertificate();
+        projection.viewer = { ...projection.viewer, accountId, homeRole: 'admin' };
+        projection.capabilities = { ...projection.capabilities, manageAuthentication: false, manageHomeSettings: false };
+        harness.answer(serverId, '/v1/home/governance/get', { body: projection });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries({
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+            HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+        }) }) });
+        harness.answer(serverId, '/v1/home/mtls/test', {
+            body: { status: 'recognized', identity: { displayName: 'Ana' }, eligibility: 'existing' },
+        });
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testRecognisedTitle'));
+        expect(screen.findByTestId(`${ROW}.save`)).toBeNull();
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(1);
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+    });
+
+    it('discards a certificate Test answer when admission changes while the request is in flight', async () => {
+        const accountId = 'owner-1';
+        const serverId = await harness.addHome({
+            name: 'Harbor', serverUrl: 'https://harbor-test-policy.example', accountId, serverIdentityId: 'srv_harbor-test-policy',
+        });
+        const governancePath = '/v1/home/governance/get';
+        const testPath = '/v1/home/mtls/test';
+        const projection = governanceWithCertificate();
+        harness.answer(serverId, governancePath, { body: projection });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries({
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+            HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+        }) }) });
+        const response = createDeferred<void>();
+        harness.answer(serverId, testPath, { select: async () => {
+            await response.promise;
+            return { body: { status: 'recognized', identity: { displayName: 'Ana' }, eligibility: 'would_provision' } };
+        } });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        const pressed = screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(testPath)).toHaveLength(1));
+
+        const narrowed = governanceWithCertificate();
+        narrowed.policy.revision = projection.policy.revision + 1;
+        narrowed.policy.authentication = {
+            status: 'narrowed', enabledMethodIds: null, signInServiceDisabled: false, permittedAccountModes: null,
+            recommendedProvisioningMode: null, admission: 'closed', anonymousSignup: null, storagePolicy: null,
+        };
+        harness.answer(serverId, governancePath, { body: narrowed });
+        const { refreshHomeGovernanceSnapshot } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
+        await act(async () => { await refreshHomeGovernanceSnapshot(scope); });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.newAccountsNobody'));
+        await act(async () => { response.resolve(); await pressed; });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.test`)?.props.disabled).toBe(false));
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.testNewAccount');
+        expect(harness.requestsFor(testPath)).toHaveLength(1);
+
+        harness.answer(serverId, testPath, {
+            body: { status: 'recognized', identity: { displayName: 'Ana' }, eligibility: 'not_connected' },
+        });
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNotConnectedTitle'));
     });
 
     it('drops the Test answer after recording the same inherited recognition choice', async () => {

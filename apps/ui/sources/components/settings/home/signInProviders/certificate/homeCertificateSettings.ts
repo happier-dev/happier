@@ -89,15 +89,23 @@ export function selectHomeCertificateEntries(settings: Pick<HomeSettingsProjecti
  * The saved setup a Test checks, as one comparable value: an answer belongs to the setup it tested and stops showing
  * when this changes (a save, a restart applying, another person's change).
  */
-export function homeCertificateSetupKey(entries: HomeCertificateEntries): string {
-  return JSON.stringify(Object.values(entries).flat().map((entry) => entry ? [
-    entry.key,
-    entry.value,
-    entry.applied?.pending ?? false,
-    entry === entries.identitySource || entry === entries.forwardedFormat
-      ? isHomeCertificateChoiceUnrecorded(entry) : null,
-    entry.recordedMappingValue,
-  ] : null));
+export function homeCertificateSetupKey(entries: HomeCertificateEntries, projection: HomeGovernanceProjectionV1): string {
+  const options = projection.authenticationOptions;
+  return JSON.stringify([
+    Object.values(entries).flat().map((entry) => entry ? [
+      entry.key,
+      entry.value,
+      entry.applied?.value,
+      entry.applied?.pending ?? false,
+      entry === entries.identitySource || entry === entries.forwardedFormat
+        ? isHomeCertificateChoiceUnrecorded(entry) : null,
+      entry.recordedMappingValue,
+    ] : null),
+    projection.policy.authentication,
+    options.methods.find((method) => method.id === CERTIFICATE_METHOD_ID)?.actions,
+    options.permittedAccountModes,
+    options.storagePolicy,
+  ]);
 }
 
 /** A key's value as the draft has it, else as saved. */

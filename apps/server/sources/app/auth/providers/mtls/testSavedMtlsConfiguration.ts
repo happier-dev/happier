@@ -31,7 +31,7 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
     return inReadSnapshot(async tx => {
         const admitted = await authorizeHomeGovernanceMutationInTx(tx, {
             actorAccountId: input.actorAccountId,
-            request: { operation: "manage_home_settings" },
+            request: { operation: "view" },
         });
         if (admitted.status === "rejected") return null;
         const snapshot = await readHomeConfigSnapshotInTx(tx);
@@ -68,7 +68,8 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
             ? { status: "narrowed" as const, policy: { ...policy.policy, enabledMethodIds: [...policy.policy.enabledMethodIds, "mtls"] } }
             : policy;
         const decide = (invitation: boolean) => resolveEffectiveAuthMethodDecisions({
-            env: { ...env, HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1" },
+            env,
+            simulateCertificateMethodEnabled: true,
             homeAuthenticationPolicy: enabledPolicy,
             ...(invitation ? { admission: { kind: "team_invitation" as const } } : {}),
         });

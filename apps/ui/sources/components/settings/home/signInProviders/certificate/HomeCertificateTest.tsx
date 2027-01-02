@@ -24,7 +24,7 @@ import { homeCertificateSetupKey, type HomeCertificateEntries, type HomeCertific
 
 type TestState =
     | Readonly<{ kind: 'idle' }>
-    | Readonly<{ kind: 'testing' }>
+    | Readonly<{ kind: 'testing'; setup: string }>
     | Readonly<{ kind: 'answered'; setup: string; result: HomeMtlsTestResultV1 }>
     | Readonly<{ kind: 'failed'; setup: string; title: string; body: string; section?: HomeCertificateSectionId }>;
 
@@ -43,16 +43,17 @@ export function HomeCertificateTest(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { context, entries, onOpenSection, testID } = props;
-    const setup = React.useMemo(() => homeCertificateSetupKey(entries), [entries]);
+    const setup = React.useMemo(() => homeCertificateSetupKey(entries, context.projection), [entries, context.projection]);
     const [state, setState] = React.useState<TestState>({ kind: 'idle' });
     const attempt = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => attempt.current?.abort(), []);
+    React.useEffect(() => () => attempt.current?.abort(), [setup]);
+    if (state.kind !== 'idle' && state.setup !== setup) setState({ kind: 'idle' });
 
     const run = React.useCallback(async () => {
         attempt.current?.abort();
         const controller = new AbortController();
         attempt.current = controller;
-        setState({ kind: 'testing' });
+        setState({ kind: 'testing', setup });
         const outcome = await testHomeMtls({ scope: context.scope, signal: controller.signal }).catch(() => ({
             kind: 'failed',
             failure: { kind: 'unknown', retryable: true, code: null },

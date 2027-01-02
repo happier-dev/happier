@@ -155,7 +155,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
         else if (open !== section) homeCertificateDraftActions.toggleOpen(editor.store, section);
     }, [context.scope.serverId, editor.store, open, phone, router]);
     const { entries, state } = editor;
-    const testSetup = React.useMemo(() => (entries ? homeCertificateSetupKey(entries) : null), [entries]);
+    const testSetup = React.useMemo(() => entries ? homeCertificateSetupKey(entries, context.projection) : null, [entries, context.projection]);
     const currentTestFailure = lastTestFailure?.setup === testSetup ? lastTestFailure : null;
     if (lastTestFailure && !currentTestFailure) setLastTestFailure(null);
     if (!entries || !state) return null;
@@ -290,7 +290,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                                     })}
                                 </ItemGroup>
                             </View>
-                            {owner && !editor.dirty && !editor.restartPending ? (
+                            {context.projection.capabilities.viewAdministration && !editor.dirty && !editor.restartPending ? (
                                 // Test my certificate (HC6) reads the saved, applied setup.
                                 <HomeCertificateTest
                                     context={context}

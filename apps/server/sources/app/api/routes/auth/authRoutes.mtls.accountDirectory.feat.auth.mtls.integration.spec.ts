@@ -14,6 +14,9 @@ import { registerAccountProfileRoute } from "@/app/api/routes/account/registerAc
 import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
+import { featuresRoutes } from "../features/featuresRoutes";
+import { clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
+import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import type { Fastify } from "../../types";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -25,6 +28,7 @@ const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 describe("Account Service certificate entry (integration)", () => {
     let harness: LightSqliteHarness;
+    let configuredStartup = false;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -35,7 +39,16 @@ describe("Account Service certificate entry (integration)", () => {
     afterEach(async () => {
         await closeTrackedApps();
         harness.resetEnv();
+        if (configuredStartup) {
+            clearRuntimeHomeBaseEnv();
+            await loadStartupHomeEnv({
+                env: process.env, readStored: async () => ({ values: {}, secrets: {} }), log: () => {},
+            });
+            configuredStartup = false;
+        }
+        await db.team.deleteMany();
         await db.homeSettings.deleteMany();
+        await db.homeGovernancePolicy.deleteMany();
         await db.accountDirectoryLink.deleteMany();
         await db.accountHomeDirectoryEntry.deleteMany();
         await db.accountIdentity.deleteMany().catch(() => {});
@@ -197,6 +210,138 @@ describe("Account Service certificate entry (integration)", () => {
         expect(await entry()).toEqual(expect.arrayContaining(["login", "provision"]));
         delete process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_MODE;
         expect(await entry()).toEqual(["login"]);
+    });
+
+    async function featuresOfferPlainCertificate(app: Fastify, headers?: Record<string, string>) {
+        const response = await app.inject({ headers, url: "/v1/features" });
+        expect(response.statusCode).toBe(200);
+        const methods = response.json<{ capabilities: { auth: { methods: Array<{
+            id: string; actions: Array<{ id: string; mode: string; enabled: boolean }>;
+        }> } } }>().capabilities.auth.methods;
+        return methods.find(({ id }) => id === "mtls")?.actions.some(
+            ({ id, mode, enabled }) => id === "provision" && mode === "keyless" && enabled,
+        ) ?? false;
+    }
+
+    it.each([
+        { name: "default signup and storage settings", setup: "default", directoryError: "signup-provider-disabled", homeError: "not-eligible" },
+        { name: "Account Service signup provider disabled", setup: "provider", directoryError: "signup-provider-disabled" },
+        { name: "an Account Service other than its own Home", setup: "external", directoryError: "keyed-authentication-required" },
+        { name: "public Plain signup explicitly enabled", setup: "allowed" },
+        { name: "public certificate Plain signup denied", setup: "public-denied", directoryError: "not-eligible", homeError: "not-eligible" },
+        { name: "Plain-only storage", setup: "plain-only" },
+        { name: "encryption required", setup: "required", directoryError: "not-eligible", homeError: "not-eligible" },
+        { name: "encryption required at the next start", setup: "pending", directoryError: "not-eligible", homeError: "not-eligible" },
+    ] as const)("publishes the certificate Plain signup it admits with $name", async (scenario) => {
+        const { app, certificate } = service();
+        if (scenario.setup === "default" || scenario.setup === "provider") delete process.env.AUTH_SIGNUP_PROVIDERS;
+        if (scenario.setup === "default" || scenario.setup === "plain-only") {
+            delete process.env.HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED;
+            delete process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE;
+        }
+        if (scenario.setup === "default" || scenario.setup === "pending") delete process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
+        if (scenario.setup === "external") delete process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_MODE;
+        if (scenario.setup === "plain-only") process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = "plaintext_only";
+        if (scenario.setup === "required") process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = "required_e2ee";
+        process.env.HAPPIER_FEATURE_TEAMS__ENABLED = "1";
+        if (scenario.setup === "pending") {
+            const startup = await loadStartupHomeEnv({
+                env: { ...process.env },
+                readStored: async () => ({
+                    values: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" }, secrets: {},
+                }),
+                log: () => {},
+            });
+            freezeRuntimeHomeBaseEnv(startup.env);
+            configuredStartup = true;
+            await db.homeGovernancePolicy.create({ data: {
+                id: HOME_GOVERNANCE_POLICY_ID, authenticationPolicy: { v: 1, storagePolicy: "required_e2ee" },
+            } });
+        }
+        if (scenario.setup === "public-denied") {
+            process.env.HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS = "mtls";
+            process.env.HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES = "keyless";
+        }
+        featuresRoutes(app, { resolveHomeHostFact: async () => ({ kind: "unknown" }) });
+        await app.ready();
+
+        const network = { headers: { "x-forwarded-for": "8.8.8.8" } };
+        const team = await db.team.create({ data: { name: "Certificate Team", admissionMode: "invite_only" } });
+        const offersPlain = async (purpose: "account_service" | "home", teamId?: string) => {
+            const response = await app.inject({
+                ...network, method: "POST", url: "/v1/auth/entry",
+                payload: { v: 1, purpose, scope: teamId ? { kind: "team", teamId } : { kind: "home" } },
+            });
+            expect(response.statusCode).toBe(200);
+            const entry = AuthEntryProjectionV1Schema.parse(response.json());
+            if (entry.state !== "ready" && entry.state !== "admission_required") throw new Error("expected authentication actions");
+            return entry.actions.some(action => action.kind === "authenticate"
+                && action.methodId === "mtls" && action.action === "provision" && action.mode === "keyless");
+        };
+        const featureOffersPlain = await featuresOfferPlainCertificate(app, network.headers);
+        const serviceOffersPlain = await offersPlain("account_service");
+        const homeOffersPlain = await offersPlain("home");
+        const teamOffersPlain = await offersPlain("home", team.id);
+
+        const proof = "certificate-confirmation-from-the-app";
+        const query = new URLSearchParams({
+            returnTo: "happier://auth/return",
+            proofHash: createHash("sha256").update(proof).digest("hex"),
+            purpose: "account_directory",
+        });
+        const start = await app.inject({ url: `/v1/auth/mtls/start?${query}` });
+        expect(start.statusCode).toBe(302);
+        const complete = await app.inject({
+            url: String(start.headers.location), headers: certificate("directory-new@example.com"),
+        });
+        expect(complete.statusCode).toBe(302);
+        const code = new URL(String(complete.headers.location)).searchParams.get("code");
+        const claim = await app.inject({
+            ...network, method: "POST", url: "/v1/auth/mtls/claim",
+            payload: { code, proof, purpose: "account_directory", provisionPlain: true },
+        });
+        const directoryError = "directoryError" in scenario ? scenario.directoryError : undefined;
+        expect(claim.statusCode).toBe(directoryError ? 403 : 200);
+        if (directoryError) expect(claim.json()).toEqual({ error: directoryError });
+        expect(await db.account.count({ where: { encryptionMode: "plain" } })).toBe(directoryError ? 0 : 1);
+
+        const home = await app.inject({
+            method: "POST", url: "/v1/auth/mtls",
+            headers: { ...network.headers, ...certificate("home-new@example.com") },
+            payload: { provisionPlain: true },
+        });
+        const homeError = "homeError" in scenario ? scenario.homeError : undefined;
+        expect(home.statusCode).toBe(homeError ? 403 : 200);
+        if (homeError) expect(home.json()).toEqual({ error: homeError });
+        expect({ serviceOffersPlain, homeOffersPlain, featureOffersPlain, teamOffersPlain }).toEqual({
+            serviceOffersPlain: !directoryError, homeOffersPlain: !homeError, featureOffersPlain: !homeError, teamOffersPlain: !homeError,
+        });
+    });
+
+    it("updates public certificate signup after a gateway change is saved for restart", async () => {
+        const { app, enter } = useDeploymentCertificateMapping("keyless");
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+        delete process.env.HAPPIER_SERVER_TRUST_PROXY;
+        const gatewayValues = { HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1" };
+        const startup = await loadStartupHomeEnv({
+            env: { ...process.env },
+            readStored: async () => ({ values: gatewayValues, secrets: {} }),
+            log: () => {},
+        });
+        freezeRuntimeHomeBaseEnv(startup.env);
+        configuredStartup = true;
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: gatewayValues } });
+        featuresRoutes(app, { resolveHomeHostFact: async () => ({ kind: "unknown" }) });
+        await app.ready();
+
+        expect(await featuresOfferPlainCertificate(app)).toBe(true);
+        await db.homeSettings.update({ where: { id: "home" }, data: { revision: 2, values: {} } });
+        const refused = await enter("home-new@example.com");
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json()).toEqual({ error: "not-eligible" });
+        expect(await featuresOfferPlainCertificate(app)).toBe(false);
     });
 
     it("refuses directory sign-in on a Home without Account Service signing", async () => {
