@@ -741,6 +741,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"deployment.version.keep","path":["deployments","versions","keep"],"visibility":"canonical","pattern":["deployments","versions","keep"]},
   {"actionId":"deployment.version.turnOff","path":["deployments","versions","turn-off"],"visibility":"canonical","pattern":["deployments","versions","turn-off"]},
   {"actionId":"deployment.version.setAudience","path":["deployments","versions","set-audience"],"visibility":"canonical","pattern":["deployments","versions","set-audience"]},
+  {"actionId":"deployment.version.moveStep","path":["deployments","versions","move-step"],"visibility":"canonical","pattern":["deployments","versions","move-step"]},
   {"actionId":"deployment.version.ask","path":["deployments","versions","ask"],"visibility":"canonical","pattern":["deployments","versions","ask"]},
   {"actionId":"deployment.version.list","path":["deployments","versions","list"],"visibility":"canonical","pattern":["deployments","versions","list"]},
   {"actionId":"deployments.environments.maintenance.set","path":["deployments","environments","maintenance","set"],"visibility":"canonical","pattern":["deployments","environments","maintenance","set"]},

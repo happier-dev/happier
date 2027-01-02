@@ -430,6 +430,7 @@ export { readSessionStartCheckoutChoiceV1 } from './launchProfilePreferences.js'
 export { readTodoClaimedSessionIdV1 } from './taskClaims.js';
 export { readTodoOutsideTakeWorkBlockV1 } from './taskClaims.js';
 export { readTodoReturnAcceptanceV1 } from './taskClaims.js';
+export { replaceStoredObject } from './storedObject.js';
 export { resolveAccountDisplayLabelV1 } from './discussionContent.js';
 export { resolveLaunchProfilePlacementDirectoryIntentV1 } from './launchProfilePreferences.js';
 export { revisionFromWorkspaceStat } from './openableContent.js';
