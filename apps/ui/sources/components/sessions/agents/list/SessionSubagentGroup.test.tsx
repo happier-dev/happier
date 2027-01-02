@@ -255,6 +255,9 @@ describe('SessionSubagentGroup', () => {
 
         const text = JSON.stringify(tree!.toJSON());
         expect(text).toContain('Team qa-team · 2 agents');
+        // The heading has said that they are a team's agents and which team.
+        expect(text).not.toContain('session.subagents.kind.agent_team_member');
+        expect(text.split('qa-team · 2 agents')[1]).toContain('Claude');
     });
 
     it('can request launching a teammate for an existing Claude team group', async () => {

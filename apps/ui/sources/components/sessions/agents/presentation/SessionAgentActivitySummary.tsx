@@ -27,7 +27,8 @@ import {
  * **One line, one loud fact.** The subtitle leads with the fact that matters: what the agent needs
  * from you, how long it has been working (a live clock), or how it ended — in the one work-status
  * treatment, so a timeout asks for attention and a failure reads as trouble here as on every surface.
- * The remaining facts follow quietly. Nothing is a pill: a dense roster of pills cannot be scanned.
+ * The remaining facts follow quietly and give way first: how it ended or how long it runs stays whole.
+ * Nothing is a pill: a dense roster of pills cannot be scanned.
  *
  * The leaf's anatomy is the shared `HappierWorkSummary` (`@happier-dev/plugin-ui/presentation`, the
  * owner plugin authors use too); this binding supplies core's Agent mark, activity spinner, live
@@ -44,7 +45,7 @@ const MARK_SIZE = 28;
 const ElapsedClock = React.memo((props: Readonly<{ startedAtMs: number; testID?: string }>) => {
     const nowMs = useAgentActivityClockNow();
     return (
-        <Text testID={props.testID} style={Typography.tabular()}>
+        <Text testID={props.testID} style={[Typography.tabular(), workStatusWordStyle('neutral')]}>
             {formatAgentActivityElapsed(nowMs - props.startedAtMs)}
         </Text>
     );
@@ -59,7 +60,7 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
     presentation: SessionAgentActivityPresentation;
     /** Prefix for this instance's test ids, so a host keeps its existing addressing. */
     testID?: string;
-    /** Dates a waiting or finished row at the trailing edge (the roster); detail hosts omit it. */
+    /** Dates a waiting or finished row (the roster): at the trailing edge, or ending its line where the state word stands there. */
     showTime?: boolean;
     /**
      * The owner's state word at the trailing edge (Work rows, unified-work lab `session-A`): the row
@@ -88,7 +89,7 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
         : phase === 'live' && presentation.statusShownByActivity !== true
             ? <Text testID={testID ? `${testID}:state:label` : undefined}>{presentation.statusLabel}</Text>
             : null;
-    const ending = trailingState ? null : (phase === 'finished' || phase === 'idle') && presentation.statusLabel !== ''
+    const ending = !trailingState && (phase === 'finished' || phase === 'idle') && presentation.statusLabel !== ''
         ? (
             <Text
                 testID={testID ? `${testID}:state:label` : undefined}
@@ -104,7 +105,6 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
     if (lead) facts.push(lead);
     if (props.said !== undefined) facts.push(props.said);
     else for (const fact of presentation.facts) facts.push(fact);
-    if (ending) facts.push(ending);
     const trailingTime = props.showTime === true && phase !== 'live' && presentation.atMs !== null
         ? <RelativeClock atMs={presentation.atMs} />
         : null;
@@ -119,7 +119,8 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
             mark={props.mark ?? <ExecutionRunAgentMark agentId={presentation.agentId} iconName={presentation.iconName} size={MARK_SIZE} />}
             liveIndicator={props.mark ? null : <ActivitySpinner size={9} color={theme.colors.text.secondary} />}
             facts={facts}
-            trailingTime={trailingTime}
+            factsTail={ending ?? (trailingState ? trailingTime : null)}
+            trailingTime={trailingState ? null : trailingTime}
             unread={presentation.unread}
             trailingState={trailingState}
             trailingMark={props.trailingMark}

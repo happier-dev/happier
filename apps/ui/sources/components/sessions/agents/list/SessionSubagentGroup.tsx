@@ -76,14 +76,14 @@ type SessionSubagentGroupProps = Readonly<{
 /** Bind actions at the row, so updating a sibling never replaces this row's callbacks. */
 const BoundSubagentRow = React.memo(function BoundSubagentRow(props: Pick<SessionSubagentGroupProps,
     'sessionId' | 'serverId' | 'session' | 'sessionAgentId' | 'onOpenPreview' | 'readFullPress' | 'onToggleExpanded' | 'readParentRunPress'> & Readonly<{
-        row: SessionAgentActivityRow; activityPreview: string | null; originLabel: string | null; workItem?: WorkItem; expandable: boolean; expanded: boolean;
+        row: SessionAgentActivityRow; activityPreview: string | null; originLabel: string | null; workItem?: WorkItem; underTeamHeading: boolean; expandable: boolean; expanded: boolean;
     }>) {
     const { subagent } = props.row;
     const { onOpenPreview, readFullPress } = props;
     const openPreview = React.useCallback(() => onOpenPreview(subagent), [onOpenPreview, subagent]);
     const openFull = React.useMemo(() => readFullPress(subagent), [readFullPress, subagent]);
     const shared = { sessionId: props.sessionId, serverId: props.serverId, row: props.row, activityPreview: props.activityPreview,
-        originLabel: props.originLabel, sessionAgentId: props.sessionAgentId,
+        originLabel: props.originLabel, sessionAgentId: props.sessionAgentId, underTeamHeading: props.underTeamHeading,
         onOpenFull: openFull };
     return props.expandable && props.onToggleExpanded && props.row.entry.detailState !== 'unloaded'
         ? <SessionAgentNeedsYouItem {...shared} session={props.session ?? null} expanded={props.expanded} onToggle={props.onToggleExpanded} onOpen={onOpenPreview} />
@@ -156,7 +156,7 @@ export const SessionSubagentGroup = React.memo((props: SessionSubagentGroupProps
             row={row} activityPreview={props.activityPreviewById.get(subagent.id) ?? null}
             originLabel={props.originLabelById?.get(subagent.id) ?? null} sessionAgentId={props.sessionAgentId ?? null}
             readParentRunPress={row.entry.detailState === 'unloaded' ? props.readParentRunPress : undefined}
-            workItem={props.workItemByEntryId?.get(row.entry.id)}
+            workItem={props.workItemByEntryId?.get(row.entry.id)} underTeamHeading={props.label !== null}
             onOpenPreview={props.onOpenPreview} readFullPress={props.readFullPress}
             expandable={props.expandable === true} expanded={props.expandedId === subagent.id} onToggleExpanded={props.onToggleExpanded}
         />;

@@ -53,6 +53,7 @@ export const SessionAgentNeedsYouItem = React.memo((props: Readonly<{
     activityPreview?: string | null;
     originLabel?: string | null;
     sessionAgentId?: string | null;
+    underTeamHeading?: boolean;
     expanded: boolean;
     onToggle: (subagentId: string) => void;
     onOpen: (subagent: SessionSubagent) => void;
@@ -97,6 +98,7 @@ export const SessionAgentNeedsYouItem = React.memo((props: Readonly<{
                         activityPreview={props.activityPreview}
                         originLabel={props.originLabel}
                         sessionAgentId={props.sessionAgentId}
+                        underTeamHeading={props.underTeamHeading}
                         expanded={props.expanded}
                         onPress={toggle}
                         onOpenFull={props.onOpenFull}

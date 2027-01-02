@@ -266,8 +266,11 @@ function resolveFacts(
     entry: AgentActivityEntry,
     subagent: SessionSubagent | null,
     originLabel: string | null,
+    underTeamHeading: boolean,
 ): readonly string[] {
-    const teamLabel = subagent?.kind === 'agent_team_member'
+    // Its team's heading says both that it is a team's agent and which team.
+    const saidAbove = underTeamHeading && subagent?.kind === 'agent_team_member';
+    const teamLabel = subagent?.kind === 'agent_team_member' && !saidAbove
         ? subagent.display.groupLabel?.trim()
             || subagent.display.groupKey?.trim()
             || (subagent.recipient?.kind === 'agent_team_member' ? subagent.recipient.teamId.trim() : null)
@@ -279,7 +282,7 @@ function resolveFacts(
     const agentLabel = subagent?.display.providerLabel?.trim() || subagent?.runRef?.backendId?.trim() || null;
 
     const candidates = [
-        subagent ? resolveRunKindLabel(subagent) ?? t(resolveSessionSubagentKindLabelKey(subagent.kind)) : null,
+        subagent && !saidAbove ? resolveRunKindLabel(subagent) ?? t(resolveSessionSubagentKindLabelKey(subagent.kind)) : null,
         originLabel?.trim() || null,
         agentLabel ? resolveAgentCatalogTitle(agentLabel) : null,
         teamLabel,
@@ -344,6 +347,8 @@ export function resolveSessionAgentActivityPresentation(params: Readonly<{
     originLabel?: string | null;
     /** The Session's own Agent, which runs every unit that does not name its own backend. */
     sessionAgentId?: string | null;
+    /** The row stands under its team's own heading, so its facts don't name the team again. */
+    underTeamHeading?: boolean;
 }>): SessionAgentActivityPresentation {
     const { entry } = params;
     const subagent = params.subagent ?? null;
@@ -365,7 +370,7 @@ export function resolveSessionAgentActivityPresentation(params: Readonly<{
         atMs: phase === 'idle' ? null : phase === 'finished'
             ? endedAtMs ?? readFiniteMs(subagent?.timestamps.updatedAtMs) ?? startedAtMs
             : readFiniteMs(subagent?.timestamps.updatedAtMs) ?? startedAtMs,
-        facts: resolveFacts(entry, subagent, params.originLabel ?? null),
+        facts: resolveFacts(entry, subagent, params.originLabel ?? null, params.underTeamHeading === true),
         statusLabel,
         statusTone: statusTone(entry.status),
         statusShownByActivity: entry.isActive !== false && entry.status === 'running',

@@ -53,6 +53,8 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     originLabel?: string | null;
     /** The Session's own Agent, for the mark of work that does not name its own backend. */
     sessionAgentId?: string | null;
+    /** The list names the row's team above it. */
+    underTeamHeading?: boolean;
     /** What pressing the row does: open the work, or (needs-you rows) open it in place. */
     onPress: () => void;
     readParentRunPress?: ReadParentRunPress;
@@ -69,8 +71,8 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     const originLabel = props.originLabel ?? null;
     const sessionAgentId = props.sessionAgentId ?? null;
     const presentation = React.useMemo(
-        () => resolveSessionAgentActivityPresentation({ entry, subagent, originLabel, sessionAgentId }),
-        [entry, originLabel, sessionAgentId, subagent],
+        () => resolveSessionAgentActivityPresentation({ entry, subagent, originLabel, sessionAgentId, underTeamHeading: props.underTeamHeading }),
+        [entry, originLabel, props.underTeamHeading, sessionAgentId, subagent],
     );
     const unloaded = entry.detailState === 'unloaded';
     const open = unloaded
@@ -93,6 +95,10 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     const notice = presentExecutionRunCompletionNotice(subagent.outputLimit);
     const preview = subagent.outputLimit?.text
         ?? (notice || presentation.phase === 'live' ? props.activityPreview : null);
+    // How it ended stands whole at the row's edge, as on a Session's row beside it. A state it is still in leads the line.
+    const state = stopView ? describeWorkStopState(stopView)
+        : (presentation.phase === 'finished' || presentation.phase === 'idle') && presentation.statusLabel !== ''
+            ? { word: presentation.statusLabel, tone: presentation.statusTone } : undefined;
     const body = (checked: boolean) => (
         <>
             <SessionAgentActivitySummary
@@ -100,7 +106,7 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
                 presentation={presentation}
                 mark={checked ? <View /> : undefined}
                 showTime
-                trailingState={stopView ? describeWorkStopState(stopView) : undefined}
+                trailingState={state}
             />
             {preview ? (
                 <Text
