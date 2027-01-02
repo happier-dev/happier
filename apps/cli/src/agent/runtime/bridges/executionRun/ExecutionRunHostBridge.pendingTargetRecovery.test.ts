@@ -2812,7 +2812,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           launch: { cwd: directory }, error: { code: 'codex_runtime_ended', message: 'Native process ended' } }));
       }
       expect(manager.getPublic(recipient.runId)).toMatchObject({ lifecycle: { state: boundedRecovery ? 'recoverable_with_input' : 'recoverable' } });
-      if (!boundedRecovery) expect(await manager.ensure(recipient.runId, { resume: true })).toEqual({ ok: true });
+      if (!boundedRecovery) expect(await manager.ensure(recipient.runId, { resume: true })).toEqual({ ok: true, resumedByRequest: true });
       if (preparation) {
         const earlierInputs = boundedRecovery ? [['initial-input']] : [];
         const enqueue = async (inputId: string) => {
