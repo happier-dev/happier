@@ -552,7 +552,7 @@ describe('CLI current-Session control owners', () => {
         return runWithServerHttpBaseUrl('https://session-parity.test', () => Promise.resolve(configHandler(raw, received)));
       }
       if (method === `${machineId}:${RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS}`) {
-        expect(raw).toEqual({ sessionId });
+        expect(raw).toEqual({ sessionId, ...(surface === 'cli' ? {} : { conversationLabels: true }) });
         return { ok: true, options: [{ label: 'Native sign-in', routing }] };
       }
       expect(method).toBe(`${machineId}:${RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH}`);
