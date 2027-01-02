@@ -331,7 +331,8 @@ can pin the chat to the same record. If you pass a record, use the kind publishe
 by the mounted surface prefixed with its plugin ID and a slash. For example, a
 surface in `example.notes` that publishes `work` uses `example.notes/work`
 when opening or listing chats. Omit `record` to use the record published by the
-current surface. Pass `record: null` on a seed to open an unpinned draft.
+current surface. Pass `record: null` to open an unpinned draft or resume a chat with its saved pin, if present.
+If the requested or inherited record can't be attached to a saved chat, the transcript still opens and the host returns an error.
 
 ```ts
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';

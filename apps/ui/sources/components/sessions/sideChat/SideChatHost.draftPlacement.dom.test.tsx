@@ -987,11 +987,11 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
       requestId: 'draft-from-scheduled-post', surface: socialPlugin });
     expect(refusal).toBeNull();
   };
-  const openExistingFromPlugin = (target: SessionAddress, record: typeof lifecycleRecord, inherited = false) =>
+  const openExistingFromPlugin = (target: SessionAddress, record: typeof lifecycleRecord, inherited: boolean | 'without record' = false) =>
     createPluginOpenSideChatHostApiHandler({
       pluginId: 'happier.design', contributionLocalId: 'studio', sideChat: context!,
       accountLifetime: captureActiveServerAccountScopeLifetime()!, isCurrent: () => true, readRecordRef: () => record,
-    })({ version: 1, method: 'openSideChat', payload: { kind: 'existing', ...target, ...(inherited ? {} : { record }) }, requestId: 'reopen-design-chat',
+    })({ version: 1, method: 'openSideChat', payload: { kind: 'existing', ...target, ...(inherited === true ? {} : { record: inherited === 'without record' ? null : record }) }, requestId: 'reopen-design-chat',
       surface: { pluginId: 'happier.design', contributionId: 'studio', surfaceId: 'design-studio',
         placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } });
   const existingAction = (target: SessionAddress, record?: typeof lifecycleRecord) => invokeSideChatAction(
@@ -1462,8 +1462,9 @@ it.each(['other record', 'unpinned', 'recipient'] as const)('reports an unsettle
     // The same press without a record asks for the one its page shows.
     await act(async () => {
       const inherited = await h.openExistingFromPlugin(target, lifecycleRecord, true);
-      if (recordPin) expect(inherited).toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
-      else expect(inherited).toBeNull();
+      expect.soft(inherited).toMatchObject({ code: 'unavailable',
+        diagnostics: [scenario === 'recipient' ? 'opened_without_record_in_shared_session' : 'route_claim_refused'] });
+      expect(await h.openExistingFromPlugin(target, lifecycleRecord, 'without record')).toBeNull();
     });
     expect(h.sideChats().map(chat => chat.recordRef)).toEqual([recordPin]);
     if (recordPin) {

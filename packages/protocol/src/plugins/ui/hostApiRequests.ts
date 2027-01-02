@@ -1234,9 +1234,9 @@ export const PluginUiResolveExpressionResultV1Schema = lazyZodSchema(() => z.dis
 export type PluginUiResolveExpressionResultV1 = z.infer<typeof PluginUiResolveExpressionResultV1Schema>;
 
 export const PluginUiOpenSideChatRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  // Omission uses the surface's current record. Null opens without requesting a pin.
   z.strictObject({ kind: z.literal('existing'), serverId: z.string().check(z.trim(), z.minLength(1)),
-    sessionId: asProtocolZod(SessionIdSchema), record: z.optional(SideChatRecordRefV1Schema) }),
-  // Omission uses the surface's current record. Null explicitly opens an unpinned draft.
+    sessionId: asProtocolZod(SessionIdSchema), record: z.optional(z.nullable(SideChatRecordRefV1Schema)) }),
   z.strictObject({ kind: z.literal('seed'), seed: PluginUiPresentedNewSessionSeedV1Schema, record: z.optional(z.nullable(SideChatRecordRefV1Schema)) }),
 ]));
 export type PluginUiOpenSideChatRequestV1 = z.infer<typeof PluginUiOpenSideChatRequestV1Schema>;

@@ -1337,7 +1337,7 @@ export async function mountDesignPage(context: RenderContext) {
                 return () => { if (onPanelActive === onActive) onPanelActive = undefined; };
             },
             ...(typeof hostApi.openSideChat === 'function' ? {
-                onOpenSession: () => hostApi.openSideChat({ kind: 'existing', serverId, sessionId: id }, options),
+                onOpenSession: () => hostApi.openSideChat({ kind: 'existing', serverId, sessionId: id, record: null }, options),
             } : {}),
             ...(composer ? { explore: {
                 active: composer.active,

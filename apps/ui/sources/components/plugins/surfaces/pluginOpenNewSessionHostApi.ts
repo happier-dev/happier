@@ -322,9 +322,7 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
                 recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);
             const match = recordRef && readSideChatRecordMatch(
                 input.sideChat.presentation?.read() ?? [], parsed.data.sessionId, recordRef);
-            // A chat that keeps another record is refused either way; only a record named in the call must be pinned.
-            if (isSideChatOpenPresented(result) && (!match || match === 'matching'
-                || (!parsed.data.record && match === 'unpinned'))) return null;
+            if (isSideChatOpenPresented(result) && (!match || match === 'matching')) return null;
             return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface',
                 result.status === 'applied' ? SIDE_CHAT_RECORD_MISMATCH : result.reason);
         }

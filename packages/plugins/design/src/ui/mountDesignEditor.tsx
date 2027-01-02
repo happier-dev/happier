@@ -6080,7 +6080,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         // One that can't be followed any more is read again with the next build.
         watch(id, changed) { void builtHost.watchSession!(id, changed, { includeActivity: false, signal: observationSignal }).catch(() => {}); },
         open(id) {
-          void builtHost.openSideChat({ kind: 'existing', serverId: builtRef.serverId, sessionId: id }, { signal: observationSignal })
+          void builtHost.openSideChat({ kind: 'existing', serverId: builtRef.serverId, sessionId: id, record: null }, { signal: observationSignal })
             .catch(error => presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.')));
         },
       } } : {}),

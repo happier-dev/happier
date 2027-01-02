@@ -201,7 +201,7 @@ it.each(['rest', 'stop', 'first save', 'activation', 'activation after lookup fa
     expect(root.textContent).toContain('Claude is building it');
     expect(button('Build this')).toBeUndefined();
     await press('See it work');
-    expect(openSideChat).toHaveBeenCalledWith({ kind: 'existing', serverId: 'home', sessionId: accepted.sessionId }, expect.anything());
+    expect(openSideChat).toHaveBeenCalledWith({ kind: 'existing', serverId: 'home', sessionId: accepted.sessionId, record: null }, expect.anything());
     if (returns) {
         await setActive(false);
         await setActive(true);
@@ -228,7 +228,7 @@ it.each(['rest', 'stop', 'first save', 'activation', 'activation after lookup fa
         await act(async () => window.dispatchEvent(new Event('focus')));
         expect(root.textContent).toContain('Claude is building it');
         await press('See it work');
-        expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'second-session' }, expect.anything());
+        expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'second-session', record: null }, expect.anything());
     }
 });
 
