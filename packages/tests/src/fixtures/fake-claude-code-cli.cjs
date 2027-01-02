@@ -2197,8 +2197,13 @@ async function runSdkStreamUntilEof() {
       ? promptText.indexOf('DAEMON_RUNTIME_CONTINUITY_HOLD_')
       : -1;
     if (holdMarkerOffset >= 0) {
+      const mcpConfigFile = promptText.startsWith('DAEMON_RUNTIME_CONTINUITY_HOLD_REPORT_MCP_FILE_', holdMarkerOffset)
+        ? findArgValue(argv, '--mcp-config')
+        : undefined;
       safeAppendJsonl(logPath, {
         type: 'runtime_continuity_provider_effect_entered',
+        // Report only an absolute file path. The operand can also contain inline configuration.
+        ...(typeof mcpConfigFile === 'string' && path.isAbsolute(mcpConfigFile) ? { mcpConfigFile } : {}),
         invocationId,
         pid: process.pid,
         sessionId,

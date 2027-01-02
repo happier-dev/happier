@@ -475,23 +475,19 @@ describe('AE.P02.F8-shared-consent', () => {
     expect(await actor.executeAsPerson('session.access.grant.set', { sessionId: session.sessionId,
       subject: { kind: 'account', accountId: readAccountIdFromToken(author.credentials.token) },
       accessLevel: 'edit', canApprovePermissions: true })).toMatchObject({ ok: true });
-    const botPrompt = `DAEMON_RUNTIME_CONTINUITY_HOLD_${randomUUID()}`;
+    const botPrompt = `DAEMON_RUNTIME_CONTINUITY_HOLD_REPORT_MCP_FILE_${randomUUID()}`;
     expect(await author.executeAsPerson(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId: session.sessionId,
       message: botPrompt, reply: 'none' })).toMatchObject({ ok: true });
-    let botInvocationId: string | undefined;
+    let configPath: unknown;
     await waitFor(async () => {
       const events = await readFakeClaudeLogEvents(agentLogPath);
       const input = events.find(event => event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(botPrompt));
       const entered = events.find(event => event.type === 'runtime_continuity_provider_effect_entered'
         && input && event.invocationId === input.invocationId);
       if (typeof entered?.invocationId !== 'string') return false;
-      botInvocationId = entered.invocationId;
+      configPath = entered.mcpConfigFile;
       return true;
     }, { context: 'Shared author message enters the real Bot turn' });
-    // Claude gets its tool servers in a private file that lives as long as its process.
-    const argv = (await readFakeClaudeLogEvents(agentLogPath)).find(event => event.type === 'invocation'
-      && event.invocationId === botInvocationId)?.argv;
-    const configPath: unknown = Array.isArray(argv) ? argv[argv.indexOf('--mcp-config') + 1] : undefined;
     if (typeof configPath !== 'string' || !isAbsolute(configPath)) throw new Error('Bot started without a tool server file');
     const launch: unknown = JSON.parse(await readFile(configPath, 'utf8')).mcpServers;
     const happier: unknown = launch && typeof launch === 'object' ? Reflect.get(launch, 'happier') : undefined;
