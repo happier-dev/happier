@@ -100,6 +100,8 @@ async function openReview(name: string, publicReviewLinkV1: DiscussionPublicRevi
     const answers: Array<{ artifactId: string; comment: { localId: string; replyTo: string; content: { v: unknown } } }> = [];
     let refused: Readonly<{ status: number; body: unknown }> | undefined;
     answerReviewedPage(serverId, { kind: 'doc.v1', v: 1, title: 'Shared page' });
+    homes.answer(serverId, 'GET /v1/public-shares', { body: { publicShares: [{ id: 'share-1', subject: { kind: 'artifact', id: link.artifactId },
+        expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' }] } });
     homes.answer(serverId, `GET ${linkPath}`, { body: { discussionId, nextBeforeSeq: null, comments: [] } });
     homes.answer(serverId, `POST ${linkPath}`, { select: input => {
         if (refused) return refused;

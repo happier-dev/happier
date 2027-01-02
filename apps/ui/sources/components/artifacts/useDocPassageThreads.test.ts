@@ -359,6 +359,8 @@ describe('Doc passage thread demand', () => {
         } });
         const linkPath = '/v1/public-shares/share-1/review-comments';
         const answers: Array<{ comment: { localId: string; replyTo: string; content: { v: unknown } } }> = [];
+        homes.answer(scope.serverId, 'GET /v1/public-shares', { body: { publicShares: [{ id: 'share-1', subject: { kind: 'artifact', id: artifact.id },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' }] } });
         homes.answer(scope.serverId, `GET ${linkPath}`, { body: { discussionId: 'link-review', nextBeforeSeq: null, comments: [] } });
         homes.answer(scope.serverId, `POST ${linkPath}`, { select: input => {
             const answer = input as (typeof answers)[number];
