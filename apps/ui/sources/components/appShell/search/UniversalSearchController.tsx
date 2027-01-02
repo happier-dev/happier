@@ -1431,7 +1431,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             // Lab FB2: ⌘↵ opens the file beside, ⌫ on the empty field leaves the scope.
             { id: 'move', label: '↑↓', description: t('commandPalette.hints.move') },
             { id: 'open', label: '↵', description: t('commandPalette.hints.open') },
-            { id: 'beside', label: '⌘↵', description: t('files.pane.menu.openBeside') },
+            ...(deviceType === 'phone' ? [] : [{ id: 'beside', label: '⌘↵', description: t('files.pane.menu.openBeside') }]),
             { id: 'everything', label: '⌫', description: t('universalSearch.quickOpen.searchEverything') },
             { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
         ] : source === 'fileContent' ? [

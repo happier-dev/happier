@@ -78,6 +78,8 @@ export function useWorkspaceFileOpener() {
     }, [destinationNavigation, router]);
     const open = React.useCallback(async (target: WorkspaceFileOpenTarget, options?: WorkspaceFileOpenOptions): Promise<boolean | null> => {
         if (options?.signal?.aborted) return null;
+        // A phone shows one page at a time: a hardware keyboard's Open beside opens the file there.
+        if (phone && options?.intent === 'beside') options = { ...options, intent: 'preview' };
         if (options?.rootPath) {
             const scopeId = target.kind === 'session' ? createSessionPaneScopeId(target.sessionId, target.serverId)
                 : buildProjectPaneScopeId(target.workspaceRefId, target.serverId);

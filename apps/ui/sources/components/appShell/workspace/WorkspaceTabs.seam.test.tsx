@@ -1001,6 +1001,15 @@ describe('workspace tabs production composition', () => {
             expect(JSON.stringify(sessionTab.target)).not.toContain(sessionFind.query);
             expect(pane.fileFindSeedHandoff.peekCurrent({ host: 'session', id: session.id,
                 scope: { serverId: scope.serverId, machineId: 'studio', rootPath: '/repo' }, path: 'a:b.ts' })).toEqual(sessionFind);
+            if (platform === 'ios') {
+                // One page at a time: Ctrl+Enter on a phone-size screen opens the file instead of refusing the split.
+                let opened: boolean | null = null;
+                await act(async () => { opened = await openFile({ kind: 'project', workspaceRefId: 'riverside', serverId: scope.serverId,
+                    machineId: 'studio', rootPath: '/repo', path: 'beside.ts' }, { intent: 'beside' }); });
+                expect(opened).toBe(true);
+                expect(navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId].target)
+                    .toMatchObject({ kind: 'project', params: { workspaceRefId: 'riverside', initialFile: 'beside.ts' } });
+            }
         } finally { await screen.unmount(); storage.setState(initial, true); }
     });
 
