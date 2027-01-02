@@ -2142,6 +2142,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         deleteServerFeaturesSnapshot();
         (await import('@/components/workflows/library/workflowLibraryReads')).resetWorkflowLibraryReadsForTests();
         (await import('@/sync/domains/scope/activeServerAccountScope')).retireActiveServerAccountScopeLifetime();
+        await (await import('@/sync/domains/state/browserRecordStorage')).clearBrowserRecords();
     });
 
     it.each([

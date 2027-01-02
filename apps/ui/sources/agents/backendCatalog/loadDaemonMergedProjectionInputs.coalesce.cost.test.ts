@@ -367,4 +367,31 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
             if (!hadIndexedDb) vi.unstubAllGlobals();
         }
     });
+
+    it("shares one in-flight IndexedDB index read across concurrent Machines on the same Home without serializing hasStoredBodies", async () => {
+        const hadIndexedDb = typeof globalThis.indexedDB !== "undefined";
+        if (!hadIndexedDb) {
+            const { IDBFactory } = await import("fake-indexeddb");
+            vi.stubGlobal("indexedDB", new IDBFactory());
+        }
+        try {
+            const browserStorage = await import("@/sync/domains/state/browserRecordStorage");
+            const { openDaemonProjectionSectionStore, forgetDaemonProjectionSectionStore } = await import("@/sync/ops/machineProjectionSectionStore");
+            const scope = { serverId: "srv-concurrent-index", accountId: "acct-concurrent" } as const;
+            await forgetDaemonProjectionSectionStore(scope);
+            const readSpy = vi.spyOn(browserStorage, "readBrowserRecord");
+            try {
+                const storeA = openDaemonProjectionSectionStore(scope, "machine-a")!;
+                const storeB = openDaemonProjectionSectionStore(scope, "machine-b")!;
+                const [hasA, hasB] = await Promise.all([storeA.hasStoredBodies(), storeB.hasStoredBodies()]);
+                expect(hasA).toBe(false);
+                expect(hasB).toBe(false);
+                expect(readSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                readSpy.mockRestore();
+            }
+        } finally {
+            if (!hadIndexedDb) vi.unstubAllGlobals();
+        }
+    });
 });

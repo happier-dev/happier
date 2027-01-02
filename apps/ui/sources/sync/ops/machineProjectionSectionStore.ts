@@ -74,9 +74,13 @@ function reportFailure(operation: 'read' | 'retain' | 'forget'): void {
     console.warn('[projection-sections] Device storage failed; reading sections from the Machine.', { operation });
 }
 
-// One Home's operations run in order, so a reader after a store sees it.
+// One Home's writes run in order, so a reader after a store sees it.
+// Concurrent read-only index probes share one read after any queued write so
+// multi-Machine cold/warm starts never serialize RPC dispatch behind IndexedDB.
 const queues = new Map<string, Promise<unknown>>();
+const indexReads = new Map<string, Promise<SectionStoreIndex | null>>();
 function enqueue<T>(serverId: string, operation: () => Promise<T>): Promise<T> {
+    indexReads.delete(serverId);
     const run = (queues.get(serverId) ?? Promise.resolve()).then(operation, operation);
     const settled = run.then(() => undefined, () => undefined);
     queues.set(serverId, settled);
@@ -88,14 +92,28 @@ async function readIndex(serverId: string): Promise<SectionStoreIndex | null> {
     return parseJson(await readBrowserRecord(indexKey(serverId)), IndexSchema);
 }
 
+function readIndexShared(serverId: string): Promise<SectionStoreIndex | null> {
+    const existing = indexReads.get(serverId);
+    if (existing) return existing;
+    const pendingWrite = queues.get(serverId);
+    const read = pendingWrite
+        ? pendingWrite.then(() => readIndex(serverId), () => readIndex(serverId))
+        : readIndex(serverId);
+    indexReads.set(serverId, read);
+    void read.then(
+        () => { if (indexReads.get(serverId) === read) indexReads.delete(serverId); },
+        () => { if (indexReads.get(serverId) === read) indexReads.delete(serverId); },
+    );
+    return read;
+}
+
 export function openDaemonProjectionSectionStore(scope: ServerAccountScope, targetKey: string): DaemonProjectionSectionStore | null {
     if (!hasDeviceStore()) return null;
     const { serverId, accountId } = scope;
     return Object.freeze({
-        hasStoredBodies: () => enqueue(serverId, async () => {
-            const index = await readIndex(serverId);
-            return index?.accountId === accountId && (index.targets[targetKey]?.digests.length ?? 0) > 0;
-        }).catch(() => { reportFailure('read'); return false; }),
+        hasStoredBodies: () => readIndexShared(serverId).then(
+            index => index?.accountId === accountId && (index.targets[targetKey]?.digests.length ?? 0) > 0,
+        ).catch(() => { reportFailure('read'); return false; }),
         read: (digests) => enqueue(serverId, async () => {
             const keys = digests.map(digest => bodyKey(serverId, accountId, digest));
             const records = await readBrowserRecords([indexKey(serverId), ...keys]);
