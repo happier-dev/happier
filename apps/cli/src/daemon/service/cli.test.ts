@@ -2271,6 +2271,7 @@ describe('runDaemonServiceCliCommand', () => {
                 return { status: 0, stdout: Buffer.from(`<Task><Actions><Exec><Arguments>-File &quot;${paths.installedPath}&quot;</Arguments></Exec></Actions></Task>`), stderr: Buffer.from('') };
               }
               if (command !== 'schtasks') {
+                if (args.some((arg) => arg.includes('Stop-ScheduledTask'))) lifecycleEvents.push('stopService');
                 return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
               }
               const action = String(args[0] ?? '');
@@ -2344,7 +2345,7 @@ describe('runDaemonServiceCliCommand', () => {
           output.restore();
         }
 
-        expect(lifecycleEvents.slice(0, 3)).toEqual(['stopDaemon', '/End', '/Run']);
+        expect(lifecycleEvents.slice(0, 3)).toEqual(['stopDaemon', 'stopService', '/Run']);
       } finally {
         expect(await daemonOwner.kill()).toBe(true);
       }

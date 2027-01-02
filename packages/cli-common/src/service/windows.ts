@@ -171,8 +171,16 @@ export function buildStopWindowsScheduledTaskIfRunningPowerShellCommand(params: 
     // process tree while the wrapper is still alive. This also works for
     // wrappers installed before this lifecycle fix.
     '  $allProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop)',
-    '  $wrapperProcessIds = @($allProcesses | Where-Object { ([string]$_.CommandLine).IndexOf($wrapperActionToken, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { [int]$_.ProcessId })',
-    '  $serviceProcessIds = @($allProcesses | Where-Object { $wrapperProcessIds -contains [int]$_.ParentProcessId } | ForEach-Object { [int]$_.ProcessId })',
+    '  $wrapperCreationDates = @{}',
+    '  foreach ($process in $allProcesses) {',
+    '    if ($null -ne $process.CreationDate -and ([string]$process.CommandLine).IndexOf($wrapperActionToken, [StringComparison]::OrdinalIgnoreCase) -ge 0) {',
+    '      $wrapperCreationDates[[int]$process.ProcessId] = $process.CreationDate',
+    '    }',
+    '  }',
+    '  $serviceProcessIds = @($allProcesses | Where-Object {',
+    '    $wrapperCreated = $wrapperCreationDates[[int]$_.ParentProcessId]',
+    '    $null -ne $wrapperCreated -and $null -ne $_.CreationDate -and $_.CreationDate -ge $wrapperCreated',
+    '  } | ForEach-Object { [int]$_.ProcessId })',
     '  if ($isNativeAction) { Stop-ScheduledTask -TaskPath $taskPath -TaskName $taskName -ErrorAction Stop }',
     '  foreach ($serviceProcessId in $serviceProcessIds) {',
     '    if (-not $isNativeAction) {',

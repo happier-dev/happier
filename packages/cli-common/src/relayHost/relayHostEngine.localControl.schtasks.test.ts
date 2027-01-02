@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
 describe('RelayHostEngine local Windows service control', () => {
-  it('ends the scheduled task before running it during restart', async () => {
+  it('restart waits until the old process has ended', async () => {
     const originalPlatform = process.platform;
     const originalFetch = globalThis.fetch;
     const commands: Array<Readonly<{ cmd: string; args: readonly string[] }>> = [];
@@ -69,11 +69,10 @@ describe('RelayHostEngine local Windows service control', () => {
         action: 'restart',
       });
 
-      const scheduledTaskCommands = commands.filter((entry) => entry.cmd === 'schtasks');
-      expect(scheduledTaskCommands.map((entry) => entry.args.slice(0, 2))).toEqual([
-        ['/End', '/TN'],
-        ['/Run', '/TN'],
-      ]);
+      const lifecycle = commands.filter((entry) => entry.args.some((arg) => arg.includes('Stop-ScheduledTask'))
+        || (entry.cmd === 'schtasks' && entry.args[0] === '/Run'));
+      expect(lifecycle.map((entry) => entry.cmd)).toEqual(['powershell.exe', 'schtasks']);
+      expect(lifecycle[1]?.args.slice(0, 2)).toEqual(['/Run', '/TN']);
     } finally {
       Object.defineProperty(process, 'platform', { value: originalPlatform });
       globalThis.fetch = originalFetch;

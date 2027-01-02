@@ -1,5 +1,9 @@
 import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import './utils/env/env.mjs';
+import {
+  applyServicePlan, planServiceAction, resolveServiceBackend, resolveServiceDefinitionPath,
+} from '@happier-dev/cli-common/service';
+import { waitForHappierHealthOk } from './utils/server/server.mjs';
 import { run, runCapture } from './utils/proc/proc.mjs';
 import { getComponentDir, getDefaultAutostartPaths, getRootDir, getSystemdUnitInfo, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { resolveStackServerEndpoint, getPublicServerUrlEnvOverride } from './utils/server/urls.mjs';
@@ -660,8 +664,14 @@ export async function stopServiceWithCanonicalCleanup({
     stopAttribution: { requestedBy, reason },
   }, async () => {
     if (platform === 'win32') {
-      await runImpl('schtasks', ['/End', '/TN', `Happier\\${defaults.label}`]).catch(() => {});
-      if (disable) await runImpl('schtasks', ['/Change', '/TN', `Happier\\${defaults.label}`, '/Disable']).catch(() => {});
+      const backend = resolveServiceBackend({ platform, mode });
+      const definitionPath = resolveServiceDefinitionPath({ platform, mode, homeDir: homedir(), label: defaults.label });
+      await applyServicePlan(planServiceAction({
+        backend,
+        action: disable ? 'quarantine' : 'stop',
+        label: defaults.label,
+        definitionPath,
+      }));
       return;
     }
     if (platform === 'darwin') {
@@ -870,7 +880,11 @@ async function main() {
       await stopServiceWithCanonicalCleanup({ rootDir, mode, json, persistent: false, requestedBy: 'service restart', reason: 'explicit service restart' });
       if (process.platform === 'win32') {
         const { label } = getDefaultAutostartPaths();
-        await run('schtasks', ['/Run', '/TN', `Happier\\${label}`]).catch(() => {});
+        await run('schtasks', ['/Run', '/TN', `Happier\\${label}`]);
+        const { internalServerUrl } = await resolveStackServerEndpoint();
+        if (!await waitForHappierHealthOk(internalServerUrl)) {
+          throw new Error(`[stack] service did not become healthy at ${internalServerUrl}`);
+        }
         await postStartDiagnostics();
         if (json) printResult({ json, data: { ok: true, action: 'restart' } });
         return;

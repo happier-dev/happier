@@ -224,11 +224,11 @@ function Invoke-External {
     $stdout = @()
     $stderr = @()
     function Stop-ProcessTree {
-        param([int] $RootPid)
+        param([int] $RootPid, [datetime] $RootStarted)
         try {
-            $children = @(Get-CimProcessesSafe | Where-Object { $_.ParentProcessId -eq $RootPid })
+            $children = @(Get-CimProcessesSafe | Where-Object { $_.ParentProcessId -eq $RootPid -and $null -ne $_.CreationDate -and $_.CreationDate -ge $RootStarted })
             foreach ($child in $children) {
-                Stop-ProcessTree -RootPid $child.ProcessId
+                Stop-ProcessTree -RootPid $child.ProcessId -RootStarted $child.CreationDate
             }
         } catch {}
         try {
@@ -240,7 +240,7 @@ function Invoke-External {
         $proc = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
         if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
             $timedOut = $true
-            Stop-ProcessTree -RootPid $proc.Id
+            Stop-ProcessTree -RootPid $proc.Id -RootStarted $proc.StartTime
             $exitCode = 142
         } else {
             $exitCode = $proc.ExitCode

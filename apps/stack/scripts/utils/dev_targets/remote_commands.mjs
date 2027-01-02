@@ -205,6 +205,7 @@ function buildWindowsOrphanedMutagenCleanupScript() {
     '  foreach ($agent in $mutagenAgents) {',
     '    $launcher = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = {0}" -f $agent.ParentProcessId) -ErrorAction SilentlyContinue;',
     "    if ($null -eq $launcher -or $launcher.Name -ne 'cmd.exe') { continue };",
+    '    if ($null -eq $launcher.CreationDate -or $null -eq $agent.CreationDate -or $agent.CreationDate -lt $launcher.CreationDate) { continue };',
     '    $sshParentPid = [int]$launcher.ParentProcessId;',
     '    if (-not (Get-Process -Id $sshParentPid -ErrorAction SilentlyContinue)) {',
     '      & taskkill.exe /PID ([string]$launcher.ProcessId) /T /F | Out-Null',

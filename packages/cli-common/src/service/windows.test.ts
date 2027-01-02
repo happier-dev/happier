@@ -206,6 +206,48 @@ describe('Windows scheduled task lifecycle PowerShell helpers', () => {
     ['enable', buildSetWindowsScheduledTaskEnabledPowerShellCommand({ qualifiedTaskName: `Happier\\${taskName}`, enabled: true })],
   ] as const;
 
+  it.runIf(canRunPowerShell).each(['native', 'legacy'])('only stops the service\'s own processes (%s)', (kind) => {
+    const launcherPath = join(tmpdir(), 'happier-service-test', 'launcher-test', 'happier-service-launcher.exe');
+    const definitionPath = join(tmpdir(), 'happier-service-test.ps1');
+    const diagnosticLogPath = join(tmpdir(), 'happier-service-test.launcher.log');
+    const native = kind === 'native';
+    const launcher = buildWindowsScheduledTaskLauncherAction({ launcherPath, definitionPath, diagnosticLogPath });
+    const executable = native ? launcher.executable : 'powershell.exe';
+    const args = native ? launcher.arguments : buildWindowsScheduledTaskPowerShellAction({ definitionPath }).slice('powershell.exe '.length);
+    const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
+    const command = buildStopWindowsScheduledTaskIfRunningPowerShellCommand({
+      qualifiedTaskName: 'Happier\\happier-service-test',
+      definitionPath,
+      ...(native ? { launcherPath, diagnosticLogPath } : {}),
+    });
+    const fixture = [
+      '$script:stopped = $false',
+      `function Get-ScheduledTask { param($TaskPath, $TaskName, $ErrorAction); @{ State = $(if ($script:stopped) { 3 } else { 4 }); Actions = @(@{ Execute = ${literal(executable)}; Arguments = ${literal(args)} }) } }`,
+      'function Get-CimInstance { param($ClassName, $ErrorAction)',
+      '  $started = [datetime]"2027-01-02T13:34:15Z"',
+      `  [pscustomobject]@{ ProcessId = 2304; ParentProcessId = 1008; CreationDate = $started; CommandLine = ${literal(`powershell -File "${definitionPath}"`)} }`,
+      '  [pscustomobject]@{ ProcessId = 2908; ParentProcessId = 2304; CreationDate = $started.AddMinutes(-6) }',
+      '  [pscustomobject]@{ ProcessId = 7320; ParentProcessId = 2304; CreationDate = $started.AddMilliseconds(10) }',
+      '  [pscustomobject]@{ ProcessId = 5920; ParentProcessId = 2304; CreationDate = $started }',
+      '  [pscustomobject]@{ ProcessId = 3210; ParentProcessId = 2304; CreationDate = $null }',
+      '}',
+      'function Stop-ScheduledTask { param($TaskPath, $TaskName, $ErrorAction); $script:stopped = $true; Write-Output "stop" }',
+      'function Start-Process { param($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru); if ($FilePath -ne "taskkill.exe" -or ($ArgumentList -join " ") -ne ("/PID " + $ArgumentList[1] + " /T /F")) { throw "unexpected process request" }; [Console]::WriteLine("kill:" + $ArgumentList[1]); @{ ExitCode = 0 } }',
+      'function taskkill.exe { [Console]::WriteLine("kill:" + $args[1]); $global:LASTEXITCODE = 0 }',
+      'function Wait-Process { param($Id, $Timeout, $ErrorAction); Write-Output "wait:$Id" }',
+      'function Get-Process { param($Id, $ErrorAction); if ($Id -eq 2908) { @{ Id = $Id } } }',
+      command,
+    ].join("\n");
+    const result = spawnSync(powerShell, ['-NoProfile', '-NonInteractive', '-Command', fixture], {
+      encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split(/\r?\n/u)).toEqual(native
+      ? ['stop', 'wait:7320', 'wait:5920']
+      : ['kill:7320', 'wait:7320', 'kill:5920', 'wait:5920', 'stop']);
+  });
+
   it.runIf(canRunPowerShell).each(queryCommands.flatMap(([action, command]) => [
     { action, command, category: 'PermissionDenied', errorId: 'scheduler-denied', expectedStatus: 1 },
     { action, command, category: 'ObjectNotFound', errorId: 'CommandNotFoundException', expectedStatus: 1 },

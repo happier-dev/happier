@@ -5,7 +5,7 @@ import { resolveFirstPartyInstallLayout } from '@happier-dev/cli-common/firstPar
 import { planDaemonServiceInstall, planDaemonServiceLifecycle, planDaemonServiceUninstall } from './plan';
 
 describe('daemon service lifecycle planning for Windows system services', () => {
-  it('restarts the selected system scheduled task', () => {
+  it('restart waits until the old process has ended', () => {
     const plan = planDaemonServiceLifecycle({
       platform: 'win32',
       mode: 'system',
@@ -17,7 +17,7 @@ describe('daemon service lifecycle planning for Windows system services', () => 
     });
 
     expect(plan.commands).toEqual([
-      { cmd: 'schtasks', args: ['/End', '/TN', 'Happier\\happier-daemon.company'] },
+      { cmd: 'powershell.exe', args: expect.arrayContaining([expect.stringContaining('$taskName = "happier-daemon.company"')]) },
       { cmd: 'schtasks', args: ['/Run', '/TN', 'Happier\\happier-daemon.company'] },
     ]);
   });

@@ -182,13 +182,16 @@ test('local self-host runtime promotion exposes the server-embedded UI to the po
   assert.equal(observedEmbeddedUi, '<!doctype html><title>embedded</title>');
 });
 
-for (const { action, failRegistration } of [
+for (const { action, failRegistration, failRestart = false } of [
   { action: 'install', failRegistration: false },
   { action: 'rollback', failRegistration: false },
   { action: 'rollback', failRegistration: true },
+  { action: 'rollback', failRegistration: true, failRestart: true },
 ]) {
   const scenario = failRegistration ? 'rollback after failed registration' : action;
-  test(`self-host ${scenario} activates the selected systemd runtime once before checking health`, {
+  const title = failRestart ? "self-host restart waits until the old process has ended"
+    : `self-host ${scenario} activates the selected systemd runtime once before checking health`;
+  test(title, {
     skip: process.platform !== 'linux',
   }, async (t) => {
     const fixture = await createTempFixture(t, { prefix: 'happier-self-host-activation-' });
@@ -217,6 +220,7 @@ for (const { action, failRegistration } of [
       `  if (args.includes("restart") && args.includes(${JSON.stringify(`${serviceName}.service`)})) {`,
       `    assert.equal(readFileSync(${JSON.stringify(binaryPath)}, "utf8"), ${JSON.stringify(binaryText)});`,
       '    events.push("activation");',
+      `    if (${failRestart}) return { status: 1, stderr: "restart refused" };`,
       '  }',
       `  if (${failRegistration} && args.includes("daemon-reload")) return { status: 1, stderr: "registration refused" };`,
       '  return { status: 0, stdout: "not-found", stderr: "" };',
@@ -228,8 +232,14 @@ for (const { action, failRegistration } of [
       '  return new Response(JSON.stringify({ status: "ok" }));',
       '};',
       `const { runSelfHostCli } = await import(${JSON.stringify(moduleUrl)});`,
-      `await runSelfHostCli([${JSON.stringify(action)}, "--mode=user", "--non-interactive", "--without-cli", "--without-ui", "--no-auto-update", "--json"]);`,
-      'assert.deepEqual(events, ["activation", "health"]);',
+      `const command = runSelfHostCli([${JSON.stringify(action)}, "--mode=user", "--non-interactive", "--without-cli", "--without-ui", "--no-auto-update", "--json"]);`,
+      ...(failRestart ? [
+        'await assert.rejects(command, /restart refused/);',
+        'assert.deepEqual(events, ["activation"]);',
+      ] : [
+        'await command;',
+        'assert.deepEqual(events, ["activation", "health"]);',
+      ]),
     ].join('\n')], {
       env: buildStackHarnessEnv({ binDirs: [binDir], extraEnv: {
         HOME: fixture.path('home'),

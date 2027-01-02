@@ -10,6 +10,17 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
 });
 
+vi.mock('../process/index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../process/index.js')>();
+  return { ...actual, commandExistsOnPath: vi.fn(actual.commandExistsOnPath) };
+});
+vi.mock('../process/spawnBackgroundSync.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../process/spawnBackgroundSync.js')>();
+  return { ...actual, spawnBackgroundSync: vi.fn(actual.spawnBackgroundSync) };
+});
+
+import { commandExistsOnPath } from '../process/index.js';
+import { spawnBackgroundSync } from '../process/spawnBackgroundSync.js';
 import { applyServicePlan, planServiceAction, preflightServiceInstallAssets } from './manager';
 
 describe('planServiceAction (schtasks install)', () => {
@@ -78,20 +89,42 @@ describe('planServiceAction (schtasks install)', () => {
     }]);
   });
 
-  it('plans restart as an ordered task end followed by task run', () => {
-    const plan = planServiceAction({
-      backend: 'schtasks-user',
-      action: 'restart',
-      label: 'happier-server',
-      taskName: 'Happier\\happier-server',
+  it.each(['schtasks-user', 'schtasks-system'] as const)('restart waits until the old process has ended (%s)', async (backend) => {
+    const taskName = 'Happier\\happier-server';
+    const input = {
+      backend, label: 'happier-server', taskName,
       definitionPath: 'C:\\Users\\test\\.happier\\services\\happier-server.ps1',
-      persistent: true,
-    });
+    } as const;
+    const restart = planServiceAction({ ...input, action: 'restart' });
+    const stop = planServiceAction({ ...input, action: 'stop' }).commands[0]!;
+    const calls: string[] = [];
+    let stopStatus = 1;
+    const spawn = vi.mocked(spawnBackgroundSync);
+    const exists = vi.mocked(commandExistsOnPath);
+    exists.mockReturnValue(true);
+    function run(command: string, args: readonly string[]) {
+      const expectedStop = command === stop.cmd && args.at(-1) === stop.args.at(-1);
+      const start = command === 'schtasks' && args.join(' ') === `/Run /TN ${taskName}`;
+      calls.push(expectedStop ? 'stop' : start ? 'start' : args[0]!);
+      return {
+        pid: 0, output: [], signal: null,
+        status: start ? 0 : stopStatus,
+        stdout: '', stderr: expectedStop && stopStatus ? 'service process still running' : '',
+      };
+    }
+    spawn.mockImplementation(run);
+    try {
+      await expect(applyServicePlan(restart)).rejects.toThrow('service process still running');
+      expect(calls).toEqual(['stop']);
 
-    expect(plan.commands).toMatchObject([
-      { cmd: 'schtasks', args: ['/End', '/TN', 'Happier\\happier-server'] },
-      { cmd: 'schtasks', args: ['/Run', '/TN', 'Happier\\happier-server'] },
-    ]);
+      stopStatus = 0;
+      calls.length = 0;
+      await applyServicePlan(restart);
+      expect(calls).toEqual(['stop', 'start']);
+    } finally {
+      spawn.mockReset();
+      exists.mockReset();
+    }
   });
 
   /**

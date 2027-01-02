@@ -2369,7 +2369,7 @@ async function cmdRollback({ channel, mode, argv, json }) {
     persistent: true,
   };
   await installManagedService(serviceOptions).catch(async () => {
-    await restartManagedService(serviceOptions).catch(() => {});
+    await restartManagedService(serviceOptions);
   });
   const healthy = await waitForHealth({ config: configWithPort });
   if (!healthy) {
