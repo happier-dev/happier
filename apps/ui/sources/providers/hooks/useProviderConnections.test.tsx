@@ -1047,7 +1047,7 @@ describe('useProviderConnections', () => {
         machineRpcWithServerScope.mockResolvedValueOnce(createProviderConnectionsDescribeFixture({ connections: [] }));
         providerHarness.transformAcknowledgement(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, (_request, acknowledgement) => ({
             ...acknowledgement,
-            result: { ...createProviderConnectionsDescribeFixture({ connections: [] }), rawSecret: 'must-not-surface' },
+            result: { ...createProviderConnectionsDescribeFixture({ connections: [] }), connections: null },
         }));
 
         const hook = await renderHook(() => useProviderConnections({
