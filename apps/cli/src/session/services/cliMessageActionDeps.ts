@@ -280,7 +280,27 @@ export function createCliMessageActionDeps(
             idempotencyKey: idempotencyKey!,
           })
         : undefined;
-      const [{ readAgentRequestToSharedSession, buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1, buildWorkflowSessionInputAdmissionV2, isOwnHomeMcpSessionSendV1 }, { sendSessionMessage }, { isOriginalSessionInputExternalActionCustody, isOriginalSessionInputAccountActionCustody }, { resolveSessionMessageAdmissionTimeoutMs }, { hasStoredSessionCredentialProvenance }] = await Promise.all([import("@/session/services/sessionInputAdmissionIdentity"), import("@/session/services/sendSessionMessage"), import("@happier-dev/protocol/actions/externalActionBindingAuthority"), import("@/session/transport/shared/sessionTimeouts"), import("@/persistence")]);
+      const [
+        { readAgentRequestToSharedSession, buildPluginSessionInputAdmissionV1, buildCausalSessionInputAdmissionV1,
+          buildWorkflowSessionInputAdmissionV2, isOwnHomeMcpSessionSendV1 },
+        { sendSessionMessage },
+        { isOriginalSessionInputExternalActionCustody, isOriginalSessionInputAccountActionCustody },
+        { resolveSessionMessageAdmissionTimeoutMs },
+        { hasStoredSessionCredentialProvenance },
+        { resolveSessionStartupTimeoutMs },
+      ] = await Promise.all([
+        import('@/session/services/sessionInputAdmissionIdentity'),
+        import('@/session/services/sendSessionMessage'),
+        import('@happier-dev/protocol/actions/externalActionBindingAuthority'),
+        import('@/session/transport/shared/sessionTimeouts'),
+        import('@/persistence'),
+        import('@/daemon/spawn/waitForSessionWebhook'),
+      ]);
+      // A Send can start a Session after Home has already acknowledged the input.
+      const startTimeoutMs = reply === undefined || reply === 'wait'
+        ? normalizedTimeoutSeconds * 1000
+        : resolveSessionStartupTimeoutMs();
+      const admissionTimeoutMs = reply === undefined ? startTimeoutMs : resolveSessionMessageAdmissionTimeoutMs();
       // A child Send may spend its own Account's consent after a confirmed press.
       const callerRoot = context?.externalActionExecutionAuthorization;
       const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
@@ -999,7 +1019,6 @@ export function createCliMessageActionDeps(
           : options)
         : undefined;
       if (protectedInputAdmission) {
-        const [{ sendSessionMessage }, { resolveSessionMessageAdmissionTimeoutMs }] = await Promise.all([import("@/session/services/sendSessionMessage"), import("@/session/transport/shared/sessionTimeouts")]);
         // Another person's Agent here has no Account key. Their other Session on this computer opens with that Session's own key.
         const ownSessionHere = provenLimitedToken || hostSessionMaterial || credentials.encryption ? undefined
           : await params.openRequesterSessionHere?.(sessionId, signal);
@@ -1027,8 +1046,8 @@ export function createCliMessageActionDeps(
           ...(recipient ? { recipient } : {}),
           requestedAction,
           wait: false,
-          timeoutMs: reply === undefined ? normalizedTimeoutSeconds * 1000 : resolveSessionMessageAdmissionTimeoutMs(),
-          ...(reply === 'wait' ? { startTimeoutMs: normalizedTimeoutSeconds * 1000 } : {}),
+          timeoutMs: admissionTimeoutMs,
+          startTimeoutMs,
           ...(canonicalReplyIntent ? { replyIntent: canonicalReplyIntent } : {}),
           ...(pluginLocalId ?? workflowLocalId
             ? { localId: pluginLocalId ?? workflowLocalId }
@@ -1163,8 +1182,8 @@ export function createCliMessageActionDeps(
           ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1(callerSurface, context?.actionRequestAttributionV1) }
           : {}),
         wait: false,
-        timeoutMs: reply === undefined ? normalizedTimeoutSeconds * 1000 : resolveSessionMessageAdmissionTimeoutMs(),
-        ...(reply === 'wait' ? { startTimeoutMs: normalizedTimeoutSeconds * 1000 } : {}),
+        timeoutMs: admissionTimeoutMs,
+        startTimeoutMs,
         ...(canonicalReplyIntent ? { replyIntent: canonicalReplyIntent } : {}),
         ...(context?.authority ? { executionAuthority: context.authority } : {}),
         // A caller-retained localId makes an ambiguous send retryable: the

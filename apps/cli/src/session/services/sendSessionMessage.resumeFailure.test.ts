@@ -55,6 +55,7 @@ import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption
 import tweetnacl from 'tweetnacl';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import * as installationStore from '@/daemon/identity/store';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
@@ -598,6 +599,47 @@ describe('a message send after Stop', () => {
         : { ok: false, errorCode: 'timeout', failureCause: { phase: 'session.resume.spawn_rpc', httpStatus: null } });
     },
   );
+
+  it('waits for the crashed Session to start after terminal Send has taken custody of the input', async () => {
+    const localId = 'post-crash-send';
+    const credentials = { token: 'account-token', encryption: null };
+    const previousGet = http.get.getMockImplementation();
+    http.get.mockImplementation(async (url: string) => {
+      const response = await previousGet?.(url);
+      if (!url.endsWith(`/v2/sessions/${sessionId}`)) return response;
+      return { ...response, data: { session: { ...response?.data.session,
+        latestTurnId: 'interrupted-turn', latestTurnStatus: 'failed',
+        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed',
+          source: 'stream_error', code: 'session_host_lost', occurredAt: 2 },
+      } } };
+    });
+    http.post.mockResolvedValueOnce({ status: 200, data: { didWrite: true, terminal: false,
+      suppressed: false, pendingActivationLocalId: localId } });
+    const resume = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementationOnce(async ({ timeoutMs }) => {
+      expect(http.post).toHaveBeenCalledWith(
+        expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
+        expect.objectContaining({ localId, resumeWhenAvailable: true, requestedAction: { v: 1, kind: 'steer_if_active' } }),
+        expect.anything(),
+      );
+      // The receiver takes 45 seconds to publish its host. The mocked Machine
+      // transport applies the caller's deadline to that round trip.
+      if (timeoutMs != null && timeoutMs < 45_000) {
+        throw markRpcRequestDisposition(Object.assign(new Error('Machine RPC call timeout'), {
+          code: 'MACHINE_RPC_TIMEOUT',
+        }), 'outcomeUnknown');
+      }
+      return { type: 'success', sessionId };
+    });
+    onTestFinished(() => { resume.mockRestore(); });
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'daemon-global',
+      mode: 'plain', ctx: null });
+    const result = await createActionExecutor(deps).execute('session.message.send', {
+      sessionId, message: 'Continue the interrupted Session', localId, reply: 'none',
+    }, { surface: 'cli', authority: 'present_user' });
+
+    expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: RPC_METHODS.SPAWN_HAPPY_SESSION }));
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+  });
 
   it('gives a stopped Session as long to start as the person waits for its answer', async () => {
     heldStop();
