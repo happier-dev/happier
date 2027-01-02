@@ -6,6 +6,10 @@ import {
     AccountDirectoryMeResponseV1Schema,
     HomeConnectionDescriptorV1Schema,
 } from '@happier-dev/protocol';
+import {
+    ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    PrivateLabelRecipientCensusResponseV1Schema,
+} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import * as privacyKit from 'privacy-kit';
@@ -399,6 +403,17 @@ describe('core e2e: Account Directory Home enrollment through the production cal
         }
     }
 
+    async function readDirectoryLabelRecipient(token: string, accountId: string) {
+        const response = await fetchJson<unknown>(`${accountServiceBaseUrl}${ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH}`, {
+            method: 'POST',
+            headers: { ...bearer(token), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ owner: { kind: 'account', accountId } }),
+        });
+        expect(response.status).toBe(200);
+        const census = PrivateLabelRecipientCensusResponseV1Schema.parse(response.data);
+        return census.recipients.find(recipient => recipient.account.accountId === accountId);
+    }
+
     function expectEncryptedAccountKeys(keys: Awaited<ReturnType<typeof readAccountKeys>>) {
         expect({ signing: Boolean(keys.signing?.length), recipient: Boolean(keys.recipient?.length) })
             .toEqual({ signing: true, recipient: true });
@@ -539,45 +554,89 @@ describe('core e2e: Account Directory Home enrollment through the production cal
         }
     });
 
-    it('keeps the App recovery key when enrollment fails and signs in to the earlier Account', async () => {
+    it('uses the kept App recovery key to finish enrollment before linking a Home', async () => {
         const client = await createProductionClient(`${requesterClient.storageScope}_interrupted_key`);
         const realFetch = globalThis.fetch;
+        let failEnrollment = true;
+        let enrollmentRequests = 0;
+        let replaceCredentialAfterPrepare: (() => Promise<void>) | undefined;
         const fetchWithEnrollmentFailure: typeof fetch = async (input, init) => {
             const request = new Request(input, init);
             if (request.url === `${accountServiceBaseUrl}/v1/account/encryption` && request.method === 'PATCH') {
-                return new Response(null, { status: 503 });
+                enrollmentRequests += 1;
+                if (failEnrollment) return new Response(null, { status: 503 });
+                if (replaceCredentialAfterPrepare) {
+                    const replaceCredential = replaceCredentialAfterPrepare;
+                    replaceCredentialAfterPrepare = undefined;
+                    const response = await realFetch(input, init);
+                    await replaceCredential();
+                    return response;
+                }
             }
             return await realFetch(input, init);
         };
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(fetchWithEnrollmentFailure);
-        const created = await client.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithGeneratedKey({
-            service: directoryService,
-        }).finally(() => fetchSpy.mockRestore());
-        expect(created.kind).toBe('failed');
-        const secret = created.recoverySecret;
-        if (!secret) throw new Error('The App did not retain the recovery key');
+        let secret: Uint8Array | undefined;
         try {
-            const reloaded = await createProductionClient(client.storageScope);
-            const signedIn = await reloaded.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithKey({
-                service: directoryService, secret,
+            const created = await client.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithGeneratedKey({
+                service: directoryService,
             });
-            expect(signedIn.kind).toBe('authenticated');
-            if (signedIn.kind !== 'authenticated') throw new Error('The recovery key did not sign in');
-            signedIn.session.takeKeyAuthSecret()?.fill(0);
-            const credential = await reloaded.modules.tokenStorage.accountDirectoryAuthCredentials.get({
-                endpoint: accountServiceBaseUrl, serverIdentityId: accountServiceIdentity,
-            });
-            if (!credential) throw new Error('The App did not store the recovered sign-in');
-            const keys = await readAccountKeys(credential.token, 'e2ee');
-            expect({ signing: Boolean(keys.signing), recipient: Boolean(keys.recipient) })
-                .toEqual({ signing: false, recipient: false });
+            secret = created.recoverySecret;
+            expect(created.kind).toBe('failed');
+            if (!secret) throw new Error('The App did not retain the recovery key');
+
+            const recoveryKey = secret;
+            const target = { endpoint: accountServiceBaseUrl, serverIdentityId: accountServiceIdentity };
+            const signInAfterRestart = async (replacementToken?: string) => {
+                const reloaded = await createProductionClient(client.storageScope);
+                const storage = reloaded.modules.tokenStorage.accountDirectoryAuthCredentials;
+                if (replacementToken) {
+                    replaceCredentialAfterPrepare = async () => {
+                        await storage.set(target, { token: replacementToken });
+                    };
+                }
+                const signedIn = await reloaded.modules.directoryKeyAuth.authenticateSelectedAccountServiceWithKey({
+                    service: directoryService, secret: recoveryKey,
+                });
+                expect(signedIn.kind).toBe('authenticated');
+                if (signedIn.kind !== 'authenticated') throw new Error('The recovery key did not sign in');
+                signedIn.session.takeKeyAuthSecret()?.fill(0);
+                const credential = await storage.get(target);
+                if (!credential) throw new Error('The App did not store the recovered sign-in');
+                return credential.token;
+            };
+
+            const firstToken = await signInAfterRestart();
+            const before = await readAccountKeys(firstToken, 'e2ee');
+            expect((await readDirectoryLabelRecipient(firstToken, before.accountId))?.readiness)
+                .toEqual({ status: 'unavailable', reason: 'encryption_setup_required' });
+
+            failEnrollment = false;
+            const requestsBeforeReplacement = enrollmentRequests;
+            const replacedToken = await signInAfterRestart(firstToken);
+            expect(replacedToken === firstToken).toBe(true);
+            expect(enrollmentRequests - requestsBeforeReplacement).toBe(1);
+            const afterReplacement = await readAccountKeys(replacedToken, 'e2ee');
+            expectUnchangedAccountKeys(before, afterReplacement);
+
+            const recoveredToken = await signInAfterRestart();
+            const keys = await readAccountKeys(recoveredToken, 'e2ee');
+            expect(keys.accountId === before.accountId).toBe(true);
+            expectEncryptedAccountKeys(keys);
+            expect(Boolean((await readDirectoryLabelRecipient(recoveredToken, keys.accountId))?.signedXWingRecipient)).toBe(true);
+
+            const requestsAfterRecovery = enrollmentRequests;
+            const repeatedToken = await signInAfterRestart();
+            expect(enrollmentRequests).toBe(requestsAfterRecovery);
+            expectUnchangedAccountKeys(keys, await readAccountKeys(repeatedToken, 'e2ee'));
         } finally {
-            secret.fill(0);
+            fetchSpy.mockRestore();
+            secret?.fill(0);
         }
     });
 
     it.each(['enrollment failure', 'abort after creation'] as const)(
-        'keeps the CLI recovery key after %s and signs in to the earlier Account',
+        'finishes CLI enrollment with the recovery key after %s before linking a Home',
         async interruption => {
             const { authenticateCliAccountService, parseCliAccountServiceRecoveryKey } =
                 await import('../../../../apps/cli/src/auth/accountService/cliAccountServiceAuth');
@@ -612,14 +671,70 @@ describe('core e2e: Account Directory Home enrollment through the production cal
                 expect(created.kind).not.toBe('authenticated');
                 if (interruption === 'abort after creation') expect(created.kind).toBe('cancelled');
                 expect(askedAgain).toBe(false);
-                const signedIn = await authenticateCliAccountService({
-                    service, method: { kind: 'key', action: 'login', mode: 'keyed' }, key: shownKey,
+                const cliHomeDir = run.testDir(`account-directory-interrupted-cli-${interruption.replaceAll(' ', '-')}`);
+                const { createCliAccountServiceSessionOwner } =
+                    await import('../../../../apps/cli/src/auth/accountService/cliAccountServiceSession');
+                let failEnrollment = true;
+                let enrollmentRequests = 0;
+                const signInAfterRestart = async () => {
+                    const session = createCliAccountServiceSessionOwner({ happyHomeDir: cliHomeDir });
+                    const signedIn = await session.authenticate({
+                        service, timeoutMs: 30_000,
+                        acquireCredential: async signal => {
+                            const result = await authenticateCliAccountService({
+                                service, method: { kind: 'key', action: 'login', mode: 'keyed' }, key: shownKey, signal,
+                            }, {
+                                request: async (path, init) => {
+                                    if (path === '/v1/account/encryption' && init?.method === 'PATCH') {
+                                        enrollmentRequests += 1;
+                                        if (failEnrollment) return new Response(null, { status: 503 });
+                                    }
+                                    return await fetch(`${accountServiceBaseUrl}${path}`, init);
+                                },
+                            });
+                            if (result.kind !== 'authenticated') throw new Error(`CLI recovery sign-in failed (${result.kind})`);
+                            return result.credential;
+                        },
+                    });
+                    expect(signedIn.kind).toBe('authenticated');
+                    const stored = await session.readCredential(service);
+                    if (!stored) throw new Error('The CLI did not store the recovered sign-in');
+                    return stored.token;
+                };
+
+                const firstToken = await signInAfterRestart();
+                const before = await readAccountKeys(firstToken, 'e2ee');
+                expect((await readDirectoryLabelRecipient(firstToken, before.accountId))?.readiness)
+                    .toEqual({ status: 'unavailable', reason: 'encryption_setup_required' });
+
+                failEnrollment = false;
+                const recoveryCancellation = new AbortController();
+                const cancelled = await authenticateCliAccountService({
+                    service, method: { kind: 'key', action: 'login', mode: 'keyed' },
+                    key: shownKey, signal: recoveryCancellation.signal,
+                }, {
+                    request: async (path, init) => {
+                        const response = await fetch(`${accountServiceBaseUrl}${path}`, init);
+                        if (path === '/v1/account/encryption' && init?.method === 'PATCH') {
+                            enrollmentRequests += 1;
+                            recoveryCancellation.abort();
+                        }
+                        return response;
+                    },
                 });
-                expect(signedIn.kind).toBe('authenticated');
-                if (signedIn.kind !== 'authenticated') throw new Error('The recovery key did not sign in');
-                const keys = await readAccountKeys(signedIn.credential.token, 'e2ee');
-                expect({ signing: Boolean(keys.signing), recipient: Boolean(keys.recipient) })
-                    .toEqual({ signing: false, recipient: false });
+                expect(cancelled.kind).toBe('cancelled');
+                expectUnchangedAccountKeys(before, await readAccountKeys(firstToken, 'e2ee'));
+
+                const recoveredToken = await signInAfterRestart();
+                const keys = await readAccountKeys(recoveredToken, 'e2ee');
+                expect(keys.accountId === before.accountId).toBe(true);
+                expectEncryptedAccountKeys(keys);
+                expect(Boolean((await readDirectoryLabelRecipient(recoveredToken, keys.accountId))?.signedXWingRecipient)).toBe(true);
+
+                const requestsAfterRecovery = enrollmentRequests;
+                const repeatedToken = await signInAfterRestart();
+                expect(enrollmentRequests).toBe(requestsAfterRecovery);
+                expectUnchangedAccountKeys(keys, await readAccountKeys(repeatedToken, 'e2ee'));
             } finally {
                 if (shownKey instanceof Uint8Array) shownKey.fill(0);
                 else shownKey.bytes.fill(0);

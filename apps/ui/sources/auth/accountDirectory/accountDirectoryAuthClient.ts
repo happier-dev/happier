@@ -2,6 +2,7 @@ import { assertOrganizationPolicyEndpointAllowed, OrganizationPolicyActionError 
 import { initializeMobileOrganizationPolicy, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import {
     normalizeAccountDirectoryEndpoint,
+    captureAccountDirectoryCredentialCustody,
     isTokenOnlyAuthCredentials,
     isLegacyAuthCredentials,
     isDataKeyAuthCredentials,
@@ -24,7 +25,7 @@ import { encodeHex } from '@/encryption/hex';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
-import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
+import { canonicalizeKeyChallengeV2AudienceOrigin, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
 import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
@@ -33,7 +34,7 @@ import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transien
 import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict, readDirectoryAccountForSignIn } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { admitReportedAccountMode } from '@happier-dev/sync-client';
-import { enrollCreatedAccountServicePq } from '@/auth/flows/enrollCreatedAccountPq';
+import { enrollCreatedAccountServicePq, ensureRecoveryAccountPqRecipientAtHome } from '@/auth/flows/enrollCreatedAccountPq';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
@@ -698,9 +699,11 @@ export const accountDirectoryAuthClient = {
                 verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
                 signal: input.signal,
             };
+            let redeemedProofSuite: KeyChallengeProofSuite | undefined;
             const credentials = await authGetTokenAtEndpoint({
                 ...keyProof,
                 proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
+                onRedeemedKeyProof: ({ suite }) => { redeemedProofSuite = suite; },
                 credentialTarget: 'account_directory',
                 ...(input.action === 'provision' ? {} : { requireExistingAccount: true as const }),
             }).catch((error: unknown) => {
@@ -716,7 +719,9 @@ export const accountDirectoryAuthClient = {
             if (input.action === 'provision') input.onAccountProvisioned?.();
             input.signal?.throwIfAborted();
             const enrollmentEndpoint = { ...target, credentials, signal: input.signal };
-            const account = await readDirectoryAccountForSignIn(createServerFetchAtEndpoint(enrollmentEndpoint), input.signal);
+            const request = createServerFetchAtEndpoint(enrollmentEndpoint);
+            const account = await readDirectoryAccountForSignIn(request, input.signal);
+            const credentialTarget = { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId };
             if (input.action === 'provision' && account.encryptionMode === 'e2ee') {
                 await enrollCreatedAccountServicePq(enrollmentEndpoint, {
                     homeId: endpointServerIdentityId,
@@ -731,9 +736,7 @@ export const accountDirectoryAuthClient = {
                 const custody = await readAccountSignInCustody({ ...target, credentialTarget: 'account_directory' });
                 admitReportedAccountMode({ reported: account.encryptionMode, custody });
                 input.signal?.throwIfAborted();
-                return await commitAccountDirectoryCredentials(
-                    { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId }, credentials,
-                );
+                return await commitAccountDirectoryCredentials(credentialTarget, credentials);
             }
             let rotatedMaterial: Readonly<{ recoveryLocator: string; legacyContentKey: string }> | undefined;
             if (input.locator) {
@@ -755,11 +758,30 @@ export const accountDirectoryAuthClient = {
                 ...rotatedMaterial,
             });
             input.signal?.throwIfAborted();
-            return await commitAccountDirectoryCredentials(
-                { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId },
-                credentials,
-                retention,
-            );
+            const committed = await commitAccountDirectoryCredentials(credentialTarget, credentials, retention);
+            // The service only accepts Ed25519 when it has no PQ signer. Enrollment's
+            // prepare response still decides whether it needs to publish the pair.
+            if (input.action !== 'provision' && redeemedProofSuite === 'ed25519') {
+                try {
+                    const custody = captureAccountDirectoryCredentialCustody(credentialTarget);
+                    if ((await custody.read())?.token === committed.token) {
+                        await ensureRecoveryAccountPqRecipientAtHome(
+                            (path, init, consume) => custody.issue(() => request(path, init, { retry: 'none' }, consume)),
+                            {
+                                homeId: endpointServerIdentityId,
+                                accountId: account.accountId,
+                                recoverySecret: input.secret,
+                                credentialIsCurrent: async () => input.signal?.aborted !== true && custody.isCurrent(),
+                                signal: input.signal,
+                            },
+                        );
+                    }
+                } catch {
+                    // The Account Service admitted the sign-in even if enrollment could not finish.
+                }
+                input.signal?.throwIfAborted();
+            }
+            return committed;
         });
     },
 

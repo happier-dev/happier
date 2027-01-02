@@ -213,16 +213,26 @@ async function recoverDirectoryContentKeys(input: Readonly<{
   }
 }
 
+type CliAccountServiceAuthInput = Readonly<{
+  service: CliAccountServiceSelection;
+  method: CliAccountServiceRequestedMethod;
+  key?: CliAccountServiceRecoveryKey;
+  expectedAccountId?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}>;
+
 export async function authenticateCliAccountService(
-  input: Readonly<{
-    service: CliAccountServiceSelection;
-    method: CliAccountServiceRequestedMethod;
-    key?: CliAccountServiceRecoveryKey;
-    expectedAccountId?: string;
-    signal?: AbortSignal;
-    timeoutMs?: number;
-  }>,
+  input: CliAccountServiceAuthInput,
   deps: AuthDependencies = {},
+): Promise<CliAccountServiceAuthOutcome> {
+  return await authenticateCliAccountServiceAttempt(input, deps, 'sign-in');
+}
+
+async function authenticateCliAccountServiceAttempt(
+  input: CliAccountServiceAuthInput,
+  deps: AuthDependencies,
+  purpose: 'sign-in' | 'settle-provision',
 ): Promise<CliAccountServiceAuthOutcome> {
   const endpoint = normalizeAccountServiceEndpoint(input.service.endpoint);
   const canonicalUrl = input.service.canonicalServerUrl;
@@ -241,19 +251,22 @@ export async function authenticateCliAccountService(
       // redirect owner the absolute URL of every actual HTTP hop.
       return await transport(url.startsWith(`${endpoint}/`) ? url.slice(endpoint.length) : url, requestInit);
     });
+  const enrollAccount = async (token: string, recoverySecret: Uint8Array): Promise<void> => {
+    const accountId = readAccountIdFromToken(token);
+    if (!accountId) throw new Error('Account Service credential has no Account identity');
+    await enrollAccountPqWithRecoverySecret({
+      accountId, homeId: input.service.serverIdentityId, serverBaseUrl: endpoint, token, recoverySecret,
+      credentialIsCurrent: async () => input.signal?.aborted !== true,
+      signal: input.signal, request,
+    });
+  };
   const enrollNewAccount = async (
     token: string,
     recoverySecret: Uint8Array,
     recoveryKeyShown = false,
   ): Promise<void> => {
     try {
-      const accountId = readAccountIdFromToken(token);
-      if (!accountId) throw new Error('Account Service credential has no Account identity');
-      await enrollAccountPqWithRecoverySecret({
-        accountId, homeId: input.service.serverIdentityId, serverBaseUrl: endpoint, token, recoverySecret,
-        credentialIsCurrent: async () => input.signal?.aborted !== true,
-        signal: input.signal, request,
-      });
+      await enrollAccount(token, recoverySecret);
       input.signal?.throwIfAborted();
     } catch (error) {
       // The service has created the Account. Preserve access to this recovery key if enrollment fails.
@@ -307,9 +320,9 @@ export async function authenticateCliAccountService(
     const { signedIn: credential, keyShown } = await signInWithUnansweredKey(key, {
       name: 'sign-in service', signal: input.signal, write: deps.write, prompt: deps.prompt,
       signIn: async () => {
-        const outcome = await authenticateCliAccountService({
+        const outcome = await authenticateCliAccountServiceAttempt({
           service: input.service, method: { kind: 'key', action: 'login', mode: 'keyed' }, key, signal: input.signal,
-        }, deps);
+        }, deps, 'settle-provision');
         if (outcome.kind !== 'authenticated') throw Object.assign(new Error(outcome.kind), { code: outcome.kind });
         return outcome.credential;
       },
@@ -456,10 +469,11 @@ export async function authenticateCliAccountService(
           signal: input.signal,
           body: JSON.stringify({ ...proof, ...(keyPair && proofSuite === 'ed25519' ? createContentKeyBinding(key, keyPair.secretKey) : {}) }),
         });
-        return { kind: 'response' as const, response };
+        return { kind: 'response' as const, response, proofSuite };
       };
 
       let authPayload: unknown;
+      let redeemedProofSuite: KeyChallengeProofSuite;
       try {
         let attempt = await redeem(bootstrap ? 'ed25519' : 'ml-dsa-65');
         if (attempt.kind !== 'response') return attempt;
@@ -482,6 +496,7 @@ export async function authenticateCliAccountService(
         }
         if (bootstrap && attempt.response.status >= 500) throw new Error(`Sign-in request failed (${attempt.response.status})`);
         if (!attempt.response.ok) return { kind: 'account_service_unavailable' };
+        redeemedProofSuite = attempt.proofSuite;
       } catch (error) {
         if (!signUpSent || error instanceof CredentialRequestRedirectError) throw error;
         return await settleUnansweredSignUp(key, error);
@@ -497,6 +512,16 @@ export async function authenticateCliAccountService(
             signal: input.signal, takeRecoveryHistory: deps.takeRecoveryHistory })
         : deriveDirectoryContentKeys(key), generatedKey);
       if (!credential) return { kind: 'failed' };
+      // The service only accepts Ed25519 when it has no PQ signer. Its prepare
+      // response decides whether to publish the pair. Provision settlement owns its own enrollment.
+      if (purpose === 'sign-in' && !bootstrap && redeemedProofSuite === 'ed25519' && credential.accountContentPrivateKey) {
+        try {
+          await enrollAccount(token, key);
+        } catch {
+          // The Account Service admitted the sign-in even if enrollment could not finish.
+        }
+        input.signal?.throwIfAborted();
+      }
       return { kind: 'authenticated', credential,
         ...(generatedKey ? { recoveryKey: generatedKey } : {}) };
     }
