@@ -74,7 +74,7 @@ const trackerWrite = { v: 1, workspaceMode: 'reference_only', ...trackerEntry, d
     delivery: { kind: 'send', configuredText: true, idempotencyKey: 'tracker-write', returnResult: true, attachments: [{ ...trackerEntry, title: 'Issue' }] }, finalOpen: 'suppressed' };
 const giveBuild = new Map([['build', { kind: 'bot' as const, id: botId, name: 'Shop Bot' }]]);
 
-it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker', 'restored offer', 'card refusal and reload', 'card unknown acknowledgement', 'card success', 'card reopened finished', 'card reopened returned'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
+it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker', 'restored offer', 'card refusal and reload', 'card retry refused during delivery', 'card saved Bot choice', 'card unknown acknowledgement', 'card success', 'card reopened finished', 'card reopened returned'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
     const cardScenario = scenario.startsWith('card ');
     const reopenedTaskId = scenario.startsWith('card reopened ') ? 'reopened-build' : undefined;
     const offerId = scenario.replaceAll(' ', '-');
@@ -88,7 +88,12 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
     const boundaryErrors: string[] = [];
     const copies: (readonly string[])[] = [];
     const deliveryAttempts: string[] = [];
-    let refuseDaemon = scenario === 'card refusal and reload';
+    const retryRefusal = scenario === 'card retry refused during delivery';
+    let refuseDaemon = scenario === 'card refusal and reload' || retryRefusal;
+    const refuseDelivery = retryRefusal;
+    let deliveryReady = false;
+    let finishDelivery: () => void = () => {};
+    const deliveryPending = new Promise<void>(resolve => { finishDelivery = resolve; });
     const daemonRefusal = { errorCode: 'plugin_daemon_module_load_failed', error: 'plugin_daemon_module_load_failed', effectAttempted: false };
     const daemonInvocations: unknown[] = [];
     let releaseDaemon: () => void = () => {};
@@ -116,7 +121,12 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
                 if (actionId === 'tasks.internal.transition' && refuse) return { status: 'refused', reason: 'task_version_conflict' };
                 const result = await executeInternalTaskAction({ actionId, input, scope,
                     port: home.taskStore, requireCurrent() {}, createId: () => 'unused', admittedTaskStart: options?.admittedTaskStart });
-                if (actionId === 'tasks.internal.transition') takes.push(result);
+                if (actionId === 'tasks.internal.transition') {
+                    takes.push(result);
+                    if (retryRefusal && 'todo' in result && result.todo.state === 'unstarted') {
+                        home.pushTaskChange(2, result.todo.id);
+                    }
+                }
                 return result;
             }
             if (actionId === 'session.message.send') {
@@ -125,6 +135,12 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
                 expect(home.task(taskId)).toMatchObject({ state: 'started', attemptBinding: { sessionId: botId } });
                 if (typeof input !== 'object' || input === null || !('idempotencyKey' in input)
                     || typeof input.idempotencyKey !== 'string') throw new Error('Expected the Session delivery key');
+                if (refuseDelivery) {
+                    home.pushTaskChange(1, taskId);
+                    deliveryReady = true;
+                    await deliveryPending;
+                    return { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false } satisfies SessionMessageSendActionResultV1;
+                }
                 const key = input.idempotencyKey;
                 const delivered = deliveryAttempts.includes(key);
                 deliveryAttempts.push(key);
@@ -284,7 +300,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
             </ModalProvider>, { ...transcript, kind: 'app' });
         };
         let screen = await renderCard('waiting');
-        const reloadCard = async () => {
+        const reloadCard = async (status: 'waiting' | 'started' = 'started') => {
             await screen.unmount();
             // Drop this Home's in-memory projections while keeping its persisted Task rows.
             const credentialScope = { serverId };
@@ -292,12 +308,27 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
             if (!credentials) throw new Error('The saved plan Home has no credential');
             expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, credentialScope)).toBe(true);
             expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, credentialScope, credentials)).toBe(true);
-            screen = await renderCard('started');
+            screen = await renderCard(status);
         };
         await screen.pressByTestIdAsync('plan-step-agent:build');
         await vi.waitFor(() => expect(screen.findByTestId('plan-step-agent-option:bot:shop-bot')).toBeTruthy());
         await screen.pressByTestIdAsync('plan-step-agent-option:bot:shop-bot');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shop Bot'));
+        if (scenario === 'card saved Bot choice') {
+            await screen.pressByTestIdAsync('plan-card-save');
+            await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-open')).toBeTruthy());
+            const stored = home.taskIds().find(id => home.task(id).title === 'Build')!;
+            expect.soft(home.task(stored)).toMatchObject({ assignee: { kind: 'bot', botId }, state: 'unstarted' });
+            expect(daemonInvocations).toEqual([]);
+
+            await reloadCard('waiting');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shop Bot'));
+            expect(screen.findByTestId('plan-step-agent:build')).toBeTruthy();
+            await screen.pressByTestIdAsync('plan-card-start');
+            await vi.waitFor(() => expect(sends).toHaveLength(1));
+            expect(home.task(stored)).toMatchObject({ state: 'started', attemptBinding: { sessionId: botId } });
+            return;
+        }
         await screen.pressByTestIdAsync('plan-card-start');
         if (reopenedTaskId) {
             await vi.waitFor(() => expect(home.task(reopenedTaskId)).toMatchObject({ parentId: expect.any(String) }));
@@ -326,6 +357,22 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
             expect(daemonInvocations).toHaveLength(1);
             expect(screen.findByTestId(retry)).toBeTruthy();
             refuseDaemon = false;
+            if (retryRefusal) {
+                try {
+                    const press = screen.pressByTestIdAsync(retry);
+                    await vi.waitFor(() => expect(deliveryReady).toBe(true));
+                    await act(async () => finishDelivery());
+                    await press;
+                    await vi.waitFor(() => expect(screen.getTextContent()).toContain(failed));
+                    expect(screen.getTextContent()).toContain(t('session.pendingMessages.admissionRejected.targetUnavailable'));
+                    expect(screen.findByTestId(retry)).toBeTruthy();
+                    expect(home.task(stored!.key.slice('todo.'.length))).toMatchObject({ state: 'unstarted' });
+                    expect(sends).toEqual([]);
+                    return;
+                } finally {
+                    finishDelivery();
+                }
+            }
             await screen.pressByTestIdAsync(retry);
             await vi.waitFor(() => expect(screen.findByTestId(retry)).toBeNull());
             expect(daemonInvocations).toHaveLength(2);

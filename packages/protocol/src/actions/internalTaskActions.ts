@@ -90,6 +90,7 @@ const planTasksToSave = lazyZodSchema(() => {
   const { element, checks } = PlanOutputTasksV1Schema.def;
   const tasks = z.array(z.extend(element, {
     work: z.optional(planTaskWork),
+    botId: z.optional(asProtocolZod(SessionIdSchema)),
     endedAttempt: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
     representedBy: z.optional(TaskResourceAddressV1Schema),
     about: TodoItemV1Schema.shape.about,

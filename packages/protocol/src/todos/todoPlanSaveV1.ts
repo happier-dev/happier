@@ -187,6 +187,7 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
         ...(draft?.howTested ? { howTested: draft.howTested } : {}),
         ...(draft?.blockedBy === undefined ? {} : { blockedBy: draft.blockedBy.map(id => taskIds.get(id)!) }),
       }, now),
+      ...(draft?.botId === undefined ? {} : { assignee: { kind: 'bot' as const, botId: draft.botId } }),
       ...(kind === 'task' && plan.workflow?.workspaceRefId !== undefined
         ? { startWorkspaceRefId: plan.workflow.workspaceRefId } : {}),
       ...(baseFromTaskId === undefined && agent === undefined ? {} : { planWorker: {

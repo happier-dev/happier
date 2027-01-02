@@ -379,20 +379,27 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         const lookup = (): void => {
             const seen = offer.presented;
             if (disposed || active.current !== offer || !isCurrent() || !awaitsLookup(seen.state, followsSaved)) return;
-            if (offer.lookup) {
+            const refreshAfter = offer.lookup ?? (followsSaved ? offer.pending : undefined);
+            if (refreshAfter) {
                 if (!queued) {
                     queued = true;
-                    void offer.lookup.then(() => {
+                    const refresh = () => {
                         queued = false;
                         lookup();
-                    });
+                    };
+                    void refreshAfter.then(refresh, refresh);
                 }
                 return;
             }
             offer.lookedUp = moment;
             offer.lookup = readOfferedPlan(seen).then(presented => {
-                if (active.current !== offer || !isCurrent() || offer.presented !== seen) return;
-                publish(presented ?? { ...seen });
+                if (active.current !== offer || !isCurrent()) return;
+                if (followsSaved && (offer.pending || offer.presented !== seen)) {
+                    // A Take can be released before its Start returns. Read the resulting Task.
+                    lookup();
+                    return;
+                }
+                if (offer.presented === seen) publish(presented ?? { ...seen });
             }).finally(() => { offer.lookup = undefined; });
         };
         const watch = (!answered || followsSaved) && hasTasks && kind !== 'session_work'
@@ -502,6 +509,12 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         if (!retry && (operation === 'save' || operation === 'copy' || operation === 'revise')) {
             offer.pressedAssignments = assignments;
             offer.assignmentOperation = operation;
+            if (assignments?.size) {
+                plan = { ...plan, tasks: plan.tasks.map(task => {
+                    const choice = assignments.get(task.id);
+                    return choice?.kind === 'bot' ? { ...task, botId: choice.id } : task;
+                }) };
+            }
         }
         const comparing = operation === 'compare';
         const reading = comparing || operation === 'check';
@@ -631,9 +644,16 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 const session = readOtherPlanStepClaim(todo, sessionId);
                 return session && !isPlanStepSettled(todo) ? [[todo.id, session] as const] : [];
             }));
-            const bots = [...picks ?? []].filter(([, pick]) => pick.kind === 'bot');
+            const botIds = new Map([...picks ?? []].flatMap(([planTaskId, pick]) =>
+                pick.kind === 'bot' ? [[planTaskId, pick.id] as const] : []));
+            const byTaskId = new Map(selected.map(todo => [todo.id, todo]));
+            for (const { planTaskId, taskId } of rows) {
+                const todo = byTaskId.get(taskId);
+                if (todo?.assignee?.kind === 'bot' && !isPlanStepSettled(todo) && !holders.has(taskId)
+                    && !picks?.has(planTaskId)) botIds.set(planTaskId, todo.assignee.botId);
+            }
             const holderIds = ownsSession ? [...holders.values()] : [];
-            const sessionIds = [...new Set([...holderIds, ...(bots.length ? [sessionId] : []), ...bots.map(([, pick]) => pick.id)])];
+            const sessionIds = [...new Set([...holderIds, ...(botIds.size ? [sessionId] : []), ...botIds.values()])];
             const sessions: ReadonlyMap<string, SessionPresentationSnapshotResult> = sessionIds.length
                 ? await readSessionPresentationSnapshotsBySessionId(account.scope, sessionIds, { isCurrent: account.isCurrent, signal })
                 : new Map();
@@ -643,7 +663,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             // An unexpected claim still gets the existing Task-taken refusal if this press cannot proceed.
             const otherClaim = ownsSession && holderIds.some(holder => !isPlanBotSession(sessions.get(holder)));
             const retained = select(assignedElsewhere, settled, otherClaim);
-            if (!bots.length) return retained;
+            if (!botIds.size) return retained;
             const planSession = sessions.get(sessionId);
             const preferredMachineId = planSession?.kind === 'available'
                 ? readSharedSessionMachineId(planSession.session) ?? resolveSessionMachineId(readSessionOwnerMetadataView(planSession.session))
@@ -674,15 +694,14 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             startBots = async signal => {
                 const outcomes = new Map(offer.presented.stepAssignments);
                 const byPlanTaskId = new Map(rows.map(({ planTaskId, taskId }) => [planTaskId, taskId]));
-                const byTaskId = new Map(selected.map(todo => [todo.id, todo]));
-                for (const [planTaskId, pick] of bots) {
+                for (const [planTaskId, botId] of botIds) {
                     if (outcomes.get(planTaskId)?.kind === 'given') continue;
                     if (!account.isCurrent() || (active.current && active.current !== offer)) break;
                     const taskId = byPlanTaskId.get(planTaskId);
                     const todo = taskId === undefined ? undefined : byTaskId.get(taskId);
                     if (!todo) continue;
-                    outcomes.set(planTaskId, await startSavedPlanBotStep(executeBotStart, account, todo, pick.id,
-                        sessions.get(pick.id), outside.has(todo.id), outcomes.get(planTaskId), signal));
+                    outcomes.set(planTaskId, await startSavedPlanBotStep(executeBotStart, account, todo, botId,
+                        sessions.get(botId), outside.has(todo.id), outcomes.get(planTaskId), signal));
                 }
                 if (account.isCurrent() && (!active.current || active.current === offer)) {
                     publish({ ...offer.presented, stepAssignments: outcomes });
@@ -724,10 +743,10 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     }, [executeCaptured, id, kind, offer, publish, sessionId]);
 
     const retryBotId = (stepId: string) => {
-        const picked = offer.pressedAssignments?.get(stepId);
-        if (picked) return picked.kind === 'bot' ? picked.id : undefined;
         const saved = offer.presented.savedAssignments?.get(stepId);
-        return saved?.kind === 'bot' ? saved.sessionId : undefined;
+        if (saved?.kind === 'bot') return saved.sessionId;
+        const picked = offer.pressedAssignments?.get(stepId);
+        return picked?.kind === 'bot' ? picked.id : undefined;
     };
 
     const canRetryStepAssignment = (stepId: string) => {
@@ -740,12 +759,12 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             || (!result && offer.pressedAssignments?.get(stepId)?.kind === 'person');
     };
 
-    const retryStepAssignment = async (stepId: string) => {
+    const retryStepAssignment = async (stepId: string, selection?: PlanStepAssignment) => {
         const prior = offer.presented;
         const saved = prior.saved;
         if (active.current !== offer || !binding || !isCurrent() || offer.pending || !saved || !canRetryStepAssignment(stepId)) return;
         const account = readServerAccountScopeOwnerLifetime(binding);
-        const botId = retryBotId(stepId);
+        const botId = selection?.kind === 'bot' ? selection.id : retryBotId(stepId);
         if (botId) {
             const work = runPlanTakes(account, false, saved.tasks.filter(row => row.planTaskId === stepId),
                 () => undefined, new Map([[stepId, { kind: 'bot', id: botId }]]));
@@ -788,7 +807,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             const alreadySaved = offer.presented.state.kind === 'saved';
             const saved = await run('save', undefined, pressedAccount, pressedTasks, admitsBegun, undefined, assignments, shownDestination, captureTrackerCopy);
             if (!saved) return unavailable();
-            const picks = offer.pressedAssignments ??= assignments;
+            const picks = assignments?.size ? assignments : offer.pressedAssignments;
             const offered = pressedTasks ?? tasks;
             const releaseTracker = async () => {
                 if (sendTrackerCopy) {

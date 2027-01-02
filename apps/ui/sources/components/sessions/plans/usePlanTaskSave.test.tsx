@@ -964,3 +964,20 @@ it('can save a copy when the Home cannot provide a comparison for its older save
     expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
     expect(home.writes).toBe(2);
 });
+
+it('finishes a first lookup after the card was hidden and shown meanwhile', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const release = createDeferred<void>();
+    onTestFinished(() => release.resolve());
+    home.onNextLookup(async response => {
+        await release.promise;
+        return response;
+    });
+    const reader = await home.mount();
+    await vi.waitFor(() => expect(home.lookups).toBe(1));
+    expect(reader.getCurrent().lookupPending).toBe(true);
+    await reader.rerender({ ...home.offer, visible: false });
+    await reader.rerender(home.offer);
+    await act(async () => release.resolve());
+    await vi.waitFor(() => expect(reader.getCurrent().lookupPending).toBe(false));
+});

@@ -130,7 +130,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const outsideEntry = useSharedSessionTaskItems(account?.scope, sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
         tasks: sharedWorkflow ? undefined : tasks, taskSave: sharedWorkflow ? null : taskSave, serverId, sessionId, begunTaskIds,
-        editable: canSendMessages && (offer.status === 'waiting' || continuing),
+        editable: canSendMessages && (offer.status === 'waiting' || offer.status === 'started' || continuing),
         savedAssignmentsPending: !sharedWorkflow && offer.status === 'started' && canSendMessages && taskSave.savedAssignments === undefined,
     });
     const planTasks = sharedWorkflow ? tasks : stepAgents.draftTasks;
