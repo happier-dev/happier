@@ -63,6 +63,7 @@ const modalHide = vi.hoisted(() => vi.fn());
 const navigationDispatch = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
+const routerDismissTo = vi.hoisted(() => vi.fn());
 const navigationPreventRemove = vi.hoisted(() => ({
     enabled: false,
     callback: null as null | ((event: { data: { action: unknown } }) => void),
@@ -140,7 +141,7 @@ installSettingsViewCommonModuleMocks({
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         return createExpoRouterMock({
-            router: { push: routerPush, replace: routerReplace },
+            router: { push: routerPush, replace: routerReplace, dismissTo: routerDismissTo },
             navigation: {
                 addListener: () => () => undefined,
                 dispatch: navigationDispatch,
@@ -289,6 +290,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         navigationDispatch.mockReset();
         routerPush.mockReset();
         routerReplace.mockReset();
+        routerDismissTo.mockReset();
         navigationPreventRemove.enabled = false;
         navigationPreventRemove.callback = null;
 
@@ -508,7 +510,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
             await flushHookEffects();
         });
         expect(run).not.toHaveBeenCalled();
-        expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
+        expect(routerDismissTo).toHaveBeenCalledWith('/(app)/settings/providers');
     });
 
     it('asks before Cancel leaves typed text behind, and offers no Save for an address that is none', async () => {
@@ -539,10 +541,10 @@ describe('ProviderConnectionAuthoringScreen', () => {
         const first = await cancel();
         expect(first?.map(button => button.text)).toEqual(['common.discard', 'common.keepEditing']);
         await press(first, 'cancel');
-        expect(routerReplace).not.toHaveBeenCalled();
+        expect(routerDismissTo).not.toHaveBeenCalled();
         expect(endpoint()!.props.value).toBe('broken-url');
         await press(await cancel(), 'destructive');
-        expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
+        expect(routerDismissTo).toHaveBeenCalledWith('/(app)/settings/providers');
         expect(run).not.toHaveBeenCalled();
     });
 

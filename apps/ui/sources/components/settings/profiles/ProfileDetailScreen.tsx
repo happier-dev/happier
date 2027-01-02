@@ -79,6 +79,7 @@ import { t } from '@/text';
 import { publishLaunchProfileForShare } from './publishLaunchProfileForShare';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { writeNewSessionPresetToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { setNewSessionPickerReturnParams } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -185,6 +186,10 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const fromTeam = target.kind === 'draft' ? target.fromTeam : null;
     const addressedDraft = Boolean(fromDraftId || fromSessionId || fromRunId || fromTeam);
     const teamReturnHref = fromTeam ? teamSharedKindPath(fromTeam, 'presets') : undefined;
+    const cancel = React.useCallback(() => {
+        const result = runGuardedNavigation(() => router.dismissTo((teamReturnHref ?? PROFILES_COLLECTION_ROOT) as never));
+        if (result !== true) fireAndForget(result, { tag: 'ProfileDetail.cancel' });
+    }, [router, teamReturnHref]);
     const focusedScope = useAccountSettingsScope(!addressedDraft);
     const fromDraftScope = target.kind === 'draft' ? target.fromDraftScope : null;
     const addressedServerId = fromDraftScope?.serverId ?? fromTeam?.serverId;
@@ -210,7 +215,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     }
     if (draft.status === 'migration') {
         return <View style={styles.migration}><LaunchProfileEditorMigration key={JSON.stringify([scope, sourceId])}
-            profile={draft.profile} onCancel={() => openProfileCollectionHref(router, teamReturnHref ?? PROFILES_COLLECTION_ROOT, true, 'ProfileDetail.cancelMigration')} /></View>;
+            profile={draft.profile} onCancel={cancel} /></View>;
     }
     if (draft.status === 'loading' && saved && isBuiltInLaunchProfile(saved)) {
         return <ItemList><SurfaceStateCard testID="settings.profiles.detail.loading" kind="loading" title={t('common.loading')} /></ItemList>;
@@ -242,7 +247,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
         madeFrom={draft.status === 'ready' ? draft.madeFrom : undefined}
         legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
         collection={collection} onDiscardDraft={discard} fromDraftId={fromDraftId} credentialLifetime={credentialLifetime}
-        fromTeamId={fromTeam?.teamId} teamReturnHref={teamReturnHref}
+        fromTeamId={fromTeam?.teamId} teamReturnHref={teamReturnHref} onCancel={cancel}
         returnToComposerHost={props.returnToComposerHost} />;
 }
 
@@ -326,13 +331,14 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     collection: ProfilesCollection;
     onDiscardDraft(): void;
+    onCancel(): void;
     fromDraftId?: string | null;
     credentialLifetime: ServerAccountScopeLifetime | null;
     fromTeamId?: string;
     teamReturnHref?: string;
     returnToComposerHost?: ReturnToComposerHost;
 }>) {
-    const { profile, isDraft, isDirty, onDirtyChange, removed, collection, credentialLifetime, teamReturnHref } = props;
+    const { profile, isDraft, isDirty, onDirtyChange, removed, collection, credentialLifetime, teamReturnHref, onCancel } = props;
     const router = useNewSessionEntryRouter();
     const navigation = useNavigation();
     const focusedScope = useActiveServerAccountScope();
@@ -539,10 +545,6 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         tag: 'ProfileDetail.beforeRemove',
     });
 
-    const cancel = React.useCallback(() => {
-        openProfileCollectionHref(router, teamReturnHref ?? PROFILES_COLLECTION_ROOT, true, 'ProfileDetail.cancel');
-    }, [router, teamReturnHref]);
-
     /**
      * Share…: the one document share sheet on this profile's Artifact. A saved inline profile is
      * published first; publishing reads the saved profile, so unsaved edits are settled through the
@@ -680,7 +682,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             sourcePresetName={props.sourcePresetName}
             madeFrom={props.madeFrom}
             onOpenSource={source => router.push(draftSourceHref(source, accountScope?.serverId))}
-            onCancel={isDraft ? cancel : undefined}
+            onCancel={isDraft ? onCancel : undefined}
             onOwnerChange={isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? setCreateOwner : undefined}
             owner={createOwner}
             serverId={accountScope?.serverId ?? null}
@@ -732,7 +734,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             createsTeamPreset={teamDraftOwner !== undefined}
             sourcePresetName={props.sourcePresetName}
             onSave={handleSave}
-            onCancel={cancel}
+            onCancel={onCancel}
             onDirtyChange={setIsDirty}
             saveRef={saveRef}
             renderHeader={renderHeader}

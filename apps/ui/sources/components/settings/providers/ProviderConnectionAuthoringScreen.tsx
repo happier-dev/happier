@@ -900,7 +900,7 @@ export function useProviderConnectionEditor(
         // The page's or the dialog's own guard asks first and clears the draft on Discard.
         const result = runGuardedNavigation(() => {
             if (props.onDiscard) props.onDiscard();
-            else router.replace('/(app)/settings/providers' as never);
+            else router.dismissTo('/(app)/settings/providers' as never);
         });
         if (result !== true) fireAndForget(result, { tag: 'ProviderConnectionAuthoringScreen.discard' });
     }, [accountStillCurrent, props.onDiscard, router]);

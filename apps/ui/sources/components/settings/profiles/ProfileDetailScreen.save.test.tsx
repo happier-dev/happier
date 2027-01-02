@@ -44,7 +44,7 @@ import { buildLaunchProfileArtifactHeaderV1 } from '@happier-dev/protocol/launch
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { CREW_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
-const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), dispatch: vi.fn(), dirty: false,
+const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), back: vi.fn(), dispatch: vi.fn(), dirty: false,
     beforeRemove: null as ((event: { data: { action: unknown } }) => void) | null,
     composerOnStack: true,
 }));
@@ -62,7 +62,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
         const { newProfile, ...params } = routeParams;
         return newProfile ?? params;
     },
-    router: { push: navigation.push, replace: navigation.replace, back: navigation.back, canGoBack: () => true },
+    router: { push: navigation.push, replace: navigation.replace, dismissTo: navigation.dismissTo, back: navigation.back, canGoBack: () => true },
     navigation: { dispatch: navigation.dispatch, setOptions: () => undefined, canGoBack: () => true,
         getState: () => navigation.composerOnStack
             ? { index: 1, routes: [{ key: 'composer', name: 'new' }, { key: 'editor', name: 'new/pick/profile-edit' }] }
@@ -114,6 +114,7 @@ async function setupAcknowledgedSave(options: Readonly<{
         const initial = storage.getState();
         navigation.push.mockClear();
         navigation.replace.mockClear();
+        navigation.dismissTo.mockClear();
         navigation.back.mockClear();
         navigation.dispatch.mockClear();
         alerts.mockClear();
@@ -1274,6 +1275,17 @@ describe('Profile editor acknowledged save', () => {
         await vi.waitFor(() => expect(reopened.findByTestId('profile-requirement-secret-DEPLOY_TOKEN'), reopened.getTextContent()).not.toBeNull());
     });
 
+    it('dismisses the new preset editor to Session presets on Cancel', async () => {
+        await setupAcknowledgedSave();
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('settings.profiles.detail.cancel')).not.toBeNull());
+
+        await screen.pressByTestIdAsync('settings.profiles.detail.cancel');
+
+        expect(navigation.dismissTo).toHaveBeenCalledWith('/settings/profiles');
+        expect(navigation.replace).not.toHaveBeenCalled();
+    });
+
     it('returns to the Team Presets after canceling or saving a Team-origin draft on its Home', async () => {
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { WorkspaceRouteBody: NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
@@ -1325,7 +1337,7 @@ describe('Profile editor acknowledged save', () => {
         const canceled = await renderScreen(<NewProfileRoute />);
         await vi.waitFor(() => expect(canceled.findByTestId('settings.profiles.detail.cancel')).not.toBeNull());
         await canceled.pressByTestIdAsync('settings.profiles.detail.cancel');
-        expect(navigation.replace).toHaveBeenCalledWith(returnHref, undefined);
+        expect(navigation.dismissTo).toHaveBeenCalledWith(returnHref);
         expect(artifacts.list()).toEqual([]);
         await canceled.unmount();
         navigation.replace.mockClear();
