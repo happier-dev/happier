@@ -321,6 +321,9 @@ test.describe('ui e2e: desktop Personal Home setup through the real hsetup (herm
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
+        // Exercise an auto-managed distribution. The official alpha profile offers setup instead.
+        EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: '',
+        EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: '{"personalHome":{"value":"auto"}}',
         // No runner-mode override: with Tauri internals present the app picks its real Tauri bridge.
         EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE: '',
     };
