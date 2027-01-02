@@ -94,7 +94,7 @@ export { HAPPIER_FOCUS_RING_V1 };
 export type HappierFocusRingPlacement = 'outset' | 'inset';
 
 /**
- * The focus ring's style, or null while it does not show. `visible` is the ring decision
+ * The focus ring's style, or nothing painted while it does not show. `visible` is the ring decision
  * ({@link resolveHappierFocusRingVisible}, or a `HappierPressable`'s `focused`, which already is it).
  * Outline keys are outside the portable author vocabulary on purpose; this owner is the one place
  * shared controls ask for them.
@@ -109,7 +109,12 @@ export function happierFocusRingStyle(input: Readonly<{
    */
   shapeless?: boolean;
 }>): HappierPortableLayerStyle | null {
-  if (!input.visible) return null;
+  if (!input.visible) {
+    // The browser draws its own ring once a key is pressed after a click; on the web it stays inside an inset target too.
+    return input.placement === 'inset' && Platform.OS === 'web'
+      ? ({ outlineOffset: -HAPPIER_FOCUS_RING_V1.widthPx } as HappierPortableLayerStyle)
+      : null;
+  }
   const ring: ViewStyle = {
     outlineStyle: 'solid',
     outlineWidth: HAPPIER_FOCUS_RING_V1.widthPx,

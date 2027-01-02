@@ -69,6 +69,8 @@ describe('happierFocusRingStyle', () => {
 
   it('paints nothing while the ring is not visible', () => {
     expect(happierFocusRingStyle({ visible: false, color: '#0a84ff' })).toBeNull();
+    // A key pressed after a click makes the browser draw its own ring: it stays inside the same box.
+    expect(happierFocusRingStyle({ visible: false, color: '#0a84ff', placement: 'inset' })).toEqual({ outlineOffset: -2 });
   });
 
   it('draws the inset placement inside the box, with no gap, for a full-bleed row a container clips', () => {
