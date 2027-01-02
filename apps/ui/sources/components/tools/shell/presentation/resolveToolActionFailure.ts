@@ -65,6 +65,7 @@ const OTHER_PERSON_REFUSAL_COPY = {
     commitName: 'toolView.actionOutcome.cause.ownerCommitName',
     openApp: 'toolView.actionOutcome.cause.ownerOpenApp',
     runSteps: 'toolView.actionOutcome.cause.ownerRunSteps',
+    requesterName: 'toolView.actionOutcome.cause.requesterName',
 } as const satisfies Record<OtherPersonRefusalKindV1, string>;
 
 function resolveCauseSummary(cause: string | null): string | null {

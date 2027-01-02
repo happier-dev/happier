@@ -178,9 +178,14 @@ export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = `${OTHER_PERSON_MACHINE_REACH
 /** A guest's Workflow without a Session has no folder of its own on a computer where people have separate users. */
 export const GUEST_WORKFLOW_FILE_SAVE_ERROR_V1 = "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file.";
 
+const REQUESTER_COMMIT_NAME_MISSING_CAUSE_V1 = 'This writes a commit or stash, which carries a person\u2019s name, and Happier has none for you.';
+/** The person who asked can set this themselves, so it doesn't send them to the Session owner. */
+export const REQUESTER_COMMIT_NAME_MISSING_ERROR_V1 = `${REQUESTER_COMMIT_NAME_MISSING_CAUSE_V1} The changes stay in the files. Set your name and email under Settings, Source control, Git identity, then send your message again.`;
+
 /** What another person's work would have used that only the Session owner can ask for. */
-export type OtherPersonRefusalKindV1 = 'account' | 'computer' | 'commitName' | 'openApp' | 'runSteps';
-const OTHER_PERSON_CAUSES_V1: readonly Readonly<{ cause: string; kind: OtherPersonRefusalKindV1 }>[] = [
+type OwnerOnlyRefusalKindV1 = 'account' | 'computer' | 'commitName' | 'openApp' | 'runSteps';
+export type OtherPersonRefusalKindV1 = OwnerOnlyRefusalKindV1 | 'requesterName';
+const OTHER_PERSON_CAUSES_V1: readonly Readonly<{ cause: string; kind: OwnerOnlyRefusalKindV1 }>[] = [
   { cause: OTHER_PERSON_ACCOUNT_CAUSE_V1, kind: 'account' },
   { cause: OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1, kind: 'account' },
   { cause: OTHER_PERSON_COMMIT_NAME_CAUSE_V1, kind: 'commitName' },
@@ -196,6 +201,7 @@ function findOtherPersonCause(error: unknown) {
 
 /** Which of these refusals a stored or live failure is, for a view that says it in its own words. Null: another failure. */
 export function readOtherPersonRefusalKindV1(error: unknown): OtherPersonRefusalKindV1 | null {
+  if (typeof error === 'string' && error.startsWith(REQUESTER_COMMIT_NAME_MISSING_CAUSE_V1)) return 'requesterName';
   return findOtherPersonCause(error)?.kind ?? null;
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deriveActionActorV1, deriveActionRequestActorV1, deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1, readAccountChangeRefusalV1, readCommitNameRefusalV1,
   readHostingAccountRefusalV1, readOtherPersonRefusalForViewV1, readOtherPersonRefusalKindV1, readOwnerAppRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1 } from './actionRequestAttributionV1.js';
+import { nameRequesterCommitV1 } from './executor/accountChangeRefusal.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { ActionActorV1Schema } from './actionActorV1.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
@@ -237,6 +238,13 @@ describe('a refusal because another person asked', () => {
   ] as const)('tells a view that it is about the %s', (kind, error) => {
     expect(readOtherPersonRefusalKindV1(error)).toBe(kind);
     expect(readOtherPersonRefusalForViewV1(error)).toEqual(expect.any(String));
+  });
+
+  it('tells a view that the person who asked has no name for a commit, which they can set themselves', async () => {
+    const refused = await nameRequesterCommitV1('scm.commit.create', { message: 'Fix' }, { defaultSessionId: 'shared', ...guestTurn } as never, async () => false);
+    const error = refused && 'error' in refused ? refused.error : null;
+    expect(readOtherPersonRefusalKindV1(error)).toBe('requesterName');
+    expect(readOtherPersonRefusalForViewV1(error)).toBeNull();
   });
 
   it('knows a refusal stored before the advice to the Agent got longer', () => {

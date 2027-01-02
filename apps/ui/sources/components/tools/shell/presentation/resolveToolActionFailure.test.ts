@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { OTHER_PERSON_MACHINE_REACH_ERROR_V1, readAccountChangeRefusalV1, readCommitNameRefusalV1, readHostingAccountRefusalV1,
-    readOwnerAppRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+    readOwnerAppRefusalV1, REQUESTER_COMMIT_NAME_MISSING_ERROR_V1, RUN_STEPS_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { t } from '@/text';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
@@ -47,6 +47,12 @@ describe('resolveToolActionFailure', () => {
         expect(failure?.summary).toMatch(/owner can ask for it in this session\.$/);
         expect(JSON.stringify(failure)).not.toContain(refusal.error);
         expect(resolveToolErrorSummary(tool)).toBe(t('toolView.actionOutcome.refused'));
+    });
+
+    it('tells whoever asked for a commit without a Git name that they can set one', () => {
+        const failure = resolveToolActionFailure(actionCall('scm.commit.create', { ok: false, errorCode: 'permission_denied', error: REQUESTER_COMMIT_NAME_MISSING_ERROR_V1 }));
+        expect(failure).toMatchObject({ outcome: 'refused', message: null });
+        expect(failure?.summary).toMatch(/needs the name of the person who asked.*Git identity/);
     });
 
     it('keeps the general words for a permission refusal with another cause', () => {

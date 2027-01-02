@@ -11004,6 +11004,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             ownerCommitName: '這會在提交或 stash 中使用工作階段擁有者的姓名。擁有者可以在此工作階段中提出請求。',
             ownerOpenApp: '這會在工作階段擁有者開啟的應用程式中執行操作。擁有者可以在此工作階段中提出請求。',
             ownerRunSteps: '這會變更為其他人啟動的執行的步驟。工作階段擁有者可以在此工作階段中提出請求。',
+            requesterName: '提交或 stash 需要提出請求者的姓名，但尚未設定。對方可以在設定的「Git 身分」中新增，然後再次提出請求。',
             fileOutsideSessionFolder: '未儲存。代理只能儲存此工作階段資料夾中的檔案和網頁。請讓它把檔案放到那裡，然後重試。' } },
         open: '開啟詳細資料',
         backgroundCommandRestarted: 'OpenCode 重新啟動時，此指令已結束。',

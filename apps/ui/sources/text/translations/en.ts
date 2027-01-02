@@ -14027,6 +14027,7 @@ const enToolView = {
       ownerCommitName: 'This would use the session owner’s name for a commit or stash. The owner can ask for it in this session.',
       ownerOpenApp: 'This would act in the session owner’s open app. The owner can ask for it in this session.',
       ownerRunSteps: 'This changes the steps of a run that was started for someone else. The session owner can ask for it in this session.',
+      requesterName: 'A commit or stash needs the name of the person who asked, and none is set. They can add it in Settings, under Source control, Git identity, and ask again.',
       keptCurrentTitle: 'Kept the current title',
       authorizationRefused: 'Authorization was refused',
       machineManageRequired: 'This Action needs Manage on this Machine.',

@@ -1,4 +1,4 @@
-import { readAccountChangeRefusalV1, readCommitNameRefusalV1, readHostingAccountRefusalV1 } from '../actionRequestAttributionV1.js';
+import { readAccountChangeRefusalV1, readCommitNameRefusalV1, REQUESTER_COMMIT_NAME_MISSING_ERROR_V1, readHostingAccountRefusalV1 } from '../actionRequestAttributionV1.js';
 import { takesScmPersonNameV1, writesScmPersonNameV1, type ActionId } from '../actionIds.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { getActionSpec } from '../actionSpecs.js';
@@ -36,7 +36,7 @@ export async function nameRequesterCommitV1(actionId: ActionId, input: unknown, 
   if (!refusal || !accountId) return refusal;
   const turn = context.defaultSessionId ? { sessionId: context.defaultSessionId, accountId, messageId: cause.requestRef } : null;
   if (!turn || !await hasGitIdentity?.(turn, context.signal)) return { ...refusal,
-    error: 'This writes a commit or stash, which carries a person\u2019s name, and Happier has none for you. The changes stay in the files. Set your name and email under Settings, Source control, Git identity, then send your message again.' };
+    error: REQUESTER_COMMIT_NAME_MISSING_ERROR_V1 };
   const { gitIdentity: _authored, ...rest } = input !== null && typeof input === 'object' ? input as Record<string, unknown> : {};
   return { input: { ...rest, gitIdentityOfTurn: turn } };
 }

@@ -12812,6 +12812,7 @@ export const zhHans: TranslationStructure = {
         ownerCommitName: '这会在提交或 stash 中使用会话所有者的姓名。所有者可以在此会话中提出请求。',
         ownerOpenApp: '这会在会话所有者打开的应用中执行操作。所有者可以在此会话中提出请求。',
         ownerRunSteps: '这会更改为其他人启动的运行的步骤。会话所有者可以在此会话中提出请求。',
+        requesterName: '提交或 stash 需要提出请求者的姓名，但尚未设置。对方可以在设置的“Git 身份”中添加，然后再次请求。',
         keptCurrentTitle: '已保留当前标题',
         authorizationRefused: "授权被拒绝",
         machineManageRequired: '此操作需要这台机器的管理权限。',
