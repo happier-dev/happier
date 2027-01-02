@@ -37,6 +37,20 @@ const SAW_KEYS = {
   passed: 'reviewWalkthrough.detail.tryIt.sawPass',
 } as const satisfies Record<ReviewTryItVerdictV1, string>;
 
+/** Reads the requested stills with one decoder of the kept recording. */
+export function readTryItPictures(uri: string, times: readonly number[], signal: AbortSignal, width: number = PICTURE_READ_WIDTH,
+  onPicture?: (timeMs: number, uri: string) => void): Promise<ReadonlyMap<number, string>> {
+  return withVideoFrameSource(uri, async controls => {
+    const pictures = new Map<number, string>();
+    for (const timeMs of times) {
+      const frame = await controls.readFrame({ timeSeconds: timeMs / 1000, width, signal });
+      pictures.set(timeMs, frame.uri);
+      onPicture?.(timeMs, frame.uri);
+    }
+    return pictures;
+  }, signal);
+}
+
 /** The recording's own frames at the given moments, read once by a decoder of their own. */
 export function useTryItPictures(uri: string | null, timesKey: string, width: number = PICTURE_READ_WIDTH): ReadonlyMap<number, string> {
   const [pictures, setPictures] = React.useState<ReadonlyMap<number, string>>(NO_PICTURES);
@@ -44,14 +58,9 @@ export function useTryItPictures(uri: string | null, timesKey: string, width: nu
     setPictures(NO_PICTURES);
     if (!uri || !timesKey) return;
     const lifetime = new AbortController();
-    void withVideoFrameSource(uri, async controls => {
-      const next = new Map<number, string>();
-      for (const timeMs of timesKey.split(',').map(Number)) {
-        const frame = await controls.readFrame({ timeSeconds: timeMs / 1000, width, signal: lifetime.signal });
-        next.set(timeMs, frame.uri);
-      }
+    void readTryItPictures(uri, timesKey.split(',').map(Number), lifetime.signal, width).then(next => {
       if (!lifetime.signal.aborted) setPictures(next);
-    }, lifetime.signal).catch(() => undefined);
+    }).catch(() => undefined);
     return () => lifetime.abort();
   }, [timesKey, uri, width]);
   return pictures;

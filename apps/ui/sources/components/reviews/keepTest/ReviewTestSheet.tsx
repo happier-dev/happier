@@ -50,7 +50,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { readAppAddress } from '../start/ReviewTryItApp';
 import { formatReviewTryItAddress } from '../start/reviewTryItDraft';
-import { readAttempt, tryItExpectationTitle, useTryItPictures } from '../tryIt/ReviewTryItOutline';
+import { readAttempt, readTryItPictures, tryItExpectationTitle } from '../tryIt/ReviewTryItOutline';
 import { useTryItRecordingMedia } from '../tryIt/ReviewTryItPlayer';
 import { projectTryItExpectations, readTryItMoment, TRY_IT_VERDICT_ORDER, type TryItExpectation, type TryItResult, type TryItTester } from '../tryIt/tryItReport';
 import { TryItVerdictGlyph } from '../tryIt/tryItVerdict';
@@ -262,7 +262,7 @@ function useTestProject(checkout: ReviewTestSheetProps['checkout'], scope: Serve
 export function ReviewTestSheetView(props: SheetProps & Readonly<{
   client: ReviewTestClient;
   /** Frames of the recordings by `momentKey`. */
-  pictures: ReadonlyMap<string, string>;
+  pictures?: ReadonlyMap<string, string>;
 }>) {
   const { client, lifetime, onClose, onSaving, pictures } = props;
   const { theme } = useUnistyles();
@@ -292,6 +292,9 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const selected = React.useMemo(() => keepable.filter(draft => draft.selected), [keepable]);
   const pending = selected.filter(draft => draft.saved === null);
   const done = selected.length > 0 && pending.length === 0;
+  const visibleDraft = done ? undefined : single ? keepable[0] : keepable.find(draft => draft.id === opened);
+  const rowsWithCover = done ? selected : !single && keepable.length > 0 ? drafts : null;
+  const { covers, readers, pictureOf } = useTestPictures(rowsWithCover, visibleDraft, lifetime, pictures);
   const undecided = pending.reduce((count, draft) => count + undecidedSteps(draft), 0);
   const nothingLeft = (draft: TestDraft) => draft.steps.every(step => draft.decisions[step.key] === 'leave_out' || step.open === null && step.leaves.length === 0);
   const blocked = undecided > 0 ? t('reviewTests.needsDecision', { count: undecided })
@@ -452,13 +455,9 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     canSave && (undecided === 0 || failing) ? joinHappierFacts(failing ?? t('reviewTests.subtitle', { agents }), undecided === 0 && unchecked ? t('reviewTests.noChecks') : null) : null, footer), [agents, canSave, done, failing, footer, selected.length, single, unchecked, undecided]);
   useModalCardChrome(props.setChrome, chrome);
 
-  const pictureOf = (draft: TestDraft) => (item: ReviewTestStep) => {
-    const moment = readTryItMoment(draft.result.tester.report, item.step);
-    return moment && moment.stillAtMs !== null ? pictures.get(momentKey(moment.recording.recordingId, moment.stillAtMs)) : undefined;
-  };
   const body = (draft: TestDraft) => <ReviewTestSteps steps={draft.steps} decisions={draft.decisions} disabled={locked || draft.saved !== null}
     tried={trials.of(draft.id)?.steps ?? null} stop={readStop(draft, trials.of(draft.id))} waits={trials.of(draft.id)?.waits ?? null}
-    address={draft.address} onAddress={address => change(draft, { address })} pictureOf={pictureOf(draft)}
+    address={draft.address} onAddress={address => change(draft, { address })} pictureOf={item => pictureOf(draft.result, item.step)}
     onExpect={(stepKey, expected) => change(draft, { steps: draft.steps.map(item => item.key === stepKey && item.needsCheck ? { ...item, needsCheck: { ...item.needsCheck, expected } } : item) })}
     onDecide={(stepKey, decision: ReviewTestDecision | undefined) => change(draft, { decisions: { ...draft.decisions, [stepKey]: decision } })} />;
   const nameField = (draft: TestDraft) => <HappierField label={t('common.name')} theme={pluginTheme}>
@@ -500,7 +499,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
       : <SurfaceStateCard testID="review-test:nothing" kind="empty" title={t('reviewTests.nothing')} reason={drafts[0] ? whyNot(drafts[0]) : undefined} />;
   } else if (done) {
     content = <View style={styles.list} testID="review-test:saved">{selected.map((draft, index) => <View key={draft.id} style={[styles.savedRow, index > 0 ? styles.ruled : null]}>
-      <ReviewTestPicture uri={lastPicture(draft, pictureOf(draft))} />
+      <ReviewTestPicture uri={covers.get(draft.id)} reserveSpace={covers.has(draft.id)} />
       <View style={styles.savedLine}><View style={styles.savedWords}>
         <Text variant="body" emphasis="semiBold" style={styles.primary}>{draft.name}</Text>
         {draft.saved!.kind === 'repository' ? <Text variant="meta" selectable style={styles.path}>{draft.saved!.path}</Text> : null}
@@ -539,7 +538,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
       </> : <HappierField label={t('reviewTests.tests')} theme={pluginTheme} labelAction={pending.some(draft => trials.of(draft.id) !== null) ? <Text variant="meta" testID="review-test:tried" accessibilityLiveRegion="polite" style={styles.quiet}>
         {t(trying ? 'reviewTests.tryingMany' : 'reviewTests.workedMany', { done: pending.filter(draft => trials.of(draft.id)?.outcome).length,
           worked: pending.filter(draft => trials.of(draft.id)?.outcome === 'passed').length, total: pending.length })}</Text> : null}><View style={styles.list}>
-        {drafts.map((draft, index) => <TestRow key={draft.id} draft={draft} ruled={index > 0} open={opened === draft.id} disabled={locked} trial={trials.of(draft.id)} next={trials.waiting.has(draft.id)} picture={lastPicture(draft, pictureOf(draft))}
+        {drafts.map((draft, index) => <TestRow key={draft.id} draft={draft} ruled={index > 0} open={opened === draft.id} disabled={locked} trial={trials.of(draft.id)} next={trials.waiting.has(draft.id)} picture={covers.get(draft.id)} reservePicture={covers.has(draft.id)}
           onSelect={() => update(draft.id, { selected: !draft.selected })} onOpen={() => setOpened(opened === draft.id ? null : draft.id)}>
           <View style={styles.opened}>{nameField(draft)}{place === 'repository' ? fileField(draft) : null}<View style={styles.list}>{body(draft)}</View>{trialProblem(draft)}{editorLink(draft)}</View>
         </TestRow>)}
@@ -554,6 +553,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   }
 
   return <CorePluginUiPresentationScope>
+    {readers}
     <View testID="review-test:body" style={[styles.body, { paddingHorizontal: gutter }]}>
       {refusals.map(({ tester, problem }) => <SurfaceStateCard key={tester.rowId} testID="review-test:read-problem" kind="error"
         title={single ? problem.title : joinHappierFacts(tester.name, problem.title)} reason={problem.message}
@@ -567,12 +567,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
 
 const whyNot = (draft: TestDraft): string => t(draft.captured.unresolved.some(item => item.reason === 'unsupported_target') ? 'reviewTests.onlyBrowser' : 'reviewTests.noSteps');
 
-/** The moment a test ends at says what it is about. */
-const lastPicture = (draft: TestDraft, pictureOf: (step: ReviewTestStep) => string | undefined): string | undefined =>
-  [...draft.steps].reverse().map(pictureOf).find(uri => uri !== undefined);
-
-/** One of several: whether it is kept, and what it would do. */
-function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boolean; disabled: boolean; picture: string | undefined;
+function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boolean; disabled: boolean; picture: string | undefined; reservePicture: boolean;
   trial: ReviewTestTrial | null; next: boolean;
   onSelect: () => void; onOpen: () => void; children: React.ReactNode }>) {
   const { draft, open, trial } = props;
@@ -590,7 +585,7 @@ function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boole
       </HappierPressable>
       <HappierPressable testID={`review-test:expand:${draft.id}`} expanded={open} disabled={!draft.keepable} accessibilityLabel={draft.name} onPress={props.onOpen}
         style={({ focused }) => [styles.testOpen, focusRingStyle({ focused, color: theme.colors.border.focus })]}>
-        <ReviewTestPicture uri={props.picture} />
+        <ReviewTestPicture uri={props.picture} reserveSpace={props.reservePicture} />
         <View style={styles.words}>
           <Text variant="body" emphasis="medium" style={draft.keepable ? styles.primary : styles.quiet}>{draft.name}</Text>
           {!draft.keepable ? <Text variant="meta" style={styles.quiet}>{whyNot(draft)}</Text>
@@ -608,42 +603,110 @@ function TestRow(props: Readonly<{ draft: TestDraft; ruled: boolean; open: boole
   </View>;
 }
 
-/** The frames of one recording, read by one decoder of their own. */
-function RecordingPictures(props: Readonly<{ recording: ReviewTryItRecordingV1; times: string; lifetime: ServerAccountScopeLifetime;
-  onPictures: (recordingId: string, pictures: ReadonlyMap<number, string>) => void }>) {
-  const { onPictures, recording } = props;
-  const media = useTryItRecordingMedia(recording, props.lifetime, true);
-  const pictures = useTryItPictures(media.uri, props.times);
-  React.useEffect(() => onPictures(recording.recordingId, pictures), [onPictures, pictures, recording.recordingId]);
+type TestPicture = Readonly<{ uri: string | undefined; settled: boolean }>;
+type TestPictures = ReadonlyMap<number, TestPicture>;
+type TestPictureRequests = { recording: ReviewTryItRecordingV1; times: Set<number> };
+type ReadTestPictures = (id: string, times: readonly number[], pictures: ReadonlyMap<number, string> | null, settled: boolean) => void;
+
+function testPictureMoment(result: TryItResult, step: TryItResult['steps'][number]) {
+  const moment = readTryItMoment(result.tester.report, step);
+  return moment && moment.stillAtMs !== null ? { recording: moment.recording, time: moment.stillAtMs } : null;
+}
+
+/** Closed rows need only their cover. The sheet retains settled stills when a row closes. */
+function useTestPictures(rows: readonly TestDraft[] | null, open: TestDraft | undefined, lifetime: ServerAccountScopeLifetime,
+  supplied: ReadonlyMap<string, string> | undefined) {
+  // A null recording was unavailable. Pictures are visible during a batch, which keeps its request until it finishes.
+  const [read, setRead] = React.useState<ReadonlyMap<string, TestPictures | null>>(() => new Map());
+  const keep = React.useCallback<ReadTestPictures>((id, times, pictures, settled) => setRead(previous => {
+    if (pictures === null) return new Map(previous).set(id, null);
+    const next = new Map(previous.get(id));
+    for (const time of times) next.set(time, { uri: pictures.get(time) ?? next.get(time)?.uri, settled });
+    return new Map(previous).set(id, next);
+  }), []);
+  const requests = new Map<string, TestPictureRequests>();
+  const request = (recording: ReviewTryItRecordingV1, time: number) => {
+    const id = recording.recordingId;
+    const entry = requests.get(id) ?? { recording, times: new Set<number>() };
+    entry.times.add(time);
+    requests.set(id, entry);
+  };
+  const lookup = (id: string, time: number) => supplied ? supplied.get(momentKey(id, time)) : read.get(id)?.get(time)?.uri;
+  const covers = new Map<string, string | undefined>();
+  for (const draft of rows ?? []) {
+    const checked = new Set<string>();
+    for (const step of [...draft.result.steps].reverse()) {
+      const moment = testPictureMoment(draft.result, step);
+      if (!moment) continue;
+      const { recording, time } = moment;
+      const id = recording.recordingId;
+      if (checked.has(id)) continue;
+      const picture = lookup(id, time);
+      if (!supplied || picture !== undefined) covers.set(draft.id, picture);
+      if (supplied && picture === undefined) continue;
+      const known = read.get(id);
+      const pending = !supplied && known !== null && !known?.get(time)?.settled;
+      if (pending) request(recording, time);
+      if (pending || picture !== undefined) break;
+      // A failed recording batch can't supply this cover. The preceding recording still can.
+      checked.add(id);
+    }
+  }
+  if (open && !supplied && requests.size === 0) {
+    for (const step of open.result.steps) {
+      const moment = testPictureMoment(open.result, step);
+      if (!moment) continue;
+      const known = read.get(moment.recording.recordingId);
+      if (known !== null && !known?.get(moment.time)?.settled) request(moment.recording, moment.time);
+    }
+  }
+  const readers = [...requests.values()].map(({ recording, times }) =>
+    <RecordingPictures key={recording.recordingId} recording={recording} timesKey={[...times].sort((a, b) => a - b).join(',')} lifetime={lifetime} known={read.get(recording.recordingId)} onRead={keep} />);
+  const pictureOf = (result: TryItResult, step: TryItResult['steps'][number]) => {
+    const moment = testPictureMoment(result, step);
+    return moment ? lookup(moment.recording.recordingId, moment.time) : undefined;
+  };
+  return { covers, readers, pictureOf };
+}
+
+const NO_TEST_PICTURES: ReadonlyMap<number, string> = new Map();
+
+/** The requested frames of one recording, read by one decoder of their own. */
+function RecordingPictures(props: Readonly<{ recording: ReviewTryItRecordingV1; timesKey: string; lifetime: ServerAccountScopeLifetime;
+  known: TestPictures | null | undefined; onRead: ReadTestPictures }>) {
+  const { onRead, recording, timesKey } = props;
+  const { uri, failed } = useTryItRecordingMedia(recording, props.lifetime, true);
+  const [batchKey, setBatchKey] = React.useState(timesKey);
+  // A fallback can add demand while this recording is decoding. Finish the batch already in use.
+  if (batchKey !== timesKey) {
+    const requested = new Set(timesKey.split(','));
+    if (batchKey.split(',').some(time => !requested.has(time))) setBatchKey(timesKey);
+  }
+  const unreadTimes = React.useEffectEvent((times: readonly number[]) => times.filter(time => props.known?.get(time)?.uri === undefined));
+  React.useEffect(() => {
+    const times = batchKey.split(',').map(Number);
+    const id = recording.recordingId;
+    if (failed) onRead(id, times, null, true);
+    if (!uri) return;
+    const controller = new AbortController();
+    const unread = unreadTimes(times);
+    const settle = (pictures: ReadonlyMap<number, string>) => { if (!controller.signal.aborted) onRead(id, times, pictures, true); };
+    if (unread.length === 0) {
+      settle(NO_TEST_PICTURES);
+      return;
+    }
+    void readTryItPictures(uri, unread, controller.signal, undefined, (time, picture) => {
+      if (!controller.signal.aborted) onRead(id, [time], new Map([[time, picture]]), false);
+    }).then(settle, () => settle(NO_TEST_PICTURES));
+    return () => controller.abort();
+  }, [batchKey, failed, onRead, recording.recordingId, uri]);
   return null;
 }
 
 /** The sheet on the open Account, with the recordings' own frames. */
 export function ReviewTestSheet(props: SheetProps) {
   const client = useReviewTestClient(props.lifetime);
-  const [byRecording, setByRecording] = React.useState<Readonly<Record<string, ReadonlyMap<number, string>>>>({});
-  const [recordings] = React.useState(() => {
-    const times = new Map<string, { recording: ReviewTryItRecordingV1; times: Set<number> }>();
-    for (const expectation of projectTryItExpectations(props.testers)) {
-      if (props.onlyKey && expectation.key !== props.onlyKey && expectation.scenarioId !== props.onlyKey) continue;
-      const result = testedBy(expectation, props);
-      for (const step of result.steps) {
-        const moment = readTryItMoment(result.tester.report, step);
-        if (!moment || moment.stillAtMs === null) continue;
-        const entry = times.get(moment.recording.recordingId) ?? { recording: moment.recording, times: new Set<number>() };
-        entry.times.add(moment.stillAtMs);
-        times.set(moment.recording.recordingId, entry);
-      }
-    }
-    return [...times.values()].map(entry => ({ recording: entry.recording, times: [...entry.times].sort((a, b) => a - b).join(',') }));
-  });
-  const onPictures = React.useCallback((recordingId: string, pictures: ReadonlyMap<number, string>) =>
-    setByRecording(current => current[recordingId] === pictures ? current : { ...current, [recordingId]: pictures }), []);
-  const pictures = React.useMemo(() => new Map(Object.entries(byRecording).flatMap(([id, frames]) => [...frames].map(([atMs, uri]) => [momentKey(id, atMs), uri] as const))), [byRecording]);
-  return <>
-    {recordings.map(entry => <RecordingPictures key={entry.recording.recordingId} {...entry} lifetime={props.lifetime} onPictures={onPictures} />)}
-    <ReviewTestSheetView {...props} client={client} pictures={pictures} />
-  </>;
+  return <ReviewTestSheetView {...props} client={client} />;
 }
 
 /** The sheet keeps a part it isn't given, so a line that no longer holds is taken away with `null`. */

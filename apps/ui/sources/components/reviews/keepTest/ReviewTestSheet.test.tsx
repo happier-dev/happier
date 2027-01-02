@@ -10,6 +10,8 @@ import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflow
 import { workflowInputTitle, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
+import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
+
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -47,6 +49,54 @@ vi.mock('@/utils/platform/responsive', async importOriginal => ({
 vi.mock('@/components/appShell/workspace/destinationRoute', async importOriginal => ({
   ...await importOriginal<typeof import('@/components/appShell/workspace/destinationRoute')>(),
   useRouter: () => ({ push: (route: unknown) => actions.pushed.push(route), pushRetainingCurrent: (route: unknown) => actions.pushed.push(route) }),
+}));
+
+const frames = vi.hoisted(() => ({
+  reads: [] as number[], requests: [] as string[], files: [] as string[], refused: new Set<string>(), failed: new Set<number>(),
+  beforeRead: async (_timeSeconds: number) => {},
+}));
+// The local device decodes the still. The Home and Machine supply the Session's recording.
+vi.mock('@/components/workspaces/files/file/videoFrameAccess', async importOriginal => ({
+  ...await importOriginal<typeof import('@/components/workspaces/files/file/videoFrameAccess')>(),
+  withVideoFrameSource: async (_uri: string, read: (controls: unknown) => Promise<unknown>) => read({
+    readFrame: async ({ timeSeconds, width }: { timeSeconds: number; width: number }) => {
+      frames.reads.push(timeSeconds);
+      await frames.beforeRead(timeSeconds);
+      if (frames.failed.has(timeSeconds)) throw new Error('Unusable recording frame');
+      return { uri: `frame:${timeSeconds}`, width, height: width, timeSeconds };
+    },
+  }),
+}));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority', () => ({
+  readSessionSnapshotForAuthority: async () => ({ session: { encryptionMode: 'plain', metadata: { machineId: 'tester-machine', path: '/test' } } }),
+}));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', async importOriginal => ({
+  ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope')>(),
+  runWithServerRequestAuthorityForServerAccountScope: (
+    { scope }: { scope: ServerAccountScopeLifetime['scope'] }, run: (authority: unknown) => unknown,
+  ) => run({ scope, context: {}, request: async (path: string) => {
+    const id = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+    frames.requests.push(id);
+    if (frames.refused.has(id)) return new Response(null, { status: 403 });
+    return Response.json({ message: { id, localId: id, seq: 1, createdAt: 1, content: {
+      t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Recording' }, meta: {
+        happier: { v: 1, kind: 'session_media.v1', payload: { media: [{
+          id, path: `.happier/uploads/${id}.mp4`, name: 'recording.mp4', mediaKind: 'video',
+          mimeType: 'video/mp4', category: 'tool-artifact', role: 'output', sizeBytes: 16, origin: { source: 'tool-output' },
+        }] } },
+      } },
+    } } });
+  } }),
+}));
+vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal => ({
+  ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
+  downloadDaemonWorkspaceFileToDestination: async ({ request, destination }: {
+    request: { path: string }; destination: BulkTransferFileDestination;
+  }) => {
+    frames.files.push(request.path);
+    await destination.writeBytes(new Uint8Array(16));
+    return { ok: true };
+  },
 }));
 
 const { ReviewTestSheet } = await import('./ReviewTestSheet');
@@ -170,6 +220,8 @@ const writes = () => actions.calls.filter(call => call.actionId === 'workflow.de
 beforeEach(() => {
   actions.calls = []; actions.pushed = []; actions.allocated = 0; actions.device = 'desktop';
   actions.answer = home;
+  frames.reads = []; frames.requests = []; frames.files = []; frames.refused.clear(); frames.failed.clear();
+  frames.beforeRead = async () => {};
   runs.clear(); stands = {};
   // The Home's Project rows come from the fixture below.
   vi.spyOn(sync, 'acquireAccountInventories').mockReturnValue(() => {});
@@ -218,6 +270,137 @@ async function saveTried(screen: Screen) {
   await screen.pressByTestIdAsync('review-test:save');
 }
 const typeInto = (screen: Screen, testID: string, value: string) => act(async () => { screen.findHostByTestId(testID)!.props.onChangeText(value); });
+
+function filmedDrafts(count: number, recordingIds: string | readonly string[]): TryItTester {
+  const steps = Array.from({ length: count }, (_, index) => REPORT.steps.slice(0, 2).map((item, stepIndex) => ({
+    ...item, scenarioId: `test-${index}`, moments: [{
+      recordingId: typeof recordingIds === 'string' ? recordingIds : recordingIds[index]!,
+      chapterId: String(2 * index + stepIndex + 1),
+    }],
+  }))).flat();
+  const moments = steps.map(item => item.moments[0]!);
+  return { ...TESTER, report: { ...REPORT, steps, scenarios: Array.from({ length: count }, (_, index) => ({
+    scenarioId: `test-${index}`, title: `Filter ${index}`,
+  })), recordings: [...new Set(moments.map(moment => moment.recordingId))].map(recordingId => ({
+    recordingId, targetId: 'desktop', coverage: 'complete', sessionId: 'tester-session', durationMs: steps.length * 1000,
+    mediaRef: { refKind: 'sessionMedia', mediaId: recordingId, mediaKind: 'video', mimeType: 'video/mp4', sizeBytes: 16 },
+    chapters: moments.filter(moment => moment.recordingId === recordingId).map(({ chapterId }) => ({
+      v: 1, chapterId, startOffsetMs: (Number(chapterId) - 1) * 1000,
+      endOffsetMs: Number(chapterId) * 1000, actionKind: 'click', status: 'succeeded', requesterClass: 'agent', diagnosticsRefs: [],
+    })),
+  })) } };
+}
+
+async function renderFilmed(count: number, recordingIds: string | readonly string[]) {
+  return renderRecordedDrafts(filmedDrafts(count, recordingIds));
+}
+
+async function renderRecordedDrafts(tester: TryItTester) {
+  actions.answer = (id, input) => home(id, input, tester.report);
+  return renderScreen(<ReviewTestSheet reviewId="review" roundOrdinal={1} testers={[tester]} checkout={CHECKOUT} lifetime={lifetime} onClose={vi.fn()} />);
+}
+
+const rowPictures = (screen: Screen, index: number) => screen.findByTestId(`review-test:row:test-${index}`)!
+  .findAll(node => typeof node.type === 'string' && typeof node.props.source?.uri === 'string')
+  .map(node => node.props.source.uri);
+
+it.each([2, 20])('reads only %s covers until a draft opens and reuses frames on reopen', async count => {
+  const screen = await renderFilmed(count, `covers-${count}`);
+  const covers = Array.from({ length: count }, (_, index) => (index + 1) * 2);
+  await vi.waitFor(() => {
+    for (const [index, time] of covers.entries()) expect(rowPictures(screen, index)).toEqual([`frame:${time}`]);
+  });
+  const detailReads = frames.reads.filter(time => !covers.includes(time));
+  expect(detailReads, `Closed draft detail reads with ${count} drafts`).toEqual([]);
+  expect(frames.reads).toEqual(covers);
+
+  await screen.pressByTestIdAsync('review-test:expand:test-0');
+  await vi.waitFor(() => expect(rowPictures(screen, 0)).toEqual(['frame:2', 'frame:1', 'frame:2']));
+  expect(frames.reads).toEqual([...covers, 1]);
+  await screen.pressByTestIdAsync('review-test:expand:test-0');
+  expect(rowPictures(screen, 0)).toEqual(['frame:2']);
+  await screen.pressByTestIdAsync('review-test:expand:test-0');
+  expect(rowPictures(screen, 0)).toEqual(['frame:2', 'frame:1', 'frame:2']);
+  expect(frames.reads).toEqual([...covers, 1]);
+  expect(frames.files).toEqual([`.happier/uploads/covers-${count}.mp4`]);
+});
+
+it('lets the rows be tried and saved while the covers are still decoding', async () => {
+  let releaseFirst = () => {};
+  let releaseSecond = () => {};
+  const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const second = new Promise<void>(resolve => { releaseSecond = resolve; });
+  frames.beforeRead = timeSeconds => timeSeconds === 2 ? first : second;
+  const screen = await renderFilmed(2, 'held-cover');
+  try {
+    await vi.waitFor(() => expect(frames.reads).toEqual([2]));
+    expect(screen.findHostByTestId('review-test:row:test-0')).not.toBeNull();
+    expect(screen.findHostByTestId('review-test:row:test-1')).not.toBeNull();
+    expect(rowPictures(screen, 0)).toEqual([]);
+    expect(rowPictures(screen, 1)).toEqual([]);
+    await tryThem(screen);
+    expect(starts()).toHaveLength(2);
+    const save = screen.findHostByTestId('review-test:save');
+    expect(save).not.toBeNull();
+    expect(save?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(frames.reads).toEqual([2]);
+    await act(async () => releaseFirst());
+    await vi.waitFor(() => expect(frames.reads).toEqual([2, 4]));
+    expect(rowPictures(screen, 0)).toEqual(['frame:2']);
+    expect(rowPictures(screen, 1)).toEqual([]);
+  } finally {
+    await act(async () => { releaseFirst(); releaseSecond(); });
+  }
+  await vi.waitFor(() => expect(rowPictures(screen, 1)).toEqual(['frame:4']));
+  expect(frames.reads).toEqual([2, 4]);
+});
+
+it('shows a settled cover while another recording is still decoding', async () => {
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  frames.beforeRead = timeSeconds => timeSeconds === 4 ? held : Promise.resolve();
+  const screen = await renderFilmed(2, ['fast-cover', 'slow-cover']);
+  try {
+    await vi.waitFor(() => expect(frames.reads).toContain(4));
+    await vi.waitFor(() => {
+      expect(screen.findHostByTestId('review-test:row:test-0')).not.toBeNull();
+      expect(rowPictures(screen, 0)).toEqual(['frame:2']);
+    });
+    expect(rowPictures(screen, 1)).toEqual([]);
+  } finally { await act(async () => release()); }
+  await vi.waitFor(() => expect(rowPictures(screen, 1)).toEqual(['frame:4']));
+  expect([...frames.reads].sort((a, b) => a - b)).toEqual([2, 4]);
+});
+
+it('uses the preceding recording when the last cover recording is refused', async () => {
+  const tester = filmedDrafts(2, ['refused-last', 'earlier-cover']);
+  const [last, earlier] = tester.report.recordings;
+  const firstStep = tester.report.steps[0]!;
+  frames.refused.add(last!.recordingId);
+  const screen = await renderRecordedDrafts({ ...tester, report: { ...tester.report,
+    steps: [{ ...firstStep, moments: [{ recordingId: earlier!.recordingId, chapterId: '1' }] }, ...tester.report.steps.slice(1)],
+    recordings: [{ ...last!, chapters: last!.chapters.slice(1) }, { ...earlier!, chapters: [last!.chapters[0]!, ...earlier!.chapters] }],
+  } });
+  await vi.waitFor(() => {
+    expect(rowPictures(screen, 0)).toEqual(['frame:1']);
+    expect(rowPictures(screen, 1)).toEqual(['frame:4']);
+  });
+  expect([...frames.reads].sort((a, b) => a - b)).toEqual([1, 4]);
+});
+
+it.each(['refused', 'failed'] as const)('leaves pictures blank and the draft usable when the recording read is %s', async outcome => {
+  const recordingId = `cover-${outcome}`;
+  if (outcome === 'refused') frames.refused.add(recordingId);
+  else frames.failed.add(2);
+  const screen = await renderFilmed(2, recordingId);
+  if (outcome === 'refused') await vi.waitFor(() => expect(frames.requests).toContain(recordingId));
+  else await vi.waitFor(() => expect(frames.reads).toContain(2));
+  expect(rowPictures(screen, 0)).toEqual([]);
+  await screen.pressByTestIdAsync('review-test:expand:test-0');
+  expect(screen.findHostByTestId('review-test:name')).not.toBeNull();
+  expect(rowPictures(screen, 0)).not.toContain('frame:2');
+  if (outcome === 'refused') expect(frames.reads).toEqual([]);
+});
 
 it('writes the two chosen of three tests into the repository, and the button opens exactly what was written', async () => {
   const { screen } = await open();

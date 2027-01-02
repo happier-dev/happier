@@ -37,8 +37,9 @@ export function ReviewTestTryGlyph(props: Readonly<{ mark: ReviewTestTryMark }>)
 /** What a stopped step has to say beside its mark. */
 export type ReviewTestStop = Readonly<{ stepKey: string; seen: string | null; lines: readonly string[] }>;
 
-export function ReviewTestPicture(props: Readonly<{ uri: string | undefined }>) {
-  return props.uri ? <Image source={{ uri: props.uri }} style={styles.picture} resizeMode="cover" accessible={false} /> : null;
+export function ReviewTestPicture(props: Readonly<{ uri: string | undefined; reserveSpace?: boolean }>) {
+  if (!props.uri) return props.reserveSpace ? <View style={styles.pictureSize} /> : null;
+  return <Image source={{ uri: props.uri }} style={[styles.pictureSize, styles.picture]} resizeMode="cover" accessible={false} />;
 }
 
 /** What one test will do, step by step: what it opens, does and checks, and what the person still has to decide. */
@@ -213,7 +214,8 @@ function Choice(props: Readonly<{ question: string; label: string; value: Choice
 }
 
 const styles = StyleSheet.create(theme => ({
-  picture: { width: PICTURE.width, height: PICTURE.height, borderRadius: theme.borderRadius.sm, backgroundColor: theme.colors.surface.inset,
+  pictureSize: PICTURE,
+  picture: { borderRadius: theme.borderRadius.sm, backgroundColor: theme.colors.surface.inset,
     borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s10, minHeight: 44 },
   step: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
