@@ -958,7 +958,9 @@ export async function executeSpawnSessionRequest(
             };
 
         let committedBirth: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | null = null;
-        let cleanupRefusedCrewRequester: (() => Promise<void>) | undefined;
+        const keepsPlainGuestSignInForAccountChoice = requesterRuntime?.bootstrap.accountEncryptionMode === 'plain'
+            && !requesterRuntime.bootstrap.allowNativeAccountCredentials;
+        let cleanupRefusedRequester: (() => Promise<void>) | undefined;
         const executeLaunch = async (): Promise<SpawnSessionResult> => {
         try {
             const cleanupSpawnResources = async () => {
@@ -1924,10 +1926,11 @@ export async function executeSpawnSessionRequest(
                 launchOptions = { ...launchOptions, requesterSessionCredentialFile: custody.path };
                 launchResourceScope.register({
                     onFailure: () => {
-                        // A fresh Crew Session can survive a launch refusal. Its
-                        // settlement decides whether to keep its bound requester.
-                        if (committedLaunchSession?.created && options.initialSessionRolesV1?.startedCrewRow) {
-                            cleanupRefusedCrewRequester = custody.cleanup;
+                        // Launch settlement decides whether this fresh Session can still use its
+                        // bound sign-in to choose an account, including after unarchiving.
+                        if (committedLaunchSession?.created
+                            && (keepsPlainGuestSignInForAccountChoice || options.initialSessionRolesV1?.startedCrewRow)) {
+                            cleanupRefusedRequester = custody.cleanup;
                             return;
                         }
                         return custody.cleanup();
@@ -3156,9 +3159,10 @@ export async function executeSpawnSessionRequest(
             if (!committed) return result;
             if (committed.created && runnerGone) {
                 const waitsForSignIn = waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1);
-                if (waitsForSignIn && cleanupRefusedCrewRequester) {
+                if (cleanupRefusedRequester && (waitsForSignIn
+                    || (keepsPlainGuestSignInForAccountChoice && result.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT))) {
                     requesterRuntime?.bootstrap.transferLaunchCleanup();
-                    cleanupRefusedCrewRequester = undefined;
+                    cleanupRefusedRequester = undefined;
                 }
                 await committed.starting?.settle(committed.sessionId);
                 // Another person's Session belongs to them, so this Machine settles it with the start they signed.
@@ -3189,8 +3193,8 @@ export async function executeSpawnSessionRequest(
             }
             return { ...result, sessionId: committed.sessionId };
         } finally {
-            await cleanupRefusedCrewRequester?.().catch(() => {
-                logger.warn('[DAEMON RUN] Could not release the requester of the refused Crew start');
+            await cleanupRefusedRequester?.().catch(() => {
+                logger.warn('[DAEMON RUN] Could not release the requester of the refused start');
             });
             (committedBirth as Pick<CommittedDaemonLaunchSession, 'starting'> | null)?.starting?.releasePreparation();
             stopObservingCancellation?.();
