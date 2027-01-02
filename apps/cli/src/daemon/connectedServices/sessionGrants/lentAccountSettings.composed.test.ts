@@ -11,6 +11,8 @@ import { MachineSessionSecretGrantContentV1Schema } from '@happier-dev/protocol/
 
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
+import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
+
 import { lendConnectedAccount } from './lendConnectedAccounts';
 import { createSessionGrantConnectedAccounts } from './sessionGrantConnectedAccounts';
 
@@ -35,8 +37,10 @@ it.each(['plain', 'e2ee'] as const)("a %s person's lent account keeps its own se
   const happyHomeDir = await mkdtemp(join(tmpdir(), 'lent-account-settings-'));
   onTestFinished(async () => { home.mockRestore(); await rm(happyHomeDir, { recursive: true, force: true }); });
 
-  const { content: lent } = await lendConnectedAccount({ credentials: { token: 'person', encryption: accountMode === 'plain' ? null : { type: 'legacy', secret } },
-    serverHttpBaseUrl: 'http://home.test', accountMode }, account);
+  const credentials = { token: 'person', encryption: accountMode === 'plain' ? null : { type: 'legacy' as const, secret } };
+  const serverHttpBaseUrl = 'http://home.test';
+  const reads = createRequesterAgentReads({ credentials, serverHttpBaseUrl, isCurrent: async () => true });
+  const { content: lent } = await lendConnectedAccount({ credentials, serverHttpBaseUrl, accountMode, reads }, account);
   if ('refusal' in lent) throw new Error(lent.refusal);
   const content = MachineSessionSecretGrantContentV1Schema.parse(lent);
   if (content.kind !== 'connectedService') throw new Error('Expected the account');

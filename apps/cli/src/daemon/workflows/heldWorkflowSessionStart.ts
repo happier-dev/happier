@@ -42,6 +42,7 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
@@ -373,6 +374,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const signIns = !savedStepSignIn && carriesRequesterSignIn ? await refreshHeldWorkflowStepPools({
       credentials, serverHttpBaseUrl, machineId, ownMachine: binding.custodianAccountId === accountId,
       accountMode: 'e2ee', signal,
+      reads: createRequesterAgentReads({ credentials, serverHttpBaseUrl, signal, isCurrent: input.isCurrent,
+        custodianAccountId: binding.custodianAccountId }),
     }, savedSignIns, start).catch((error: unknown) => {
       if (isActionExecuteFailure(error)) throwWorkflowStepFailure(error);
       throw error;

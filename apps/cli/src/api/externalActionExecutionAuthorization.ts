@@ -3827,7 +3827,7 @@ async function prepareOriginalAccountAction(
       }
     }
     if (restrictedSpawn) {
-      if (!sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      if (!sessionInput?.success || !restrictedStart) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       // Each account picked for this start, read once as this person and cut to what its mode may lend,
       // before anything starts on the other Machine.
       const picked = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: startConnectedServices });
@@ -3835,12 +3835,13 @@ async function prepareOriginalAccountAction(
       for (const { credential } of picked) {
         const { lendConnectedAccount } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
         const { content } = await lendConnectedAccount({ credentials: input.credentials, serverHttpBaseUrl: homeUrl,
-          accountMode: root.accountEncryptionMode ?? 'unknown', signal: input.signal }, credential, root.accountId === root.custodianAccountId);
+          accountMode: root.accountEncryptionMode ?? 'unknown', signal: input.signal, reads: restrictedStart.requesterAgentReads },
+          credential, root.accountId === root.custodianAccountId);
         if ('refusal' in content) return { ...fail(content.refusal), details: { accountName: content.label } };
         lentConnectedServices.push({ credential, open: async () => content });
       }
       const pickedTeam = readRestrictedSpawnTeamSelectionV1({ connectedServices: startConnectedServices,
-        teamCredentialBindings: sessionInput.data.teamCredentialBindings, modelSelection: restrictedStart?.modelSelection ?? sessionInput.data.modelSelection });
+        teamCredentialBindings: sessionInput.data.teamCredentialBindings, modelSelection: restrictedStart.modelSelection ?? sessionInput.data.modelSelection });
       if (!pickedTeam) return fail('invalid_parameters');
       teamPicks.push(...pickedTeam);
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');

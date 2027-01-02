@@ -161,6 +161,7 @@ import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDisco
 import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createRequesterTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
 import { refreshWorkflowPoolSignIns } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import { reopenWaitingScopedSessions } from '@/daemon/sessions/reopenScopedSession';
@@ -3074,10 +3075,11 @@ describe('prepareHeldWorkflowSessionStart', () => {
     return { contentReads, switchAccount: () => { activeAccountId = 'replacement'; }, removeAccounts: () => { activeAccountId = null; } };
   }
 
-  const personalPoolLender = (credentials: StoredCredentials) => ({
-    credentials: { ...credentials, encryption: { type: 'legacy' as const, secret: secrets.guest } },
-    serverHttpBaseUrl: 'http://home.test', accountMode: 'e2ee' as const,
-  });
+  const personalPoolLender = (credentials: StoredCredentials) => {
+    const lender = { credentials: { ...credentials, encryption: { type: 'legacy' as const, secret: secrets.guest } },
+      serverHttpBaseUrl: 'http://home.test', accountMode: 'e2ee' as const };
+    return { ...lender, reads: createRequesterAgentReads({ ...lender, isCurrent: async () => true }) };
+  };
 
   it.each(['account', 'provider'] as const)('starts an encrypted guest %s step using its existing personal pool grant', async kind => {
     await withGuestRun('guest', async f => {

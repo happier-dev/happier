@@ -37,6 +37,8 @@ type Lender = Readonly<{
   signal?: AbortSignal | undefined;
 }>;
 
+type SavedSecretReads = Pick<ReturnType<typeof createRequesterAgentReads>, 'readSavedSecretValues'>;
+
 export { readPersonalConnectedAccountMachineRefusal as readPreviouslyLentConnectedAccountRefusal } from '../connectedAccountMachinePlacement';
 
 /** A schedule preview may resolve the requester's exact account from metadata alone. */
@@ -50,12 +52,18 @@ export async function readFixedReadConnectedAccount(source: Readonly<{ credentia
 }
 
 /** One account read as this person and cut to what its mode may lend, before anything starts on the other Machine. */
-export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, accountMode, signal }: Lender,
+export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, accountMode, signal, reads }: Lender & Readonly<{ reads: SavedSecretReads }>,
   { service, accountId }: QualifiedConnectedAccountRef, ownMachine = false, restrictedWorkflow = false): Promise<LentRunConnectedAccountV1> {
   const account = { service, accountId };
-  return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => lendRunConnectedAccountV1(account, {
+  let destinationDenied = false;
+  const lent = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => lendRunConnectedAccountV1(account, {
     readCredential: observe => readQualifiedConnectedAccountCredentialMaterial({
       credentials, account, getAccountEncryptionMode: async () => accountMode, signal,
+      secrets: { async admit() {}, async read(ref) {
+        const secret = (await reads.readSavedSecretValues([ref])).get(ref);
+        if (secret?.sendable === false) destinationDenied = true;
+        return secret?.sendable ? secret.value : null;
+      } },
       readCredential: async input => {
         const snapshot = await readQualifiedConnectedAccountCredentialV4(input).catch((error: unknown) => {
           if (error instanceof QualifiedConnectedAccountCredentialReadError && error.kind === 'present_but_unusable') return null;
@@ -69,6 +77,10 @@ export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, acc
     readConfiguration: material => readQualifiedConnectedAccountConfigurationMaterial({ credentials, material, signal }),
     ownMachine, restrictedWorkflow, nowMs: Date.now,
   }));
+  if (destinationDenied && 'refusal' in lent.content && lent.content.refusal === 'connected_service_credential_reconnect_required') {
+    return { ...lent, content: { ...lent.content, refusal: 'connected_account_not_lendable' } };
+  }
+  return lent;
 }
 
 /** This person's default accounts for one Agent. */
@@ -94,11 +106,10 @@ type RunComputer = Readonly<{ kind: 'new-own'; machineId?: string }> | Readonly<
 type ProviderSignIns = Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>;
 
 /** The Provider connections the steps name, with their keys as this computer reads them for the one that runs them. */
-async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<ProviderConnectionId>, computer: RunComputer): Promise<ProviderSignIns> {
+async function lendProviders(lender: Lender, reads: ReturnType<typeof createRequesterAgentReads>,
+  connectionIds: ReadonlySet<ProviderConnectionId>, computer: RunComputer): Promise<ProviderSignIns> {
   if (connectionIds.size === 0) return {};
   const { credentials, serverHttpBaseUrl, signal } = lender;
-  const accountId = readAccountIdFromToken(credentials.token) ?? undefined;
-  const reads = createRequesterAgentReads({ ...lender, custodianAccountId: computer.kind === 'machine' ? lender.custodianAccountId : accountId });
   const operationContext = await reads.readOperation();
   const [{ prepareProviderConnectionsCatalogForCli }, { resolveAccountSettingsScopeKey }] = await Promise.all([
     import('@/providers/settings/hydrate'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
@@ -151,14 +162,16 @@ async function readRunPoolSignIns(
 async function readSignIns(lender: RunLender, needs: RunSignInNeeds, computer: RunComputer,
   prepared?: Awaited<ReturnType<typeof prepareCliBorrowedBackgroundRunModel>>, restrictedWorkflow = false): ReturnType<ReadKeptWorkflowSignInsV1> {
   const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
-  const lentProviders = await lendProviders(lender, needs.providerConnectionIds, computer);
+  const accountId = readAccountIdFromToken(lender.credentials.token);
+  const ownMachine = computer.kind === 'new-own' || lender.custodianAccountId === accountId;
+  const reads = createRequesterAgentReads({ ...lender, custodianAccountId: computer.kind === 'new-own' ? accountId ?? undefined : lender.custodianAccountId });
+  const lentProviders = await lendProviders(lender, reads, needs.providerConnectionIds, computer);
   if (needs.agentTargets.size === 0 && needs.connectedServices.length === 0 && !needs.fixedReadAccounts?.length) return { accounts: versions,
     ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
   const accounts: WorkflowRunSignInsV1['accounts'] = [];
   const { defaultsByAgentTargetKey, pools, personal, choices } = await readSignInChoices(lender, needs, computer.machineId, prepared);
-  const ownMachine = computer.kind === 'new-own' || lender.custodianAccountId === readAccountIdFromToken(lender.credentials.token);
   for (const account of listWorkflowRunLentAccountsV1(choices, personal, needs.fixedReadAccounts)) {
-    const { credentialRevision, content } = await lendConnectedAccount(lender, account, ownMachine, restrictedWorkflow);
+    const { credentialRevision, content } = await lendConnectedAccount({ ...lender, reads }, account, ownMachine, restrictedWorkflow);
     versions.push({ account, credentialRevision });
     accounts.push({ account, content });
   }
@@ -218,7 +231,7 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
     if (account) throw createRestrictedWorkflowUnsealedAccountRefusalV1(account.service);
     const lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices ?? []);
     if (needs.providerConnectionIds.size === 0) return { lentTeamModels };
-    const providers = await lendProviders(lender, needs.providerConnectionIds, { kind: 'machine', machineId });
+    const providers = await lendProviders(lender, createRequesterAgentReads(lender), needs.providerConnectionIds, { kind: 'machine', machineId });
     assertRunProviderPlacementV1(providers);
     return { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...providers }, lentTeamModels };
   }
@@ -237,7 +250,8 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
 
 export async function readPlainDetachedStartProviderSignIns(lender: RunLender,
   selection: Parameters<typeof readDetachedStartProviderConnectionIdsV1>[0], machineId: string): Promise<ProviderSignIns | undefined> {
-  const signIns = await lendProviders(lender, readDetachedStartProviderConnectionIdsV1(selection), { kind: 'machine', machineId });
+  const signIns = await lendProviders(lender, createRequesterAgentReads(lender),
+    readDetachedStartProviderConnectionIdsV1(selection), { kind: 'machine', machineId });
   assertRunProviderPlacementV1(signIns);
   return signIns.providers?.length ? signIns : undefined;
 }
@@ -293,12 +307,17 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
   return { signIns: withRunOwnAgentsV1(withPermission, own.ownAgents), accounts, ownAgents: own.versions };
 }
 
+type WorkflowPoolLender = Lender & (
+  Readonly<{ reads: SavedSecretReads; personalAccounts?: never }> |
+  Readonly<{ reads?: never; personalAccounts: 'sealed' | 'native' }>
+);
+
 /** A new start can use only the requester's current member of each pool it names. */
-export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly<{
+export async function refreshWorkflowPoolSignIns(lender: WorkflowPoolLender, input: Readonly<{
   choices: readonly ConnectedServiceBindingsV2[]; poolModelChoices: readonly WorkflowPoolModelChoiceV1[];
-  personalAccounts?: 'sealed' | 'native';
 }>, saved: WorkflowRunSignInsV1, machineId: string, ownMachine: boolean): Promise<WorkflowRunSignInsV1> {
-  const { choices, poolModelChoices, personalAccounts } = input;
+  const { choices, poolModelChoices } = input;
+  const { personalAccounts, reads } = lender;
   const readGroups: Array<QualifiedConnectedAccountGroupRef & { poolName: string }> = [];
   const previousPools = saved.pools ?? [];
   const { pools, personal } = await readRunPoolSignIns(lender, poolModelChoices, saved.defaultsByAgentTargetKey, choices, machineId, async group => {
@@ -338,13 +357,14 @@ export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly
       ? saved.accounts.find(entry => sameQualifiedConnectedAccountRef(entry.account, account)) : undefined;
     const poolName = readGroups.find(group => sameQualifiedConnectedAccountGroupRef(group, pool))?.poolName ?? pool.groupId;
     // The detached runner opens the grants sealed in the Workflow start.
-    const unavailable = requireSealedPersonalGrants ? { account, content: { refusal: 'connected_account_not_lendable' as const, label: poolName } } : undefined;
-    const fresh = kept ?? unavailable ?? await lendConnectedAccount(lender, account, ownMachine).then(({ content }) => ({ account,
-      content: 'refusal' in content ? { ...content, label: poolName } : content }), (error: unknown) => {
-      if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
-      throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: `“${poolName}” · ${error.message}`,
-        details: { poolName }, effectAttempted: false });
-    });
+    const fresh = kept ?? (reads
+      ? await lendConnectedAccount({ ...lender, reads }, account, ownMachine).then(({ content }) => ({ account,
+        content: 'refusal' in content ? { ...content, label: poolName } : content }), (error: unknown) => {
+        if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+        throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: `“${poolName}” · ${error.message}`,
+          details: { poolName }, effectAttempted: false });
+      })
+      : { account, content: { refusal: 'connected_account_not_lendable' as const, label: poolName } });
     if (existing === -1) accounts.push(fresh);
     else accounts[existing] = fresh;
   }

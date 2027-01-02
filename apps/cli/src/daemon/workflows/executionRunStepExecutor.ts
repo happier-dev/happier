@@ -595,8 +595,9 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
         accountMode: requester.accountEncryptionMode,
         machineId,
         ownMachine: requester.allowNativeAccountCredentials,
+        personalAccounts: requiresLentAccounts ? 'sealed' : 'native',
         signal,
-      }, signIns, chosen, requiresLentAccounts ? 'sealed' : 'native');
+      }, signIns, chosen);
     } catch (error) {
       if (isActionExecuteFailure(error)) return error;
       throw error;
