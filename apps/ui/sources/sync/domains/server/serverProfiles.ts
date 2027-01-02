@@ -110,6 +110,7 @@ export type ActiveServerSnapshot = Readonly<{
     activeLocalRelayUrl?: string | null;
     /** Selected address when it differs from the canonical URL, independent of the applied lease. */
     selectedConnectionAddress?: string;
+    selectedHomeApplicationOrigin?: string;
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
     connectionDescriptorRevision?: number;
@@ -1794,12 +1795,16 @@ function buildActiveSnapshotFromState(
             && createRelayOriginComparableKey(sameOriginUrl) === createRelayOriginComparableKey(canonicalUrl);
         const selectedAddress = projectHomeRuntimeOrigin(selected, entryOrigin);
         const connectionAddress = selectedAddress.runtimeOrigin ?? canonicalUrl;
+        const selectedHomeApplicationOrigin = connectionDescriptor
+            ? resolveProfileSelectedHomeApplicationOrigin(selected, connectionDescriptor)
+            : undefined;
         const provesAddress = connectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true
             || reachesSavedIdentityOverPlainHttp(selected, entryOrigin);
         return {
             serverId: resolveServerProfileScopeId(selected),
             serverUrl: canonicalUrl,
             ...(connectionAddress !== canonicalUrl ? { selectedConnectionAddress: connectionAddress } : {}),
+            ...(selectedHomeApplicationOrigin ? { selectedHomeApplicationOrigin } : {}),
             activeShareableServerUrl: selected.shareableServerUrl ?? null,
             activeShareableServerUrlValidatedAgainstServerUrl: selected.shareableServerUrlValidatedAgainstServerUrl ?? null,
             activeLocalRelayUrl: sameOriginUrl && !isBareOriginOfSelectedHome && comparableUrlKey(sameOriginUrl) !== comparableUrlKey(selected.serverUrl)
@@ -1996,6 +2001,7 @@ function getStableActiveServerSnapshot(next: ActiveServerSnapshot): ActiveServer
         && cached.serverId === next.serverId
         && cached.serverUrl === next.serverUrl
         && cached.selectedConnectionAddress === next.selectedConnectionAddress
+        && cached.selectedHomeApplicationOrigin === next.selectedHomeApplicationOrigin
         && (cached.activeShareableServerUrl ?? null) === (next.activeShareableServerUrl ?? null)
         && (cached.activeShareableServerUrlValidatedAgainstServerUrl ?? null) === (next.activeShareableServerUrlValidatedAgainstServerUrl ?? null)
         && (cached.activeLocalRelayUrl ?? null) === (next.activeLocalRelayUrl ?? null)
@@ -2057,6 +2063,7 @@ function emitActiveServerChanged(
             previous.serverId !== next.serverId
             || previous.serverUrl !== next.serverUrl
             || previous.selectedConnectionAddress !== next.selectedConnectionAddress
+            || previous.selectedHomeApplicationOrigin !== next.selectedHomeApplicationOrigin
             || endpointsChanged
         )
     );
@@ -2227,6 +2234,29 @@ export function isKeptHomeAddress(profile: ServerProfile, address: string | unde
 function readChosenHomeRuntimeOrigin(profile: ServerProfile): string | undefined {
     return projectHomeRuntimeOrigin(profile).runtimeOrigin
         ?? (readHomeAddressSelection(profile) ? resolveHomeConnectionAddress(profile) : undefined);
+}
+
+/** The saved application route that takes precedence over descriptor carrier selection. */
+export function resolveSelectedHomeApplicationOrigin(
+    descriptor: HomeConnectionDescriptorV1,
+    selected: Readonly<{ chosenRuntimeOrigin?: string; runtimeOriginWasKept?: boolean }> | null,
+): string | undefined {
+    const origin = selected?.chosenRuntimeOrigin;
+    if (origin && (selected?.runtimeOriginWasKept || resolveHomeCarrierPreferredTransport(descriptor) !== 'iroh'
+        || origin !== resolveDescriptorApplicationOrigin(descriptor) || new URL(origin).protocol === 'http:')) {
+        return origin;
+    }
+}
+
+export function resolveProfileSelectedHomeApplicationOrigin(
+    profile: ServerProfile,
+    descriptor = resolveHomeCarrierDescriptor(profile),
+): string | undefined {
+    if (!descriptor) return;
+    const chosenRuntimeOrigin = readChosenHomeRuntimeOrigin(profile);
+    return resolveSelectedHomeApplicationOrigin(descriptor, {
+        chosenRuntimeOrigin, runtimeOriginWasKept: isKeptHomeAddress(profile, chosenRuntimeOrigin),
+    });
 }
 
 /** Secondary targets consume the saved descriptor or the focused snapshot's URL-only projection. */

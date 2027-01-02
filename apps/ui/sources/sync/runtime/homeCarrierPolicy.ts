@@ -19,7 +19,7 @@ import { isLiteralLoopbackHostname, isLoopbackHostname } from '@happier-dev/prot
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { getSavedHomeConnectionSnapshot, readWebBrowserPageOrigin } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionSnapshot, readWebBrowserPageOrigin, resolveSelectedHomeApplicationOrigin } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateOrigin, resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
@@ -335,11 +335,10 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     try {
     // The address the person kept or entered through is the chosen route, not proof of the Home.
     const declaredApplicationOrigin = resolveDescriptorApplicationOrigin(input.descriptor);
-    if (selected?.chosenRuntimeOrigin && (!input.directoryEnrollment
-        || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selected.chosenRuntimeOrigin).success)
-        && (selected.runtimeOriginWasKept || preferredTransport !== 'iroh'
-            || isPlainHttpOrigin(selected.chosenRuntimeOrigin) || selected.chosenRuntimeOrigin !== declaredApplicationOrigin)) {
-        return await admitApplicationOrigin(selected.chosenRuntimeOrigin);
+    const selectedApplicationOrigin = resolveSelectedHomeApplicationOrigin(input.descriptor, selected);
+    if (selectedApplicationOrigin && (!input.directoryEnrollment
+        || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selectedApplicationOrigin).success)) {
+        return await admitApplicationOrigin(selectedApplicationOrigin);
     }
     // A Home saved at its plain-HTTP address declares no origin the policy may carry; that address is its route.
     const canonicalServerUrl = input.descriptor.canonicalServerUrl;

@@ -59,6 +59,40 @@ describe('serverProfiles adoption authority', () => {
         }
     });
 
+    it('retires the focused Iroh publication when the person keeps the same advertised HTTPS address', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const descriptor = { ...privateHome, canonicalServerUrl: 'http://127.0.0.1:3005' };
+        const address = 'https://edge-a.example.test';
+        const saved = await profiles.adoptHomeProfile({ descriptor, source: 'qr' });
+        await profiles.setActiveServerId(saved.id);
+        const initial = profiles.captureActiveServerRuntimeTarget();
+        expect(profiles.publishActiveServerRuntimeOrigin({
+            target: initial, leaseId: 'private-home', runtimeOrigin: 'http://127.0.0.1:43123', carrier: 'iroh',
+        })).toBe(true);
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ selectedConnectionAddress: address, carrier: 'iroh' });
+
+        const keepAddress = () => profiles.adoptHomeProfile({
+            descriptor, source: 'manual', addressSelection: {
+                enteredUrl: address, canonicalServerUrl: descriptor.canonicalServerUrl,
+                serverIdentityId: descriptor.homeServerIdentityId, useCanonical: false, selectedBy: 'person',
+            },
+        });
+        expect((await keepAddress()).id).toBe(saved.id);
+        expect(profiles.getSavedHomeConnectionSnapshot({
+            canonicalServerUrl: descriptor.canonicalServerUrl, serverIdentityId: descriptor.homeServerIdentityId,
+        })).toMatchObject({ chosenRuntimeOrigin: address, runtimeOriginWasKept: true });
+        expect(profiles.getActiveServerSnapshot().selectedConnectionAddress).toBe(address);
+        const next = profiles.captureActiveServerRuntimeTarget();
+        expect(next.generation).toBeGreaterThan(initial.generation);
+        expect(profiles.getActiveServerSnapshot().carrier).not.toBe('iroh');
+        expect(profiles.publishActiveServerRuntimeOrigin({
+            target: initial, leaseId: 'private-home', runtimeOrigin: 'http://127.0.0.1:43123', carrier: 'iroh',
+        })).toBe(false);
+
+        await keepAddress();
+        expect(profiles.captureActiveServerRuntimeTarget()).toEqual(next);
+    });
+
     it('uses the declared application address to sign in again to a Home saved by QR', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;

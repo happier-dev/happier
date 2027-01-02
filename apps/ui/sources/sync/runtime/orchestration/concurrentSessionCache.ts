@@ -48,6 +48,7 @@ import {
     captureServerProfileScopeResolver,
     getServerProfileById,
     listServerProfiles,
+    resolveProfileSelectedHomeApplicationOrigin,
     resolveSavedProfileConnectionAddress,
     resolveServerProfileScopeId,
     resolveServerProfileScopeIdForIdentifier,
@@ -392,6 +393,7 @@ export function resolveConcurrentTargets(params: Readonly<{
         homeConnectionDescriptor?: HomeConnectionDescriptorV1;
         canonicalServerUrl?: string;
         savedAddressKey?: string;
+        selectedHomeApplicationOrigin?: string;
     }>>;
     settings: ConcurrentSelectionSettings;
     observedServerIds?: readonly string[];
@@ -440,7 +442,7 @@ export function resolveConcurrentTargets(params: Readonly<{
             serverName: resolveHomeListDisplayLabel(profile, scopeId),
             ...(profile.canonicalServerUrl ? { canonicalServerUrl: serverUrl } : {}),
             ...(profile.homeConnectionDescriptor || profile.savedAddressKey
-                ? { transportConfigKey: JSON.stringify([profile.homeConnectionDescriptor, profile.savedAddressKey]) }
+                ? { transportConfigKey: JSON.stringify([profile.homeConnectionDescriptor, profile.savedAddressKey, profile.selectedHomeApplicationOrigin]) }
                 : {}),
             ...(profile.homeConnectionDescriptor
                 ? {
@@ -2126,6 +2128,7 @@ function resolveDesiredConcurrentTargets(): ConcurrentTarget[] {
             homeConnectionDescriptor: profile.homeConnectionDescriptor,
             canonicalServerUrl: profile.canonicalServerUrl,
             savedAddressKey: createServerUrlComparableKey(resolveSavedProfileConnectionAddress(profile)),
+            selectedHomeApplicationOrigin: resolveProfileSelectedHomeApplicationOrigin(profile),
         })),
         settings: selectionSettings,
         observedServerIds: getHomeAccountChangeDemandedServerIds(),
