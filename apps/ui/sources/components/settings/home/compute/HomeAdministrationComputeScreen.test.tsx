@@ -114,7 +114,9 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
             ...(monthlySpendUsd === undefined ? {} : { monthlySpendUsd: monthlySpendUsd ?? undefined }) } } : {}),
     }));
     onWrite('providers/connect', ({ provider: chosen }) => ({ providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
-    onWrite('providers/key/replace', () => ({}));
+    // What the person signed with the key is what the provider has from then on.
+    onWrite('providers/key/replace', ({ providerId, brokerJob }) => brokerJob ? { providers: read.providers.map((row) => row.entry.id !== providerId ? row
+        : { ...row, entry: { ...brokerJob.input.enrollment.entry.settings.rental.provider, broker: row.entry.broker } }) } : {});
     // A withdrawn entry stays until its computers are gone.
     onWrite('providers/remove', ({ providerId, withdrawal }) => ({ providers: read.providers.flatMap((row) => row.entry.id !== providerId ? [row]
         : withdrawal ? [{ ...row, entry: { ...row.entry, state: 'draining' as const, broker: { ...row.entry.broker!, withdrawn: true as const } } }] : []) }));
@@ -131,7 +133,11 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
     return { serverId, refuse: (path: string, status: number, error: string) => refusals.set(path, { status, body: { error } }),
         allow: (path: string) => refusals.delete(path),
         replaceMachines: (rows: HomeComputeMachineV1[]) => { machines = rows; },
-        replaceProviders: (providers: HomeComputeReadV1['providers']) => { read = { ...read, providers }; } };
+        replaceProviders: (providers: HomeComputeReadV1['providers']) => { read = { ...read, providers }; },
+        /** Somebody else's change, behind this page's back. */
+        meanwhile: (change: (row: HomeComputeReadV1['providers'][number]) => HomeComputeReadV1['providers'][number]) => {
+            read = { ...read, revision: read.revision + 1, providers: read.providers.map(change) };
+        } };
 }
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
@@ -139,14 +145,16 @@ const ids = (screen: Screen) => collectRenderedTestIds(screen.tree.toJSON());
 const sent = (path: string) => harness.requestsFor(`${PATH}/${path}`).map((request) => request.input as any);
 const appears = (screen: Screen, testID: string) => waitForHomeGovernance(() => expect(ids(screen)).toContain(testID));
 const field = (screen: Screen, testID: string) => screen.tree.findAll((node) => node.props?.testID === testID && typeof node.props?.onChangeText === 'function')[0]!;
+const type = (screen: Screen, testID: string, text: string) => act(async () => { field(screen, testID).props.onChangeText(text); });
 async function fill(screen: Screen, testID: string, text: string) {
-    await act(async () => { field(screen, testID).props.onChangeText(text); });
+    await type(screen, testID, text);
     await act(async () => { field(screen, testID).props.onBlur(); });
 }
 /** The sheet the page opened, with its footer's primary. */
 async function openedSheet() {
-    const { component, props } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object };
-    const onClose = vi.fn();
+    const { component, props, onRequestClose } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object; onRequestClose?: () => void };
+    // The modal host tells who opened it about every way to close it.
+    const onClose = vi.fn(() => onRequestClose?.());
     const setChrome = vi.fn();
     const Sheet = component;
     const screen = await renderScreen(<Sheet {...props} onClose={onClose} setChrome={setChrome} />);
@@ -232,6 +240,18 @@ describe('Cloud computers', () => {
         await waitForHomeGovernance(() => expect(sent('access/set')).toEqual([{ expectedRevision: 4, access: { who: 'nobody' } }]));
         await pressFooter('home-compute-key-done');
         expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { who: 'whichNobody', read: { access: { who: 'nobody' as const } } },
+        { who: 'whichChosen', read: { access: { who: 'selected' as const, accountIds: ['mia'], teamIds: [] } } },
+        { who: 'whichPlans', read: { access: { who: 'everyone' as const }, plansDecide: true } },
+        { who: 'whichEveryone', read: { access: { who: 'everyone' as const } } },
+    ])('says who can start computers before the first provider is connected: $who', async ({ who, read }) => {
+        const home = await openHome({ read });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-empty');
+        expect(page.getTextContent()).toContain(`who=homeGovernance.compute.${who}`);
     });
 
     it('closes after the key where plans decide who may use a provider', async () => {
@@ -541,7 +561,7 @@ describe('Cloud computers', () => {
         }
     });
 
-    describe('taking a provider out of use whose key the private service keeps', () => {
+    describe('a provider whose key the private service keeps', () => {
         const homeId = 'srv_compute_take_out';
         const brokerId = 'test-compute-broker';
         const accountId = 'account-ada';
@@ -575,6 +595,69 @@ describe('Cloud computers', () => {
         });
         const LET_GO_ON = 'homeGovernance.compute.takeOutLetGoOn';
         const DELETE = 'homeGovernance.compute.takeOutDelete';
+
+        const AT_ONCE = 'home-compute-at-once.input';
+        const leave = (page: Screen) => act(async () => { field(page, AT_ONCE).props.onBlur(); });
+        const enter = (page: Screen) => act(async () => { field(page, AT_ONCE).props.onSubmitEditing(); });
+
+        it('asks for the key once per limit, and asks again after it was closed without saving', async () => {
+            const { page } = await openProvider({});
+            await act(async () => { field(page, AT_ONCE).props.onChangeText('5'); });
+            await enter(page);
+            await leave(page);
+            expect(modal.spies.show).toHaveBeenCalledTimes(1);
+            await (await openedSheet()).pressFooter('home-compute-key-cancel');
+            // Nothing was saved and nobody else changed anything: the number stands there, and no error with it.
+            expect(field(page, AT_ONCE).props.value).toBe('5');
+            expect(ids(page)).not.toContain(`${AT_ONCE}.error`);
+            // Focus comes back to the field, so leaving it once more is no new wish.
+            await leave(page);
+            expect(modal.spies.show).toHaveBeenCalledTimes(1);
+            await enter(page);
+            expect(modal.spies.show).toHaveBeenCalledTimes(2);
+            await (await openedSheet()).pressFooter('home-compute-key-cancel');
+            await fill(page, AT_ONCE, '5');
+            expect(modal.spies.show).toHaveBeenCalledTimes(3);
+            expect(sent('providers/key/replace')).toEqual([]);
+        });
+
+        it('keeps a limit unsaved while the key is refused, and saves it with the next one', async () => {
+            const { home, page } = await openProvider({});
+            home.refuse('providers/key/replace', 409, 'home_compute_key_refused');
+            await fill(page, AT_ONCE, '5');
+            const refused = await openedSheet();
+            await type(refused.screen, 'home-compute-key-input', 'wrong-key');
+            await refused.save();
+            await waitForHomeGovernance(() => expect(refused.screen.getTextContent()).toContain('homeGovernance.compute.refusedKey'));
+            await refused.pressFooter('home-compute-key-cancel');
+            expect(field(page, AT_ONCE).props.value).toBe('5');
+            expect(ids(page)).not.toContain(`${AT_ONCE}.error`);
+
+            home.allow('providers/key/replace');
+            await enter(page);
+            const sheet = await openedSheet();
+            await type(sheet.screen, 'home-compute-key-input', 'boat-key-2');
+            await sheet.save();
+            await waitForHomeGovernance(() => expect(sheet.onClose).toHaveBeenCalled());
+            expect(field(page, AT_ONCE).props.value).toBe('5');
+            expect(ids(page)).not.toContain(`${AT_ONCE}.error`);
+            // It is the saved value now: emptying the field is the next change.
+            await fill(page, AT_ONCE, '');
+            expect(modal.spies.show).toHaveBeenCalledTimes(3);
+        });
+
+        it('shows the other number too when somebody else saved one while the sheet was open', async () => {
+            const { home, page } = await openProvider({});
+            await fill(page, AT_ONCE, '5');
+            const sheet = await openedSheet();
+            home.meanwhile((row) => ({ ...row, entry: { ...row.entry, machinesAtOnce: 9 } }));
+            await type(sheet.screen, 'home-compute-key-input', 'boat-key-2');
+            await sheet.save();
+            await appears(page, `${AT_ONCE}.error`);
+            await sheet.pressFooter('home-compute-key-cancel');
+            expect(page.getTextContent(page.findByTestId(`${AT_ONCE}.error`)!)).toContain('homeGovernance.compute.changedMeanwhile(value=9)');
+            expect(field(page, AT_ONCE).props.value).toBe('5');
+        });
 
         it('asks what happens to its computers, and closing the question changes nothing', async () => {
             const { page } = await openProvider({ running: 1, stopped: 2 });

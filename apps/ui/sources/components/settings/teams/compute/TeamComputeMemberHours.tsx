@@ -4,7 +4,7 @@ import type { TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
 
 import { ComputeLimitRow } from '@/components/settings/compute/ComputeLimitRow';
-import { alertComputeFailure, computeRefusal } from '@/components/settings/compute/computeOwner';
+import { alertComputeFailure } from '@/components/settings/compute/computeOwner';
 import { TeamCredentialAudiencePicker } from '@/components/settings/teams/credentials/TeamCredentialAudiencePicker';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -52,7 +52,7 @@ export function TeamComputeMemberHoursSection({ context, owner, read, roster }: 
           hint={t('teams.compute.memberHoursBody', { size: cloudComputerSizeText('standard') })}
           value={standard ?? undefined}
           disabled={disabled}
-          onCommit={async (hours) => computeRefusal(await owner.setMemberLimit(hours))}
+          onCommit={owner.setMemberLimit}
         />
       </ItemGroup>
       {setMemberOverride ? (
@@ -66,7 +66,7 @@ export function TeamComputeMemberHoursSection({ context, owner, read, roster }: 
               leading={people.avatar(accountId, PAGE_LIST_METRICS.rowIdentityMarkPx)}
               value={hours ?? undefined}
               disabled={disabled}
-              onCommit={async (standardHoursPerMonth) => computeRefusal(await setMemberOverride({ accountId, standardHoursPerMonth }))}
+              onCommit={(standardHoursPerMonth) => setMemberOverride({ accountId, standardHoursPerMonth })}
               action={<RoundButton testID={`team-compute-member-default:${accountId}`} size="small" display="inverted" title={t('teams.compute.memberDefault')}
                 accessibilityLabel={`${t('teams.compute.memberDefault')}: ${people.name(accountId)}`} disabled={disabled}
                 onPress={() => { void setMemberOverride({ accountId }).then(alertComputeFailure); }} />}

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { HomeComputeConnectionInventoryV1, TeamComputeMachinesListResultV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import {
   BrokerHomeComputeSaveV1Schema, TEAM_COMPUTE_START_PERMISSIONS_PATH_V1, TEAM_COMPUTE_START_PERMISSIONS_PREPARE_PATH_V1,
@@ -113,6 +113,9 @@ async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<Te
     ...(memberLimit ? savedMemberLimit(read, memberLimit) : {}),
   }));
   onWrite('providers/connect', ({ provider: chosen }) => ({ revision: read.revision + 1, providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
+  // What the person signed with the key is what the provider has from then on.
+  onWrite('providers/key/replace', ({ providerId, brokerJob }) => ({ revision: read.revision + 1, providers: read.providers.map((row) => row.entry.id !== providerId ? row
+    : { ...row, entry: { ...brokerJob.input.enrollment.entry.settings.rental.provider, broker: row.entry.broker } }) }));
   onWrite('providers/remove', ({ providerId }) => ({ revision: read.revision + 1, providers: read.providers.filter(({ entry }) => entry.id !== providerId),
     invalidProviders: read.invalidProviders?.filter(({ id }) => id !== providerId) }));
   let machines = [...options.machines ?? []];
@@ -136,6 +139,7 @@ async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<Te
   return {
     serverId,
     refuse: (path: string, error: string) => refusals.set(path, error),
+    allow: (path: string) => refusals.delete(path),
     /** Somebody else's change, behind this page's back. */
     meanwhile: (next: Partial<TeamComputeReadV1>) => { read = { ...read, ...next }; },
     open: () => renderScreen(<TeamComputeScreen serverId={serverId} teamId="team-1" />),
@@ -148,9 +152,23 @@ const sent = (path: string) => harness.requestsFor(`${PATH}/${path}`).map((reque
 const appears = (screen: Screen, testID: string) => waitForHomeGovernance(() => expect(ids(screen)).toContain(testID));
 const HOURS = 'team-compute-member-hours.input';
 const field = (screen: Screen, testID: string) => screen.tree.findAll((node) => node.props?.testID === testID && typeof node.props?.onChangeText === 'function')[0]!;
+const type = (screen: Screen, testID: string, text: string) => act(async () => { field(screen, testID).props.onChangeText(text); });
 async function fill(screen: Screen, testID: string, text: string) {
-  await act(async () => { field(screen, testID).props.onChangeText(text); });
+  await type(screen, testID, text);
   await act(async () => { field(screen, testID).props.onBlur(); });
+}
+/** The sheet the page opened, in a host that tells who opened it about every way to close it. */
+async function openedSheet() {
+  const { component: Sheet, props, onRequestClose } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object; onRequestClose?: () => void };
+  const onClose = vi.fn(() => onRequestClose?.());
+  const setChrome = vi.fn();
+  const screen = await renderScreen(<Sheet {...props} onClose={onClose} setChrome={setChrome} />);
+  const pressFooter = async (testID: string) => {
+    const footer = await renderScreen(setChrome.mock.calls.at(-1)![0].footer);
+    await act(async () => { footer.findByTestId(testID)?.props.onPress(); });
+    await footer.unmount();
+  };
+  return { screen, onClose, pressFooter };
 }
 /** Presses an entry of a computer's menu. */
 async function choose(screen: Screen, managedId: string, action: string) {
@@ -231,6 +249,90 @@ describe('Team › Cloud computers', () => {
       expect(page.getTextContent(page.findByTestId(`team-compute-${row}`)!)).toContain(value);
     }
     expect(page.findAllByTestId('team-compute-sizes').every(node => !node.props.onPress)).toBe(true);
+  });
+
+  describe('a limit that needs the key of a provider the Broker keeps', () => {
+    const homeId = 'srv_team_compute_limits';
+    const accountId = 'account-nora';
+    const brokerId = 'team-compute-broker';
+    const AT_ONCE = 'team-compute-at-once.input';
+    const KEY = 'team-compute-key-input';
+    const leave = (page: Screen) => act(async () => { field(page, AT_ONCE).props.onBlur(); });
+    const enter = (page: Screen) => act(async () => { field(page, AT_ONCE).props.onSubmitEditing(); });
+
+    async function openProvider() {
+      const row = provider('9b6b16cc-3eaa-4ac7-a3fd-877a2c865498', boat);
+      const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') };
+      const wrappingKey = { keyId: 'test-key', publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+      const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+      const saved = await prepareInstalledBrokerEntry({ homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true, credentials }, {
+        brokerId, wrappingKey, secret: 'boat-key', entry: { entryId: row.entry.id, entryVersion: 1, authenticationModeId: 'token', destination: null,
+          ref: { service: boat.service, accountId: row.entry.id }, settings: { rentalTeamId: 'team-1', rental: { authority: 'team', provider: row.entry } } } });
+      if (!saved) throw new Error('Expected the App to enroll the entry');
+      const config = await import('@/sync/runtime/appConfig');
+      const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+        v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+        callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+      } });
+      onTestFinished(() => { pin.mockRestore(); });
+      const providers = [{ ...row, entry: { ...row.entry, broker: { signedEntry: saved.signedEntry, entryDigest: saved.entryDigest } } }];
+      const team = await openTeam({ identity: homeId, encryptedCredentials: credentials, read: { brokerRequired: true, providers } });
+      harness.answer(team.serverId, `POST ${TEAM_COMPUTE_START_PERMISSIONS_PREPARE_PATH_V1}`, { body: { recipients: [] } });
+      const page = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId={row.entry.id} />);
+      await appears(page, 'team-compute-at-once');
+      return { team, page, providers };
+    }
+
+    it('asks for the key once, and asks again after it was closed without saving', async () => {
+      const { page } = await openProvider();
+      await act(async () => { field(page, AT_ONCE).props.onChangeText('5'); });
+      await enter(page);
+      await leave(page);
+      expect(modal.spies.show).toHaveBeenCalledTimes(1);
+      await (await openedSheet()).pressFooter('team-compute-key-cancel');
+      expect(field(page, AT_ONCE).props.value).toBe('5');
+      expect(ids(page)).not.toContain(`${AT_ONCE}.error`);
+      await fill(page, AT_ONCE, '5');
+      expect(modal.spies.show).toHaveBeenCalledTimes(2);
+      expect(sent('providers/key/replace')).toEqual([]);
+    });
+
+    it('keeps the number unsaved while the key is refused, and saves it with the next one', async () => {
+      const { team, page } = await openProvider();
+      team.refuse('providers/key/replace', 'home_compute_key_refused');
+      await fill(page, AT_ONCE, '5');
+      const refused = await openedSheet();
+      await type(refused.screen, KEY, 'wrong-key');
+      await refused.pressFooter('team-compute-key-save');
+      await waitForHomeGovernance(() => expect(refused.screen.getTextContent()).toContain('homeGovernance.compute.refusedKey'));
+      await refused.pressFooter('team-compute-key-cancel');
+      expect(field(page, AT_ONCE).props.value).toBe('5');
+      expect(ids(page)).not.toContain(`${AT_ONCE}.error`);
+
+      team.allow('providers/key/replace');
+      await enter(page);
+      const sheet = await openedSheet();
+      await type(sheet.screen, KEY, 'boat-key-2');
+      await sheet.pressFooter('team-compute-key-save');
+      await waitForHomeGovernance(() => expect(sheet.onClose).toHaveBeenCalled());
+      expect(field(page, AT_ONCE).props.value).toBe('5');
+      expect(ids(page)).not.toContain(`${AT_ONCE}.error`);
+      await fill(page, AT_ONCE, '');
+      expect(modal.spies.show).toHaveBeenCalledTimes(3);
+    });
+
+    it('shows the other number too when somebody else saved one while the sheet was open', async () => {
+      const { team, page, providers } = await openProvider();
+      await fill(page, AT_ONCE, '5');
+      const sheet = await openedSheet();
+      team.meanwhile({ revision: 4, providers: providers.map((row) => ({ ...row, entry: { ...row.entry, machinesAtOnce: 9 } })) });
+      await type(sheet.screen, KEY, 'boat-key-2');
+      await sheet.pressFooter('team-compute-key-save');
+      await appears(page, `${AT_ONCE}.error`);
+      await sheet.pressFooter('team-compute-key-cancel');
+      expect(page.getTextContent(page.findByTestId(`${AT_ONCE}.error`)!)).toContain('homeGovernance.compute.changedMeanwhile(value=9)');
+      expect(field(page, AT_ONCE).props.value).toBe('5');
+    });
   });
 
   it('offers Start when resuming a provider and replaces changed keys only on Active again', async () => {

@@ -8,6 +8,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
+import type { ComputeChangeResult } from './computeOwner';
 import { formatComputeHours, formatComputeUsd } from './computePresentation';
 
 /** `count` starts at 1; an amount and hours may also be 0. */
@@ -32,8 +33,8 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
   disabled: boolean;
   /** Somebody else's to change: what it is, never a field that refuses. */
   readOnly?: boolean;
-  /** Saves the value (null: none) and answers why it was refused, if it was. */
-  onCommit: (value: number | null) => Promise<string | null>;
+  /** Saves the value (null: none) and answers what came of it. */
+  onCommit: (value: number | null) => Promise<ComputeChangeResult>;
   placeholder?: string;
   /** Whose limit it is, and what else can be done with it: for a limit of one person. */
   leading?: React.ReactNode;
@@ -41,8 +42,11 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
 }>) {
   const saved = props.value ?? null;
   const savedText = saved === null ? '' : String(saved);
-  /** What the person typed, and the saved value it was typed over. Null: the field shows what is saved. */
-  const [draft, setDraft] = React.useState<Readonly<{ text: string; over: number | null }> | null>(null);
+  /**
+   * What the person typed, and the saved value it was typed over. Null: the field shows what is saved. `isSetAside`:
+   * they closed what saving it asked for, or somebody has to approve it; only Enter or typing asks again.
+   */
+  const [draft, setDraft] = React.useState<Readonly<{ text: string; over: number | null; isSetAside?: true }> | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const text = draft?.text ?? savedText;
   const isSaved = draft !== null && parseComputeLimit(draft.text, props.kind) === saved;
@@ -67,10 +71,11 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
     if (saving.current === value) return;
     saving.current = value;
     try {
-      const refusal = await props.onCommit(value);
-      setError(refusal);
+      const result = await props.onCommit(value);
+      setError(result.kind === 'failed' ? result.failure.body : null);
       // Text typed on meanwhile stands over the value just saved.
-      if (refusal === null) setDraft((current) => current && { ...current, over: value });
+      if (result.kind === 'saved') setDraft((current) => current && { ...current, over: value });
+      else if (result.kind !== 'failed') setDraft((current) => current === draft ? { ...draft, isSetAside: true } : current);
     } finally { saving.current = undefined; }
   };
   if (props.readOnly) {
@@ -85,7 +90,7 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
         accessibilityHint={shown ?? props.hint}
         value={text}
         onChangeText={(typed) => { setDraft({ text: typed, over: draft ? draft.over : saved }); setError(null); }}
-        onBlur={() => { if (!isReplaced) void commit(); }}
+        onBlur={() => { if (!isReplaced && !draft?.isSetAside) void commit(); }}
         onSubmitEditing={() => { void commit(); }}
         placeholder={placeholder}
         keyboardType={props.kind === 'count' ? 'number-pad' : 'decimal-pad'}

@@ -9,7 +9,6 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { Item } from '@/components/ui/lists/Item';
-import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -37,33 +36,20 @@ import {
   machinePresetCollectionHref,
   machinePresetCollectionRowKey,
 } from '../collection/machineCollectionModel';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachinesSettingsInventory } from '../machinesSettingsViewModel';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePresetsMissingAccount } from '../managed/useMachinePresetsUsingAccount';
 import { useMachinePresetsWithoutCloudRuns } from '../managed/usePresetsWithoutCloudRuns';
 import { useMachinePresets, useMachinePresetRowCommands, type MachinePresetQueryState } from '../managed/useMachinePresets';
 import { buildManagedMachineConfigurationRoute } from '../managed/managedMachineConfigurationRoute';
-import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type MachinePresetCollectionSettledResult, type OpenedMachinePresetActionOutputV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { presentPresetWriteFailure } from './presentPresetWriteFailure';
 import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, usePresetTableRowItem, type PresetNeed, type PresetTableItem } from './presetTable';
 import { projectManagedPresetAllocationCounts } from '../managed/hostMachineSandboxes';
 import { projectSandboxPresetHostCounts } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 const NO_MANAGED: readonly ManagedMachineV1[] = Object.freeze([]);
-
-function presentPresetWriteFailure(result: MachinePresetCollectionSettledResult<OpenedMachinePresetActionOutputV1<'machines.presets.archive'>>) {
-  const failure = result.kind === 'failed' ? { ...result.failure, code: result.code }
-    : result.value.kind === 'conflict' ? { code: 'revision_conflict' } : result.value;
-  return alertActionFailure({
-    reason: resolveActionExecutionErrorMessage(failure, t('errors.tryAgain')),
-    code: 'code' in failure ? failure.code : null,
-    ...(result.kind === 'failed' && result.failure ? {
-      context: readSafeFailureDetails(result.failure.details),
-      failureCause: result.failure.failureCause,
-    } : {}),
-  });
-}
 
 /**
  * Machines → Presets (lab ideas-1118-platform scene 7): what Happier creates a cloud machine or a sandbox from, as one

@@ -4,7 +4,6 @@ import type { HomeComputeAccessV1 } from '@happier-dev/protocol/machines/managed
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ComputeLimitRow } from '@/components/settings/compute/ComputeLimitRow';
-import { computeRefusal } from '@/components/settings/compute/computeOwner';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { homeAdministrationPlansPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { useHomeConsoleFeatures } from '@/components/settings/home/governance/HomeConsoleNavigation';
@@ -53,9 +52,8 @@ export function HomeComputePlansDecide() {
 export function HomeComputeAccessSections(props: Readonly<{ owner: HomeComputeOwner; access: HomeComputeAccessV1; choice: React.ReactNode }>) {
   const { owner, access } = props;
   const disabled = !owner.canChange;
-  const saveLimit = async (key: 'machinesAtOncePerPerson' | 'standardHoursPerPersonPerMonth', value: number | null) => {
-    return computeRefusal(await owner.setAccess(({ [key]: _previous, ...access }) => ({ ...access, ...(value === null ? {} : { [key]: value }) })));
-  };
+  const saveLimit = (key: 'machinesAtOncePerPerson' | 'standardHoursPerPersonPerMonth', value: number | null) =>
+    owner.setAccess(({ [key]: _previous, ...access }) => ({ ...access, ...(value === null ? {} : { [key]: value }) }));
   return (
     <>
       <ItemGroup title={t('homeGovernance.compute.who')}>

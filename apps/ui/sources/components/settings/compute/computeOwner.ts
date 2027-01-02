@@ -20,6 +20,8 @@ export type ComputeOutcome<Value> =
   | Readonly<{ kind: 'waiting' }>
   | Readonly<{ kind: 'failed'; failure: ComputeFailure; isOutdated: boolean }>;
 export type ComputeWriteResult = Readonly<{ kind: 'saved' } | { kind: 'waiting' } | { kind: 'failed'; failure: ComputeFailure }>;
+/** One change as the person made it: a sheet they had to answer first may also be closed without saving. */
+export type ComputeChangeResult = ComputeWriteResult | Readonly<{ kind: 'closed' }>;
 /** One change against the state as it is when its turn comes. */
 export type ComputeWrite<Read> = (change: (read: Read) => Promise<ComputeOutcome<Read>>) => Promise<ComputeWriteResult>;
 
@@ -74,7 +76,8 @@ export type ComputeOwner<Read extends ComputeRead = ComputeRead> = Readonly<{
     label: (failure: HomeActionFailure) => string;
     render: (props: Readonly<{ testID: string; failure: HomeActionFailure; reload: () => void }>) => React.ReactNode;
   }>;
-  showKeySheet: (target: ComputeKeySheetTarget) => void;
+  /** Answers once the key was saved or the sheet is gone; the sheet shows a refusal itself and stays open. */
+  showKeySheet: (target: ComputeKeySheetTarget) => Promise<ComputeChangeResult>;
   listPath: ComputePath;
   providerPath: (providerId: string) => ComputePath;
   /** The sentences that name the owner. */
@@ -125,11 +128,6 @@ export function isComputeOutdated(failure: HomeActionFailure): boolean {
   return failure.code === 'home_settings_revision_conflict' || failure.kind === 'outcome_unknown';
 }
 
-export async function alertComputeFailure(result: ComputeWriteResult | ComputeOutcome<unknown>): Promise<void> {
+export async function alertComputeFailure(result: ComputeChangeResult | ComputeOutcome<unknown>): Promise<void> {
   if (result.kind === 'failed') await Modal.alertAsync(result.failure.title, result.failure.body);
-}
-
-/** Why a field's value was not saved, to stand under the field. */
-export function computeRefusal(result: ComputeWriteResult): string | null {
-  return result.kind === 'failed' ? result.failure.body : null;
 }

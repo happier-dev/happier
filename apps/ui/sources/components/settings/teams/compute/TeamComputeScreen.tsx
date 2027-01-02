@@ -67,7 +67,7 @@ function AddProvider({ context }: Readonly<{ context: TeamSectionContext }>) {
   const { state: { read }, canChange, showKeySheet } = useTeamComputeOwner(context);
   if (!read || isEmpty(read) || read.isDeploymentLocked || context.archived) return null;
   return <SectionActionButton testID="team-compute-add" icon="plus" title={t('homeGovernance.compute.addProvider')} disabled={!canChange}
-    onPress={() => showKeySheet({ kind: 'connect' })} />;
+    onPress={() => { void showKeySheet({ kind: 'connect' }); }} />;
 }
 
 function isEmpty(read: TeamComputeReadV1): boolean {
@@ -99,7 +99,7 @@ function EmptyCompute({ owner, read }: SectionsProps) {
         testID: 'team-compute-empty-add',
         label: t('homeGovernance.compute.addProvider'),
         disabled: !owner.canChange,
-        onPress: () => owner.showKeySheet({ kind: 'connect' }),
+        onPress: () => { void owner.showKeySheet({ kind: 'connect' }); },
       } })}
     />
   );

@@ -15,7 +15,7 @@ import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { ComputeLimitRow } from './ComputeLimitRow';
-import { alertComputeFailure, computeRefusal, type ComputeOwner } from './computeOwner';
+import { alertComputeFailure, type ComputeChangeResult, type ComputeOwner } from './computeOwner';
 import { ComputeSizesRow } from './ComputeSizesRow';
 import {
   COMPUTE_STATES,
@@ -92,18 +92,18 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
   const [isRemoving, setIsRemoving] = React.useState(false);
   const save = (change: (entry: HomeComputeProviderV1) => HomeComputeProviderV1) =>
     owner.setProviders((entries) => entries.map((item) => item.id === entry.id ? change(item) : item));
-  const saveTerms = async (change: (entry: HomeComputeProviderV1) => HomeComputeProviderV1) => {
+  const saveTerms = async (change: (entry: HomeComputeProviderV1) => HomeComputeProviderV1): Promise<ComputeChangeResult> => {
     if (!entry.broker) return save(change);
-    if (!withdrawn) {
-      const { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } = change(entry);
-      owner.showKeySheet({ kind: 'replace', providerId: entry.id, review: { revision: read.revision,
-        terms: { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } } });
-    }
-    return { kind: 'saved' } as const;
+    if (withdrawn) return { kind: 'closed' };
+    const { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } = change(entry);
+    return owner.showKeySheet({ kind: 'replace', providerId: entry.id, review: { revision: read.revision,
+      terms: { allowedSizes, machinesAtOnce, monthlySpendUsd, standardHourUsd } } });
   };
-  const saveLimit = async (key: LimitKey, value: number | null) => {
-    if (key === 'standardHourUsd' && value === null && entry.monthlySpendUsd !== undefined) return t('homeGovernance.compute.spendLimitFirst');
-    return computeRefusal(await saveTerms(({ [key]: _previous, ...item }) => ({ ...item, ...(value === null ? {} : { [key]: value }) }) as HomeComputeProviderV1));
+  const saveLimit = async (key: LimitKey, value: number | null): Promise<ComputeChangeResult> => {
+    if (key === 'standardHourUsd' && value === null && entry.monthlySpendUsd !== undefined) {
+      return { kind: 'failed', failure: { code: null, title: t('common.error'), body: t('homeGovernance.compute.spendLimitFirst') } };
+    }
+    return saveTerms(({ [key]: _previous, ...item }) => ({ ...item, ...(value === null ? {} : { [key]: value }) }) as HomeComputeProviderV1);
   };
   const changeState = async (state: HomeComputeProviderV1['state']) => {
     setChoosing(state);
@@ -187,7 +187,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           showChevron={false}
           rightElement={row.service && isKeyOwner ? (
             <RoundButton testID={`${testID}-key-replace`} size="small" display="secondary" title={t('homeGovernance.compute.replaceKey')}
-              disabled={disabled || withdrawn} onPress={() => owner.showKeySheet({ kind: 'replace', providerId: entry.id })} />
+              disabled={disabled || withdrawn} onPress={() => { void owner.showKeySheet({ kind: 'replace', providerId: entry.id }); }} />
           ) : undefined}
         />
       </ItemGroup>

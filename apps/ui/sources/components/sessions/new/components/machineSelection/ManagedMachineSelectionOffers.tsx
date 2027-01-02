@@ -14,6 +14,7 @@ import { createManagedMachineSelectionDraft, managedMachinePresetOrigin, type Ma
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
+import { presentPresetWriteFailure } from '@/components/settings/machines/presets/presentPresetWriteFailure';
 import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark, ManagedPresetOfferLine, ManagedPresetPickerColumns, ManagedPresetPickerKind, ManagedPresetPickerLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { classifyManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
@@ -291,7 +292,8 @@ function useCloudComputerPresetChoice(input: Pick<OffersProps, 'serverId' | 'onC
         invalidateMachinePresets(serverId);
         if (result.kind === 'approval_pending') return null;
         if (result.kind === 'succeeded' && result.value.kind === 'saved') return result.value.preset;
-        throw new Error(result.kind === 'failed' ? result.code : 'preset_not_saved');
+        if (mounted.current && binding.isCurrent()) await presentPresetWriteFailure(result);
+        return null;
     };
     const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
         if (making.current || !binding?.isCurrent()) return;

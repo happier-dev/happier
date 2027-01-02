@@ -98,6 +98,53 @@ it('shows the Project’s payer first, lets the user choose another, and reuses 
     expect(other.selection.id).toBe(created[1]?.id);
 });
 
+it('says why the first cloud computer was refused, and takes the next choice', async () => {
+    const serverId = await harness.addHome({ name: 'Foyer', serverUrl: 'https://foyer.example', serverIdentityId: 'srv_foyer', accountId: 'guest', currentAccount: true });
+    harness.answer(serverId, `GET ${CLOUD_COMPUTER_OFFER_PATH_V1}`, { body: { sizes: ['small'], sources: [
+        { includedMillicredits: 30_000, availableMillicredits: 30_000 },
+        { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 60_000, availableMillicredits: 12_000 },
+    ] } });
+    harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+    harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
+    const asked: unknown[] = [];
+    harness.answer(serverId, '/v1/machines/presets/create', { select: input => {
+        const request = ManagedMachinePresetCreateInputV1Schema.parse(input);
+        if (request.content?.t !== 'plain') throw new Error('A plain Account sends its preset in the open');
+        const { name, funding } = ManagedMachinePresetContentV1Schema.parse(request.content.v);
+        asked.push(funding);
+        return { body: funding?.kind === 'home' && funding.teamId === undefined ? { kind: 'refused', code: 'home_compute_policy_excluded' }
+            : { kind: 'saved', preset: createPlainManagedMachinePresetFixture({ id: request.id, homeId: 'srv_foyer', revision: 1, name,
+                owner: { kind: 'account', accountId: 'guest' }, funding }) } };
+    } });
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([], true, { sourceServerId: serverId, sourceAccountId: 'guest' });
+    storage.getState().markMachineListSettled(serverId);
+    const { Modal, ModalProvider } = await import('@/modal');
+    const { t } = await import('@/text');
+    const said = () => JSON.stringify([...vi.mocked(Modal.alert).mock.calls, ...vi.mocked(Modal.alertAsync).mock.calls]);
+    vi.mocked(Modal.alert).mockClear();
+    vi.mocked(Modal.alertAsync).mockClear();
+    const use = vi.fn();
+    const screen = await renderScreen(<ModalProvider><NewSessionMachineSelectionContent groups={[]} selectedMachine={null}
+        selectedServerId={serverId} recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()}
+        onSelectScopedMachine={vi.fn()} onSelectManagedMachine={use} testIdPrefix="pick" showSearch={false} /></ModalProvider>);
+    const row = (source: string) => `pick-managed-machine:srv_foyer:cloud:${source}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row('own'))).not.toBeNull());
+
+    await act(async () => screen.pressByTestId(row('own')));
+    await waitForHomeGovernance(() => expect(said()).toContain(t('session.startFailure.cause.home_compute_policy_excluded')));
+    expect(said()).not.toContain(t('cloudComputers.makeFailed'));
+    expect(use).not.toHaveBeenCalled();
+    // Asked once: nothing is tried again behind the person's back.
+    expect(asked).toHaveLength(1);
+
+    await act(async () => screen.pressByTestId(row('team-a')));
+    await waitForHomeGovernance(() => expect(use).toHaveBeenCalledTimes(1));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toMatchObject({ kind: 'home', teamId: 'team-a' });
+    await screen.unmount();
+});
+
 it('holds the place of the first read, offers Retry when it fails, and shows the last answer at once the next time', async () => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const serverId = await harness.addHome({ name: 'Library', serverUrl: 'https://library.example', serverIdentityId: 'srv_library', accountId: 'reader', currentAccount: true });

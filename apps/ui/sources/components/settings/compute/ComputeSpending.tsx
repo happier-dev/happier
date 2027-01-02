@@ -5,7 +5,7 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import { ComputeLimitRow } from './ComputeLimitRow';
-import { computeRefusal, type ComputeOwner, type ComputeWriteResult } from './computeOwner';
+import type { ComputeOwner, ComputeWriteResult } from './computeOwner';
 import { computeProviderName, type ComputeRead } from './computePresentation';
 
 type Save = (usd: number | null) => Promise<ComputeWriteResult>;
@@ -32,11 +32,11 @@ export function ComputeSpending(props: Readonly<{
     >
       <ComputeLimitRow testID={`${owner.testID}-daily-spend`} kind="usd" disabled={disabled}
         title={t('homeGovernance.compute.dailySpendLimit')} hint={t('homeGovernance.compute.dailySpendResets')}
-        value={limits.dailySpendUsd} onCommit={async (usd) => computeRefusal(await onDaily(usd))} />
+        value={limits.dailySpendUsd} onCommit={onDaily} />
       {onMonthly ? (
         <ComputeLimitRow testID={`${owner.testID}-monthly-spend`} kind="usd" disabled={disabled}
           title={t('homeGovernance.compute.monthlySpendLimit')} hint={t('homeGovernance.compute.monthlySpendResets')}
-          value={limits.monthlySpendUsd} onCommit={async (usd) => computeRefusal(await onMonthly(usd))} />
+          value={limits.monthlySpendUsd} onCommit={onMonthly} />
       ) : null}
     </ItemGroup>
   );

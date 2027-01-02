@@ -13,7 +13,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
-import type { CustomModalInjectedProps } from '@/modal';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
@@ -21,7 +21,7 @@ import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { t } from '@/text';
 
-import type { ComputeKeySheetTarget, ComputeOwner } from './computeOwner';
+import type { ComputeChangeResult, ComputeKeySheetTarget, ComputeOwner } from './computeOwner';
 import { computeProviderName, formatComputeUsd, type ComputeRead } from './computePresentation';
 
 type Service = ComputeRead['choices'][number]['service'];
@@ -46,8 +46,8 @@ const CONNECT_STEPS = ['key', 'who'] as const;
  * Connecting a provider, or giving a connected one a new key (lab cloud-machines-r2 a6). The Home asks the provider
  * before it stores a key. With an `audience`, a new provider goes on to who may use it (a7).
  */
-export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: ComputeKeySheetTarget; audience?: React.ReactNode }> & CustomModalInjectedProps) {
-  const { owner, target, onClose, setChrome } = props;
+export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: ComputeKeySheetTarget; audience?: React.ReactNode }> & ComputeKeySheetInjectedProps) {
+  const { owner, target, onClose, onSettled, setChrome } = props;
   const { testID } = owner;
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
@@ -81,12 +81,14 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
     const result = await (target.kind === 'replace' ? owner.replaceKey({ providerId: target.providerId, ...credential, ...(target.review ? { review: target.review } : {}) })
       : owner.connect({ provider: choice!.provider, ...credential }));
     setIsSaving(false);
-    if (result.kind === 'saved' && hasSteps) return setStep('who');
-    if (result.kind !== 'failed') return onClose();
+    if (result.kind !== 'failed') {
+      onSettled(result);
+      return result.kind === 'saved' && hasSteps ? setStep('who') : onClose();
+    }
     const { code } = result.failure;
     setRefusal({ isAboutKey: code === 'home_compute_key_refused' || code === 'home_compute_key_other_account',
       body: result.failure.body });
-  }, [choice, configuration, form, hasSteps, isReady, isSaving, key, onClose, owner, target]);
+  }, [choice, configuration, form, hasSteps, isReady, isSaving, key, onClose, onSettled, owner, target]);
 
   const title = terms ? t('homeGovernance.compute.limits') : target.kind === 'replace' ? t('homeGovernance.compute.replaceTitle', { name }) : owner.words().which;
   const subtitle = target.kind === 'replace' ? t(broker ? 'homeGovernance.compute.replaceBrokerBody' : 'homeGovernance.compute.replaceBody')
@@ -182,11 +184,31 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
 
 const choiceId = ({ provider }: ComputeRead['choices'][number]) => `${provider.pluginId}/${provider.localId}`;
 
-/** How an owner opens the sheet. Its component reads the owner itself, so it follows what changes while it is open. */
-export const COMPUTE_KEY_SHEET = {
+const COMPUTE_KEY_SHEET = {
   webPlacement: 'top',
   chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', dimensions: { size: 'md' } },
 } as const;
+
+export type ComputeKeySheetInjectedProps = CustomModalInjectedProps & Readonly<{ onSettled: (result: ComputeChangeResult) => void }>;
+
+type RenderKeySheet = (sheet: ComputeKeySheetInjectedProps) => React.ReactElement;
+
+function KeySheetHost({ render, ...sheet }: Readonly<{ render: RenderKeySheet }> & ComputeKeySheetInjectedProps) {
+  return render(sheet);
+}
+
+/**
+ * How an owner opens the sheet, and what came of it. What is rendered reads the owner itself, so it follows what
+ * changes while it is open.
+ */
+export function showComputeKeySheet(render: RenderKeySheet): Promise<ComputeChangeResult> {
+  return new Promise((resolve) => {
+    // Closing after a save comes second and changes nothing.
+    const onGone = () => resolve({ kind: 'closed' });
+    const id = Modal.show({ ...COMPUTE_KEY_SHEET, component: KeySheetHost, props: { render, onSettled: resolve }, onRequestClose: onGone, onHostUnmount: onGone });
+    if (!id) onGone();
+  });
+}
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s16, paddingBottom: theme.space.s16 },

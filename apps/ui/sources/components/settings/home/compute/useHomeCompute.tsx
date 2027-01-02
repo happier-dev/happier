@@ -46,6 +46,13 @@ export type HomeComputeOwner = ComputeOwner<HomeComputeReadV1> & Readonly<{
   setMonthlySpend?: (monthlySpendUsd: number | null) => Promise<ComputeWriteResult>;
 }>;
 
+/** Who can start computers on a provider of this Home. */
+export function describeHomeComputeWho(read: HomeComputeReadV1 | null): string {
+  return t(read?.plansDecide ? 'homeGovernance.compute.whichPlans'
+    : read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody'
+      : read?.access.who === 'selected' ? 'homeGovernance.compute.whichChosen' : 'homeGovernance.compute.whichEveryone');
+}
+
 /** The Home as the owner of its compute providers, for the pages it shares with a Team. */
 export function useHomeComputeOwner(context: HomeAdministrationContext): HomeComputeOwner {
   const { scope, credentialLifetime, mutationsAvailable, requestApproval } = context;
@@ -124,9 +131,7 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       providerPath: (providerId) => homeAdministrationComputeProviderPath(scope.serverId, providerId),
       words: () => ({
         which: t('homeGovernance.compute.which'),
-        whichBody: t(state.read?.plansDecide ? 'homeGovernance.compute.whichPlans'
-          : state.read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody'
-            : state.read?.access.who === 'selected' ? 'homeGovernance.compute.whichChosen' : 'homeGovernance.compute.whichEveryone'),
+        whichBody: describeHomeComputeWho(state.read),
         hourPriceBody: t('homeGovernance.compute.hourPriceBody', { size: cloudComputerSizeText('standard') }),
         machinesEmptyTitle: t('homeGovernance.compute.runningEmptyTitle'),
         machinesEmptyBody: t('homeGovernance.compute.runningEmptyBody'),

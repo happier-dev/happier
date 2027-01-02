@@ -41,7 +41,7 @@ export const HomeAdministrationComputeScreen = React.memo(function HomeAdministr
           icon: 'plus',
           title: t('homeGovernance.compute.addProvider'),
           disabled: !context.mutationsAvailable || snapshot?.failure != null,
-          onPress: () => showHomeComputeKeySheet({ context, target: { kind: 'connect' } }),
+          onPress: () => { void showHomeComputeKeySheet({ context, target: { kind: 'connect' } }); },
         },
       } : {}}
     >
@@ -86,7 +86,7 @@ function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner
   );
 }
 
-function ComputeSetup({ owner, read }: Readonly<{ owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
+export function ComputeSetup({ owner, read }: Readonly<{ owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
   return (
     <ItemGroup>
       <SurfaceStateCard
@@ -95,13 +95,13 @@ function ComputeSetup({ owner, read }: Readonly<{ owner: HomeComputeOwner; read:
         size="details"
         iconName="desktop"
         title={t('homeGovernance.compute.emptyTitle')}
-        reason={t('homeGovernance.compute.emptyBody', { providers: read.choices.map(({ name }) => name).join(', ') })}
+        reason={t('homeGovernance.compute.emptyBody', { providers: read.choices.map(({ name }) => name).join(', '), who: owner.words().whichBody })}
         note={t('homeGovernance.compute.emptyNote')}
         action={read.isDeploymentLocked ? undefined : {
           testID: 'home-compute-empty-add',
           label: t('homeGovernance.compute.addProvider'),
           disabled: !owner.canChange,
-          onPress: () => owner.showKeySheet({ kind: 'connect' }),
+          onPress: () => { void owner.showKeySheet({ kind: 'connect' }); },
         }}
       />
     </ItemGroup>
