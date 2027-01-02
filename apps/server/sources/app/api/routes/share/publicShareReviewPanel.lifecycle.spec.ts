@@ -3068,7 +3068,7 @@ it("keeps reading comments when a refused post overtook the first read", async (
   }
 });
 
-it.each(["narrowed on tab return", "narrowed while paging", "closed", "unchanged", "missing the last reaction"] as const)(
+it.each(["narrowed on tab return", "narrowed while paging", "closed", "view only", "unchanged", "missing the last reaction"] as const)(
   "reconciles an open reactor list when the link is %s", async change => {
   const { showModal, close } = HTMLDialogElement.prototype;
   HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
@@ -3081,12 +3081,12 @@ it.each(["narrowed on tab return", "narrowed while paging", "closed", "unchanged
   }] };
   const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
   let changed = false;
-  const sameAudience = change === "unchanged" || change === "missing the last reaction";
+  const sameAudience = change === "view only" || change === "unchanged" || change === "missing the last reaction";
   const fetch: typeof globalThis.fetch = async () => !changed
     ? Response.json({ ...openReview, nextBeforeSeq: 2, comments: [theirs] })
     : change === "closed" ? new Response(null, { status: 404 })
-    : sameAudience ? Response.json({ ...openReview, nextBeforeSeq: null, comments: [
-      { ...theirs, reactions: change === "unchanged" ? theirs.reactions : [] },
+    : sameAudience ? Response.json({ ...openReview, commentMode: change === "view only" ? "view_only" : "open", nextBeforeSeq: null, comments: [
+      { ...theirs, reactions: change === "missing the last reaction" ? [] : theirs.reactions },
     ] })
     : Response.json({ ...narrowed, nextBeforeSeq: null, comments: [] });
   try {

@@ -843,7 +843,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         // A later read can fail. Apply the narrower write permission as soon as Home returns it.
         const commentMode = previous.commentMode === 'open' && page.review.commentMode === 'view_only'
             ? page.review.commentMode : previous.commentMode;
-        if (commentMode !== previous.commentMode) review = { ...previous, commentMode };
+        if (commentMode !== previous.commentMode) {
+            review = { ...previous, commentMode };
+            closeReactorList();
+        }
         if (previous.commentVisibility !== 'everyone' || page.review.commentVisibility !== 'own_and_replies') {
             if (review !== previous) render();
             return;
