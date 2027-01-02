@@ -9,6 +9,7 @@ import type { FileItem } from '@/sync/domains/input/suggestionFile';
 import type { ComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
 import { storage } from '@/sync/domains/state/storage';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
+import { foldTextForMatching } from '@/utils/text/foldTextForMatching';
 
 /**
  * Session catalog snapshots the composer suggestion kinds read from.
@@ -310,9 +311,7 @@ export function readComposerSuggestionCatalogs(sessionId: string): ComposerSugge
 }
 
 export function matchesComposerSuggestionQuery(value: string, query: string): boolean {
-    const haystack = value.trim().normalize('NFC').toLowerCase();
-    const needle = query.trim().normalize('NFC').toLowerCase();
-    return needle.length === 0 || haystack.includes(needle);
+    return foldTextForMatching(value.trim()).includes(foldTextForMatching(query.trim()));
 }
 
 /**

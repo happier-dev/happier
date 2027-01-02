@@ -785,6 +785,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
     it.each([
         { source: 'Home directory', typed: 'releasewatch', name: 'Alice Ng' },
         { source: 'Discussion roster', typed: 'releasewatch', name: 'Alice Ng' },
+        { source: 'Discussion roster', typed: 'Zoe', name: 'Zoé Müller' },
         { source: 'Discussion roster', typed: 'I\u0307pek🚀Joséı', name: 'İpek🚀Jose\u0301ı' },
     ] as const)('posts the selected Account from the $source when searching for $typed', async ({ source, typed, name }) => {
         const homes = createHomeGovernanceHarness();
