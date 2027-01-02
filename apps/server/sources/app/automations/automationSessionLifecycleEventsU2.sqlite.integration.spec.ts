@@ -835,6 +835,22 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 [silentList, 1, setFailures("a", "b")], [silentList, 0, setFailures("a")],
             ]);
             await expectStoredRuns();
+
+            for (const [id, fails, commands] of [
+                ["tail-repaired-short-circuit", false, [[pair, 1, setFailures("a")], [a, 0, setFailures()]]],
+                ["tail-repaired-semicolon-list", false, [
+                    [`${a}; ${b}${tail}`, 0, setFailures("b")], [`${a}; ${b}${tail}`, 0, setFailures()],
+                ]],
+                ["tail-short-circuit-retried-skipped-runner", true, [[pair, 1, setFailures("a")], [b, 0, setFailures()]]],
+            ] as const) {
+                await checkTurn(id, fails, commands);
+                const stored = await db.sessionTurn.findFirstOrThrow({
+                    where: { sessionId: current.sessionId, turnId: id },
+                    select: { automationLifecycleFactsJson: true },
+                });
+                expect.soft(JSON.parse(stored.automationLifecycleFactsJson ?? "{}").testsFailed, id)
+                    .toBe(fails ? true : undefined);
+            }
         } finally {
             lifecycle.dispose();
             await rm(directory, { recursive: true, force: true });

@@ -113,6 +113,8 @@ function isPlainShellMessage(line: string): boolean {
     return /^(?:echo|printf) (?:[-\w.:/+@,]+|\u0002)$/.test(line);
 }
 
+const shellOutputTail = /^tail(?: (?:-n )?-?\d+)?$/;
+
 function readOutputOwner(
     parts: readonly ShellCommandPart[],
     prelude: RegExp,
@@ -125,7 +127,7 @@ function readOutputOwner(
         const incoming = parts[index - 1]!.followedBy;
         if (incoming?.startsWith('|')) {
             // A tail filter without a file operand can only show this command's output.
-            if (!/^tail(?: (?:-n )?-?\d+)?$/.test(line)) return -1;
+            if (!shellOutputTail.test(line)) return -1;
         } else if (!canFollow(line)) {
             return -1;
         }
@@ -363,6 +365,7 @@ type TestRunnerEvidence = Readonly<{
     invocationKey: string;
     status: 'runner' | 'success-only' | 'unrelated';
     reporter: 'js' | 'pytest' | 'node' | 'cargo' | 'go' | undefined;
+    reportsOnce: boolean;
 }>;
 
 type TestRunCallEvidence = Readonly<{
@@ -370,7 +373,7 @@ type TestRunCallEvidence = Readonly<{
     workingDirectory: string | null;
     runners: readonly TestRunnerEvidence[];
     ownsOutput: boolean;
-    order?: 'conditional' | 'sequential' | 'conditional-tail';
+    nextRunnerOnFailure?: readonly (number | undefined)[];
 }>;
 
 type TestRunOutcome = Readonly<{ invocationKey: string; failed: boolean }>;
@@ -455,10 +458,9 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const hasSequentialCommands = parts.some(({ followedBy }) => isSequentialShellSeparator(followedBy));
     // With errexit an earlier list item can supply the nonzero status, even if the last runner passed or never ran.
     const failureBelongsToLast = !exitOnError || !hasSequentialCommands;
-    const tailFilter = /^tail(?: (?:-n )?-?\d+)?$/;
     const finalRunnerIndex = parts.length - 2;
-    const endsInTail = !hasSequentialCommands && parts[finalRunnerIndex]?.followedBy?.startsWith('|') === true
-        && tailFilter.test(parts.at(-1)!.words.join(' '));
+    const endsInTail = parts[finalRunnerIndex]?.followedBy?.startsWith('|') === true
+        && shellOutputTail.test(parts.at(-1)!.words.join(' '));
     const directoryChanges: [string, string | undefined][] = [];
     const candidates = parts.map(({ source, words, followedBy }, index): TestRunnerEvidence | undefined => {
         if (words[0] === 'cd') directoryChanges.push([source, followedBy]);
@@ -475,6 +477,9 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
             status: index < firstWithSuccess ? 'unrelated'
                 : index === parts.length - 1 && failureBelongsToLast ? 'runner' : 'success-only',
             reporter: readTestReporter(runner),
+            // These runners can print more than one summary per invocation.
+            reportsOnce: runner !== 'go' && runner !== 'cargo' && (runner !== 'node'
+                || words.filter(word => /^--test-reporter(?:=|$)/.test(word)).length <= 1),
         };
     });
     const firstRunner = candidates.findIndex(candidate => candidate !== undefined);
@@ -484,7 +489,7 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const lastRunner = candidates.map(candidate => candidate !== undefined).lastIndexOf(true);
     const sharesOutput = parts.every(({ words }, index) => {
         if (parts[index - 1]?.followedBy?.startsWith('|')) {
-            return candidates[index - 1] !== undefined && tailFilter.test(words.join(' '));
+            return candidates[index - 1] !== undefined && shellOutputTail.test(words.join(' '));
         }
         return candidates[index] !== undefined || canShareTestOutput(words.join(' '))
             || (firstWithSuccess === 0 && index > lastRunner && isConditionalTestRunFollowUp(words))
@@ -498,11 +503,35 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
         return candidates[index] !== undefined && (followedBy === undefined || followedBy === '&&'
             || isSequentialShellSeparator(followedBy) || (endsInTail && index === finalRunnerIndex));
     });
-    const order = firstWithSuccess === 0 && !hasSequentialCommands && parts.every(({ words }, index) =>
-        candidates[index] || words[0] === 'cd' || index > lastRunner)
-        ? 'conditional'
-        : orderedRunners ? (endsInTail ? 'conditional-tail' : 'sequential') : undefined;
-    return { command, workingDirectory, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
+    const runners = candidates.filter(candidate => candidate !== undefined);
+    const plainChain = firstWithSuccess === 0 && !hasSequentialCommands && parts.every(({ words }, index) =>
+        candidates[index] || words[0] === 'cd' || index > lastRunner);
+    const nextRunnerOnFailure = plainChain || orderedRunners
+        ? readTestFailureSuccessors(parts, candidates, runners.length, exitOnError) : undefined;
+    return { command, workingDirectory, runners, ownsOutput, nextRunnerOnFailure };
+}
+
+function readTestFailureSuccessors(
+    parts: readonly ShellCommandPart[],
+    candidates: readonly (TestRunnerEvidence | undefined)[],
+    runnerCount: number,
+    exitOnError: boolean,
+): (number | undefined)[] {
+    const successors: (number | undefined)[] = [];
+    let runner = runnerCount - 1;
+    let nextListRunner: number | undefined = runnerCount;
+    for (let index = parts.length - 1; index >= 0; index--) {
+        const { followedBy } = parts[index]!;
+        const sequential = isSequentialShellSeparator(followedBy);
+        // A later list item can run after a failed && operand, even under errexit.
+        // If it has no tests, its exit status cannot prove where the tests stopped.
+        if (sequential) nextListRunner = runner + 1 < runnerCount ? runner + 1 : undefined;
+        if (!candidates[index]) continue;
+        successors[runner] = followedBy === '&&' ? nextListRunner
+            : sequential && exitOnError ? runnerCount : runner + 1;
+        runner--;
+    }
+    return successors;
 }
 
 function readTestReporter(runner: string): TestRunnerEvidence['reporter'] {
@@ -551,29 +580,30 @@ function redirectsTestStdout(invocationKey: string): boolean {
 
 /** Uses shell order when each summary identifies one invocation. */
 function readOrderedTestResults(
-    { runners, order }: TestRunCallEvidence,
+    { runners, nextRunnerOnFailure }: TestRunCallEvidence,
     summaries: readonly RegExpMatchArray[],
     failed: boolean,
 ): TestRunOutcome[] | undefined {
-    if (!order || summaries.length === 0 || summaries.length > runners.length) return undefined;
+    if (!nextRunnerOnFailure || summaries.length === 0 || summaries.length > runners.length) return undefined;
     const completeReport = summaries.length === runners.length;
-    if (order === 'conditional' ? !failed : !completeReport) return undefined;
+    if (!completeReport && !failed) return undefined;
 
     const results: TestRunOutcome[] = [];
     for (const [index, summary] of summaries.entries()) {
         const runner = runners[index]!;
-        const reporter = readSummaryReporter(summary.groups);
-        // Go and Cargo can emit several matching summaries from one invocation.
-        if (reporter !== runner.reporter || reporter === 'go' || reporter === 'cargo') return undefined;
+        if (!runner.reportsOnce || readSummaryReporter(summary.groups) !== runner.reporter) return undefined;
         const outcome = resolveTestRunnerResult('unrelated', [summary], false, false, false);
-        if (outcome === undefined || (order !== 'sequential' && outcome && index < summaries.length - 1)) return undefined;
-        // A redirected runner can have run before the first visible result of a short-circuited chain.
-        if (!completeReport && redirectsTestStdout(runner.invocationKey)) return undefined;
+        if (outcome === undefined) return undefined;
+        if (index + 1 < summaries.length && outcome && nextRunnerOnFailure[index] !== index + 1) return undefined;
+        // A runner can end without a report. If the shell then went on, later reports belong to other runners.
+        if (!completeReport && (redirectsTestStdout(runner.invocationKey)
+            || nextRunnerOnFailure[index] !== runners.length)) return undefined;
         results.push({ invocationKey: runner.invocationKey, failed: outcome });
     }
-    // A nonzero chain can still report all tests passing if an admitted follow-up ran next.
-    if (order === 'conditional' && results.at(-1)?.failed === false
-        && (!completeReport || runners.at(-1)?.status !== 'success-only')) return undefined;
+    if (!completeReport && !results.at(-1)?.failed) return undefined;
+    // A nonzero status can coexist with passing reports when it comes from a follow-up.
+    if (failed && runners[0]?.status !== 'unrelated' && runners.at(-1)?.status === 'runner'
+        && results.every(result => !result.failed)) return undefined;
     return results;
 }
 

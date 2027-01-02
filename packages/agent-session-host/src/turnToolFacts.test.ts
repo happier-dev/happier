@@ -17,6 +17,18 @@ const silentConditional = silentA + ' && vitest run b.test.ts';
 const failure = 'Tests  1 failed (1)';
 const success = 'Tests  1 passed (1)';
 
+const a = 'node --test --test-reporter=tap a.test.cjs';
+const b = 'node --test --test-reporter=tap b.test.cjs';
+const c = 'node --test --test-reporter=tap c.test.cjs';
+const tail = ' 2>&1 | tail -n 25';
+const conditionalTail = `${a} && ${b}${tail}`;
+const tripleTail = `${a} && ${b} && ${c}${tail}`;
+const sequentialTail = `${a}; ${b}${tail}`;
+const duplicateReporterTail = `${a} > a.log; ${b} --test-reporter=tap${tail}`;
+const tapFail = '# pass 0\n# fail 1';
+const tapPass = '# pass 1\n# fail 0';
+const tap = (...reports: string[]) => reports.join('\n');
+
 it.each([
     { name: 'plain conditional chain clears the first runner after its standalone retry', first: testPair,
         retry: 'vitest run a.test.ts', cwd: '/app', stdout: success, failed: false },
@@ -62,7 +74,63 @@ it.each([
         firstOutput: '', failed: false },
     { name: 'set receives positional arguments', first: 'set -e -- example; vitest run a.test.ts', failed: false },
     { name: 'set appears after a command', first: 'echo ready; set -e; vitest run a.test.ts', failed: false },
-])('publishes the Tests fail fact after $name', async ({ first, firstOutput = failure, firstExit = 1, retry, cwd, stdout, failed }) => {
+    { name: 'an early failure before tail clears after its standalone retry', first: conditionalTail,
+        firstOutput: tapFail, retry: a, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'the second runner short-circuits the final pipeline and then passes alone', first: tripleTail,
+        firstOutput: tap(tapPass, tapFail), retry: b, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'a final pipeline after a semicolon fails and then its runner passes alone', first: sequentialTail,
+        firstOutput: tap(tapPass, tapFail), firstExit: 0, retry: b, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'the runner before a semicolon fails and then passes alone', first: sequentialTail,
+        firstOutput: tap(tapFail, tapPass), firstExit: 0, retry: a, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'the identical semicolon list with a pipeline passes on retry', first: sequentialTail,
+        firstOutput: tap(tapPass, tapFail), firstExit: 0, retry: sequentialTail, cwd: '/app',
+        stdout: tap(tapPass, tapPass), failed: false },
+    { name: 'the last runner of a pipefail semicolon list passes alone', first: `set -o pipefail; ${sequentialTail}`,
+        firstOutput: tap(tapPass, tapFail), retry: b, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'the pipeline after a conditional group fails and then passes alone', first: `${a} && ${b}; ${c}${tail}`,
+        firstOutput: tap(tapPass, tapPass, tapFail), firstExit: 0, retry: c, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'a standalone failure with shell errexit enabled stays failed', first: `set -e; ${a}`,
+        firstOutput: tapFail, failed: true },
+    { name: 'the last runner in a conditional pair with tail passes alone', first: conditionalTail,
+        firstOutput: tap(tapPass, tapFail), firstExit: 0, retry: b, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'the last runner in a conditional triple with tail passes alone', first: tripleTail,
+        firstOutput: tap(tapPass, tapPass, tapFail), firstExit: 0, retry: c, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'a short-circuit failure before tail stays failed without a retry', first: conditionalTail,
+        firstOutput: tapFail, failed: true },
+    { name: 'a skipped runner passing cannot repair the runner that short-circuited it', first: tripleTail,
+        firstOutput: tap(tapPass, tapFail), retry: c, cwd: '/app', stdout: tapPass, failed: true },
+    { name: 'a failure in the final pipeline of a semicolon list stays failed without a retry', first: sequentialTail,
+        firstOutput: tap(tapPass, tapFail), firstExit: 0, failed: true },
+    { name: 'a printed historical report before the current runner is skipped is ignored',
+        first: `cat older.log && false && ${a}`, firstOutput: tapFail, failed: false },
+    { name: 'an empty turn has no test failure', first: '', failed: false },
+    { name: 'the identical conditional pipeline passes after an early failure', first: conditionalTail,
+        firstOutput: tapFail, retry: conditionalTail, cwd: '/app', stdout: tap(tapPass, tapPass), failed: false },
+    { name: 'an errexit list ends before the pipeline and the failed prefix is repaired', first: `set -e; ${sequentialTail}`,
+        firstOutput: tapFail, retry: a, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'an abbreviated tail cannot prove its missing runner passed', first: b, firstOutput: tapFail,
+        retry: `${a}; ${b} 2>&1 | tail -n 1`, cwd: '/app', stdout: tap(tapPass, '# duration_ms 20'), failed: true },
+    { name: 'a redirected first runner can hide a report even with a nonzero exit', first: `set -o pipefail; ${a} > a.log && ${b}${tail}`,
+        firstOutput: tapFail, retry: `${a} > a.log`, cwd: '/app', stdout: '', failed: true },
+    { name: 'an errexit short circuit within a list can still reach a later group', first: `set -e -o pipefail; ${a} && ${b}; ${c}${tail}`,
+        firstOutput: tap(tapFail, tapFail), retry: b, cwd: '/app', stdout: tapPass, failed: true },
+    { name: 'multiple same-format reports cannot fill a position with redirected stdout',
+        first: duplicateReporterTail, firstOutput: tap(tapFail, tapFail), firstExit: 0,
+        retry: duplicateReporterTail, cwd: '/app', stdout: tap(tapPass, tapPass), failed: true },
+    { name: 'the first of two fails where the Agent reports only text and a failure, and then passes alone',
+        first: `${a} && ${b}`, firstOutput: tapFail, firstExit: 'text only', retry: a, cwd: '/app', stdout: tapPass, failed: false },
+    { name: 'the first of two fails where the Agent reports only text, and the second passes alone',
+        first: `${a} && ${b}`, firstOutput: tapFail, firstExit: 'text only', retry: b, cwd: '/app', stdout: tapPass, failed: true },
+    { name: 'a runner that ended without a report before a conditional group, and only that group passes again',
+        first: `${a}; ${b} && ${c}`, firstOutput: tap(tapPass, tapFail), retry: `${b} && ${c}`, cwd: '/app',
+        stdout: tap(tapPass, tapPass), failed: true },
+    { name: 'a known failure whose next attempt ended without a report, and only the later group passes again', before: a,
+        first: `${a}; ${b} && ${c}`, firstOutput: tap(tapPass, tapFail), retry: `${b} && ${c}`, cwd: '/app',
+        stdout: tap(tapPass, tapPass), failed: true },
+    { name: 'an errexit list goes on after a runner that ended without a report, and a skipped runner passes alone',
+        first: `set -e; ${a} && ${b}; ${c}; node --test --test-reporter=tap d.test.cjs`, firstOutput: tap(tapPass, tapFail),
+        retry: b, cwd: '/app', stdout: tapPass, failed: true },
+])('publishes the Tests fail fact after $name', async ({ before, first, firstOutput = failure, firstExit = 1, retry, cwd, stdout, failed }) => {
     const sessionId = 'tests-session';
     const turnId = 'test-turn';
     const mutations: SessionTurnMutationV1[] = [];
@@ -75,13 +143,14 @@ it.each([
     );
     observe({ kind: 'turn-start', startedBy: 'host' });
     for (const [command, workingDirectory, output, exitCode] of [
+        [before, '/app', tapFail, 1],
         [first, '/app', firstOutput, firstExit],
         [retry, cwd, stdout, 0],
     ] as const) {
         if (!command) continue;
         const toolCallId = `test-${sequence}`;
         observe({ kind: 'tool-call', toolName: 'Bash', toolCallId, input: { command, cwd: workingDirectory } });
-        observe({ kind: 'tool-result', toolCallId, output: { stdout: output, exitCode }, isError: exitCode !== 0 });
+        observe({ kind: 'tool-result', toolCallId, output: exitCode === 'text only' ? output : { stdout: output, exitCode }, isError: exitCode !== 0 });
     }
     observe({ kind: 'turn-complete' });
     await lifecycle.drainAcceptedLifecycle();
