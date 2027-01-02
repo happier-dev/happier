@@ -1937,11 +1937,13 @@ export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFind
             const sourceSelectorId = AutomationSourceSelectorIdV1Schema.safeParse(trigger.sourceSelectorId);
             if (!trigger.watcherMachineId || !trigger.watcherMachineInstallationId || !trigger.watcherMaterializationId
                 || !sourceSelectorId.success) continue;
-            const key = trigger.watcherMaterializationId;
+            // A bundled materialization ID is stable per Computer and can be shared across Computers.
+            const key = JSON.stringify([trigger.watcherMachineId, trigger.watcherMachineInstallationId, trigger.watcherMaterializationId]);
             let group = groups.get(key);
             if (!group) {
                 group = { caller: { pluginId: eventRef.pluginId, machineId: trigger.watcherMachineId,
-                    machineInstallationId: trigger.watcherMachineInstallationId, materializationId: key }, definitions: [], sealedDefinitions: [] };
+                    machineInstallationId: trigger.watcherMachineInstallationId, materializationId: trigger.watcherMaterializationId },
+                    definitions: [], sealedDefinitions: [] };
                 groups.set(key, group);
             }
             if (!sealed) {

@@ -2382,7 +2382,7 @@ describe("Automation Event admission", () => {
         });
     });
 
-    it.each(["stop", "exit", "revoke", "sealed"] as const)(
+    it.each(["stop", "exit", "revoke", "sealed", "two watchers"] as const)(
         "keeps a borrowed Service database finding in the starter's saved Workflow and closes reporting on %s",
         async (end) => {
             const admission = await import("./automationEventAdmissionService");
@@ -2407,6 +2407,32 @@ describe("Automation Event admission", () => {
                 payloadSchema: { type: "object", additionalProperties: true },
                 subject, filter: { v: 1, all: [{ op: "eq", field: "/observation/kind", value: "suspected_n_plus_one" }] },
             });
+            if (end === "two watchers") {
+                const watcherId = "second-guest-watcher";
+                const installationId = "second-guest-watcher-installation";
+                await db.machine.create({ data: {
+                    id: watcherId, accountId: ACCOUNT_ID, metadata: "{}", installationId, pluginMaterializationRevision: 1n,
+                } });
+                const firstMaterialization = await db.pluginMachineMaterialization.findUniqueOrThrow({
+                    where: { machineId_materializationId: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID } },
+                    select: { archiveDigestSha256: true, observedAt: true },
+                });
+                await db.pluginMachineMaterialization.create({ data: {
+                    ...firstMaterialization, accountId: ACCOUNT_ID, serverIdentityId: SERVER_IDENTITY_ID, machineId: watcherId,
+                    materializationId: MATERIALIZATION_ID, pluginId: eventRef.pluginId, version: PLUGIN_VERSION,
+                    sourceClass: "registryPackage", portableRelease: true, uiArtifacts: [], enabled: true, trustState: "trusted",
+                } });
+                await db.automationTrigger.create({ data: {
+                    id: SECOND_TRIGGER_ID, automationId: AUTOMATION_ID, kind: "pluginEvent", enabled: true, revision: 1,
+                    eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId: SECOND_SOURCE_SELECTOR_ID,
+                    sourceContractVersion: database.DATABASE_FINDING_SOURCE_CONTRACT_VERSION, observationTransport: "checkpointedPull",
+                    watcherMachineId: watcherId, watcherMachineInstallationId: installationId,
+                    watcherPluginId: eventRef.pluginId, watcherMaterializationId: MATERIALIZATION_ID,
+                    definitionEnvelope: triggerDefinitionEnvelope({ eventRef, triggerId: SECOND_TRIGGER_ID,
+                        sourceSelectorId: SECOND_SOURCE_SELECTOR_ID, sourceInstanceId, sourceConfig, subject,
+                        filter: { v: 1, all: [{ op: "eq", field: "/observation/kind", value: "suspected_n_plus_one" }] } }),
+                } });
+            }
             for (const id of ["borrowed-machine-owner", "other-account"]) {
                 await db.account.create({ data: { id, encryptionMode: "plain" } });
                 const automationId = id + "-workflow";
@@ -2484,6 +2510,15 @@ describe("Automation Event admission", () => {
             await report(finding("filtered", "duplicate_work"));
             await expect(db.automationRun.count()).resolves.toBe(0);
             await report(finding("first"));
+            if (end === "two watchers") {
+                await report(finding("first"));
+                await expect(db.automationRun.findMany({ orderBy: { triggerId: "asc" },
+                    select: { accountId: true, automationId: true, triggerId: true } })).resolves.toEqual([
+                    { accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID },
+                    { accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, triggerId: SECOND_TRIGGER_ID },
+                ]);
+                return;
+            }
             await expect(db.automationRun.findMany({ select: { accountId: true, automationId: true, triggerId: true } }))
                 .resolves.toEqual([{ accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID }]);
             if (end === "revoke") await db.machineGrant.delete({ where: { id: grant.id } });
