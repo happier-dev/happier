@@ -68,6 +68,7 @@ async function prepareBrowserHome(outcome: 'replacement' | 'refusal' | 'unavaila
     const incumbentResponseHeld = createDeferred<void>();
     const finishIncumbentResponse = createDeferred<void>();
     const requests: Array<{ lease: string; path: string }> = [];
+    const acquired: string[] = [];
     const released: string[] = [];
     let occurrence = 0;
     let streamSequence = 0;
@@ -81,6 +82,7 @@ async function prepareBrowserHome(outcome: 'replacement' | 'refusal' | 'unavaila
                 if (outcome === 'refusal') throw new BrowserIrohClientError('cancelled', 'Worker client changed while acquiring the lease');
                 if (outcome === 'unavailable') throw new BrowserIrohClientError('endpoint_unavailable', 'Worker could not acquire another lease');
             }
+            acquired.push(leaseId);
             return {
                 leaseId,
                 endpointId: 'local-browser-endpoint',
@@ -179,7 +181,7 @@ async function prepareBrowserHome(outcome: 'replacement' | 'refusal' | 'unavaila
     });
     return {
         makeHttpsAvailable() { httpsAvailable = true; },
-        acquiring, finishAcquisition, incumbent, requests, released, releasingIncumbent,
+        acquiring, finishAcquisition, incumbent, requests, acquired, released, releasingIncumbent,
         finishIncumbentRelease, incumbentResponseHeld, finishIncumbentResponse,
     };
 }
@@ -285,7 +287,7 @@ describe('focused browser Iroh re-lease', () => {
         { outcome: 'replacement', declaresHttps: false, label: 'a successful late lease without HTTPS' },
         { outcome: 'replacement', declaresHttps: true, label: 'a successful late lease with verified HTTPS' },
     ] as const)('applies Standard only during $label', async ({ outcome, declaresHttps }) => {
-        const { acquiring, finishAcquisition, finishIncumbentRelease, makeHttpsAvailable, released } =
+        const { acquiring, finishAcquisition, finishIncumbentRelease, makeHttpsAvailable, acquired, released } =
             await prepareBrowserHome(outcome, declaresHttps);
         const priorEligibility = h.storage.getState().localSettings.homeApplicationCarrierEligibility;
         const writeEligibility = (homeApplicationCarrierEligibility: typeof priorEligibility) =>
@@ -303,7 +305,9 @@ describe('focused browser Iroh re-lease', () => {
 
             const result = await settlement;
             expect.soft(publications).not.toContain('iroh');
-            expect.soft(released.slice().sort()).toEqual(outcome === 'replacement' ? ['lease-1', 'lease-2'] : ['lease-1']);
+            if (outcome === 'replacement') expect.soft(acquired).toEqual(expect.arrayContaining(['lease-1', 'lease-2']));
+            else expect.soft(acquired).toEqual(['lease-1']);
+            expect.soft(released.slice().sort()).toEqual(acquired.slice().sort());
             expect.soft(isAppliedActiveServerRuntimeAvailable()).toBe(declaresHttps);
             const request = apiSocket.request(observationPath, undefined, { retry: 'none' });
             if (declaresHttps) {
