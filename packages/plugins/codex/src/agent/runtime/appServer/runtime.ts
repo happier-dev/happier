@@ -2825,6 +2825,17 @@ export function createCodexAppServerRuntime(
         failPendingTurn(refusedRenewal);
         return;
       }
+      // Workspace routing can fail after external renewal invalidates the native
+      // attempt's general account attribution. The refused renewal still names
+      // the credential that Codex used for this sign-in.
+      if (refusedRenewal && isCodexAppServerWorkspaceRoutingUnauthorizedError(failure)) {
+        const refused = sanitizeCodexAppServerRuntimeAuthClassification(readRecord(refusedRenewal)?.runtimeAuthClassification);
+        if (refused?.profileId && refused.groupId && refused.expectedCredentialRevision
+          && (refused.kind === 'auth_expired' || refused.kind === 'refresh_failed')) {
+          failPendingTurn(refusedRenewal);
+          return;
+        }
+      }
       // Native retry exhaustion can replace a structured disconnect with Other.
       const typedFailure = refusedRenewal ?? (evidence?.kind === 'retry' ? evidence.error : undefined);
       failPendingTurn(typedFailure && !cause.code && cause.providerErrorCode === 'Other'

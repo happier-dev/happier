@@ -4974,6 +4974,41 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
+  it('keeps the refused pool member when native Codex ends on workspace routing', async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-routing-refusal-'));
+    const expectedCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const classification = {
+      kind: 'refresh_failed', limitCategory: 'auth_invalid', source: 'structured_provider_error',
+      serviceId: 'openai-codex', profileId: 'target', groupId: 'team', groupGeneration: 12, expectedCredentialRevision,
+    };
+    try {
+      await writeFile(join(codexHome, 'auth.json'), JSON.stringify({
+        auth_mode: 'chatgptAuthTokens', tokens: { access_token: buildJwt({ exp: 4_102_444_800 }), account_id: 'acct_target' },
+      }), 'utf8');
+      const runtime = createRuntime({
+        initialModelId: 'gpt-5.4',
+        processEnv: { CODEX_HOME: codexHome, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+          kind: 'group', serviceId: 'happier.agent.codex/openai-codex', groupId: 'team',
+          activeProfileId: 'target', fallbackProfileId: 'backup', generation: 12, credentialRevision: expectedCredentialRevision,
+        }]) },
+        ctx: { auth: { services: { refreshRuntimeAuth: async () => ({
+          status: 'failed', reason: 'connected_service_credential_reconnect_required',
+        }) } } },
+      });
+      await runtime.send({ text: 'refused turn' }, { turnId: 'refused-turn' });
+      await expect(clientState.invokeRequestHandler('account/chatgptAuthTokens/refresh', { reason: 'unauthorized' })).rejects.toThrow();
+      const error = { message: 'workspace routing discovery unauthorized (401)', codexErrorInfo: 'other' };
+      emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: false, error });
+      emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error } });
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toMatchObject({
+        runtimeAuthClassification: classification,
+        details: { failureCause: { code: 'connected_service_credential_reconnect_required', failureReason: 'refresh_failed' } },
+      });
+    } finally {
+      await rm(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it('returns typed unsupported without opening a thread when Codex rejects external authentication', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-external-auth-unsupported-'));
     try {

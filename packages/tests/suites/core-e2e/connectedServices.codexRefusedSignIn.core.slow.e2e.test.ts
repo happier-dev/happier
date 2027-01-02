@@ -43,6 +43,12 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
       if (profile === 'work') await input.onFirstRefusal?.();
       return { status: 401, body: { error: { code: 'token_invalidated' } } };
     }
+    if (path === '/workspace-routing') {
+      return { status: 401, body: { error: { code: 'token_invalidated' } } };
+    }
+    if (input.manualReplacement && path.endsWith('/wham/usage')) {
+      return { status: 503, body: {} };
+    }
     return path === '/oauth/token'
     ? { status: 400, body: { error: 'invalid_grant' } }
     : path === '/responses'
@@ -63,6 +69,11 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
   const journey = await startFinJourneyFixture({ testDir, serverEnv: features });
   cleanups.push(journey.stop);
   const account = await journey.createAccount('codex', { enrollPqRecovery: true });
+  if (input.manualReplacement) {
+    expect(await account.execute('settings.set', {
+      anchor: 'coordination.sessionMessageCollect', value: { afterMinutes: null },
+    })).toMatchObject({ ok: true });
+  }
   const credentials = decodeStoredCredentials(account.uiCredentials);
   if (credentials?.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) throw new Error('Expected the enrolled Account content root');
   const { machineKey, contentRoot } = credentials.encryption;
@@ -88,7 +99,9 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
     await mkdir(dir, { recursive: true });
     const requestLogPath = join(dir, 'requests.jsonl');
     const agent = await writeFakeCodexAppServerScript({ dir, requestLogPath,
-      refusedAccessTokens: { vendorUrl: new URL('/responses', vendor.tokenUrl).href } });
+      refusedAccessTokens: { vendorUrl: new URL('/responses', vendor.tokenUrl).href,
+        ...(input.manualReplacement ? { workspaceRoutingRefusal: { url: new URL('/workspace-routing', vendor.tokenUrl).href, accessToken: 'backup-access' } } : {}),
+      } });
     const started = await daemonControlPostJson<{ sessionId?: string; errorCode?: string; error?: string }>({
       port: daemon.state.httpPort, controlToken: daemon.state.controlToken, path: '/spawn-session', timeoutMs: 150_000,
       body: { directory: workspaceDir, agent: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -133,6 +146,29 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
   }));
   return { sessions, submissions: () => [...submissions.values()], baseUrl, token, serverId: journey.serverId, credentials: account.uiCredentials, renewals: () => vendor.requests().filter(request => request.path === '/oauth/token').map(request => new URLSearchParams(request.body).get('refresh_token')),
     readPool: async () => await fetchQualifiedConnectedAccountGroup(pool) };
+}
+
+async function expectBackupSignInInHome({ baseUrl, token, serverId, credentials, id }: Pick<
+  Awaited<ReturnType<typeof startPool>>, 'baseUrl' | 'token' | 'serverId' | 'credentials'
+> & { id: string }) {
+  const { buildRenderableFromRowAndCache } = await import('../../../../apps/ui/sources/sync/engine/sessions/sessionSnapshot');
+  const { toWorkReportSessionSource } = await import('../../../../apps/ui/sources/components/sessions/work/sessionWorkSources');
+  const { readWorkSessionFailure } = await import('../../../../apps/ui/sources/components/sessions/work/workFailureCause');
+  const { sessions: rows } = await fetchSessionsV2(baseUrl, token);
+  const row = rows.find(candidate => candidate.id === id);
+  if (!row) throw new Error('The failed Session is missing from Work’s Home inventory');
+  expect(row.latestTurnStatus).toBe('failed');
+  const qualifiedServiceId = ConnectedAccountServiceKeyIngressSchema.parse(serviceId);
+  expect(row.lastRuntimeIssue).toMatchObject({
+    source: 'auth_error', agentTurnId: expect.any(String),
+    usageLimit: { connectedService: { serviceId: qualifiedServiceId, profileId: 'backup' } },
+  });
+  expect(row.latestTurnId).toEqual(expect.any(String));
+  expect(row.lastRuntimeIssue?.agentTurnId).not.toBe(row.latestTurnId);
+  const renderable = buildRenderableFromRowAndCache(row, credentials, undefined, undefined);
+  const source = toWorkReportSessionSource({ record: renderable, serverId }, Date.now());
+  const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue, undefined, { sessionId: id, serverId });
+  expect(cause).toMatchObject({ waits: true, account: { serviceId: qualifiedServiceId, accountId: 'backup' } });
 }
 
 it.each([1, 2])('finishes the refused message on the pool\'s other account without the person (%s Sessions at once)', async count => {
@@ -180,65 +216,63 @@ it('asks for a sign-in that names the account only when no account of the pool w
   expect((await session!.transcript()).filter(line => line.includes(`"text":"${session!.prompt}"`))).toHaveLength(1);
   expect(await session!.turns()).toBeLessThanOrEqual(2);
   expect((await readPool()).activeConnectedAccountId).toBe('backup');
-  const { buildRenderableFromRowAndCache } = await import('../../../../apps/ui/sources/sync/engine/sessions/sessionSnapshot');
-  const { toWorkReportSessionSource } = await import('../../../../apps/ui/sources/components/sessions/work/sessionWorkSources');
-  const { readWorkSessionFailure } = await import('../../../../apps/ui/sources/components/sessions/work/workFailureCause');
-  const { id } = await session!.state();
-  const { sessions: rows } = await fetchSessionsV2(baseUrl, token);
-  const row = rows.find(candidate => candidate.id === id);
-  if (!row) throw new Error('The failed Session is missing from Work’s Home inventory');
-  expect(row.latestTurnStatus).toBe('failed');
-  const qualifiedServiceId = ConnectedAccountServiceKeyIngressSchema.parse(serviceId);
-  expect(row.lastRuntimeIssue).toMatchObject({
-    source: 'auth_error', agentTurnId: expect.any(String),
-    usageLimit: { connectedService: { serviceId: qualifiedServiceId, profileId: 'backup' } },
-  });
-  expect(row.latestTurnId).toEqual(expect.any(String));
-  expect(row.lastRuntimeIssue?.agentTurnId).not.toBe(row.latestTurnId);
-  const renderable = buildRenderableFromRowAndCache(row, credentials, undefined, undefined);
-  const source = toWorkReportSessionSource({ record: renderable, serverId }, Date.now());
-  const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue, undefined, { sessionId: id, serverId });
-  expect(cause).toMatchObject({ waits: true, account: { serviceId: qualifiedServiceId, accountId: 'backup' } });
+  await expectBackupSignInInHome({ baseUrl, token, serverId, credentials, id: (await session!.state()).id });
 }, 600_000);
 
-it('answers the refused Codex input before its queued follower after both pool logins fail', async () => {
+it('answers the refused Codex input before its queued followers after both pool logins fail', async () => {
   const releaseRefusal = Promise.withResolvers<void>();
-  const { sessions: [session], submissions } = await startPool('manual-after-both-refused', {
+  const { sessions: [session], submissions, renewals, readPool, baseUrl, token, serverId, credentials } = await startPool('manual-after-both-refused', {
     backupWorks: false, sessions: 1, manualReplacement: true,
     onFirstRefusal: () => releaseRefusal.promise,
   });
   if (!session) throw new Error('Expected the Codex Session');
   const warm = `Warm ${randomUUID()}`;
   const waiting = `Queued ${randomUUID()}`;
+  const secondWaiting = `Queued ${randomUUID()}`;
   const ordinary = `Ordinary ${randomUUID()}`;
   const waitForAnswer = (text: string) => waitFor(async () => (await session.transcript()).some(line => line.includes(`${text}:done`)),
     { timeoutMs: 65_000, context: `Codex answers ${text}` });
   await session.send(warm);
   await waitForAnswer(warm);
-  let waitingId: string;
+  let waitingIds: string[];
   try {
     await session.send();
     await waitFor(() => submissions().some(row => row.profile === 'work' && row.text.includes(session.prompt)),
       { timeoutMs: 45_000, context: 'the first Codex account receives message 2' });
-    waitingId = await session.send(waiting, 'enqueue');
+    waitingIds = [await session.send(waiting, 'enqueue'), await session.send(secondWaiting, 'enqueue')];
   } finally {
     releaseRefusal.resolve();
   }
   await waitFor(async () => (await session.transcript()).some(line =>
     line.includes('"type":"connected-service-runtime-auth-recovery"') && line.includes('"terminal":true')
     && line.includes('connected_service_credential_reconnect_required')),
-  { timeoutMs: 90_000, context: 'Codex stops after the second login refuses the interrupted input' });
+  { timeoutMs: 90_000, context: 'Codex stops after the second login refuses the interrupted input' }).catch(async error => {
+    const transcript = await session.transcript();
+    const state = await session.state();
+    throw new Error(String(error), { cause: { issue: state.lastRuntimeIssue, renewals: renewals(), submissions: submissions(),
+      pool: (await readPool()).activeConnectedAccountId, pending: (await session.pending()).map(item => item.localId),
+      transcript: transcript.filter(line => /turn_failed|runtime-auth|Waiting for one/u.test(line)).map(line => line.slice(0, 1200)),
+    } });
+  });
   const continuedPrompt = /Continue where you left off\s*$/u;
   const isInterruptedInput = (text: string) => text.includes(session.prompt) || continuedPrompt.test(text);
   expect(submissions().map(row => row.profile)).toEqual(['work', 'work', 'backup']);
   expect(submissions()[0]?.text).toContain(warm);
   expect(submissions()[1]?.text).toContain(session.prompt);
   expect(isInterruptedInput(submissions()[2]!.text)).toBe(true);
-  expect(await session.pending()).toContainEqual(expect.objectContaining({ localId: waitingId }));
+  expect(renewals()).toEqual(['work-refresh', 'backup-refresh']);
+  expect((await readPool()).activeConnectedAccountId).toBe('backup');
+  expect((await session.pending()).map(item => item.localId)).toEqual(waitingIds);
+  expect((await session.transcript()).filter(line => line.includes('Waiting for one to become available'))).toEqual([]);
+  await expectBackupSignInInHome({ baseUrl, token, serverId, credentials, id: (await session.state()).id });
   await session.chooseAccount();
-  await waitForAnswer(waiting);
+  await waitForAnswer(secondWaiting).catch(async error => {
+    throw new Error(String(error), { cause: { submissions: submissions(), pending: await session.pending(),
+      transcript: (await session.transcript()).map(line => line.slice(0, 500)), log: await session.log(),
+    } });
+  });
   const resumed = submissions().filter(row => row.profile === 'chosen');
-  expect(resumed).toHaveLength(2);
+  expect(resumed).toHaveLength(3);
   expect(isInterruptedInput(resumed[0]!.text)).toBe(true);
   await waitForAnswer(resumed[0]!.text.includes(session.prompt) ? session.prompt : 'Continue where you left off');
   expect((await session.transcript()).filter(line => line.includes(`"text":"${session.prompt}"`))).toHaveLength(1);
@@ -247,6 +281,7 @@ it('answers the refused Codex input before its queued follower after both pool l
   expect(submissions().slice(3)).toEqual([
     { profile: 'chosen', text: resumed[0]!.text },
     { profile: 'chosen', text: expect.stringContaining(waiting) },
+    { profile: 'chosen', text: expect.stringContaining(secondWaiting) },
     { profile: 'chosen', text: expect.stringContaining(ordinary) },
   ]);
 }, 600_000);

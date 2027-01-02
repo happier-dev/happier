@@ -95,7 +95,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
    * Exercise native token rejection: either simulate a vendor 401 for listed
    * tokens, or ask a loopback vendor endpoint with the installed token.
    */
-  refusedAccessTokens?: readonly string[] | Readonly<{ vendorUrl: string; readNativeHome?: true }>;
+  refusedAccessTokens?: readonly string[] | Readonly<{ vendorUrl: string; readNativeHome?: true; workspaceRoutingRefusal?: Readonly<{ url: string; accessToken: string }> }>;
   /** Ask the stand-in ChatGPT inference endpoint with the installed access token. */
   chatgptTurnUrl?: string;
   /** Send inference through the provider config supplied to the native thread. */
@@ -297,6 +297,13 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    }',
     '    const problem = await askHostForTokens(write);',
     '    if (!problem && (await readTurnResponse(userText)).status === 200) return null;',
+    // A native attempt can end at workspace discovery after the host rejects renewal.
+    '    const routingRefusal = refusedSignIn?.workspaceRoutingRefusal;',
+    '    if (problem && routingRefusal?.accessToken === accessToken) {',
+    '      const routing = await fetch(routingRefusal.url, { headers: { authorization: `Bearer ${accessToken}` } });',
+    '      await routing.arrayBuffer();',
+    '      if (routing.status === 401) return { message: "workspace routing discovery unauthorized (401)", codexErrorInfo: "other", additionalDetails: null, misalignment: null };',
+    '    }',
     // Match the native terminal status observed after a refused renewal.
     '    const message = problem ?? "unexpected status 401 Unauthorized";',
     '    const codexErrorInfo = { httpConnectionFailed: { httpStatusCode: problem ? 403 : 401 } };',
