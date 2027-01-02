@@ -307,6 +307,17 @@ it.each(['own', 'plain'] as const)('runs four approved Session steps with two pl
       expect(firstRows.filter(row => row.index.lifecycle === 'waiting_for_capacity').map(row => row.progress.execution))
         .toEqual([undefined, undefined]);
       expect(firstRows.filter(row => row.progress.execution?.kind === 'session')).toHaveLength(2);
+      if (guest) {
+        expect(await agent.execute('execution.run.start', {
+          sessionId: lead.sessionId, intent: 'delegate', backendTarget: agentTarget,
+          instructions: 'Describe the change.', permissionMode: 'read_only',
+          retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        })).toMatchObject({ ok: false, errorCode: 'work_capacity_exhausted',
+          details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      }
+      expect(await start(randomUUID())).toMatchObject({
+        ok: false, errorCode: 'work_capacity_exhausted',
+      });
       await writeFile(releaseFile + '.' + initial[0], 'released');
       await atTurnCount(3);
       expect(await readStartedSteps()).toHaveLength(3);

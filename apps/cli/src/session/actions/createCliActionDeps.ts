@@ -59,6 +59,7 @@ import type { SessionWorkspaceReturnInputV1 } from '@happier-dev/protocol/action
 import { readActionPrincipalAccountId } from './actionPrincipalAccount';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { WorkflowTriggerRunNowRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
 import { createCliSessionLifecycleActionDeps } from '@/session/actions/lifecycle/cliActionDeps';
 import { createCliAgentCatalogActionDeps } from './cliActionDeps/agentCatalog';
@@ -2181,8 +2182,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
       // The chosen Machine prepares and admits the Workflow. The requester reviews disclosure when required.
       if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
         && (params.requesterWorkflowStart || request.context.requesterReviewRequired)) {
+        const capacity = request.context.agentStartWorkCapacityV1;
+        const workflowRunWorkCapacityShareV1 = capacity?.requestedPlaces;
+        if (capacity?.freePlaces === 0 && workflowRunWorkCapacityShareV1 === undefined) {
+          const errorCode = 'work_capacity_exhausted';
+          return { ok: false, effectAttempted: false, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text,
+            details: { code: errorCode, ...(capacity.workflowShares ? { workflowShares: capacity.workflowShares } : {}) } };
+        }
         const requester = params.requesterWorkflowStart;
-        const workflowRunWorkCapacityShareV1 = request.context.agentStartWorkCapacityV1?.requestedPlaces;
         if (!requester && workflowRunWorkCapacityShareV1 === undefined) return null;
         return {
           children: [],
