@@ -183,6 +183,7 @@ import { SessionTargetPreviewV1Schema, type SessionTargetPreviewV1, type Session
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { CopiedConversation } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
 import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -2059,11 +2060,13 @@ function deferActionPort<T>(create: () => T): () => T {
   };
   /** A directly shared model reaches the Session's computer only together with its sealed value. */
   const admitDirectSessionModel = async (input: Readonly<{ sessionId: string; serverId?: string | null; requestId: string;
-    selection: TeamCredentialProviderModelSelectionV1; context?: ActionExecutorContext }>) => {
+    selection: TeamCredentialProviderModelSelectionV1; context?: ActionExecutorContext;
+    opened?: Awaited<ReturnType<typeof readAccountSessionControlTarget>> }>) => {
     const { sessionId, selection, requestId, context } = input;
-    const session = storage.getState().sessions[sessionId];
+    const session = input.opened?.session ?? storage.getState().sessions[sessionId];
     const machineId = selection.deliveryMode === 'direct' && accountContext && session?.runtimePlacement?.kind !== 'home'
-      ? resolveSessionMachineId(sessionId, input.serverId ?? accountContext.serverId)
+      ? input.opened ? resolveSessionMessageMachineId(input.opened.session, input.opened.target)
+        : resolveSessionMachineId(sessionId, input.serverId ?? accountContext.serverId)
         || (session && readSharedSessionMachineId(session))
         || await readAccountSessionControlTarget(accountContext, sessionId, context?.signal)
           .then(({ session: exactSession, target: machineTarget }) => resolveSessionMessageMachineId(exactSession, machineTarget))
@@ -6753,7 +6756,13 @@ function deferActionPort<T>(create: () => T): () => T {
     } : {}),
     sessionModelSet: async (args) => {
       const { sessionId, modelId, providerConnectionId, modelSelection, connectedAccountBinding, serverId } = args;
-      if (args.captureBefore || args.expected) accountContext?.assertCurrent();
+      if (accountContext) {
+        assertExpectedActionAccount(accountContext, args.context);
+        accountContext.assertCurrent();
+        if (serverId && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId)) {
+          return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false };
+        }
+      }
       if ((modelSelection || args.teamCredentialModel) && (args.captureBefore || args.expected)) {
         return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
       }
@@ -6763,10 +6772,26 @@ function deferActionPort<T>(create: () => T): () => T {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
 
-      const session = storage.getState().sessions[normalizedSessionId] ?? null;
+      const scope = accountContext?.accountLifetime.scope;
+      const readCachedSession = () => {
+        if (!scope) return storage.getState().sessions[normalizedSessionId];
+        if (!areServerAccountScopesEqual(scope, getActiveServerAccountScope())) return undefined;
+        return selectHomeQualifiedSession(storage.getState(), normalizedSessionId, scope.serverId, getActiveServerSnapshot().serverId);
+      };
+      const readExactSession = (account: LazyActionAccountContext) =>
+        readAccountSessionControlTarget(account, normalizedSessionId, args.context?.signal).catch(error => {
+          if (!(error instanceof SessionSnapshotReadError)) throw error;
+          if (error.errorCode === 'not_found' || error.errorCode === 'forbidden') return undefined;
+          return parseActionExecuteFailure(error.cause) ?? { ok: false as const, errorCode: error.errorCode, error: error.errorCode, effectAttempted: false };
+        });
+      const cachedSession = readCachedSession();
+      const opened = !cachedSession && accountContext ? await readExactSession(accountContext) : undefined;
+      if (opened && 'ok' in opened) return opened;
+      const session = cachedSession ?? opened?.session;
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       }
+      const ownsChoice = isSessionAccessOwner(session.access, session.accessLevel);
       const target = resolveSessionModelActionTarget(session);
       if (target === SESSION_MODEL_CHOICE_BY_OWNER_V1) return sessionModelChoiceByOwnerRefusal;
 
@@ -6801,7 +6826,7 @@ function deferActionPort<T>(create: () => T): () => T {
         });
         try {
           const directChange = await admitDirectSessionModel({ sessionId: normalizedSessionId, serverId,
-            requestId: args.context?.actionRequestId ?? randomUUID(), selection: requested, context: args.context });
+            requestId: args.context?.actionRequestId ?? randomUUID(), selection: requested, context: args.context, opened });
           if (directChange && !directChange.ok) return directChange;
           const prepareDirectTeamModelCommit = directChange && 'prepareCommit' in directChange ? directChange.prepareCommit : undefined;
           await sync.patchSessionMetadataWithRetry(normalizedSessionId, candidate.update, {
@@ -6913,7 +6938,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const requestedSelection = projectSessionModelTransitionRequestedSelectionV1(initialRequest.request.selection);
       if (session.runtimePlacement?.kind === 'home') {
-        if (!ownsSession(normalizedSessionId)) return modelNotSaved;
+        if (!ownsChoice) return modelNotSaved;
         // A choice can change between prompts on the admitted Cloud connection.
         if (connectedAccountBinding || args.captureBefore || args.expected) return unsupportedSessionSelection;
         const state = await saveModelIntentAsRequester({ sessionId: normalizedSessionId, serverId, clearCloudModelOptions: true },
@@ -6926,6 +6951,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const invokeActiveOwner = async (
         request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>,
         candidateSession: Session,
+        candidateTarget?: Awaited<ReturnType<typeof readAccountSessionControlTarget>>['target'],
       ) => {
         if (args.expected?.owner === 'inactive') {
           return { ok: false, errorCode: 'superseded', error: 'superseded' };
@@ -6950,7 +6976,7 @@ function deferActionPort<T>(create: () => T): () => T {
             });
           }
         };
-        let transition = await runTransition(request);
+        let transition = await runTransition(request, scope);
         if (!('status' in transition)) return transition;
         const { selection } = request;
         const connectionId = 'source' in selection ? null : selection.providerConnectionId;
@@ -6964,7 +6990,8 @@ function deferActionPort<T>(create: () => T): () => T {
           && areServerProfileIdentifiersEquivalent(accountContext.serverId, candidateSession.serverId)
           && isSessionAccessOwner(candidateSession.access, candidateSession.accessLevel)) {
           const machineId = resolveSessionMessageMachineId(candidateSession,
-            readMachineControlTargetForSession({ sessionId: normalizedSessionId, serverId: accountContext.serverId }));
+            candidateTarget === undefined
+              ? readMachineControlTargetForSession({ sessionId: normalizedSessionId, serverId: accountContext.serverId }) : candidateTarget);
           if (machineId) {
             const prepared = await withAccountLifetime(args.context?.signal, signal => prepareUiSessionModelTransitionProvider({
               account: accountContext, sessionId: normalizedSessionId, machineId,
@@ -6993,13 +7020,14 @@ function deferActionPort<T>(create: () => T): () => T {
           }
         }
         const { unsavedIntent, ...settled } = transition;
-        if (unsavedIntent && ownsSession(normalizedSessionId)) {
+        const ownsCandidateChoice = isSessionAccessOwner(candidateSession.access, candidateSession.accessLevel);
+        if (unsavedIntent && ownsCandidateChoice) {
           await saveModelIntentAsRequester({ sessionId: normalizedSessionId, serverId }, request.selection, unsavedIntent.updatedAt);
         }
         if (!settled.ok) {
           return projectSessionModelTransitionFailure(settled);
         }
-        if (unsavedIntent && !ownsSession(normalizedSessionId)) return modelNotSaved;
+        if (unsavedIntent && !ownsCandidateChoice) return modelNotSaved;
         const recording = recordSentSecrets?.();
         fireAndForget(recording, { tag: 'session.model.set.sentSecrets', logError: false });
         await recording?.catch(() => undefined);
@@ -7013,10 +7041,10 @@ function deferActionPort<T>(create: () => T): () => T {
       return await runModelIntentAtAuthoritativeDisposition({
         observedActive: session.active === true,
         invokeObservedActiveOwner: async () =>
-          await invokeActiveOwner(initialRequest.request, session),
+          await invokeActiveOwner(initialRequest.request, session, opened?.target),
         updateInactiveIntent: async () => {
           // Only its owner's accounts are saved in a Session.
-          if (connectedAccountBinding && !ownsSession(normalizedSessionId)) return modelNotSaved;
+          if (connectedAccountBinding && !ownsChoice) return modelNotSaved;
           if (args.expected?.owner === 'active') {
             return { ok: false, errorCode: 'superseded', error: 'superseded' };
           }
@@ -7030,7 +7058,7 @@ function deferActionPort<T>(create: () => T): () => T {
             return projectSessionModelTransitionFailure({ ok: false, ...AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL,
               activeSelection: initialRequest.currentIntent?.selection ?? requestedSelection, requestedSelection });
           }
-          const sealed = ownsSession(normalizedSessionId) ? readAccountSealedSessionStart({
+          const sealed = ownsChoice ? readAccountSealedSessionStart({
             sessionId: normalizedSessionId, start: session[SESSION_OWNER_METADATA_PROJECTION],
           }) : null;
           const roster = sealed?.sentSecrets;
@@ -7102,8 +7130,10 @@ function deferActionPort<T>(create: () => T): () => T {
           };
         },
         resolveAndInvokeActiveOwnerAfterConflict: async () => {
-          const currentSession =
-            storage.getState().sessions[normalizedSessionId] ?? null;
+          const cachedCurrent = readCachedSession();
+          const exactCurrent = !cachedCurrent?.active && accountContext ? await readExactSession(accountContext) : undefined;
+          if (exactCurrent && 'ok' in exactCurrent) return exactCurrent;
+          const currentSession = exactCurrent?.session ?? cachedCurrent;
           if (!currentSession || currentSession.active !== true) {
             return {
               ok: false,
@@ -7141,7 +7171,7 @@ function deferActionPort<T>(create: () => T): () => T {
               },
             };
           }
-          return await invokeActiveOwner(currentRequest.request, currentSession);
+          return await invokeActiveOwner(currentRequest.request, currentSession, exactCurrent?.target);
         },
       });
     },

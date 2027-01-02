@@ -18,7 +18,7 @@ import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/te
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -26,6 +26,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
+import { storage } from '@/sync/domains/state/storage';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -46,7 +47,7 @@ const selection = { kind: 'team_credential_provider_model' as const, teamId: 'te
 const { kind: _kind, ...sharedRoute } = selection;
 
 /** The Home's Session key is either the one the owner record names, or another one made with the Account's public key. */
-async function changeModel(servedKey: 'named by the owner' | 'another key', effort?: 'high' | 'low', change: 'choose' | 'cancel' = 'choose', sourceSignedOut = false) {
+async function changeModel(servedKey: 'named by the owner' | 'another key', effort?: 'high' | 'low', change: 'choose' | 'cancel' = 'choose', sourceSignedOut = false, sessionCache: 'open' | 'cold' | 'foreign-legacy' = 'open') {
     const homeId = `srv_model_key_${servedKey === 'another key' ? 'other' : 'own'}`;
     const serverUrl = `https://${homeId.replaceAll('_', '-')}.test`;
     const secret = new Uint8Array(32).fill(24);
@@ -79,7 +80,9 @@ async function changeModel(servedKey: 'named by the owner' | 'another key', effo
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes: getRandomBytes,
             ownerMetadata: { ...owner.ownerMetadata, sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, ownerKey) } }) };
     for (const path of [`GET /v2/sessions/${sessionId}`, `GET /v2/sessions/${sessionId}?accessProjectionVersion=1`]) homes.answer(serverId, path, { body: { session } });
-    for (const path of ['GET /v2/sessions', 'GET /v2/sessions/active']) homes.answer(serverId, path, { body: { sessions: [session], nextCursor: null, hasNext: false } });
+    for (const path of ['GET /v2/sessions', 'GET /v2/sessions/active']) homes.answer(serverId, path, {
+        body: { sessions: sessionCache === 'open' ? [session] : [], nextCursor: null, hasNext: false },
+    });
 
     const { publicKey } = installationKeyPairFixture(new Uint8Array(32).fill(7));
     homes.answer(serverId, 'POST /v1/actions/session.model.set/execution-authorization', { select: body => {
@@ -139,7 +142,12 @@ async function changeModel(servedKey: 'named by the owner' | 'another key', effo
     onTestFinished(() => mountedHome.dispose());
     await settleInitialHomeReadsForTest();
     await publishMachineInventoryForTest({ serverId, accountId }, [createHydratedPlainMachineFixture({ id: machineId, accountId })]);
-    await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false })).resolves.toMatchObject({ kind: 'available' });
+    if (sessionCache === 'open') {
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false })).resolves.toMatchObject({ kind: 'available' });
+    } else if (sessionCache === 'foreign-legacy') {
+        storage.setState({ sessionLocalStateScope: { serverId: 'stale-other-home', accountId },
+            sessions: { [sessionId]: createSessionFixture({ id: sessionId, active: true, metadata: { ...metadata, flavor: 'gemini' } }) } });
+    }
 
     const executorOptions = {
         readSelectedTeamModelOptions: () => effort ? [{
@@ -198,4 +206,11 @@ it('opens and sends nothing when the served key is not the one the owner record 
     expect(opened).toHaveLength(0);
     expect(grants).toEqual([]);
     expect(result, JSON.stringify({ result, paths })).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+});
+
+it.each(['cold', 'foreign-legacy'] as const)('saves the signed model choice from the admitted Home Session when the local cache is %s', async sessionCache => {
+    const { result, grants, opened, paths } = await changeModel('named by the owner', undefined, 'choose', false, sessionCache);
+    expect(result, JSON.stringify({ result, paths })).toMatchObject({ ok: true, result: { status: 'intent_updated' } });
+    expect(opened).toHaveLength(1);
+    expect(grants.map(request => request.operation)).toEqual(['pick', 'set']);
 });
