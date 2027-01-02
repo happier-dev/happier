@@ -20,7 +20,7 @@ import {
 import { SessionCockpitShell } from '@/components/workspaceCockpit/session/SessionCockpitShell';
 import { normalizeSessionDetailsSourceSurface, resolveSessionDetailsFallbackHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
 import { resolveSessionRoutePathForSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
-import { usePersistSessionLastMobileSurface } from '@/sync/domains/state/storage';
+import { usePersistSessionLastMobileSurface, useStorage } from '@/sync/domains/state/storage';
 import { useFullscreenDetailsRouteController } from '@/components/workspaceCockpit/useFullscreenDetailsRouteController';
 import { useFullscreenDetailsRouteParamSync } from '@/components/workspaceCockpit/useFullscreenDetailsRouteParamSync';
 import { usePersistSessionMobileSurface } from '@/components/workspaceCockpit/session/usePersistSessionMobileSurface';
@@ -33,6 +33,7 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { isSessionRouteHydrationAvailable, isSessionRouteHydrationMissing } from '@/sync/domains/session/sessionRouteHydrationState';
 import { SessionFullscreenPaneSafeAreaView } from '@/components/sessions/panes/SessionFullscreenPaneSafeAreaView';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { resolveFileDetailsRootPath } from '@/components/appShell/panes/details/fileDetailsTab';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { SessionBoardControllerProvider } from '@/components/sessions/board/SessionBoardControllerProvider';
 import { useSessionTerminalAvailability } from '@/components/sessions/terminal/useSessionTerminalAvailability';
@@ -42,9 +43,19 @@ type SessionDetailsRouteParamsShape = Partial<ReturnType<typeof buildActiveDetai
 
 const selectSessionDetailsPaneSlice = (scope: PaneScopeState | null) => scope?.details ?? null;
 
-function createDetailsRouteParamsSignature(params: SessionDetailsRouteParamsShape): string {
-    const details = parseSessionPaneUrlState(params)?.details;
-    return JSON.stringify([details ? serializeSessionPaneUrlState({ details }) : {}, params.sourceSurface ?? '']);
+/**
+ * Names the page a link or a tab shows. The pane drops a root that is the Session's own folder, a link may still name
+ * it: with it left on here, the link never counts as shown and opens again over the viewer a file page put in its tab.
+ */
+function useDetailsRouteParamsSignature(params: SessionDetailsRouteParamsShape, sessionId: string, scopeId: string): string {
+    const details = React.useMemo(() => parseSessionPaneUrlState(params)?.details, [params]);
+    const namedRootPath = details?.kind === 'file' ? details.rootPath : undefined;
+    const subscription = React.useMemo(() => ({ sessions: [sessionId] }), [sessionId]);
+    const rootPath = useStorage(state => resolveFileDetailsRootPath(namedRootPath, scopeId, state), subscription);
+    return React.useMemo(() => JSON.stringify([
+        details ? serializeSessionPaneUrlState({ details: details.kind === 'file' ? { ...details, rootPath } : details }) : {},
+        params.sourceSurface ?? '',
+    ]), [details, params.sourceSurface, rootPath]);
 }
 
 function ClassicSessionDetailsSurface(props: React.ComponentProps<typeof SessionDetailsPanel>) {
@@ -126,14 +137,8 @@ export function SessionDetailsDestinationBody() {
         };
     }, [cockpitEnabled, detailsIsOpen, detailsSelection.activeKey, detailsSelection.tabs,
         detailsState?.activeTabKey, detailsState?.tabs, detailsState?.tabState, params.sourceSurface]);
-    const routeDetailsSignature = React.useMemo(
-        () => createDetailsRouteParamsSignature(routeDetailsParams),
-        [routeDetailsParams],
-    );
-    const selectedDetailsSignature = React.useMemo(
-        () => createDetailsRouteParamsSignature(selectedDetailsParams),
-        [selectedDetailsParams],
-    );
+    const routeDetailsSignature = useDetailsRouteParamsSignature(routeDetailsParams, sessionId, scopeId);
+    const selectedDetailsSignature = useDetailsRouteParamsSignature(selectedDetailsParams, sessionId, scopeId);
     const fallbackDetailsHref = React.useMemo(() => resolveSessionDetailsFallbackHref({
         sessionId,
         serverId,

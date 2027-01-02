@@ -8,6 +8,8 @@ import { renderScreen as renderCanonicalScreen } from '@/dev/testkit';
 import { getStyleValue, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -20,6 +22,7 @@ let mockServerId: string | undefined;
 let isFocused = true;
 let mockDetailsParam: string | undefined;
 let mockPathParam: string | undefined;
+let mockRootPathParam: string | undefined;
 let mockShaParam: string | undefined;
 let mockTerminalInstanceIdParam: string | undefined;
 let mockSourceSurfaceParam: string | undefined;
@@ -31,7 +34,7 @@ const routerReplaceSpy = vi.fn();
 const routerSetParamsSpy = vi.fn();
 const routerMock = createExpoRouterMock({
     params: () => ({ id: 'session-1', serverId: mockServerId, details: mockDetailsParam,
-        path: mockPathParam, sha: mockShaParam, terminalInstanceId: mockTerminalInstanceIdParam, sourceSurface: mockSourceSurfaceParam }),
+        path: mockPathParam, rootPath: mockRootPathParam, sha: mockShaParam, terminalInstanceId: mockTerminalInstanceIdParam, sourceSurface: mockSourceSurfaceParam }),
     navigation: createNavigationPropMock({ canGoBack: () => canGoBack }),
     router: { back: routerBackSpy, push: vi.fn(), replace: routerReplaceSpy, setParams: routerSetParamsSpy },
 });
@@ -109,6 +112,38 @@ async function renderScreen(seed?: () => void | Promise<void>, probe?: React.Rea
 }
 async function openReadme() { await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('README.md'), { intent: 'pinned' })); }
 function panel(screen: ScreenResult) { return screen.findByType(detailsPanelType); }
+function sessionFolder(): string {
+    const path = storage.getState().sessions['session-1']?.metadata?.path;
+    if (!path) throw new Error('The Session fixture has no folder');
+    return path;
+}
+async function publishComputer() {
+    await act(async () => publishMachineInventoryForTest(runtime.accountScope!, [createHydratedPlainMachineFixture({
+        id: 'machine-1', accountId: runtime.accountScope!.accountId, machine: { activeAt: Date.now() } })]));
+}
+async function openFileLinkOnPhone(rootPath: string | undefined, computer: 'known' | 'later' = 'known', seed?: () => Promise<void>) {
+    viewport = { width: 390, height: 844, scale: 1, fontScale: 1 };
+    mobileWorkspaceExperience = 'cockpit'; mockServerId = runtime.serverId;
+    mockDetailsParam = 'file'; mockPathParam = 'README.md'; mockRootPathParam = rootPath;
+    if (computer === 'known') await publishComputer();
+    return renderScreen(seed);
+}
+/** A device kept this tab from a time when the Session's folder was not known: its key still names the folder. */
+async function keepTabFromBefore() {
+    const folder = sessionFolder(), { sessions, sessionListRowsByServerId } = storage.getState();
+    await act(async () => storage.setState({ sessions: {}, sessionListRowsByServerId: {} }));
+    await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('README.md', undefined, undefined, { rootPath: folder }), { intent: 'pinned' }));
+    await act(async () => storage.setState({ sessions, sessionListRowsByServerId }));
+    const key = `file-root:${JSON.stringify([folder, 'README.md'])}`;
+    expect(runtime.pane.scopeState?.details.activeTabKey).toBe(key);
+    return key;
+}
+async function expectViewerToStay(key: string) {
+    const viewer = { key, kind: 'pluginDetailsDestination', title: 'README.md',
+        resource: { kind: 'pluginDetailsDestination', destination: { pluginId: 'acme.viewer', localId: 'readme' } } };
+    await act(async () => runtime.pane.replaceDetailsTab(key, viewer, { intent: 'pinned' }));
+    expect(runtime.pane.scopeState?.details.tabs.find(tab => tab.key === key)).toMatchObject(viewer);
+}
 async function splitAndFocusEmptyGroup() {
     await openReadme();
     await act(async () => runtime.pane.splitDetailsGroup?.({ axis: 'horizontal' }));
@@ -121,6 +156,7 @@ beforeEach(() => {
     isFocused = true;
     mockDetailsParam = undefined;
     mockPathParam = undefined;
+    mockRootPathParam = undefined;
     mockShaParam = undefined;
     mockTerminalInstanceIdParam = undefined;
     mockSourceSurfaceParam = undefined;
@@ -177,6 +213,63 @@ describe('/session/[id]/details', () => {
         })]));
         expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:README.md');
         expect(routerBackSpy).not.toHaveBeenCalled();
+    });
+    it.each([['names the Session folder itself', true], ['names no folder', false]] as const)('keeps the viewer a file page put in its tab when the link %s', async (_link, named) => {
+        await openFileLinkOnPhone(named ? sessionFolder() : undefined);
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:README.md');
+        await expectViewerToStay('file:README.md');
+    });
+    it.each(['before', 'after'] as const)('opens a file once on a cold phone whose computer arrives later, with the viewer put in %s that', async when => {
+        const key = 'file:README.md';
+        const openTabs = () => runtime.pane.scopeState?.details.tabs.map(tab => tab.key);
+        await openFileLinkOnPhone(sessionFolder(), 'later');
+        expect(storage.getState().machines['machine-1']).toBeUndefined();
+        expect(openTabs()).toEqual([key]);
+        if (when === 'before') await expectViewerToStay(key);
+        await publishComputer();
+        expect(storage.getState().machines['machine-1']).toBeDefined();
+        if (when === 'after') await expectViewerToStay(key);
+        expect(openTabs()).toEqual([key]);
+        expect(runtime.pane.scopeState?.details.tabs[0]?.kind).toBe('pluginDetailsDestination');
+    });
+    it('shows the tab a device kept from before when it is in front, and not the same file twice', async () => {
+        let kept = '';
+        await openFileLinkOnPhone(sessionFolder(), 'known', async () => { kept = await keepTabFromBefore(); });
+        expect(runtime.pane.scopeState?.details.tabs.map(tab => tab.key)).toEqual([kept]);
+        await expectViewerToStay(kept);
+    });
+    it('opens and closes a tab a device kept from before, and still follows the next link', async () => {
+        let kept = '';
+        const screen = await openFileLinkOnPhone(sessionFolder(), 'known', async () => {
+            kept = await keepTabFromBefore();
+            await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('OTHER.md'), { intent: 'pinned' }));
+        });
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:README.md');
+        await act(async () => { runtime.pane.setActiveDetailsTab(kept); });
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe(kept);
+        const { SessionFileDetailsView } = await import('@/components/sessions/files/views/SessionFileDetailsView');
+        await waitForHomeGovernance(() => expect(screen.findAllByType(SessionFileDetailsView).map(page => page.props)
+            .filter(page => page.openableContentViewer.details.active)).toMatchObject([
+            { filePath: 'README.md', openableContentViewer: { details: { tab: { key: kept } } } }]));
+        mockPathParam = 'OTHER.md';
+        routerMock.resetParams();
+        await screen.update(<><Screen /></>);
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:OTHER.md');
+        await act(async () => runtime.pane.closeDetailsTab(kept));
+        expect(runtime.pane.scopeState?.details.tabs.map(tab => tab.key)).not.toContain(kept);
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:OTHER.md');
+    });
+    it('still goes to another folder when the next link names one, and keeps the viewer there', async () => {
+        const screen = await openFileLinkOnPhone(sessionFolder());
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:README.md');
+        mockRootPathParam = '/somewhere/else';
+        routerMock.resetParams();
+        await screen.update(<><Screen /></>);
+        const key = 'file-root:["/somewhere/else","README.md"]';
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe(key);
+        expect(runtime.pane.scopeState?.details.tabs.find(tab => tab.key === key)?.resource)
+            .toMatchObject({ path: 'README.md', rootPath: '/somewhere/else' });
+        await expectViewerToStay(key);
     });
     it('still restores the URL-selected details tab when split groups already exist', async () => {
         mockDetailsParam = 'file'; mockPathParam = 'README.md';

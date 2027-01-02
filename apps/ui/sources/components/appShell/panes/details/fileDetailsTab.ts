@@ -2,6 +2,7 @@ import type { FileTargetAnchor, WorkspaceFileLinkView } from '@/utils/url/sessio
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import type { StorageState } from '@/sync/store/types';
 import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
@@ -10,21 +11,21 @@ import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs
 import { createRepositoryTreePathMapping } from '@/components/workspaces/files/repositoryTree/repositoryTreePathMapping';
 import type { DetailsTab } from './workspace/detailsWorkspaceTypes';
 
-function readFileDetailsScopeRoot(scopeId?: string): string | null {
-    const state = scopeId ? readRegisteredStorageState() : null;
+function readFileDetailsScopeRoot(scopeId?: string, state = scopeId ? readRegisteredStorageState() : null): string | null {
     if (!state || !scopeId) return null;
     const session = parseSessionPaneScopeId(scopeId);
     const project = parseProjectPaneScopeId(scopeId);
     const ref = project ? resolveWorkspaceRefById(readProjectAccountWorkspaceRefs(state) ?? [], project.workspaceRefId, project.serverId) : null;
-    const scopeRoot = session ? resolveWorkspaceTargetForSessionFromState(state, session.address ?? session.sessionId)?.rootPath
+    // A file keeps its tab while the Session's computer is not loaded yet, or asleep: the folder is the Session's own.
+    const scopeRoot = session ? resolveWorkspaceTargetForSessionFromState(state, session.address ?? session.sessionId, { includeOffline: true })?.rootPath
         : ref?.kind === 'resolved' ? ref.ref.rootPath : null;
     return normalizeWorkspaceRootPathV1(scopeRoot);
 }
 
 /** An explicit base is meaningful only when it differs from the destination's ordinary base. */
-export function resolveFileDetailsRootPath(rootPath: string | undefined, scopeId?: string): string | undefined {
+export function resolveFileDetailsRootPath(rootPath: string | undefined, scopeId?: string, state?: StorageState): string | undefined {
     const root = normalizeWorkspaceRootPathV1(rootPath);
-    return root && root !== readFileDetailsScopeRoot(scopeId) ? root : undefined;
+    return root && root !== readFileDetailsScopeRoot(scopeId, state) ? root : undefined;
 }
 
 /** All direct, routed and Action file placements enter the same pane admission. */
