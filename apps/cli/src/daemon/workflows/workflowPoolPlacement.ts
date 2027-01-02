@@ -1,6 +1,6 @@
-import type { MachinePoolCapacityWaitV1, MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolCapacityWaitV1, MachinePoolWorkflowPlacementChoiceV1 } from '@happier-dev/protocol/machines/pools/v1';
 
-type Choice = MachinePoolResolveResultV1;
+type Choice = MachinePoolWorkflowPlacementChoiceV1;
 type PlacementRequest = Readonly<{
     key: string;
     signal: AbortSignal;

@@ -294,7 +294,7 @@ export type MachinePoolManagedPresetProjectionV1 = z.infer<typeof MachinePoolMan
  * The Home-local selection result. `machineId` alone is returned; the caller binds its own captured
  * `serverId`, because a server cannot manufacture the client's configured Home identity.
  */
-export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
+export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('resolved'),
     poolId: MachinePoolIdV1Schema,
@@ -326,12 +326,6 @@ export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSc
     poolId: MachinePoolIdV1Schema,
     reason: z.enum(['empty', 'no_available_machine', 'maximum_reached', 'presence_unavailable', 'worker_status_unavailable', 'managed_preset_unavailable']),
     code: z.optional(ManagedRefusalCodeV1Schema),
-  }),
-  z.strictObject({
-    kind: z.literal('unavailable'),
-    poolId: MachinePoolIdV1Schema,
-    reason: z.literal('managed_setup_failed'),
-    code: z.string().check(z.minLength(1)),
   }),
 ])));
 export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResultV1Schema>;
@@ -555,8 +549,20 @@ export const MachinePoolWorkflowPlacementInputV1Schema = lazyZodSchema(() => z.d
 ]));
 export type MachinePoolWorkflowPlacementInputV1 = z.infer<typeof MachinePoolWorkflowPlacementInputV1Schema>;
 
+const MachinePoolWorkflowPlacementChoiceV1Schema = lazyZodSchema(() => z.union([
+    MachinePoolResolveResultV1Schema,
+    /** The computer this step had rented could not be set up. Its provider names the code. */
+    z.strictObject({
+        kind: z.literal('unavailable'),
+        poolId: MachinePoolIdV1Schema,
+        reason: z.literal('managed_setup_failed'),
+        code: z.string().check(z.minLength(1)),
+    }),
+]));
+export type MachinePoolWorkflowPlacementChoiceV1 = z.infer<typeof MachinePoolWorkflowPlacementChoiceV1Schema>;
+
 export const MachinePoolWorkflowPlacementResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('selected'), results: z.array(MachinePoolResolveResultV1Schema).check(z.minLength(1)) }),
+    z.strictObject({ kind: z.literal('selected'), results: z.array(MachinePoolWorkflowPlacementChoiceV1Schema).check(z.minLength(1)) }),
     z.strictObject({ kind: z.literal('changed') }),
     z.strictObject({ kind: z.literal('server_shutdown') }),
 ])));

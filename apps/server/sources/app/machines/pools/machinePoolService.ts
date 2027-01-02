@@ -4,7 +4,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import type { Prisma } from "@prisma/client";
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1, MachinePoolWorkflowPlacementInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1, MachinePoolWorkflowPlacementChoiceV1, MachinePoolWorkflowPlacementInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { core } from 'zod/mini';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
@@ -808,7 +808,7 @@ export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCall
     io: MachineDaemonPresenceSocketServer;
     signal: AbortSignal;
 }>): Promise<PoolResult<{ kind: 'changed' } | { kind: 'server_shutdown' }
-    | { kind: 'selected'; results: MachinePoolResolveResultV1[] }>> {
+    | { kind: 'selected'; results: MachinePoolWorkflowPlacementChoiceV1[] }>> {
     const { input, signal } = params;
     const workflowWorker = { runId: input.runId, machineId: input.publisherMachineId };
     const run = await db.automationRun.findFirst({
@@ -830,7 +830,7 @@ export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCall
             requestKeys: input.operation === 'select' ? input.requestKeys : [],
             ...(input.operation === 'wait' ? { wait: { blockers: input.blockers, code: input.code, committed: input.committed, signal } } : {}),
         } satisfies Parameters<typeof resolveMachinePoolComputers>[0];
-        let result = await resolveMachinePoolComputers(placement);
+        let result: PoolResult<MachinePoolWorkflowPlacementChoiceV1[]> = await resolveMachinePoolComputers(placement);
         if (result.ok && input.operation === 'select' && workflowFunding) {
             const index = result.value.findIndex(choice => choice.kind !== 'resolved');
             // A committed allocation is looked up by the same step key even when
