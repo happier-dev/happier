@@ -80,6 +80,7 @@ import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../../workflows/builtins/planWithAPanel.js';
 import { FRESH_OPINIONS_WORKFLOW_V1 } from '../../workflows/builtins/freshOpinions.js';
 import { morningDigest } from '../../workflows/builtins/morningDigest.js';
+import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { ApiTokenGrantV1Schema } from '../../auth/apiTokenGrantSchemaV1.js';
 import { getActionSpec } from '../actionSpecs.js';
@@ -690,9 +691,9 @@ it('refuses locator repair search by another person', async () => {
 });
 
 it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }, { mode: 'plain', scenario: 'suite_engine' }, { mode: 'plain', scenario: 'input_engine' }, { mode: 'plain', scenario: 'child_engine' }, { mode: 'plain', scenario: 'agent_unavailable' },
-  { mode: 'plain', scenario: 'suite_loop' }, { mode: 'plain', scenario: 'suite_loop_reordered' }, { mode: 'plain', scenario: 'suite_branch' }, { mode: 'plain', scenario: 'suite_shared_setup' },
+  { mode: 'plain', scenario: 'suite_loop' }, { mode: 'plain', scenario: 'suite_loop_reordered' }, { mode: 'plain', scenario: 'suite_branch' }, { mode: 'plain', scenario: 'token_suite' }, { mode: 'e2ee', scenario: 'token_suite' }, { mode: 'plain', scenario: 'suite_shared_setup' },
   { mode: 'plain', scenario: 'unreadable_child' }, { mode: 'plain', scenario: 'second_saved_control' },
-  { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' },
+  { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'plain', scenario: 'token_repository' }, { mode: 'e2ee', scenario: 'token_repository' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' },
   { mode: 'e2ee', scenario: 'project_with_owed_team_key' }, { mode: 'plain', scenario: 'suite_loop_rebound' },
   { mode: 'plain', scenario: 'suite_loop_rebound_shared_setup' }, { mode: 'plain', scenario: 'superseded_search' }, { mode: 'plain', scenario: 'superseded_accept' }] as const)(
   'reopens the $mode search for repair $scenario', async ({ mode, scenario: requestedScenario }) => {
@@ -709,19 +710,22 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const childId = '66666666-6666-4666-8666-666666666666';
   const captureBrowserOpen = scenario === 'captured_browser_open' || scenario === 'captured_browser_profile_only';
   const secondControl = scenario === 'second_saved_control' || scenario === 'second_repository_control';
-  const repository = scenario === 'repository_accept' || scenario === 'second_repository_control';
+  const repository = scenario === 'repository_accept' || scenario === 'token_repository' || scenario === 'second_repository_control';
   const repoPath = '.happier/workflows/ledger.yaml';
   const repoRef = `repo:${repoPath}`;
   let repairedDigest = 'a'.repeat(64);
   let digest = 'a'.repeat(64);
   const duplicateLeaf = scenario === 'duplicate_leaf';
+  // A Full token started this suite. Home lets its settled Run start the search, but read no Workflow.
+  const byToken = scenario === 'token_suite' || scenario === 'token_repository';
+  const suiteBranch = scenario === 'suite_branch' || scenario === 'token_suite';
   const reorderedSizes = scenario === 'suite_loop_reordered';
   const loopSuite = scenario === 'suite_loop' || reorderedSizes;
-  const scopedSuiteTest = loopSuite || scenario === 'suite_branch';
+  const scopedSuiteTest = loopSuite || suiteBranch;
   const sharedSetup = scenario === 'suite_shared_setup';
   const suite = scopedSuiteTest || sharedSetup;
   const testScope = loopSuite ? [{ kind: 'iteration' as const, blockId: 'repeat', index: 1 }]
-    : scenario === 'suite_branch' ? [{ kind: 'branch' as const, blockId: 'matrix', branchId: 'second' }] : [];
+    : suiteBranch ? [{ kind: 'branch' as const, blockId: 'matrix', branchId: 'second' }] : [];
   const childOnly = scenario === 'child_only' || scopedSuiteTest;
   const changedChild = scenario === 'changed_child' || scenario === 'removed_child_execution';
   const unreadableChild = scenario === 'unreadable_child';
@@ -787,9 +791,9 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     loopSuite ? { kind: 'loop', id: 'repeat',
       repetition: { kind: 'items', items: { kind: 'literal', value: ['Phone', 'Desktop'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
       body: [testCall] }
-      : scenario === 'suite_branch' ? { kind: 'parallel', id: 'matrix', failurePolicy: 'collect_outcomes',
+      : suiteBranch ? { kind: 'parallel', id: 'matrix', failurePolicy: 'collect_outcomes',
         branches: [{ id: 'first', blocks: [siblingTest] }, { id: 'second', blocks: [testCall] }] } : testCall,
-    ...(scenario === 'suite_branch' ? [] : [siblingTest]),
+    ...(suiteBranch ? [] : [siblingTest]),
   ] }) : duplicateLeaf
     ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [{ kind: 'loop', id: 'repeat',
       repetition: { kind: 'items', items: { kind: 'literal', value: [1, 2] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
@@ -972,11 +976,13 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const startAction = createActionExecutor({ workflowAction });
   const executor = createActionExecutor({
     workflowAction,
+    ...(byToken ? { actionAutomations: createEmptyActionAutomationPortV1() } : {}),
     // The target Machine is an external Action transport. Storage and dispatch above use the Run owner.
     executeOrdinaryChildAction: async ({ actionId, input, context }) => {
       // The transport accepts only the public target, never the accepted Run's fuller workspace facts.
       ExternalActionTargetV1Schema.parse(context.externalActionTarget);
       if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) {
+        if (byToken && context.authority !== 'present_user') return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
         if (repository) return { ok: true, result: { workflow: repoRef, path: repoPath, digest, consent: 'trusted',
           document: { kind: 'happier.workflow', version: 1, definition: saved.definition }, yaml: '' } };
         if (unreadableChild && 'definitionId' in input && input.definitionId === childId) {
@@ -1074,7 +1080,13 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     expect(snapshots.has(searchId)).toBe(true);
     return;
   }
-  const admitted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, { surface: 'cli', authority: 'present_user' });
+  const admitted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, byToken
+    ? { surface: 'api', authority: 'account_automation', externalActionExecutionAuthorization: {
+      v: 1, token: 'suite-start', binding: { serverIdentityId: 'home', accountId: 'account-1', principalId: 'account-1',
+        credentialId: 'token-1', grant: API_TOKEN_FULL_GRANT_V1, custodianAccountId: 'account-1', machineId: 'machine-a',
+        installationId: 'installed-machine', actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: 'suite-start',
+        requestEnvelopeDigest: 'd'.repeat(43), target: { kind: 'machine', machineId: 'machine-a' } } } }
+    : { surface: 'cli', authority: 'present_user' });
   if (scenario === 'agent_unavailable') {
     expect(admitted).toMatchObject({ ok: false, errorCode: 'target_unavailable',
       details: { reason: 'agent_not_installed', agentId: 'codex' } });
@@ -5700,6 +5712,39 @@ definition:
     else expect(outcome).toMatchObject({ ok: false, errorCode: 'run_access_denied', effectAttempted: false,
       details: { reason: 'run_agent_start_not_granted' } });
     expect(admitted).toHaveLength(accepted ? 1 : 0);
+  });
+
+  it.each(['created', 'existing', 'refused'] as const)('tells the host what a %s start leaves for the follow-ups of its Run', async outcome => {
+    const kept = new Map<string, string | undefined>();
+    const root: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'token-root', binding: { serverIdentityId: 'home',
+      accountId: 'account-1', principalId: 'account-1', credentialId: 'token-1', grant: API_TOKEN_FULL_GRANT_V1,
+      custodianAccountId: 'account-1', machineId: 'machine-a', installationId: 'installed-machine',
+      actionId: 'workflow.run.start', requestId: 'token-start', requestEnvelopeDigest: 'd'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        // The computer may claim the Run before this reply arrives.
+        expect(kept.get(runId)).toBe('token-root');
+        if (outcome === 'refused') throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
+        return { kind: outcome, run: runSnapshot().run };
+      } }),
+      keepRunFollowUpContent: ({ runId: admittedRunId, accepted, authorization }) => {
+        expect(accepted.authoredDefinition).toEqual(definition);
+        kept.set(admittedRunId, authorization?.token);
+        return () => { kept.delete(admittedRunId); };
+      },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+        machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const started = owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'inline', definition } }), context: { surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' },
+      callerPermissionMode: 'default', externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target } });
+    if (outcome === 'refused') await expect(started).rejects.toMatchObject({ code: 'run_access_denied' });
+    else await expect(started).resolves.toMatchObject({ admission: outcome });
+    expect([...kept.keys()]).toEqual(outcome === 'created' ? [runId] : []);
   });
 
   it.each(['agent', 'ui', 'signed nested agent'] as const)('admits an unprivileged Wait-only run for a read-only %s caller without widening its stamped ceiling', async scenario => {

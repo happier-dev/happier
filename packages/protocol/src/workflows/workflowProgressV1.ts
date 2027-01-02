@@ -1414,6 +1414,11 @@ export const WorkflowPullRequestPublicationDiagnosticV1Schema = lazyZodSchema(()
 }));
 export type WorkflowPullRequestPublicationDiagnosticV1 = z.infer<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
 
+/** Why an automatic search for a moved control wasn't started. */
+export const WorkflowLocatorRepairSearchDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.string().check(z.regex(/^[a-zA-Z][a-zA-Z0-9_]{0,127}$/)),
+}));
+
 export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-checkpoint.v1'),
   /** A child ended the Workflow by cancelling its work. A Stop of the Workflow itself leaves this absent. */
@@ -1421,6 +1426,7 @@ export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictOb
   /** The number of the protected edit receipt, without any definition bytes. */
   definitionRevision: z.optional(WorkflowRunDefinitionRevisionV1Schema),
   pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
+  locatorRepairSearch: z.optional(WorkflowLocatorRepairSearchDiagnosticV1Schema),
   workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** The chosen Project's clone recipe retained before the Run's configured Sandbox is acquired. */
   runSandboxProjectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),

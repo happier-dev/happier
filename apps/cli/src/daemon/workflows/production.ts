@@ -3451,6 +3451,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }>;
     publicationRecovery?: true;
   }>) => Promise<WorkflowClaimFollowUps | void> | WorkflowClaimFollowUps | void;
+  /** Why this Run's search for a moved control can't start, where that is known before the Run is settled. */
+  readLocatorRepairSearchRefusal?: (accepted: WorkflowAcceptedSnapshotV1) => string | undefined;
   onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void> | void;
   storage?: StorageClient;
   homeReadConnection?: HomeReadConnection;
@@ -5146,6 +5148,26 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (target) pullRequestPublication = params.preparePullRequestPublication({ run, accepted, target, machineAdmission: claim.machineAdmission, signal: claim.storageSignal }, sendPending);
     }
 
+    async function wantsLocatorRepair(result: WorkflowCoordinatorResult, store: DurableWorkflowCoordinatorStore): Promise<boolean> {
+      return result.state === 'failed' && result.reason === WORKFLOW_TESTS_FAILED
+        && accepted.definition.purpose === 'suite' && accepted.definition.automaticLocatorRepair !== false
+        && isWorkflowLocatorRepairSourceEligible(accepted.source, 'executionSeed' in accepted && accepted.executionSeed !== undefined)
+        && await allowsAutomaticLocatorRepair(store);
+    }
+
+    async function readLocatorRepairSearchDiagnostic(result: WorkflowCoordinatorResult, store: DurableWorkflowCoordinatorStore) {
+      const code = params.readLocatorRepairSearchRefusal?.(accepted);
+      if (code === undefined) return undefined;
+      try {
+        return await wantsLocatorRepair(result, store)
+          && (await readAutomaticLocatorRepairOccurrences(claim.runId, accepted, store)).length > 0 ? { code } : undefined;
+      } catch (error) {
+        // The reason is extra; the tests' own result is saved without it.
+        logger.debug('[WORKFLOW] Locator repair search reason unavailable', { runId: claim.runId, errorCode: readAxiosResponseErrorCode(error) ?? readActionErrorCodeV1(error) });
+        return undefined;
+      }
+    }
+
     async function handOverFinishedPublication(run: WorkflowRunSummaryV1, result: WorkflowCoordinatorResult,
       store: DurableWorkflowCoordinatorStore, publicationRecovery = false) {
       const canPublish = isTerminalAutomationRunStateV3(run.state) || run.state === 'interrupted';
@@ -5155,10 +5177,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const publication = canPublish ? pullRequestPublication : undefined;
       if (publicationRecovery && !publication) return result;
       const needsLocatorRepair = !publicationRecovery && run.workflowCustodyState === 'settled'
-        && result.state === 'failed' && result.reason === WORKFLOW_TESTS_FAILED
-        && accepted.definition.purpose === 'suite' && accepted.definition.automaticLocatorRepair !== false
-        && isWorkflowLocatorRepairSourceEligible(accepted.source, 'executionSeed' in accepted && accepted.executionSeed !== undefined)
-        && await allowsAutomaticLocatorRepair(store);
+        && await wantsLocatorRepair(result, store);
       const followUps = await params.onCommittedTransition?.({ run, result,
         ...(needsLocatorRepair ? { locatorRepair: {
           accepted, signal: claim.storageSignal,
@@ -6849,6 +6868,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         && projectWorkflowTerminalCustodySettlement(result.state) === 'settled';
       const discussionRound = await durableStore.readDiscussionRoundProgress();
       const publicationDiagnostic = pullRequestPublication?.readDiagnostic();
+      const locatorRepairSearch = await readLocatorRepairSearchDiagnostic(result, durableStore);
       const settlement = await durableStore.serialized(async () => {
         const {
           endFingerprint: _priorFingerprint,
@@ -6863,6 +6883,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...closingCheckpoint,
             ...(terminalState === 'cancelled' && result.terminalCancellation ? { terminalCancellation: result.terminalCancellation } : {}),
             ...(publicationDiagnostic === undefined ? {} : { pullRequestPublication: publicationDiagnostic }),
+            ...(locatorRepairSearch === undefined ? {} : { locatorRepairSearch }),
             ...(endFingerprint === undefined ? {} : { endFingerprint }),
             ...(committedObservationFingerprint === undefined
               ? {}

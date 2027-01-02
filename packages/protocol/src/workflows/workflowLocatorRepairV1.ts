@@ -129,6 +129,8 @@ const capturedLocatorFields = () => ({
 const locatorRepairCapture = <Extra extends z.core.$ZodShape>(extra: Extra) => z.union([
   z.strictObject({ ...capturedLocatorFields(), ...extra, digest: WorkflowRepositoryDigestV1Schema }),
   z.strictObject({ ...capturedLocatorFields(), ...extra, revision: WorkflowArtifactRevisionV1Schema }),
+  // The version the Run was accepted with, where the Run doesn't record which one that was.
+  z.strictObject({ ...capturedLocatorFields(), ...extra }),
 ]);
 const WorkflowLocatorRepairCaptureV1Schema = lazyZodSchema(() => locatorRepairCapture({}));
 const locatorRepairBrowserFields = () => ({

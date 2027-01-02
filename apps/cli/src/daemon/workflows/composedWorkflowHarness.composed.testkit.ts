@@ -464,6 +464,7 @@ export function workflowDaemonProcess(input: Readonly<{
   readGithubPullRequestForAdmission?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestForAdmission'];
   preparePullRequestPublication?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['preparePullRequestPublication'];
   onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
+  readLocatorRepairSearchRefusal?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readLocatorRepairSearchRefusal'];
   readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   sessionStartup?: WorkflowSessionStartup;
@@ -560,6 +561,7 @@ export function workflowDaemonProcess(input: Readonly<{
     readGithubPullRequestForAdmission: input.readGithubPullRequestForAdmission,
     preparePullRequestPublication: input.preparePullRequestPublication,
     onCommittedTransition: input.onCommittedTransition ?? vi.fn(),
+    readLocatorRepairSearchRefusal: input.readLocatorRepairSearchRefusal,
     onReviewEntered: input.onReviewEntered ?? vi.fn(),
     storage: input.storage as never,
   });

@@ -104,6 +104,7 @@ import {
   WorkflowCheckpointEnvelopeV1Schema,
   WorkflowReviewResultSourceV1Schema,
   WorkflowPullRequestPublicationDiagnosticV1Schema,
+  WorkflowLocatorRepairSearchDiagnosticV1Schema,
   WorkflowDecimalV1Schema,
   WorkflowInvocationRefV1Schema,
   WorkflowReviewFollowUpV1Schema,
@@ -946,6 +947,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
         repeatSettings: typeof WorkflowRunRepeatSettingsV1Schema;
         pullRequestPublication: zMini.ZodMiniOptional<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
+        locatorRepairSearch: zMini.ZodMiniOptional<typeof WorkflowLocatorRepairSearchDiagnosticV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
@@ -963,6 +965,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
         testSelection: zMini.ZodMiniOptional<typeof WorkflowAcceptedTestSelectionV1Schema>;
         repeatSettings: typeof WorkflowRunRepeatSettingsV1Schema;
         pullRequestPublication: zMini.ZodMiniOptional<typeof WorkflowPullRequestPublicationDiagnosticV1Schema>;
+        locatorRepairSearch: zMini.ZodMiniOptional<typeof WorkflowLocatorRepairSearchDiagnosticV1Schema>;
         subject: typeof WorkflowRunAcceptedSubjectV1Schema;
         machineId: typeof WorkflowMachineIdV1Schema;
         executionTarget: typeof WorkflowRunExecutionTargetV1Schema;
@@ -987,6 +990,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
     repeatSettings: WorkflowRunRepeatSettingsV1Schema,
     pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
+    locatorRepairSearch: z.optional(WorkflowLocatorRepairSearchDiagnosticV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,
@@ -1007,6 +1011,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     testSelection: z.optional(WorkflowAcceptedTestSelectionV1Schema),
     repeatSettings: WorkflowRunRepeatSettingsV1Schema,
     pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
+    locatorRepairSearch: z.optional(WorkflowLocatorRepairSearchDiagnosticV1Schema),
     subject: WorkflowRunAcceptedSubjectV1Schema,
     machineId: WorkflowMachineIdV1Schema,
     executionTarget: WorkflowRunExecutionTargetV1Schema,

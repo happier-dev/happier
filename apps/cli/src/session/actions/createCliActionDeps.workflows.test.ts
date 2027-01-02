@@ -16,8 +16,9 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestV2Schema, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { keepRunFollowUpContent, takeRunFollowUpContent } from '@/daemon/workflows/runFollowUpContent';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import * as machineRegistration from '@/daemon/machineIdentity/machineRegistrationStore';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -282,22 +283,28 @@ describe('createCliActionDeps workflow boundary', () => {
       expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     }
   });
-  it.each((['plain', 'e2ee'] as const).flatMap(mode => (['keyless', 'session', 'bare'] as const).flatMap(custody =>
-    (['get', 'invocation', 'automatic'] as const).filter(read => custody !== 'bare' || read !== 'automatic')
-      .map(read => ({ mode, custody, readInvocation: read === 'invocation', readAutomatic: read === 'automatic' })))))(
+  it.each([
+    ...(['plain', 'e2ee'] as const).flatMap(mode => (['keyless', 'session', 'bare'] as const).flatMap(custody =>
+      (['get', 'invocation', 'automatic'] as const).filter(read => custody !== 'bare' || read !== 'automatic')
+        .map(read => ({ mode, custody, readInvocation: read === 'invocation', readAutomatic: read === 'automatic' })))),
+    // The follow-up of a settled Run, after the token start that admitted it has ended.
+    ...(['token start kept', 'token start ended'] as const).map(custody => ({ mode: 'e2ee' as const, custody, readInvocation: false, readAutomatic: false })),
+  ])(
     'opens signed requester Workflow content only with its admitted custody ($mode, $custody, invocation=$readInvocation, automatic=$readAutomatic)', async ({ mode, custody, readInvocation, readAutomatic }) => {
     const channel = custody === 'session' ? await createRequesterCurrentnessSocketHarness() : null;
     onTestFinished(async () => { await channel?.close(); });
     const runId = '11111111-1111-4111-8111-111111111111';
     const recordId = '33333333-3333-4333-8333-333333333333';
     const rootId = '44444444-4444-4444-8444-444444444444';
-    const actionId = readAutomatic ? 'machines.command.run' : readInvocation ? 'workflow.run.invocations.get' : 'workflow.run.get';
+    const followUp = custody === 'token start kept' || custody === 'token start ended';
+    const actionId = followUp ? WORKFLOW_RUN_START_ACTION_ID_V1 : readAutomatic ? 'machines.command.run' : readInvocation ? 'workflow.run.invocations.get' : 'workflow.run.get';
     const machineId = 'machine-1';
     const home = 'https://keyless-workflow-requester.test';
     const identity = createMachineInstallationIdentityFixture();
     const privateKey = Buffer.from(identity.privateKeyBase64, 'base64url');
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'keyless-requester-root', binding: {
-      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: 'requester',
+      accountId: 'requester', ...(followUp ? { principalId: 'requester', credentialId: '00000000-0000-4000-8000-000000000042',
+        grant: API_TOKEN_FULL_GRANT_V1 } : { authentication: { kind: 'account', tokenEpoch: 1 } }), custodianAccountId: 'requester',
       serverIdentityId: 'requester-home', machineId, installationId: identity.installationId,
       actionId, requestId: 'requester-get', requestEnvelopeDigest: 'a'.repeat(43),
       accountEncryptionMode: mode, target: { kind: 'machine', machineId,
@@ -317,7 +324,7 @@ describe('createCliActionDeps workflow boundary', () => {
     // bare root (no custody, no projection) must never borrow the receiver's
     // material, even when that material could open or seal the content.
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'installed-other-account' })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const,
-      secret: new Uint8Array(32).fill(custody === 'session' ? 19 : 20) } };
+      secret: new Uint8Array(32).fill(custody === 'session' || followUp ? 19 : 20) } };
     const requesterCredentials = { token: 'admitted-requester-account', encryption: mode === 'plain' ? null
       : { type: 'legacy' as const, secret: new Uint8Array(32).fill(20) } };
     const material = createAutomationAccountEncryptionMaterialSnapshotV1({ ...requesterCredentials,
@@ -357,7 +364,7 @@ describe('createCliActionDeps workflow boundary', () => {
       },
     }));
     const run = WorkflowRunSummaryV1Schema.parse({ id: runId, ownerAccountId: 'requester', sourceArtifactId: null,
-      visibleTeamId: null, origin: { kind: 'direct' }, state: readAutomatic ? 'succeeded' : 'cancelled', revision: 1, machineId,
+      visibleTeamId: null, origin: { kind: 'direct' }, state: followUp ? 'failed' : readAutomatic ? 'succeeded' : 'cancelled', revision: 1, machineId,
       workflowCustodyState: 'settled', originDeliveryAckRevision: null, attentionRequired: false, failureUnseen: false,
       invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
@@ -427,6 +434,27 @@ describe('createCliActionDeps workflow boundary', () => {
           attribution: { serverId: 'requester-profile', accountId: 'requester', machineId,
             installationId: identity.installationId } } });
       if (!authorization) throw new Error('session_custody_projection_required');
+    }
+    if (followUp) {
+      const copyRoot = (from: NonNullable<typeof authorization>) => Object.defineProperties({ ...from }, Object.getOwnPropertyDescriptors(from));
+      const start = copyRoot(authorization);
+      const request = new AbortController();
+      const admitted = await prepareApiTokenDeploymentAccountProjection(start, request.signal,
+        { openedOwnAccountRoot: { encryption: { type: 'legacy', secret: new Uint8Array(32).fill(20) } } });
+      if (custody === 'token start kept') keepRunFollowUpContent(machineId, { runId, authorization: start,
+        accepted: { machineId, definition: { ...definition, purpose: 'suite' } } });
+      admitted?.dispose();
+      request.abort();
+      const kept = takeRunFollowUpContent(runId);
+      onTestFinished(() => kept?.dispose());
+      const opened = await kept?.open(runId, copyRoot(authorization));
+      const searched = await deps.workflowAction!({ actionId: WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
+        input: { runId, occurrences: [recordId] }, context: { surface: 'api', authority: 'account_automation',
+          externalActionTarget: root.binding.target, externalActionExecutionAuthorization: opened?.authorization ?? start } });
+      // The installed sign-in holds another key. An opened inline source is refused for what it is.
+      expect(searched).toMatchObject(custody === 'token start kept' ? { ok: false, errorCode: 'source_unavailable' }
+        : { ok: false, errorCode: 'content_unavailable', failureCause: { errorCode: 'encryption_material_unavailable' } });
+      return;
     }
     const context = { surface: 'cli' as const, externalActionTarget: root.binding.target, externalActionExecutionAuthorization: authorization };
     const originalAuthorization = context.externalActionExecutionAuthorization;

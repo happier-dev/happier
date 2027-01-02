@@ -61,6 +61,7 @@ import { createWorkflowActorConsentPortV1, readWorkflowTriggerSessionCapabilitie
 import type { WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { createCommittedInputTypeDeps } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, projectWorkflowOriginRoleSelection } from './workflowMaterializationHost';
+import { keepRunFollowUpContent } from '@/daemon/workflows/runFollowUpContent';
 import type { createWorkflowApprovedOperationReader } from '@/daemon/workflows/workflowApprovedOperation';
 import { createCredentialedWorkflowRunEncryptionResolver, createWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
 import { createWorkflowActionContextResolver, createWorkflowActionReplayPolicyReader, createWorkflowActionReplayStartContextReader } from '@/daemon/workflows/workflowActionContext';
@@ -852,6 +853,7 @@ export function createCliWorkflowFamily(
           ...(params.runtimeActionMachineId && params.externalActionMachineInstallationId ? { hostExecutionTarget: {
             machineId: params.runtimeActionMachineId, installationId: params.externalActionMachineInstallationId,
           } } : {}),
+          keepRunFollowUpContent: admitted => keepRunFollowUpContent(params.runtimeActionMachineId, admitted),
           // A Session's Run keeps acting with that Session's admitted requester after its Turn ends.
           ...(params.workflowRequesterCustody ? { workflowRequesterCustody: params.workflowRequesterCustody }
             : sessionRequester ? { workflowRequesterCustody: {

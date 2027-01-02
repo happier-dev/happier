@@ -83,6 +83,7 @@ import { evaluateApiTokenGrantV1, isApiTokenGrantActionAllowedV1 } from '@happie
 import { readApiTokenGrantDenialMessageV1 } from '@happier-dev/protocol/auth/apiTokenGrantDenialReasonV1';
 import { readWorkflowTokenApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createWorkflowRequesterCustody } from './requesterCustody';
+import { readRunFollowUpContentRefusal, type RunFollowUpContent } from './runFollowUpContent';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { createCredentialedWorkflowMaterializationHostV1, createRunMachineCheck, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
@@ -477,6 +478,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       homeReadConnection?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['homeReadConnection'];
       /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
       homeMadeOwnComputer?: true;
+      /** What this claim's own token start was admitted with. The claim's owner disposes it after the follow-ups. */
+      followUpContent?: RunFollowUpContent;
       copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
@@ -752,12 +755,15 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition']
       >>[0]) => {
         if (!locatorRepair) return;
+        let opened: Awaited<ReturnType<RunFollowUpContent['open']>> | undefined;
         try {
           const occurrences = await locatorRepair.readOccurrences();
           if (occurrences.length === 0) return;
           const context = await buildActionContext(workflowRunFollowUpActionExecution({ run, ...locatorRepair }));
+          opened = await input.followUpContent?.open(run.id, context.externalActionExecutionAuthorization, locatorRepair.signal);
           const result = await actionExecutor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, { runId: run.id, occurrences }, {
-            ...context, actionRequestId: workflowLocatorRepairSearchRunIdV1(run.id), refuseOnApprovalRequired: true,
+            ...context, ...(opened ? { externalActionExecutionAuthorization: opened.authorization } : {}),
+            actionRequestId: workflowLocatorRepairSearchRunIdV1(run.id), refuseOnApprovalRequired: true,
           });
           if (!result.ok) throw createActionExecuteFailureError(result);
         } catch (error) {
@@ -768,7 +774,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           logger.warnLocalFile('[WORKFLOW] Automatic locator repair unavailable', {
             runId: run.id, code: failure?.errorCode ?? cause.errorCode, reason,
           });
-        }
+        } finally { opened?.dispose(); }
       };
       const preparePullRequestPublication = createWorkflowPullRequestPublisher({
         webappUrl: configuration.webappUrl, serverId, prepare: actionExecutor.prepare, restricted: pressed !== undefined,
@@ -788,6 +794,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             installationId: input.installationIdentity.installationId },
         } : {}),
         preparePullRequestPublication,
+        readLocatorRepairSearchRefusal: accepted => readRunFollowUpContentRefusal(accepted, input.followUpContent),
         onCommittedTransition: async transition => {
           if (!transition.publicationRecovery) {
             try {

@@ -513,6 +513,8 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
   const { createProductionDaemonWorkflowRuntime } = await import('@/daemon/workflows/daemonRuntime');
   const { artifactReadResponse } = await import('@/testkit/http/artifactHome');
   const { retainWorkflowRequesterCredentials } = await import('@/daemon/workflows/requesterCustody');
+  const { keepRunFollowUpContent, takeRunFollowUpContent } = await import('@/daemon/workflows/runFollowUpContent');
+  const { createTokenStartRoot, openTokenStart } = await import('@/daemon/workflows/runFollowUpContent.testkit');
   const { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1 } =
     await import('@happier-dev/protocol/workflows/workflowLocatorRepairV1');
   const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
@@ -543,7 +545,7 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
       capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeServerIdentityId } },
     }),
     accountSettings: { actionsSettingsV1: setActionApprovalOverride({
-      settings: normalizeActionsSettingsV1({}), actionId: 'browser.automation.click', surface: 'agent', approvalRequired: false,
+      settings: normalizeActionsSettingsV1({}), actionId: 'browser.automation.click', surface: scenario === 'full token' ? 'api' : 'agent', approvalRequired: false,
     }) },
   });
   config.reloadConfiguration();
@@ -792,6 +794,16 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
   vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
   let readRequester: (() => unknown) | undefined;
   let coordinateAgain: (() => Promise<CoordinationResult>) | undefined;
+  let claimedContent: ReturnType<typeof takeRunFollowUpContent>;
+  // What a start left for this Run belongs to its claim until the search has been asked for.
+  const startedElsewhere = await openTokenStart();
+  keepRunFollowUpContent(machineId, { runId, authorization: startedElsewhere.authorization, accepted: { machineId, definition } });
+  startedElsewhere.endRequest();
+  const claimKeepsContent = async () => {
+    const opened = await claimedContent?.open(runId, createTokenStartRoot());
+    opened?.dispose();
+    return Boolean(opened);
+  };
   const agentIsolation = { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) };
   const bootstrap = createDaemonMachineBootstrapRuntime({ api, credentials: installed, controlPort: 43129, requesterServerId: serverId,
     resolveCurrentServerIdentityId: () => homeServerIdentityId, agentIsolation, runtimeId: 'workflow-repair',
@@ -807,6 +819,7 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
       expect(input.runCredentials.credentials.token).toBe(credentials.token);
       expect(input.requesterWorkAttributionV1?.accountId).toBe(accountId);
       readRequester = () => input.savedSecretOperationContext?.readSnapshot();
+      claimedContent = input.followUpContent;
       const runtime = createProductionDaemonWorkflowRuntime({ credentials: input.runCredentials.credentials, accountId, serverId });
       const coordinate = runtime.createCoordinatorForMachine({ ...input, serverIdentityId: homeServerIdentityId,
         browserRuntimeActionExecute: async ({ input }) => {
@@ -896,6 +909,8 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
   ), { timeout: 5000 });
   expect(searchAdmission).toBe(tokenRoot?.token ?? `Bearer ${credentials.token}`);
   expect(readRequester?.()).toBeTruthy();
+  expect(takeRunFollowUpContent(runId)).toBeUndefined();
+  expect(await claimKeepsContent()).toBe(true);
   if (scenario === 'refused') {
     expect(red.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
     expect(warnings).toHaveBeenCalledWith('[WORKFLOW] Pull request publication failed', { runId, code: 'github_forbidden' });
@@ -917,6 +932,7 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
     expect(search.acceptedEnvelope()).not.toBeNull();
     expect(readRequester?.()).toBeNull();
   });
+  await vi.waitFor(async () => expect(await claimKeepsContent()).toBe(false));
   const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
     mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: searchRunId },
     envelope: parseWorkflowStoredContentEnvelopeV1(search.acceptedEnvelope()!),

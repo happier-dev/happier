@@ -4,6 +4,8 @@ import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/
 import { reloadConfiguration } from '@/configuration';
 import { startAutomationWorker } from './automationWorker';
 import { createWorkflowRunRecoveryReader } from '../workflows/recovery';
+import { keepRunFollowUpContent, takeRunFollowUpContent } from '../workflows/runFollowUpContent';
+import { openTokenStart } from '../workflows/runFollowUpContent.testkit';
 import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '../workflows/workflowRunStorageClient';
 
 afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
@@ -14,14 +16,21 @@ async function startRecoveryWorker() {
     let storageResponse: ServerResponse | undefined;
     const storageOperations: unknown[] = [];
     const recoveryOutcomes: string[] = [];
+    const runStates = new Map<string, string>();
     const server = createServer((request, response) => {
         response.setHeader('Content-Type', 'application/json');
         const url = new URL(request.url ?? '/', 'http://fixture');
         if (url.pathname === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
-            storageResponse = response;
             let body = '';
             request.on('data', chunk => { body += String(chunk); });
-            request.on('end', () => { storageOperations.push(JSON.parse(body)); });
+            request.on('end', () => {
+                const operation = JSON.parse(body) as { operation: string; runId: string };
+                storageOperations.push(operation);
+                if (operation.operation !== 'get') { storageResponse = response; return; }
+                const state = runStates.get(operation.runId);
+                response.statusCode = state ? 200 : 503;
+                response.end(JSON.stringify(state ? { run: { id: operation.runId, state, revision: 2 } } : { error: 'storage_unavailable' }));
+            });
         } else if (url.pathname === '/v3/automations/worker/assignments') {
             response.end(JSON.stringify({
                 assignments: [],
@@ -61,7 +70,7 @@ async function startRecoveryWorker() {
     });
     await worker.resume();
     return {
-        worker, storageOperations, recoveryOutcomes,
+        worker, storageOperations, recoveryOutcomes, runStates,
         storageClosed: () => storageResponse?.destroyed === true,
         releaseRecovery: () => storageResponse?.end(JSON.stringify({ candidates: [] })),
         async close() {
@@ -107,6 +116,34 @@ describe('Automation worker Workflow recovery', () => {
             await owner.worker.stop();
             await vi.waitFor(() => expect(owner.storageClosed()).toBe(true));
             await vi.waitFor(() => expect(owner.recoveryOutcomes).toEqual(['completed', 'cancelled']));
+        } finally { await owner.close(); }
+    });
+
+    it('drops the kept content of a Run that ended before its claim, and the rest when the worker stops', async () => {
+        const owner = await startRecoveryWorker();
+        const start = await openTokenStart();
+        const [stopped, stoppedOffline, unread, waiting] = ['stopped-run', 'stopped-offline-run', 'unread-run', 'waiting-run'] as const;
+        const keep = (runId: string) => keepRunFollowUpContent(machineId, { runId, authorization: start.authorization,
+            accepted: { machineId, definition: { purpose: 'suite' } } });
+        const readIds = () => owner.storageOperations.map(operation => (operation as { runId?: string }).runId);
+        try {
+            for (const runId of [stopped, stoppedOffline, unread, waiting]) keep(runId);
+            for (const runId of [stopped, stoppedOffline]) owner.runStates.set(runId, 'cancelled');
+            owner.runStates.set(waiting, 'queued');
+            // Home sends this computer no Run update for a queued Run's Stop, only the changed Run.
+            await owner.worker.catchUp([stopped, 'another-run'], { automationIds: [], definitionIds: [] });
+            await vi.waitFor(() => expect(keep(stopped)).toBeDefined());
+            expect(readIds()).toEqual([stopped]);
+            // After a reconnect it names no Run, so every kept one is checked.
+            await owner.worker.catchUp();
+            await vi.waitFor(() => expect(takeRunFollowUpContent(stoppedOffline)).toBeUndefined());
+            expect(readIds().slice(1).sort()).toEqual([stopped, stoppedOffline, unread, waiting].sort());
+            const claimed = takeRunFollowUpContent(unread);
+            expect(claimed).toBeDefined();
+            claimed?.dispose();
+            start.endRequest();
+            await owner.worker.stop();
+            expect(takeRunFollowUpContent(waiting)).toBeUndefined();
         } finally { await owner.close(); }
     });
 });

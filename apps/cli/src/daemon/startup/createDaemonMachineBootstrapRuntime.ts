@@ -68,6 +68,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { projectDaemonRequesterWorkAttribution, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import { createWorkflowRunMachineTransport } from '../workflows/workflowMachineTransport';
 import { retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../workflows/requesterCustody';
+import { takeRunFollowUpContent, type RunFollowUpContent } from '../workflows/runFollowUpContent';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { WorkflowSessionStartup } from '../workflows/sessionStepExecutor';
 import { WorkflowSessionCompositionError } from '../workflows/workflowConversation';
@@ -391,6 +392,7 @@ export function createDaemonMachineBootstrapRuntime(
       machineId: string;
       homeReadConnection?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['homeReadConnection'];
       homeMadeOwnComputer?: true;
+      followUpContent?: RunFollowUpContent;
       copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: WorkflowSessionStartup;
@@ -1192,7 +1194,10 @@ export function createDaemonMachineBootstrapRuntime(
               invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
             runActionOperation: request => automationApiMachine.runActionOperation(request),
           });
+          // Only the claim of this exact Run takes what its own start kept.
+          const followUpContent = takeRunFollowUpContent(claim.runId);
           const releaseRequester = async () => {
+            followUpContent?.dispose();
             try {
               await requesterTransport.dispose();
             } catch {
@@ -1236,6 +1241,7 @@ export function createDaemonMachineBootstrapRuntime(
                 await releaseCompletedWorkflowRuns(transition);
               },
               runCredentials,
+              ...(followUpContent ? { followUpContent } : {}),
               ...(copyScheduledProjectFiles ? { copyScheduledProjectFiles } : {}),
               savedSecretOperationContext,
               ...(selectedAttribution ? { requesterWorkAttributionV1: selectedAttribution } : {}),

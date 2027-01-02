@@ -1221,6 +1221,10 @@ export type WorkflowAccountRunActionDeps = Readonly<{
     retire: (input: Readonly<{ scopeId: string; machineId: string; machineInstallationId?: string }>,
       options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
   }>;
+  /** Told the accepted Run just before its admission, so the host can keep what the Run's follow-ups need.
+   * The returned release runs when this start created no Run. */
+  keepRunFollowUpContent?: (admitted: Readonly<{ runId: string; accepted: WorkflowAcceptedSnapshotV1;
+    authorization?: ActionExecutorContext['externalActionExecutionAuthorization'] }>) => (() => void) | undefined;
   acquireWorkflowPlacement?: ActionExecutorDeps['acquireWorkflowPlacement'];
   resolveAccountId: (signal?: AbortSignal) => Promise<string>;
   resolveSubjectServerId?: (signal?: AbortSignal) => Promise<string | null>;
@@ -3645,9 +3649,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const requesterScope = { scopeId: input.runId, machineId: accepted.machineId };
       await deps.workflowRequesterCustody?.retain(requesterScope);
       let result: Readonly<Record<string, unknown>>;
+      let releaseFollowUpContent: (() => void) | undefined;
       try {
         const callerAuthorization = context.externalActionExecutionAuthorization;
         const binding = callerAuthorization?.binding;
+        releaseFollowUpContent = deps.keepRunFollowUpContent?.({ runId: input.runId, accepted,
+          ...(callerAuthorization ? { authorization: callerAuthorization } : {}) });
         const grant = context.externalActionCredential?.grant ?? (binding && !('authentication' in binding) ? binding.grant : undefined);
         const lookupSource = accepted.source.kind === 'repo'
           && (enc.witness.mode === 'plain' || enc.material !== undefined)
@@ -3686,6 +3693,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           publisherMachineId: requesterScope.machineId,
         }));
       } catch (error) {
+        releaseFollowUpContent?.();
         const responseCode = (error as { response?: { data?: { error?: unknown } } })?.response?.data?.error;
         const errorCode = (error as { code?: unknown })?.code;
         if (responseCode === 'currentness_conflict' || errorCode === 'currentness_conflict') {
@@ -3713,6 +3721,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
       }
+      if (result.kind !== 'created') releaseFollowUpContent?.();
       if (reviewedSources && requesterConfirmation) await deps.approveRepositoryReview?.(reviewedSources, context);
       const run = WorkflowRunSummaryV1Reader.parse(result.run);
       return WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...run,
@@ -6077,6 +6086,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const errorCode = failureCause.errorCode ?? 'action_failed';
       return { ok: false as const, errorCode, error: errorCode, failureCause };
     };
+    // Home lets a token's Run read no Workflow once it is settled. The Run holds the version it ran; Accept reads the current one.
+    const startBinding = context.externalActionExecutionAuthorization?.binding;
+    const keepsAcceptedVersion = startBinding !== undefined && 'credentialId' in startBinding
+      && startBinding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
     const readDefinition = async (request: typeof targets[number]['request']) => {
       const result = await child(WORKFLOW_DEFINITION_GET_ACTION_ID_V1, request, placement);
       if (!result.ok) throw createActionExecuteFailureError(result);
@@ -6102,6 +6115,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
       const captures = await Promise.allSettled(targets.map(async (item, index) => {
+        const binding = bindings[index];
+        const capture = { occurrence: item.occurrence, definitionRef: item.definitionRef, leafId: item.target.leafId,
+          oldLocator: item.target.locator,
+          ...(binding === undefined ? {} : readLocatorRepairBrowserCapture(item.row, browserRows.get(binding) ?? [])) };
+        const originalDigest = accepted.repositoryDigests?.[item.definitionRef]
+          ?? (source.kind === 'repo' && item.definitionRef === root ? source.digest : undefined);
+        const originalRevision = (source.kind === 'saved' || source.kind === 'automation') && item.definitionRef === root
+          ? source.revision : undefined;
+        if (keepsAcceptedVersion) {
+          if (!item.authoredFingerprint) throw workflowError('content_unavailable');
+          return { ...capture, ...(originalDigest !== undefined ? { digest: originalDigest }
+            : originalRevision !== undefined ? { revision: originalRevision } : {}) };
+        }
         let reading = reads.get(item.definitionRef);
         if (!reading) {
           reading = readDefinition(item.request);
@@ -6111,10 +6137,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const { target } = item;
         const digest = 'digest' in definition ? definition.digest : undefined;
         const revision = 'revision' in definition ? definition.revision : undefined;
-        const originalDigest = accepted.repositoryDigests?.[item.definitionRef]
-          ?? (source.kind === 'repo' && item.definitionRef === root ? source.digest : undefined);
-        const originalRevision = (source.kind === 'saved' || source.kind === 'automation') && item.definitionRef === root
-          ? source.revision : undefined;
         const authored = 'document' in definition ? definition.document.definition : definition.definition;
         const currentTarget = readWorkflowLocatorRepairTargetV1(authored, {}, target.path, 'selector_not_found');
         if (!currentTarget || !item.authoredFingerprint
@@ -6126,10 +6148,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           || (originalRevision !== undefined && !sameStrictJsonValue(originalRevision, revision))) {
           throw workflowError('currentness_conflict');
         }
-        const binding = bindings[index];
-        return { occurrence: item.occurrence, definitionRef: item.definitionRef, leafId: target.leafId, oldLocator: target.locator,
-          ...(digest !== undefined ? { digest } : { revision }),
-          ...(binding === undefined ? {} : readLocatorRepairBrowserCapture(item.row, browserRows.get(binding) ?? [])) };
+        return { ...capture, ...(digest !== undefined ? { digest } : { revision }) };
       }));
       context.signal?.throwIfAborted();
       const captured = captures.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
@@ -7020,6 +7039,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...projectAcceptedContext(accepted, accountId),
           ...(repeatSettings === undefined ? {} : { repeatSettings }),
           ...(checkpoint?.pullRequestPublication === undefined ? {} : { pullRequestPublication: checkpoint.pullRequestPublication }),
+          ...(checkpoint?.locatorRepairSearch === undefined ? {} : { locatorRepairSearch: checkpoint.locatorRepairSearch }),
         },
         ...(args.input.includeTriggerEventValues && accepted.triggerEventValues?.length
           ? { triggerEventValues: accepted.triggerEventValues } : {}),

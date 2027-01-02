@@ -31,6 +31,7 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { invalidateActiveAutomationRun } from './automationRunInvalidation';
+import { releaseEndedRunFollowUpContent, releaseUnclaimedRunFollowUpContent } from '../workflows/runFollowUpContent';
 import { createWorkflowCleanupStop, type WorkflowCleanupStop } from '../workflows/workflowCleanupStop';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { RetainedArmedWorkflowCustody } from '../workflows/retainedArmedWorkflow';
@@ -581,6 +582,7 @@ export function startAutomationWorker(params: {
     if (!stopped) {
       stopped = true;
       cancelAssignmentRead();
+      releaseUnclaimedRunFollowUpContent();
       workerCancellation.abort();
       unsubscribeAdmission?.();
       sourceObservers.clear();
@@ -1211,6 +1213,10 @@ export function startAutomationWorker(params: {
       const active = activeExecutions.get(runId);
       return active && !active.materialWorkReleased && !active.controller.signal.aborted;
     })) return;
+    void releaseEndedRunFollowUpContent({ token: params.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      signal: workerCancellation.signal }, changedRunIds).catch(error => {
+      if (!stopped) logAutomationWarn('Kept Workflow follow-up content could not be checked', error);
+    });
     // Installed assignment recovery must start even when requester Run custody is unavailable.
     // Resume already starts this read. Exact feed changes reconcile their own rows.
     const installedAssignments = assignmentRead ?? (!changes || assignmentReadFailed

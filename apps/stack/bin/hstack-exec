@@ -863,7 +863,7 @@ run_there() {
   [ -z "$large" ] || size=large brief=''
   # Playwright starts its browsers with their sandbox, which some computers do not allow. So do the tests of the daemon's own
   # browser and two journeys: on 31 December 2026 one of them was red there after four minutes, each time.
-  browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui|browser/sidecar/[A-Za-z]+\.(integration|slow)\.|reviewTryIt|browserAutomationProducer ]] || browser=browser
+  browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui|browser/sidecar/[A-Za-z]+\.(integration|slow)\.|reviewTryIt|browserAutomationProducer|tokenSuiteRepairSearch ]] || browser=browser
   needs=${docker:--}$browser${arch:+,$arch}
   # A controller with explicit places can take isolated runs in its worker checkout: focused tests in a small one, tests and
   # type checks in a large one. It starts no browser or container and builds no package.

@@ -589,7 +589,8 @@ it.each([
 
 it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test', 'App repair off',
   'unbound inline', 'App saved step changed', 'a suite continues after a failed nested suite',
-  'a Workflow continues after a failed suite', 'a Workflow stops after a failed suite'] as const)(
+  'a Workflow continues after a failed suite', 'a Workflow stops after a failed suite',
+  'the search can\'t start', 'the search can\'t start and one read fails'] as const)(
   'uses the schema-checked repair transport when %s', async scenario => {
   const {
     WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
@@ -597,7 +598,7 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   } = await import('@happier-dev/protocol/actions/actionIds');
   const { openWorkflowProgressStoredEnvelopeV1 } = await import('@happier-dev/protocol');
   const { ExternalActionTargetV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
-  const { WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionUpdateRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+  const { WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionUpdateRequestV1Schema, WorkflowRunGetResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
   const { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
   const { createHappierActionIngressExecutor } = await import('@/agent/permissions/happierActionPermission');
   const { enqueueWorkflowSessionInput } = await import('./stepExecution');
@@ -751,6 +752,32 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
       definition: { ...saved.definition, defaults: { agentTarget }, automaticLocatorRepair: scenario !== 'App repair off' } }
     : { kind: 'saved', definitionId: startedDefinitionId, revision: saved.revision },
     executionTarget: { kind: 'session' } });
+  if (scenario === 'the search can\'t start' || scenario === 'the search can\'t start and one read fails') {
+    const store = stores.get(runId)!;
+    let failNextRead = false;
+    await expect(execute(runId, {
+      readLocatorRepairSearchRefusal: () => {
+        failNextRead = scenario === 'the search can\'t start and one read fails';
+        return 'encryption_material_unavailable';
+      },
+      storage: { ...store, execute: async (operation, options) => {
+        if (failNextRead && operation.operation === 'invocations.list') {
+          failNextRead = false;
+          throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });
+        }
+        return await store.execute(operation, options);
+      } },
+    })).resolves.toMatchObject({ state: 'failed', reason: WORKFLOW_TESTS_FAILED });
+    expect(failNextRead).toBe(false);
+    expect(store.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed', workflowCustodyState: 'settled' });
+    const ended = await executor.execute('workflow.run.get', { runId }, context);
+    expect(ended, JSON.stringify(ended)).toMatchObject({ ok: true });
+    const shown = ended.ok ? WorkflowRunGetResultV1Schema.parse(ended.result).acceptedContext : undefined;
+    if (scenario === 'the search can\'t start') {
+      expect(shown).toMatchObject({ locatorRepairSearch: { code: 'encryption_material_unavailable' } });
+    } else expect(shown).not.toHaveProperty('locatorRepairSearch');
+    return;
+  }
   const automatic: { occurrences?: string[]; started?: Awaited<ReturnType<typeof executor.execute>> } = {};
   await expect(execute(runId, { onCommittedTransition: async transition => {
     automatic.occurrences = await transition.locatorRepair?.readOccurrences();
