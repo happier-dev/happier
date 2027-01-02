@@ -36,7 +36,7 @@ export type AuthorizedSessionModelTransitionTarget = Readonly<{
   connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
   /** Custody actually opened by the native runtime, distinct from native auth. */
   readAppliedTeamCredentialModel?: () => TeamCredentialProviderModelSelectionV1 | null | undefined;
-  revalidateBeforeEffect: () => Promise<boolean>;
+  revalidateBeforeEffect: (signal?: AbortSignal) => Promise<boolean>;
 }>;
 
 export type SessionAppliedModelTransitionTarget = Readonly<
@@ -75,6 +75,7 @@ export type SessionModelTransitionApplyResult =
 export type SessionModelTransitionRestart = Readonly<{
   required: boolean;
   run: () => Promise<void>;
+  signal?: AbortSignal;
   handOverUnsentInput?: (wait: () => Promise<boolean>) => Promise<void>;
 }>;
 
@@ -424,6 +425,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   authorize: (
     selection: ProviderBoundModelRef,
     callerInputConstraints?: CallerInputConstraintsV1,
+    signal?: AbortSignal,
   ) => Promise<AuthorizedSessionModelTransitionTarget>;
   publishIntent: (
     selection: SessionModelRef,
@@ -874,11 +876,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
   const targetAuthorizationStillCurrent = async (
     target: AuthorizedSessionModelTransitionTarget,
+    signal?: AbortSignal,
   ): Promise<Readonly<{ current: boolean; failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
     if (target.selection.providerConnectionId === null && target.providerBinding === null) return { current: true };
     if (typeof target.revalidateBeforeEffect !== 'function') return { current: false };
     try {
-      return { current: await target.revalidateBeforeEffect() };
+      return { current: await target.revalidateBeforeEffect(signal) };
     } catch (error) {
       return { current: false, failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
     }
@@ -1011,7 +1014,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       ));
       return true;
     }
-    if (proposal.superseded) {
+    if (proposal.superseded || proposal.restartRuntime?.signal?.aborted) {
       await settleBeforeRuntimeEffect(proposal, failure(
         'superseded',
         activeTarget.selection,
@@ -1600,7 +1603,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             && sameTeamResourceBinding(explicitModel.ref, activeTeam)
             && sameSelection(activeTarget.selection, proposal.selection))
           || carriesOpenedSelection ? activeTarget
-          : await params.authorize(proposal.selection, proposal.callerInputConstraints);
+          : await params.authorize(proposal.selection, proposal.callerInputConstraints, proposal.restartRuntime?.signal);
       }
       if (leavesConnectedAccountForNative && canReopenOnOwnSignIn) {
         target = { ...target, policy: 'restart_session' };
@@ -1791,7 +1794,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if (target !== admittedLiveTarget && target.policy !== 'restart_session'
       && (target.selection.providerConnectionId !== null || target.providerBinding !== null)) {
       const authorizationStillCurrent =
-        await targetAuthorizationStillCurrent(target);
+        await targetAuthorizationStillCurrent(target, proposal.restartRuntime?.signal);
       if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
       if (!authorizationStillCurrent.current) {
         try {

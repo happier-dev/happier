@@ -149,7 +149,10 @@ export async function replacePrivateBearerFile(input: Readonly<{
  * handles; anything else — including a dangling symbolic link, whose target
  * resolution fails with `ENOENT` too — is a refusal, never an absence.
  */
-export async function readPrivateBearerFile(path: string): Promise<string> {
+export async function readPrivateBearerFile(
+  path: string,
+  options?: Pick<ProtectedLocalStateOptions, 'atomicSnapshot'>,
+): Promise<string> {
   try {
     await lstat(path);
   } catch (error) {
@@ -157,7 +160,7 @@ export async function readPrivateBearerFile(path: string): Promise<string> {
     throw new Error('private_bearer_file_unsafe');
   }
   try {
-    return await readPrivateOwnerFile(path);
+    return await readProtectedLocalStateFile(path, { ...BEARER_STATE, ...options });
   } catch {
     throw new Error('private_bearer_file_unsafe');
   }

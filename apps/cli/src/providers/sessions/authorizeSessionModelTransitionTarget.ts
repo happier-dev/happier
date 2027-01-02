@@ -51,6 +51,7 @@ export type SessionModelTransitionAuthorizationRoute =
 export type SessionModelTransitionAuthorizer = ((
   selection: ProviderBoundModelRef,
   callerInputConstraints?: CallerInputConstraintsV1,
+  signal?: AbortSignal,
 ) => Promise<AuthorizedSessionModelTransitionTarget>) & Readonly<{
   bindCurrentAuthorizationProof: (
     target: AuthorizedSessionModelTransitionTarget,
@@ -350,6 +351,8 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
     };
   const authorizeProviderTarget =
     params.authorizeProviderTarget ?? authorizeProviderTargetLocally;
+  const authorizationSignal = (inputSignal?: AbortSignal): AbortSignal | undefined =>
+    params.signal && inputSignal ? AbortSignal.any([params.signal, inputSignal]) : inputSignal ?? params.signal;
 
   const bindCurrentAuthorizationProof = (
     target: AuthorizedSessionModelTransitionTarget,
@@ -366,7 +369,7 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
       metadata?.managedPurposeBindings;
     return {
       ...target,
-      revalidateBeforeEffect: async () => {
+      revalidateBeforeEffect: async (signal) => {
         if (
           target.providerBinding === null
           || metadata === null
@@ -383,7 +386,7 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
           ...(managedPurposeBindingSnapshot
             ? { managedPurposeBindingSnapshot }
             : {}),
-        }, params.signal);
+        }, authorizationSignal(signal));
         // The apply policy describes switching to a new target, also for an Agent
         // that can't switch at all; it says nothing about this materialized route.
         return refreshed.selection.agentTargetKey
@@ -398,7 +401,11 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
     };
   };
 
-  const authorizeSelection = async (selection: ProviderBoundModelRef, callerInputConstraints?: CallerInputConstraintsV1) => {
+  const authorizeSelection = async (
+    selection: ProviderBoundModelRef,
+    callerInputConstraints?: CallerInputConstraintsV1,
+    signal?: AbortSignal,
+  ): Promise<AuthorizedSessionModelTransitionTarget> => {
     if (callerInputConstraints && !isModelRefGrantedV1(callerInputConstraints, selection)) {
       throw new Error('model_not_granted');
     }
@@ -454,7 +461,7 @@ export function createSessionModelTransitionAuthorizer(params: Readonly<{
         ...(managedPurposeBindingSnapshot
           ? { managedPurposeBindingSnapshot }
           : {}),
-      }, params.signal);
+      }, authorizationSignal(signal));
     } catch (error) {
       if (
         error instanceof Error

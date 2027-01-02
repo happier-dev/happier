@@ -1211,7 +1211,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     const pluginMcp = createRunnerPluginMcpPort({ sessionId: expectedAuthority.sessionId, signal: lifetime.signal,
         dispatch: (operation, signal) => dispatchCurrentAgentRuntimeDaemonServiceRequest({
             authority: expectedAuthority,
-            createRequest: token => ({ v: 1, context: { token, sessionId: expectedAuthority.sessionId }, operation }),
+            operation,
             ...(signal ? { signal } : {}),
         }),
     });
@@ -2095,27 +2095,20 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     authority: expectedAuthority,
                     signal: options.signal,
                     admitsTurn: true,
-                    createRequest: (capability) => ({
-                        v: 1,
-                        context: {
-                            token: capability,
-                            sessionId: authority.sessionId,
-                        },
-                        operation: {
-                            kind: 'turn.admission.authorize',
-                            requestId: witness.inputId,
-                            witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(
-                                witness,
-                            ),
-                            ...(witness.sealedGitIdentityV1 ? { sealedGitIdentityV1: witness.sealedGitIdentityV1 } : {}),
-                            ...(options.keepsGitName ? { keepsGitName: true } : {}),
-                            ...(options.verifiedPresentPendingInput ? {
-                                fromPendingInput: options.verifiedPresentPendingInput === 'owner' ? true : 'editor',
-                            } : {}),
-                            ...(options.usageLimitRecoveryPreference
-                                ? { usageLimitRecoveryPreference: options.usageLimitRecoveryPreference } : {}),
-                        },
-                    }),
+                    operation: {
+                        kind: 'turn.admission.authorize',
+                        requestId: witness.inputId,
+                        witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(
+                            witness,
+                        ),
+                        ...(witness.sealedGitIdentityV1 ? { sealedGitIdentityV1: witness.sealedGitIdentityV1 } : {}),
+                        ...(options.keepsGitName ? { keepsGitName: true } : {}),
+                        ...(options.verifiedPresentPendingInput ? {
+                            fromPendingInput: options.verifiedPresentPendingInput === 'owner' ? true : 'editor',
+                        } : {}),
+                        ...(options.usageLimitRecoveryPreference
+                            ? { usageLimitRecoveryPreference: options.usageLimitRecoveryPreference } : {}),
+                    },
                 });
             const response = await (options.keepsGitName ? authorize() : gitTurn.admit(authorize));
             options.signal.throwIfAborted();

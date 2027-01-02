@@ -760,8 +760,7 @@ describe('runner Agent session runtime source', () => {
         const { messageQueue } = createPermissionModeQueueState({ session: home, agentTargetKey, initialPermissionMode: 'default' });
         const mode = { permissionMode: 'default' } as const;
         const admissions: string[] = [];
-        mocks.dispatch.mockImplementation(async ({ createRequest }) => {
-            const { operation } = AgentRuntimeDaemonServiceRequestV1Schema.parse(createRequest('B'.repeat(43)));
+        mocks.dispatch.mockImplementation(async ({ operation }) => {
             if (operation.kind !== 'turn.admission.authorize') throw new Error('Expected turn authorization');
             admissions.push(operation.witness.inputId);
             if (operation.witness.inputId === 'opener') {
@@ -907,14 +906,13 @@ describe('runner Agent session runtime source', () => {
         const admissionRequests: unknown[] = [];
         mocks.loadFactory.mockResolvedValue(factory);
         mocks.dispatch.mockImplementation(async (input) => {
-            const request = input.createRequest('B'.repeat(43));
-            admissionRequests.push(request);
+            admissionRequests.push(input.operation);
             return {
                 ok: true,
                 result: {
                     kind: 'turn.admission',
                     status: 'admitted',
-                    witness: request.operation.witness,
+                    witness: input.operation.witness,
                 },
             };
         });
@@ -1020,19 +1018,14 @@ describe('runner Agent session runtime source', () => {
         }, { signal, usageLimitRecoveryPreference: 'wait' });
         expect(factory).toHaveBeenCalledOnce();
         expect(mocks.dispatch).toHaveBeenCalledTimes(2);
-        expect(admissionRequests.every((request) => (
-            AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request).success
-        ))).toBe(true);
         expect(admissionRequests).toContainEqual(expect.objectContaining({
-            operation: expect.objectContaining({
-                kind: 'turn.admission.authorize',
-                witness: daemonWitness,
-            }),
+            kind: 'turn.admission.authorize',
+            witness: daemonWitness,
         }));
-        expect(admissionRequests[1]).toHaveProperty('operation.usageLimitRecoveryPreference', 'wait');
-        expect(admissionRequests[1]).not.toHaveProperty('operation.witness.usageLimitRecoveryPreference');
+        expect(admissionRequests[1]).toHaveProperty('usageLimitRecoveryPreference', 'wait');
+        expect(admissionRequests[1]).not.toHaveProperty('witness.usageLimitRecoveryPreference');
         // For the daemon alone: the witness itself is repeated by later operations of the turn.
-        expect(admissionRequests[1]).toMatchObject({ operation: { sealedGitIdentityV1: 'sealed-name' } });
+        expect(admissionRequests[1]).toMatchObject({ sealedGitIdentityV1: 'sealed-name' });
         expect(JSON.stringify(admissionRequests[1]).match(/sealed-name/g)).toHaveLength(1);
     });
 
@@ -1063,7 +1056,7 @@ describe('runner Agent session runtime source', () => {
         mocks.dispatch.mockImplementation(async input => {
             await writeGitTurnIdentity('session-1', turn, { isolated: false });
             return { ok: true, result: { kind: 'turn.admission', status: 'admitted',
-                witness: input.createRequest('B'.repeat(43)).operation.witness } };
+                witness: input.operation.witness } };
         });
         const source = await createRunnerAgentSessionRuntimeSource({ happyHomeDir: '/tmp/happier-runner-source',
             publicReleaseRing: 'stable', authorityFilePath: '/tmp/happier-runner-source/authority.json' });
@@ -1144,7 +1137,7 @@ describe('runner Agent session runtime source', () => {
         const refused = { status: 128, stdout: '' };
         // The daemon is another process; it writes the file while it admits a turn.
         mocks.dispatch.mockImplementation(async input => {
-            const { witness: turn, keepsGitName } = input.createRequest('B'.repeat(43)).operation;
+            const { witness: turn, keepsGitName } = input.operation;
             const admitted = await authorizeRunnerAgentTurnAdmission({ retainedAgent: authority().retainedAgent, witness: turn, keepsGitName,
                 session: { sessionId: 'session-1', accountId: 'owner', readHomeId: async () => null } });
             // The only guest here whose message brought a name.

@@ -1556,6 +1556,8 @@ export async function runPermissionModePromptLoop(opts: {
         let dispatchStatus: 'dispatched' | 'cancelled' | null = null;
         let refusedReopen: unknown;
         let retiringRunner = false;
+        // A held input can be stopped while it is waiting for model authorization.
+        opts.setThinking(true);
         const transition = await opts.transitionModelSelectionBeforePrompt(
           requestedSelection,
           async (transferPromptAdmission, routeModelChange) => {
@@ -1567,6 +1569,7 @@ export async function runPermissionModePromptLoop(opts: {
             ).status;
           },
           { required: runtimeRestartRequired || successorSelection !== null,
+            signal: inputAbortSignal,
             handOverUnsentInput: wait => inputConsumer.waitForPreparationRetry(localIds, async () => {
               retiringRunner = await wait();
             }),
@@ -1577,13 +1580,21 @@ export async function runPermissionModePromptLoop(opts: {
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
             await opts.permissionHandler.reset({ scope: 'agent_restart' });
             try {
-              await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: runtimePermissionMode });
+              await replaceRuntimeForPrompt({
+                ...intent,
+                admittedPermissionMode: runtimePermissionMode,
+                predecessorPreparationSignal: inputAbortSignal,
+              });
               if (!readOnlyPlanWorkspace && readsOnlyInPlan()) {
                 // The Agent stayed in Plan. This message still needs the confined opening.
                 readOnlyPlanWorkspace = true;
                 runtimePermissionMode = 'read-only';
                 runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
-                await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: runtimePermissionMode });
+                await replaceRuntimeForPrompt({
+                  ...intent,
+                  admittedPermissionMode: runtimePermissionMode,
+                  predecessorPreparationSignal: inputAbortSignal,
+                });
               }
             } catch (error) {
               refusedReopen = error;
@@ -1602,7 +1613,9 @@ export async function runPermissionModePromptLoop(opts: {
             await opts.onAfterReset?.({ reason: 'mode_change' });
             await opts.onAfterLoopBoundary?.({ reason: 'mode_change_reset' });
           } },
-        );
+        ).finally(() => {
+          if (!beganTurn) opts.setThinking(false);
+        });
         if (!transition.ok) {
           // The Agent reopened for this message's permission or settings and refused them by name, or the
           // shared connection is off, withdrawn or gone. That refusal is the answer, as it is for a stopped

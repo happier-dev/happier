@@ -82,6 +82,8 @@ export type RuntimeTurnSessionOpenIntent =
     startupInstructions?: AgentSessionStartupInstructionsV1 | null;
     /** Effective permission mode already selected for the input that owns this replacement. */
     admittedPermissionMode?: SessionPermissionMode;
+    /** Stop applies while preparing an unopened replacement, before releasing the running Agent. */
+    predecessorPreparationSignal?: AbortSignal;
   }> & (
   | Readonly<{ kind: 'create' }>
   | Readonly<{

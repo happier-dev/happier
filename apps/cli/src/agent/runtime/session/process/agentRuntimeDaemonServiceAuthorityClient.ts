@@ -40,7 +40,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
-  readAgentRuntimeDaemonServiceAuthority,
+  inspectAgentRuntimeDaemonServiceAuthority,
   readCurrentRunnerAgentRuntimeDaemonServiceAuthority,
   type AgentRuntimeDaemonServiceAuthorityDocumentV2,
   type AgentRuntimeDaemonServiceAuthorityExpectedInput,
@@ -585,18 +585,7 @@ export async function resolveCurrentAgentRuntimeDaemonTurnContributions(
   const dispatch = () =>
     dispatchCurrentAgentRuntimeDaemonServiceRequest({
       authority: input.authority,
-      createRequest: (capability) => ({
-        v: 1,
-        context: {
-          token: capability,
-          sessionId: input.authority.sessionId,
-        },
-        operation: {
-          kind: 'turn_contributions.resolve',
-          requestId: input.requestId,
-          request: input.request,
-        },
-      }),
+      operation: { kind: 'turn_contributions.resolve', requestId: input.requestId, request: input.request },
       ...(input.timeoutMs !== undefined
         ? { timeoutMs: input.timeoutMs }
         : {}),
@@ -729,18 +718,7 @@ export async function authorizeCurrentAgentRuntimeDaemonModelTransition(
   const dispatch = () =>
     dispatchCurrentAgentRuntimeDaemonServiceRequest({
       authority: input.authority,
-      createRequest: (capability) => ({
-        v: 1,
-        context: {
-          token: capability,
-          sessionId: input.authority.sessionId,
-        },
-        operation: {
-          kind: 'model_transition.authorize',
-          requestId: input.requestId,
-          selection: input.selection,
-        },
-      }),
+      operation: { kind: 'model_transition.authorize', requestId: input.requestId, selection: input.selection },
       ...(input.timeoutMs !== undefined
         ? { timeoutMs: input.timeoutMs }
         : {}),
@@ -780,11 +758,7 @@ export async function requestCurrentAgentRuntimeDaemonModelRefresh(input: Readon
   const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
     authority: input.authority,
     signal: input.signal,
-    createRequest: token => ({
-      v: 1,
-      context: { token, sessionId: input.authority.sessionId },
-      operation: input.operation,
-    }),
+    operation: input.operation,
   });
   if (response.ok && response.result.kind === 'model_transition.refresh') return response.result.status;
   if (!response.ok) {
@@ -871,14 +845,7 @@ export async function dispatchCurrentRunnerDaemonPluginService(
   const response =
     await dispatchCurrentAgentRuntimeDaemonServiceRequest({
       authority: input.authority,
-      createRequest: (capability) => ({
-        v: 1,
-        context: {
-          token: capability,
-          sessionId: input.authority.sessionId,
-        },
-        operation: input.operation,
-      }),
+      operation: input.operation,
       ...(input.timeoutMs !== undefined
         ? { timeoutMs: input.timeoutMs }
         : {}),
@@ -1124,16 +1091,29 @@ export async function validateCurrentRunnerManagedServiceEndpointRead(
   );
 }
 
-type DaemonServiceDispatchInput = Readonly<{
+type DaemonServiceDispatchRequest =
+  | Readonly<{ operation: AgentRuntimeDaemonServiceOperationV1; createRequest?: never }>
+  | Readonly<{ operation?: never; createRequest(capability: string, httpPort?: number): AgentRuntimeDaemonServiceRequestV1 }>;
+
+type DaemonServiceDispatchOptions = Readonly<{
   authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
-  createRequest(capability: string, httpPort?: number): AgentRuntimeDaemonServiceRequestV1;
   timeoutMs?: number | null;
   signal?: AbortSignal;
   /** Whatever a turn asks waits until its daemon has let that turn in. */
   admitsTurn?: true;
 }>;
 
+type DaemonServiceDispatchInput = DaemonServiceDispatchOptions & DaemonServiceDispatchRequest;
+
 const runningTurnAdmissions = new Map<string, Promise<unknown>>();
+
+function followsDaemonAuthority(operation: AgentRuntimeDaemonServiceOperationV1): boolean {
+  return isTurnPreparationOperation(operation)
+    || operation.kind === 'external_session.follow.open' || operation.kind === 'external_session.follow.next'
+    || operation.kind === 'model_transition.refresh'
+    || operation.kind === 'plugin_services.prepare_v1'
+    || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage);
+}
 
 /** Capture the retained runner before posting its report through the ordinary control route. */
 export async function prepareRunnerRuntimeAuthReportReplacement(signal: AbortSignal, sessionId?: string) {
@@ -1172,13 +1152,15 @@ async function waitForReplacementRunnerAuthority(
         });
         if (content === null) return undefined;
         const state = DaemonLocallyPersistedStateSchema.safeParse(JSON.parse(content));
-        if (!state.success || state.data.httpPort === 0) return undefined;
+        if (!state.success) return undefined;
+        const current = await inspectAgentRuntimeDaemonServiceAuthority(expected);
+        if (current === null) return null;
+        if (state.data.httpPort === 0) return undefined;
 
-        const current = await readAgentRuntimeDaemonServiceAuthority(expected);
         const samePort = state.data.httpPort === incumbent?.httpPort;
         const sameListener = samePort && (incumbent?.controlToken === undefined
           || ('controlToken' in state.data && state.data.controlToken === incumbent.controlToken));
-        if (current?.httpPort === state.data.httpPort
+        if (current !== 'absent' && current.httpPort === state.data.httpPort
           && (!sameListener || (incumbent?.capability !== undefined && current.capability !== incumbent.capability))) {
           return { authority: current, state: state.data };
         }
@@ -1221,23 +1203,24 @@ export function dispatchCurrentAgentRuntimeDaemonServiceRequest(
 async function dispatchCurrentAuthority(
   input: DaemonServiceDispatchInput,
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
-  const authority =
-    await readAgentRuntimeDaemonServiceAuthority(input.authority);
-  if (!authority) {
-    logger.infoFile('[AgentRuntime] Daemon service authority refused', {
-      sessionId: input.authority.sessionId,
-      checkpoint: 'authority_read',
-      code: NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE,
-    });
-    return unavailableResponse(undefined, { phase: 'agent_runtime.authority_read', errorClass: 'Error', errorCode: null, httpStatus: null });
+  const read = await inspectAgentRuntimeDaemonServiceAuthority(input.authority);
+  if (read !== 'absent' && read !== null) return dispatchResolvedAuthority(input, read);
+  if (read === 'absent' && input.signal && input.operation && followsDaemonAuthority(input.operation)
+    && !input.authority.executionRunSnapshotId) {
+    const replacement = await waitForReplacementRunnerAuthority(input.authority, null, input.signal);
+    if (replacement) return dispatchResolvedAuthority(input, replacement.authority);
   }
-
-  return dispatchResolvedAuthority(input, authority);
+  logger.infoFile('[AgentRuntime] Daemon service authority refused', {
+    sessionId: input.authority.sessionId,
+    checkpoint: 'authority_read',
+    code: NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE,
+  });
+  return unavailableResponse(undefined, { phase: 'agent_runtime.authority_read', errorClass: 'Error', errorCode: null, httpStatus: null });
 }
 
 /** Resolve this process's authority and use that document for the immediate dispatch. */
 export async function dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner(
-  input: Omit<DaemonServiceDispatchInput, 'authority'> & Readonly<{
+  input: Omit<DaemonServiceDispatchOptions, 'authority'> & DaemonServiceDispatchRequest & Readonly<{
     authority: Pick<AgentRuntimeDaemonServiceAuthorityExpectedInput, 'happyHomeDir' | 'publicReleaseRing' | 'path' | 'sessionId'>;
   }>,
 ): Promise<AgentRuntimeDaemonServiceResponseV1 | null> {
@@ -1274,7 +1257,9 @@ async function dispatchAtAuthority(
   timeoutSignal: AbortSignal | null,
   allowAttachmentWait: boolean,
 ): Promise<AgentRuntimeDaemonServiceResponseV1> {
-  const issuedRequest = input.createRequest(authority.capability, authority.httpPort);
+  const issuedRequest: AgentRuntimeDaemonServiceRequestV1 = input.createRequest
+    ? input.createRequest(authority.capability, authority.httpPort)
+    : { v: 1, context: { token: authority.capability, sessionId: input.authority.sessionId }, operation: input.operation };
   const runSnapshot = input.authority.executionRunSnapshotId;
   const executionRunSnapshotId = typeof runSnapshot === 'function' ? await runSnapshot(authority, signal) : runSnapshot;
   const request = AgentRuntimeDaemonServiceRequestV1Schema.parse({ ...issuedRequest,
@@ -1289,10 +1274,7 @@ async function dispatchAtAuthority(
   const isTurnPreparation = isTurnPreparationOperation(operation);
   const isStatefulFollow = operation.kind === 'external_session.follow.open' || operation.kind === 'external_session.follow.next';
   const waitForAttachment = allowAttachmentWait && input.signal && !executionRunSnapshotId
-    && (isTurnPreparation || isStatefulFollow
-      // The Agent starts after this: a question that wakes its Session waits for the next daemon and is asked once.
-      || operation.kind === 'plugin_services.prepare_v1'
-      || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage));
+    && followsDaemonAuthority(operation);
   const continueAtReplacement = (replacement: AgentRuntimeDaemonServiceAuthorityDocumentV2) => {
     // The runner owns the accepted cursor and must issue a new open. Follow IDs
     // and acknowledgements have meaning only on the daemon that issued them.

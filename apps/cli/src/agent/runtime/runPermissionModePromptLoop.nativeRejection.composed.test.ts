@@ -515,6 +515,7 @@ describe('native prompt loop non-admission recovery', () => {
 
     it.each([
         { selection: 'armed', failure: 'open', proofPublication: 'available' },
+        { selection: 'explicit', failure: 'stop', proofPublication: 'available' },
         { selection: 'explicit', failure: 'open', proofPublication: 'available' },
         { selection: 'explicit', failure: 'dispose', proofPublication: 'available' },
         { selection: 'explicit', failure: 'open', proofPublication: 'unavailable' },
@@ -534,6 +535,10 @@ describe('native prompt loop non-admission recovery', () => {
         const switchedKey = 'fixture-successor-shared-secret';
         const repeated: string[][] = [];
         const abort = new AbortController();
+        let currentInput = new AbortController();
+        let thinking = false;
+        const waitingForDaemon = Promise.withResolvers<AbortSignal | undefined>();
+        const closeDaemonRequest = Promise.withResolvers<void>();
         const agentId = 'acme-model-replacement-recovery';
         const agentTargetKey = `backend:${agentId}`;
         const rearmAfterFailure = 'rearmAfterFailure' in scenario;
@@ -543,7 +548,7 @@ describe('native prompt loop non-admission recovery', () => {
             agentTargetKey, providerConnectionId: oldConnectionId, modelId: oldSelection.modelId,
         }, ['FIXTURE_PROVIDER_A_KEY', 'FIXTURE_SHARED_PROVIDER_KEY']);
         const nextSelection: ProviderBoundModelRef = { ...oldSelection, modelId: 'next',
-            ...(scenario.failure === 'provider' || scenario.failure === 'preparation'
+            ...(scenario.failure === 'provider' || scenario.failure === 'preparation' || scenario.failure === 'stop'
                 ? { providerConnectionId: ProviderConnectionIdSchema.parse('pc_replacement') } : {}),
         };
         const scope = { serverId: 'home', accountId: 'account', sessionId: 'model-replacement-recovery' };
@@ -604,6 +609,20 @@ describe('native prompt loop non-admission recovery', () => {
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             // An unbound daemon launch has no managed Provider to materialize.
             ...(rearmAfterFailure ? { prepareManagedProviderBinding: async () => null } : {}),
+            ...(scenario.failure === 'stop' ? {
+                prepareProviderBindingReplacement: async ({ selection, signal }) => {
+                    expect(selection).toEqual(nextSelection);
+                    waitingForDaemon.resolve(signal);
+                    signal.throwIfAborted();
+                    const interrupted = Promise.withResolvers<never>();
+                    const cancel = () => interrupted.reject(signal.reason);
+                    signal.addEventListener('abort', cancel, { once: true });
+                    try { await Promise.race([closeDaemonRequest.promise, interrupted.promise]); }
+                    finally { signal.removeEventListener('abort', cancel); }
+                    signal.throwIfAborted();
+                    throw new Error('Daemon request ended');
+                },
+            } : {}),
             ...(scenario.failure === 'preparation' ? {
                 prepareProviderBindingReplacement: async () => { throw Object.assign(new Error('Preparation failed'),
                     'reported' in scenario ? { code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT } : {}); },
@@ -744,7 +763,7 @@ describe('native prompt loop non-admission recovery', () => {
             },
         });
         readActiveTarget = coordinator.readActiveTarget;
-        if (scenario.failure === 'provider' || scenario.failure === 'preparation') {
+        if (scenario.failure === 'provider' || scenario.failure === 'preparation' || scenario.failure === 'stop') {
             created.operations.setRuntimeReplacementLifecycle?.({
                 beforeReplacement: async () => undefined,
                 readPersonalModelSelection: coordinator.readReplacementPersonalModelSelection,
@@ -754,8 +773,9 @@ describe('native prompt loop non-admission recovery', () => {
         }
         let ready = 0;
         queue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
+        let loop: Promise<void> | undefined;
         try {
-            await runPermissionModePromptLoop({ providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined,
+            loop = runPermissionModePromptLoop({ providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined,
                 session, messageQueue: queue, inputConsumer, permissionHandler, runtime: created.operations,
                 createOverrideSynchronizer: isStarted => createRuntimeOverrideSynchronizers({ agentTargetKey, session, isStarted,
                     runtime: createRuntimeOverrideTarget({ runtime: created.operations,
@@ -764,8 +784,9 @@ describe('native prompt loop non-admission recovery', () => {
                     { source: 'prompt', runWithActiveSelection, restartRuntime }),
                 readArmedModelSelection: coordinator.readArmedSelection,
                 readActiveModelSelection: () => coordinator.readActiveTarget().selection,
-                messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
-                keepAlive() {}, setThinking() {}, async sendReady() {
+                messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted,
+                getAbortSignal: () => scenario.failure === 'stop' ? AbortSignal.any([abort.signal, currentInput.signal]) : abort.signal,
+                keepAlive() {}, setThinking(value) { thinking = value; }, async sendReady() {
                     if (++ready === 1) {
                         expect(failures).toEqual([]);
                         expect(completed).toEqual(['first']);
@@ -773,6 +794,8 @@ describe('native prompt loop non-admission recovery', () => {
                         queue.push({ text: 'failed', localId: 'failed' }, { permissionMode: scenario.failure === 'permission' ? 'yolo' : 'default',
                             ...(scenario.selection === 'explicit'
                                 ? { modelSelection: scenario.failure === 'permission' ? oldSelection : nextSelection } : {}) });
+                    } else if (ready === 2 && scenario.failure === 'stop') {
+                        abort.abort();
                     } else if (ready === 2) {
                         expect(failures).toEqual([expect.anything()]);
                         if (scenario.failure === 'provider') {
@@ -842,6 +865,23 @@ describe('native prompt loop non-admission recovery', () => {
                 formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
                 onPromptFailure: async error => { failures.push(error); },
             });
+            if (scenario.failure === 'stop') {
+                const signal = await Promise.race([waitingForDaemon.promise, loop.then(() => {
+                    throw new Error('Session exited before Provider preparation');
+                })]);
+                expect(thinking).toBe(true);
+                currentInput.abort();
+                currentInput = new AbortController();
+                expect(signal?.aborted).toBe(true);
+                queue.push({ text: 'later', localId: 'later' }, { permissionMode: 'default' });
+                await loop;
+                expect(failures).toEqual([]);
+                expect(completed).toEqual(['first', 'later']);
+                expect(opens).toBe(1);
+                expect(thinking).toBe(false);
+                return;
+            }
+            await loop;
             expect(completed).toEqual(scenario.proofPublication === 'unavailable' ? ['first'] : ['first', 'later']);
             expect(opens).toBe(scenario.failure === 'preparation' ? 1 : scenario.proofPublication === 'unavailable' || scenario.failure === 'dispose'
                 || scenario.failure === 'share' ? 2 : 3);
@@ -899,7 +939,14 @@ describe('native prompt loop non-admission recovery', () => {
                 expect(repeated).toHaveLength(2);
                 for (const stored of repeated.flat()) expectSecretMaskedEverywhere(stored, switchedKey);
             }
-        } finally { abort.abort(); await created.operations.resetOrDisposeRuntime(); await coordinator.dispose(); }
+        } finally {
+            abort.abort();
+            currentInput.abort();
+            closeDaemonRequest.resolve();
+            await loop?.catch(() => undefined);
+            await created.operations.resetOrDisposeRuntime();
+            await coordinator.dispose();
+        }
     }));
 
     it('reports the Provider binding a Session was started with when it switches back to that Provider', async () => {

@@ -2372,6 +2372,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const prepareSuccessor = async (
                 selection: Parameters<NonNullable<typeof params.prepareProviderBindingReplacement>>[0]['selection'],
                 selectedModel: SessionModelSelection,
+                preparationSignal = signal,
             ) => {
                 const prepareReplacement = params.prepareProviderBindingReplacement;
                 if (!prepareReplacement) {
@@ -2381,9 +2382,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 const successor = await openPhases.measureHostService('provider_binding_replacement', () => prepareReplacement({
                     selection,
                     ...(requesterProviderConnection ? { requesterProviderConnection } : {}),
-                    signal,
+                    signal: preparationSignal,
                 }));
                 successorProviderBindingCleanup = successor.cleanup;
+                preparationSignal.throwIfAborted();
                 assertGenerationCurrent();
                 assertNativeProviderHandoffMatchesModel(successor.handoff, selectedModel);
                 return successor;
@@ -2393,11 +2395,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ?? launchHandoff?.sessionBindingMetadata?.connectionId
                     ?? (launchSelection ? readSessionModelSelectionProviderConnectionId(launchSelection) : null);
                 // Admission can refuse the new Provider; keep the installed native conversation live until it succeeds.
+                const preparationSignal = openIntent.kind === 'fork' ? undefined : openIntent.predecessorPreparationSignal;
                 const preparedSuccessor = disposePredecessor && replacementSelection && accountProviderSelection
                     && accountProviderSelection.providerConnectionId !== incumbentConnectionId
-                    ? await prepareSuccessor(accountProviderSelection, replacementSelection)
+                    ? await prepareSuccessor(accountProviderSelection, replacementSelection, combineSessionOperationSignal(signal, preparationSignal))
                     : undefined;
                 if (disposePredecessor) {
+                    preparationSignal?.throwIfAborted();
                     await disposePredecessor();
                     predecessorDisposed = true;
                 }
@@ -4728,6 +4732,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             } catch (error) {
                 if (!predecessorDisposed) {
+                    if (openIntent.kind !== 'fork' && openIntent.predecessorPreparationSignal?.aborted) {
+                        throw new PluginError({ code: 'cancelled', retryable: false, effectAttempted: false }, { cause: error });
+                    }
                     const details = isPluginError(error) ? error.data.details : undefined;
                     if (isPluginError(error) && details && typeof details === 'object' && 'providerError' in details) {
                         throw new PluginError({ ...error.data, effectAttempted: false });

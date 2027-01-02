@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { ChildProcess } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -1231,6 +1231,7 @@ describe('current Agent runtime daemon service authority client', () => {
     const previousDaemonStateFile = configuration.daemonStateFile;
     const publishState = (httpPort: number) => writeJsonAtomicSync(daemonStateFile, {
       pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      ...(httpPort === 0 ? { startupSource: 'self-restart', startedWithPublicReleaseChannel: authority.publicReleaseRing, machineControlReady: false } : {}),
     });
     const { scope, providerPluginHardRevocationRevisionAtAdmission } = managedProviderBootstrap('retained');
     const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: process.pid,
@@ -2021,6 +2022,7 @@ describe('current Agent runtime daemon service authority client', () => {
       const state = { pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'fixture' };
       await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: listener.port, capability: incumbentCapability });
       writeJsonAtomicSync(daemonStateFile, { ...state, httpPort: 0,
+        startupSource: 'self-restart', startedWithPublicReleaseChannel: authority.publicReleaseRing, machineControlReady: false,
         localSessionControl: { httpPort: listener.port, controlToken } });
       const pending = resolveCurrentAgentRuntimeDaemonTurnContributions({
         authority, requestId: 'during-replacement', signal: signal.signal,
@@ -2051,7 +2053,7 @@ describe('current Agent runtime daemon service authority client', () => {
     }
   });
 
-  it.each(['refused', 'broken'] as const)('holds retained prompt preparation across a %s daemon connection', async disconnect => {
+  it.each(['refused', 'broken', 'unpublished', 'stopped-then-started', 'stop-input-during-gap', 'unsafe', 'model', 'crashed'] as const)('holds retained prompt preparation across a %s daemon connection', async disconnect => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-turn-'));
     roots.push(happyHomeDir);
     const authority = await createTestAuthority({
@@ -2075,6 +2077,12 @@ describe('current Agent runtime daemon service authority client', () => {
           return;
         }
         response.writeHead(200, { 'content-type': 'application/json' });
+        if (body.operation.kind === 'model_transition.authorize') {
+          response.end(JSON.stringify({ ok: false, error: {
+            code: 'provider_endpoint_unavailable', message: 'provider_endpoint_unavailable',
+          } }));
+          return;
+        }
         response.end(JSON.stringify({
           ok: true,
           result: { kind: 'turn_contributions', status: 'resolved',
@@ -2094,26 +2102,68 @@ describe('current Agent runtime daemon service authority client', () => {
       };
     };
     const incumbent = await startDaemon(disconnect === 'broken');
-    const replacement = await startDaemon();
+    let replacement: Awaited<ReturnType<typeof startDaemon>> | undefined;
     const lifetime = new AbortController();
     const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
     const previousDaemonStateFile = configuration.daemonStateFile;
     Object.assign(configuration, { daemonStateFile });
     const publishReadyDaemon = (httpPort: number) => writeJsonAtomicSync(daemonStateFile, {
       pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      ...(httpPort === 0 ? { startupSource: 'self-restart', startedWithPublicReleaseChannel: authority.publicReleaseRing, machineControlReady: false } : {}),
     });
-    const prepare = (requestId: string) => resolveCurrentAgentRuntimeDaemonTurnContributions({
-      authority, requestId, signal: lifetime.signal,
+    const prepare = (requestId: string, signal = lifetime.signal) => resolveCurrentAgentRuntimeDaemonTurnContributions({
+      authority, requestId, signal,
       request: { kind: 'transformAgentContext', payload: { input: 'prompt' } },
     });
+    const selection = ProviderBoundModelRefSchema.parse({
+      agentTargetKey: 'agent:acme.plugin/acme-agent', providerConnectionId: 'pc_test', modelId: 'model',
+    });
+    if (selection.providerConnectionId === null) throw new Error('Expected a Provider-bound model fixture');
+    let crashedDaemon: ReturnType<typeof spawn> | undefined;
+    let crashExit: Promise<unknown> | undefined;
     try {
       await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: incumbent.port, capability: 'A'.repeat(43) });
       publishReadyDaemon(incumbent.port);
       const prepared = { kind: 'transformAgentContext', payload: { input: 'prepared' } };
       await expect(prepare('before-replacement')).resolves.toEqual(prepared);
-      if (disconnect === 'refused') await incumbent.close();
+      if (disconnect !== 'broken') await incumbent.close();
+      const serviceStopped = disconnect === 'stopped-then-started' || disconnect === 'stop-input-during-gap';
+      // Normal service shutdown removes its state while the retained host and attachment live on.
+      if (serviceStopped) await rm(daemonStateFile);
+      if (disconnect === 'unpublished' || disconnect === 'unsafe') {
+        publishReadyDaemon(0);
+        await privateBearerFile.removePrivateBearerFile(authority.path);
+      }
+      if (disconnect === 'unsafe') {
+        await privateBearerFile.writePrivateBearerFile({ path: authority.path, contents: 'unverified' });
+        await expect(prepare('during-replacement')).rejects.toMatchObject({
+          code: 'native_agent_privileged_effect_authority_unavailable',
+        });
+        expect(requests).toHaveLength(1);
+        return;
+      }
 
-      const pending = prepare('during-replacement');
+      if (disconnect === 'crashed') {
+        const child = spawn(process.execPath, ['-e', String.raw`
+          const { createServer } = require('node:http');
+          const daemon = createServer(() => process.stdout.write('request\n'));
+          daemon.listen(0, '127.0.0.1', () => process.stdout.write(String(daemon.address().port) + '\n'));
+        `], { stdio: ['ignore', 'pipe', 'ignore'] });
+        crashedDaemon = child;
+        crashExit = once(child, 'exit');
+        const [port] = await once(child.stdout, 'data');
+        await publishAgentRuntimeDaemonServiceAuthority({
+          ...authority, httpPort: Number(String(port).trim()), capability: 'C'.repeat(43),
+        });
+        publishReadyDaemon(Number(String(port).trim()));
+        child.stdout.once('data', () => child.kill('SIGKILL'));
+      }
+
+      const inputStop = new AbortController();
+      const pending = disconnect === 'model' ? authorizeCurrentAgentRuntimeDaemonModelTransition({
+        authority, requestId: 'during-replacement', selection, signal: lifetime.signal,
+      }) : prepare('during-replacement', AbortSignal.any([lifetime.signal, inputStop.signal]));
+      if (crashExit) await crashExit;
       const settled = vi.fn();
       void pending.then(settled, settled);
       // Observe the failed connection while the replacement's readiness is still withheld.
@@ -2121,16 +2171,30 @@ describe('current Agent runtime daemon service authority client', () => {
       expect(settled).not.toHaveBeenCalled();
       const incumbentRequests = disconnect === 'broken' ? 2 : 1;
       expect(requests).toHaveLength(incumbentRequests);
+      if (disconnect === 'stop-input-during-gap') {
+        inputStop.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(requests).toHaveLength(incumbentRequests);
+      }
 
+      replacement = await startDaemon();
       await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: replacement.port, capability: 'B'.repeat(43) });
       expect(requests).toHaveLength(incumbentRequests);
       publishReadyDaemon(replacement.port);
-      await expect(pending).resolves.toEqual(prepared);
+      if (disconnect === 'model') {
+        await expect(pending).rejects.toMatchObject({ code: 'provider_endpoint_unavailable' });
+      } else if (disconnect === 'stop-input-during-gap') {
+        await expect(prepare('after-stop')).resolves.toEqual(prepared);
+      } else {
+        await expect(pending).resolves.toEqual(prepared);
+      }
       expect(requests).toEqual([
         expect.objectContaining({ operation: expect.objectContaining({ requestId: 'before-replacement' }) }),
         ...(disconnect === 'broken'
           ? [expect.objectContaining({ operation: expect.objectContaining({ requestId: 'during-replacement' }) })] : []),
-        expect.objectContaining({ operation: expect.objectContaining({ requestId: 'during-replacement' }) }),
+        expect.objectContaining({ operation: expect.objectContaining({
+          requestId: disconnect === 'stop-input-during-gap' ? 'after-stop' : 'during-replacement',
+        }) }),
       ]);
 
       await replacement.close();
@@ -2142,9 +2206,11 @@ describe('current Agent runtime daemon service authority client', () => {
       expect(requests).toHaveLength(incumbentRequests + 1);
     } finally {
       lifetime.abort();
+      if (crashedDaemon && crashedDaemon.exitCode === null && crashedDaemon.signalCode === null) crashedDaemon.kill('SIGKILL');
+      await crashExit;
       Object.assign(configuration, { daemonStateFile: previousDaemonStateFile });
       await incumbent.close();
-      await replacement.close();
+      await replacement?.close();
     }
   });
 
@@ -2188,6 +2254,7 @@ describe('current Agent runtime daemon service authority client', () => {
     const previousDaemonStateFile = configuration.daemonStateFile;
     const publishState = (httpPort: number) => writeJsonAtomicSync(daemonStateFile, {
       pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+      ...(httpPort === 0 ? { startupSource: 'self-restart', startedWithPublicReleaseChannel: authority.publicReleaseRing, machineControlReady: false } : {}),
     });
     const connectionRefused = (message: unknown) => {
       if ((message as { error?: { code?: string } }).error?.code === 'ECONNREFUSED') asked.resolve();

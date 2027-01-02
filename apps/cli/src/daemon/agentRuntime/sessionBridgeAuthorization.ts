@@ -316,10 +316,16 @@ export async function publishAgentRuntimeDaemonServiceAuthority(
 export async function readAgentRuntimeDaemonServiceAuthority(
   input: AgentRuntimeDaemonServiceAuthorityExpectedInput,
 ): Promise<AgentRuntimeDaemonServiceAuthorityDocumentV2 | null> {
-  const value = await readStrictAgentRuntimeDaemonServiceAuthorityDocument(
-    input,
-  );
-  if (!value) return null;
+  const value = await inspectAgentRuntimeDaemonServiceAuthority(input);
+  return value === 'absent' ? null : value;
+}
+
+/** Missing publication can wait. A document that failed verification cannot. */
+export async function inspectAgentRuntimeDaemonServiceAuthority(
+  input: AgentRuntimeDaemonServiceAuthorityExpectedInput,
+): Promise<AgentRuntimeDaemonServiceAuthorityDocumentV2 | 'absent' | null> {
+  const value = await inspectStrictAgentRuntimeDaemonServiceAuthorityDocument(input);
+  if (value === 'absent' || value === null) return value;
   if (
     value.sessionId !== input.sessionId.trim()
     || !processIdentityMatches(input.runner, value.runner)
@@ -337,18 +343,26 @@ async function readStrictAgentRuntimeDaemonServiceAuthorityDocument(
     path: string;
   }>,
 ): Promise<AgentRuntimeDaemonServiceAuthorityDocumentV2 | null> {
+  const value = await inspectStrictAgentRuntimeDaemonServiceAuthorityDocument(input);
+  return value === 'absent' ? null : value;
+}
+
+async function inspectStrictAgentRuntimeDaemonServiceAuthorityDocument(
+  input: AgentRuntimeDaemonServiceAuthorityPathInput & Readonly<{ path: string }>,
+): Promise<AgentRuntimeDaemonServiceAuthorityDocumentV2 | 'absent' | null> {
   try {
     const authorityDir = await ensurePrivateAuthorityDir(input);
-    if (
-      !isExpectedAuthorityPath(input)
-      || dirname(resolve(input.path)) !== authorityDir
-    ) {
+    if (!isExpectedAuthorityPath(input) || dirname(resolve(input.path)) !== authorityDir) {
       return null;
     }
+    let contents: string;
+    try {
+      contents = await readPrivateBearerFile(input.path, { atomicSnapshot: true });
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : null;
+    }
     const document =
-      createStoredReadSchema(AgentRuntimeDaemonServiceAuthorityDocumentV2Schema).safeParse(
-        JSON.parse(await readPrivateBearerFile(input.path)),
-      );
+      createStoredReadSchema(AgentRuntimeDaemonServiceAuthorityDocumentV2Schema).safeParse(JSON.parse(contents));
     const { retainedAgentSourceMatchesRunner } = await import('@/plugins/runtime/retainedPluginSourceAttestation');
     if (
       !document.success
