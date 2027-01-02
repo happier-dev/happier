@@ -298,11 +298,17 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
         ...await prepareImmediateParts(target.parts, target.contentHash, context),
     })));
     const mediaBodies = prepared.flatMap(({ mediaBodies }) => mediaBodies);
-    const receipts = await pressImmediatePublication(publish, operationId, prepared, mediaBodies);
+    const outcomes = await pressImmediatePublication(publish, operationId, prepared, mediaBodies).then(
+        receipts => receipts.map(({ outcome }) => outcome),
+        error => {
+            const { status } = publishFailure(error);
+            if (status !== 'outcome_unknown') throw error;
+            return prepared.map(() => ({ status }));
+        },
+    );
     return Promise.all(prepared.map(async ({ account, parts, target, contentHash }, index) => {
-        const sent = receipts[index];
-        if (!sent) return { status: 'failed' as const, cause: { code: 'verified_unsent' } };
-        const { outcome: raw } = sent;
+        if (index >= outcomes.length) return { status: 'failed' as const, cause: { code: 'verified_unsent' } };
+        const raw = outcomes[index]!;
         const result = asObject(raw);
         const outcome = result.status === 'failed' ? { status: 'failed', cause: { code: result.code } } : result;
         const checked = publishComposeResult.safeParse({ targets: [{ account, outcome }] });

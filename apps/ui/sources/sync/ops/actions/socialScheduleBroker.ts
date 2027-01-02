@@ -12,7 +12,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { bindUiBrokerAccount, brokerJobAnswer } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { bindUiBrokerAccount, brokerJobAnswer, withBrokerFailure } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { enrollInstalledBrokerSchedule, withdrawInstalledBrokerSchedule } from './installedBrokerSchedule';
 import { prepareInstalledBrokerPress } from './actionAccountAutomationArming';
 
@@ -68,9 +68,10 @@ export function createUiCloudSocialScheduleBroker(
                 body.set(chunk, offset);
                 offset += chunk.byteLength;
             }
-            answer = await bound.post(HOME_BROKER_SOCIAL_MEDIA_PATH_V1, null, { contentType: BROKER_BINARY_CONTENT_TYPE_V1, body: body.buffer });
+            answer = await withBrokerFailure(() => bound.post(HOME_BROKER_SOCIAL_MEDIA_PATH_V1, null,
+                { contentType: BROKER_BINARY_CONTENT_TYPE_V1, body: body.buffer }, 'outcome_unknown'));
         } else {
-            answer = await bound.post(HOME_BROKER_JOBS_PATH_V1, job);
+            answer = await withBrokerFailure(() => bound.post(HOME_BROKER_JOBS_PATH_V1, job, undefined, 'outcome_unknown'));
         }
         const response = brokerJobAnswer.safeParse(answer);
         const receipt = response.success ? brokerPublicationReceipt.safeParse(response.data.result) : undefined;

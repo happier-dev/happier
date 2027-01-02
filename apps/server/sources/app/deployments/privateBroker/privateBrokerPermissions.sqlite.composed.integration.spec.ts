@@ -1243,11 +1243,15 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     'history-lost-then-moved', 'held-through-two-moves', 'history-lost-then-reconnected-and-moved',
                 ] as const;
                 for (const pressMode of encryptionMode === 'plain'
-                    ? ['single', 'group', ...selectedPressModes] as const : selectedPressModes) {
+                    ? ['single', 'group', ...selectedPressModes] as const
+                    : [...selectedPressModes, 'continuation-partial', 'continuation-unknown'] as const) {
                     const groupedPress = pressMode !== 'single';
                     const selected = groupedPress && pressMode !== 'group';
                     const beforeSend = sends.length;
-                    const continueAfterMove = pressMode === 'partial-then-moved' || pressMode === 'partial-then-moved-reversed';
+                    const continuedStatus = pressMode === 'continuation-partial' ? 'partial'
+                        : pressMode === 'continuation-unknown' ? 'outcome_unknown' : 'published';
+                    const continueAfterMove = pressMode === 'partial-then-moved' || pressMode === 'partial-then-moved-reversed'
+                        || continuedStatus !== 'published';
                     const partial = pressMode === 'partial' || continueAfterMove;
                     const reverse = pressMode === 'partial-then-moved-reversed';
                     const heldAcrossEdits = pressMode === 'held-through-two-moves';
@@ -1572,10 +1576,12 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             await runAutomationScheduleWorkerPass({ now: new Date() });
                             expect(await db.automationRun.count({ where: { automationId: rule.id, causeKind: 'trigger' } })).toBe(0);
                             vi.setSystemTime(new Date(slot + 1_000));
-                            const reclaim = reverse && encryptionMode === 'e2ee';
+                            const reclaim = (reverse && encryptionMode === 'e2ee') || continuedStatus === 'outcome_unknown';
                             const rejectedBefore = rejectedHistoryWrites;
-                            const rejectedCount = reclaim ? 2 : reverse ? 1 : 0;
+                            const rejectedCount = reclaim ? 2 : reverse || continuedStatus === 'partial' ? 1 : 0;
                             historyWritesToReject = rejectedCount;
+                            if (continuedStatus === 'partial') rejectContinuationPart = true;
+                            if (continuedStatus === 'outcome_unknown') providerStatus = 500;
                             const remainder = { scheduledPostId: postIds[1]!, startIndex: 1, parts: [{ text: 'Unsent reply' }] };
                             const { runId: continuedRunId } = await continuePost(
                                 remainder, context(targets[1]!.destination)) as { runId: string };
@@ -1601,17 +1607,28 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             await vi.waitFor(async () => {
                                 expect(rejectedHistoryWrites - rejectedBefore).toBe(rejectedCount);
                                 const run = await db.automationRun.findUniqueOrThrow({ where: { id: continuedRunId } });
-                                expect(run.state, run.errorCode ?? undefined).toBe('succeeded');
+                                expect(run).toMatchObject({
+                                    state: continuedStatus === 'published' ? 'succeeded' : 'outcome_uncertain',
+                                    errorCode: continuedStatus === 'partial' ? 'social_partial'
+                                        : continuedStatus === 'outcome_unknown' ? 'social_outcome_unknown' : null,
+                                });
                             }, { timeout: 10_000 });
-                            const published = await store.readScheduledSocialPost(remainder.scheduledPostId);
-                            expect(published?.value.outcome)
-                                .toMatchObject({ status: 'published', posts: [expect.any(Object), expect.any(Object)],
-                                    publishedAt: firstOutcome && typeof firstOutcome === 'object' && !Array.isArray(firstOutcome)
-                                        ? firstOutcome.publishedAt : undefined });
+                            providerStatus = undefined;
+                            rejectContinuationPart = false;
+                            const continued = await store.readScheduledSocialPost(remainder.scheduledPostId);
+                            expect(continued?.value.outcome).toMatchObject({
+                                status: continuedStatus, brokerOperationId: continuationPress?.operationId,
+                                posts: continuedStatus === 'published' ? [expect.any(Object), expect.any(Object)]
+                                    : [expect.objectContaining({ id: 'published-post' })],
+                                publishedAt: firstOutcome && typeof firstOutcome === 'object' && !Array.isArray(firstOutcome)
+                                    ? firstOutcome.publishedAt : undefined,
+                            });
                             expect(await inTx(tx => repairScheduledSocialPostReceiptInTx(tx, accountId,
                                 { ...repair, outcome: firstOutcome, press: press.press.request }))).toBe(false);
-                            await expect(continuePost(remainder, context(targets[1]!.destination))).rejects.toMatchObject({ code: 'already_settled' });
-                            expect(await store.readScheduledSocialPost(remainder.scheduledPostId)).toEqual(published);
+                            if (continuedStatus !== 'partial') {
+                                await expect(continuePost(remainder, context(targets[1]!.destination))).rejects.toMatchObject({ code: 'already_settled' });
+                            }
+                            expect(await store.readScheduledSocialPost(remainder.scheduledPostId)).toEqual(continued);
                         }
                         const queries = lostHistory ? vi.spyOn(Pool.prototype, 'query') : undefined;
                         try {
@@ -1645,7 +1662,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                                 { text: targets[0]!.parts[0]!.text },
                             ].map(payload => expect.objectContaining(payload)));
                             expect((await store.readScheduledSocialPost(postIds[0]!))?.value.outcome).toMatchObject({ status: 'published' });
-                            expect((await store.readScheduledSocialPost(postIds[1]!))?.value.outcome).toMatchObject({ status: 'published' });
+                            expect((await store.readScheduledSocialPost(postIds[1]!))?.value.outcome).toMatchObject({ status: continuedStatus });
                             continue;
                         }
                         if (selected) {

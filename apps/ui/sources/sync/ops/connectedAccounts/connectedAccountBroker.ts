@@ -1,3 +1,5 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { verifyBrokerRentalSessionSignInPacketV1, type BrokerRentalSessionSignInDeliveryV1,
@@ -87,6 +89,17 @@ export const brokerJobAnswer: ReturnType<typeof answerReader<typeof BrokerJobSuc
 
 export function connectedAccountBrokerFailure(code: string, failureCause?: ActionFailureCauseV1): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, ...(failureCause ? { failureCause } : {}) });
+}
+
+export async function withBrokerFailure<T>(invoke: () => Promise<T>): Promise<T> {
+    try {
+        return await invoke();
+    } catch (error) {
+        const failure = parseActionExecuteFailure(error);
+        if (!failure) throw error;
+        throw new PluginError({ code: failure.errorCode, message: failure.error,
+            details: StrictJsonValueSchema.safeParse(failure.details).data, failureCause: failure.failureCause }, { cause: error });
+    }
 }
 
 export async function postUiBrokerRequest(request: ServerFetch, token: string, path: string, value: unknown,

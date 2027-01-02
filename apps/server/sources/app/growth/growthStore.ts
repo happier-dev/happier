@@ -337,7 +337,7 @@ export async function projectActivatedScheduledSocialDraftInTx(
     await signalSocialHistoryChanged(tx, accountId);
 }
 
-/** Restore the already published outcome while settling the admitted Cloud Run. */
+/** Restore the retained publication outcome while settling the admitted Cloud Run. */
 export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: string, input: Readonly<{
     id: string; automationId: string; siteId: string; teamId: string | null;
     triggerRevision: number | null; outcome: unknown; press?: BrokerPressV1;
@@ -358,7 +358,8 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
         if (press?.actionId !== SOCIAL_BROKER_PUBLISH_ACTION_ID || !draft.brokerPublication
             || !prior || typeof prior !== 'object' || !('status' in prior) || prior.status !== 'partial'
             || !('brokerOperationId' in prior) || typeof prior.brokerOperationId !== 'string'
-            || !outcome || typeof outcome !== 'object' || !('status' in outcome) || outcome.status !== 'published'
+            || !outcome || typeof outcome !== 'object' || !('status' in outcome)
+            || (outcome.status !== 'published' && outcome.status !== 'partial' && outcome.status !== 'outcome_unknown')
             || !('brokerOperationId' in outcome) || outcome.brokerOperationId !== press.operationId
             || outcome.brokerOperationId === prior.brokerOperationId) return false;
         // The admitted press binds the exact partial operation and reviewed

@@ -105,6 +105,9 @@ it.each(['plain', 'e2ee'] as const)('retains the confirmed History when a group 
 it.each([false, true])('reopens a partial publication and publishes only the remaining reply (lost reply: %s)', lostReply =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, loseContinuationReply: lostReply }));
 
+it.each(['text', 'picture'] as const)('keeps a publication unconfirmed when the App loses its %s receipt', transport =>
+    exerciseBrokerAccount('e2ee', { loseComposeReply: true, pictureReply: transport === 'picture' }));
+
 it.each(['single', 'group'] as const)('settles a refused ordinary %s press across a later publish', ordinaryPublication =>
     exerciseBrokerAccount('e2ee', { ordinaryPublication }));
 
@@ -138,6 +141,7 @@ it('leaves a Broker value Share unconfirmed when the Home drops the answer', () 
     exerciseBrokerAccount('e2ee', { teamShare: true, typed: true, typedValue: 'drop_answer' }));
 
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
+    loseComposeReply?: boolean;
     singleThread?: 'refused' | 'unknown';
     retryGroupMember?: 'refused' | 'uncertain' | 'same-profile' | 'different-profile';
     ordinaryPublication?: 'single' | 'group';
@@ -231,9 +235,9 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     return Response.json({ data: { id: `media-${upload}` } }, { status: 201 });
                 }
                 expect(path).toBe('/2/tweets');
-                if (options?.ordinaryPublication) {
+                if (options?.loseComposeReply || options?.ordinaryPublication) {
                     const number = attemptedReplies.push(body);
-                    if (number === 1) return Response.json({ error: 'rate_limited' }, { status: 429 });
+                    if (options.ordinaryPublication && number === 1) return Response.json({ error: 'rate_limited' }, { status: 429 });
                     return Response.json({ data: { id: `vendor-post-${number}` } }, { status: 201 });
                 }
                 if (options?.singleThread || options?.continueImmediateThread || options?.retryGroupMember) {
@@ -317,6 +321,14 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             }
         }
         let dropNextPublicationReply = false;
+        let lostComposeReceipt: { operationId: string; path: string } | undefined;
+        function returnPublicationAnswer(path: string, response: { body: string; statusCode: number }) {
+            if (response.statusCode === 200 && options?.loseComposeReply && !lostComposeReceipt) {
+                lostComposeReceipt = { operationId: JSON.parse(response.body).result.operationId, path };
+                throw new TypeError('Network request failed');
+            }
+            return new Response(response.body, { status: response.statusCode });
+        }
         const publicationPresses: {
             operationId: string;
             expiresAt: number;
@@ -368,7 +380,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             if (url.pathname === HOME_BROKER_SOCIAL_MEDIA_PATH_V1) {
                 const response = await homeApi.inject({ method: 'POST', url: url.pathname,
                     headers: Object.fromEntries(headers), payload: Buffer.from(await new Response(init?.body).arrayBuffer()) });
-                return new Response(response.body, { status: response.statusCode });
+                return returnPublicationAnswer(url.pathname, response);
             }
             const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'DELETE';
             const request = { method, url: url.pathname + url.search,
@@ -415,6 +427,9 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 });
             }
             const response = await homeApi.inject(request);
+            if (options?.loseComposeReply && url.pathname === HOME_BROKER_JOBS_PATH_V1) {
+                return returnPublicationAnswer(url.pathname, response);
+            }
             if ((options?.ordinaryPublication || options?.retryGroupMember === 'refused')
                 && url.pathname === HOME_BROKER_JOBS_PATH_V1 && request.payload) {
                 const { press: { request: { operationId, expiresAt } } } = BrokerJobV1Schema.parse(JSON.parse(request.payload));
@@ -1428,7 +1443,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 expect(attemptedReplies).toHaveLength(2);
                 if (options.loseContinuationReply) {
                     dropNextPublicationReply = true;
-                    await expect(action.run(continuation, later)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                    await expect(action.run(continuation, later)).rejects.toMatchObject({ code: 'outcome_unknown' });
                     expect(attemptedReplies).toHaveLength(3);
                     await expect(action.run(continuation, { ...later, invokedAtMs: later.invokedAtMs + 1 }))
                         .rejects.toMatchObject({ code: 'broker_operation_unavailable' });
@@ -1455,6 +1470,63 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 if (picture) expect(uploads).toEqual([picture, picture]);
                 return;
             }
+            if (options?.loseComposeReply) {
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const signal = new AbortController().signal;
+                const artifactId = randomUUID();
+                const revision = { bodyVersion: 1 };
+                const computer = { ...ref, accountId: 'computer-profile' };
+                const action = socialAccountActions[SOCIAL_ACTIONS.publish];
+                const context = {
+                    surface: 'ui', invocationId: randomUUID(), invokedAtMs: Date.now(), signal,
+                    services: {
+                        connectedAccounts: { getBinding: async () => ({ account: ref, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish, async execute(id: string | { localId: string }, input: unknown, options?: ActionExecutionOptions) {
+                            if (id === 'artifact.get' && picture) {
+                                expect(input).toEqual({ artifactId, revision });
+                                options?.artifactBinaryTransfer?.opened?.(artifactId, picture);
+                                return { artifact: { revision, body: {
+                                    sha256: createHash('sha256').update(picture).digest('hex'),
+                                    mime: 'image/png', sizeBytes: picture.byteLength,
+                                } } };
+                            }
+                            expect(id).toMatchObject({ localId: SOCIAL_ACTIONS.publishOnComputer });
+                            expect(input).toEqual({ targets: [{ account: computer, parts: [{ text: 'Computer post' }] }] });
+                            return { targets: [{ account: computer, outcome: { status: 'published' } }] };
+                        } },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const input = action.inputSchema.parse({ targets: [
+                    { account: ref, parts: [{ text: 'Broker post', ...(picture ? {
+                        media: [{ path: 'picture.png', artifactId, artifactRevision: revision }],
+                    } : {}) }] },
+                    { account: computer, parts: [{ text: 'Computer post' }] },
+                ] });
+                const result = await action.run(input, context);
+                expect(attemptedReplies.map(({ text }) => text)).toEqual(['Broker post']);
+                expect(lostComposeReceipt).toMatchObject({
+                    operationId: expect.any(String),
+                    path: picture ? HOME_BROKER_SOCIAL_MEDIA_PATH_V1 : HOME_BROKER_JOBS_PATH_V1,
+                });
+                if (picture) expect(uploads).toEqual([picture]);
+                expect(result).toMatchObject({ targets: [
+                    { account: ref, outcome: { status: 'outcome_unknown' } },
+                    { account: computer, outcome: { status: 'published' } },
+                ] });
+                const page = await readScheduledPostHistoryPage(undefined, context as Parameters<typeof readScheduledPostHistoryPage>[1]);
+                if (!('rows' in page)) throw new Error('Expected the Account publication history');
+                expect(page.rows).toHaveLength(1);
+                const [unconfirmed] = page.rows;
+                expect(unconfirmed?.value).toMatchObject({ account: ref,
+                    outcome: { status: 'outcome_unknown', brokerOperationId: lostComposeReceipt?.operationId },
+                });
+                await expect(action.run(action.inputSchema.parse({
+                    account: ref, scheduledPostId: unconfirmed!.rowId, parts: unconfirmed!.value.parts,
+                }), { ...context, invocationId: randomUUID() })).rejects.toMatchObject({ code: 'already_settled' });
+                expect(attemptedReplies.map(({ text }) => text)).toEqual(['Broker post']);
+                return;
+            }
             if (options?.ordinaryPublication) {
                 const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
                 const signal = new AbortController().signal;
@@ -1473,7 +1545,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     : { parts });
                 if (options.ordinaryPublication === 'group') {
                     await expect(action.run(input, context)).resolves.toMatchObject({
-                        targets: [{ account: ref, outcome: { status: 'failed' } }],
+                        targets: [{ account: ref, outcome: { status: 'failed', cause: { code: 'rate_limited' } } }],
                     });
                 } else {
                     await expect(action.run(input, context)).rejects.toMatchObject({ code: 'rate_limited' });
@@ -1558,7 +1630,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 }
                 if (retryGroupMember === 'uncertain') {
                     dropNextPublicationReply = true;
-                    await expect(continueFromHistory(1)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                    await expect(continueFromHistory(1)).rejects.toMatchObject({ code: 'outcome_unknown' });
                     expect(dropNextPublicationReply).toBe(false);
                     expect((await historyPage()).rows.find(item => item.rowId === failed!.rowId)).toEqual(failed);
                     await expect(continueFromHistory(2)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
