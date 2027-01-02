@@ -20,9 +20,10 @@ import {
   resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createKeyedStreamedTranscriptBridge } from './createKeyedStreamedTranscriptBridge';
+import { createStreamedTranscriptWriter } from './streamedTranscriptWriter';
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationAckV1Schema, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationAckV1Schema, SessionTranscriptObservationBatchInputV1Schema, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import type { createSessionSocketTransport } from './connection/createSessionSocketTransport';
 import type { RegisteredSessionStateFieldMutationV1 } from './client/transport/mutations/sessionClientDurableMutationTypes';
@@ -527,14 +528,27 @@ describe('ApiSessionClient durable mutation outbox', () => {
     }
   });
 
-  it.each([false, true])('joins streamed final Home receipts before an immediately following turn completion (checkpoint=%s)', async (checkpoint) => {
+  it.each([
+    { checkpoint: false, outage: 'none' },
+    { checkpoint: true, outage: 'none' },
+    { checkpoint: false, outage: 'during the final write' },
+    { checkpoint: false, outage: 'before the final write' },
+  ] as const)('joins the exact final Home receipt (checkpoint=$checkpoint, outage=$outage)', async ({ checkpoint, outage }) => {
     const home = createSessionTranscriptHomeStub();
     const firstWrite = createDeferred<void>();
     const acknowledge = createDeferred<void>();
     let first = true;
     let finalAssistantSequence: number | undefined;
-    sessionSocketStub = createApiSessionSocketStub({ connected: false,
+    sessionSocketStub = createApiSessionSocketStub({ connected: false, disconnectReason: 'transport close',
       emitWithAck: async (event, payload) => {
+        const isTranscript = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
+          || event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1;
+        if (isTranscript && first && outage === 'during the final write') {
+          first = false;
+          sessionSocketStub?.disconnect();
+          firstWrite.resolve();
+          throw new Error('Home disconnected during the final write');
+        }
         const answer = home.answer(event, payload);
         const isBatch = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1;
         if (isBatch || event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
@@ -542,7 +556,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
             const receipt = SessionTranscriptObservationAckV1Schema.parse(ack);
             if (receipt.ok && receipt.localId === 'native-final') finalAssistantSequence = receipt.seq;
           }
-          if (first) {
+          if (first && outage === 'none') {
             first = false;
             firstWrite.resolve();
             await acknowledge.promise;
@@ -577,14 +591,26 @@ describe('ApiSessionClient durable mutation outbox', () => {
       return result;
     };
     try {
-      emit({ kind: 'message-delta', turnId: 'turn-final', channel: 'reasoning', text: 'Working' });
+      if (outage === 'before the final write') sessionSocketStub.disconnect();
+      if (outage === 'none') emit({ kind: 'message-delta', turnId: 'turn-final', channel: 'reasoning', text: 'Working' });
       emit({ kind: 'message-delta', turnId: 'turn-final', channel: 'assistant', messageId: 'native-final', text: 'Exact final answer' });
       let completed = false;
       const terminal = emit({ kind: 'turn-complete', turnId: 'turn-final' }).then(result => { completed = true; return result; });
-      await firstWrite.promise;
-      await drainAsyncWork();
-      expect(completed).toBe(false);
-      acknowledge.resolve();
+      if (outage !== 'before the final write') await firstWrite.promise;
+      if (outage === 'none') {
+        await drainAsyncWork();
+        expect(completed).toBe(false);
+        acknowledge.resolve();
+      } else {
+        await expect.poll(() => loadSessionClientDurableMutationOutbox(client.sessionId)).toMatchObject([
+          { payload: { localId: 'native-final', content: { v: {
+            content: { data: { message: 'Exact final answer' } },
+          } } } },
+        ]);
+        await new Promise<void>(resolve => setTimeout(resolve, 1_000));
+        sessionSocketStub.connected = true;
+        await client.flushDurableMutationDelivery();
+      }
       await expect(terminal).resolves.toMatchObject({
         projected: true, kind: 'turn-complete', finalAssistantMessageSeq: expect.any(Number),
       });
@@ -592,10 +618,117 @@ describe('ApiSessionClient durable mutation outbox', () => {
       expect(await terminal).toMatchObject({ finalAssistantMessageSeq: finalAssistantSequence });
     } finally {
       acknowledge.resolve();
+      sessionSocketStub.connected = false;
+      client.prepareForClose();
       await serial.catch(() => undefined);
       bridge.clear();
-      sessionSocketStub.connected = false;
       await client.close();
+    }
+  });
+
+  it.each([
+    ['claude', 'close'], ['claude', 'discard'],
+    ['codex', 'close'], ['codex', 'discard'],
+    ['opencode', 'close'], ['opencode', 'discard'],
+    ['codex', 'disconnect'],
+  ] as const)('restores a finished offline %s answer after writer %s', async (provider, exit) => {
+    const sessionId = `offline-answer-${provider}-${exit}`;
+    const fixture = createPlainSessionFixture({ id: sessionId });
+    const answerId = 'offline-answer';
+    const expectedRow = {
+      localId: answerId,
+      content: { t: 'plain', v: {
+        content: { type: 'acp', agentId: provider, data: { type: 'message', message: 'A complete answer.' } },
+        meta: { happierStreamSegmentV1: { segmentState: 'complete' } },
+      } },
+    };
+    const inFlight = createDeferred<void>();
+    const releaseFailedWrite = createDeferred<void>();
+    const socket = createApiSessionSocketStub({ connected: false, disconnectReason: 'transport close',
+      emitWithAck: async (event, payload) => {
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 || event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+          inFlight.resolve();
+          await releaseFailedWrite.promise;
+          throw new Error('Home disconnected before acknowledging the transcript');
+        }
+        return resolveApiSessionSocketDefaultAck(event, payload);
+      },
+    });
+    sessionSocketStub = socket;
+    userSocketStub = createApiSessionSocketStub({ connected: false });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', fixture);
+    const writer = createStreamedTranscriptWriter({
+      provider, session: client, runtimeTurnId: 'offline-turn', makeLocalId: () => answerId,
+      initialCheckpointDelayMs: 0, checkpointIntervalMs: 0, checkpointMinChars: 1,
+    });
+    try {
+      writer.appendAssistantDelta('A complete ');
+      await expect.poll(() => loadSessionClientDurableMutationOutbox(sessionId)).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({
+          localId: answerId, content: expect.objectContaining({ v: expect.objectContaining({
+            content: expect.objectContaining({ data: { type: 'message', message: 'A complete ' } }),
+          }) }),
+        }) }),
+      ]);
+      if (exit === 'disconnect') {
+        const contract = { ...serverContract('session_sync_v2_pending_input_v1'), socket };
+        const internals = client as unknown as {
+          sessionSyncPendingInputServerContractResult: typeof contract;
+          durableMutationOutbox: { setSessionSyncPendingInputServerContract(result: typeof contract): Promise<void> };
+        };
+        internals.sessionSyncPendingInputServerContractResult = contract;
+        await internals.durableMutationOutbox.setSessionSyncPendingInputServerContract(contract);
+        socket.connected = true;
+      }
+      writer.appendAssistantDelta('answer.');
+      const finished = writer.flushAll({ reason: 'turn-end' });
+      if (exit === 'disconnect') await inFlight.promise;
+      await expect.poll(() => loadSessionClientDurableMutationOutbox(sessionId)).toMatchObject([
+        { payload: expectedRow },
+      ]);
+      if (exit === 'disconnect') socket.disconnect();
+      if (exit !== 'discard') {
+        // The retiring host can drain its projection using the durable local row.
+        client.prepareForClose();
+        await expect(finished).resolves.toMatchObject({
+          assistantRoot: { didDurablyFlush: true },
+        });
+      }
+      await client.enqueueAgentMessageCommitted(provider, { type: 'message', message: 'A later row.' },
+        { localId: 'later-answer', awaitDelivery: false, provenance: { kind: 'non_dependent', source: 'external' } });
+    } finally {
+      socket.disconnect();
+      releaseFailedWrite.resolve();
+      writer.discard();
+      await client.close();
+    }
+
+    const replayed: unknown[] = [];
+    const home = createSessionTranscriptHomeStub();
+    sessionSocketStub = createApiSessionSocketStub({ connected: false, emitWithAck: async (event, payload) => {
+      if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+        replayed.push(SessionTranscriptObservationInputSchema.parse(payload));
+      } else if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+        replayed.push(...SessionTranscriptObservationBatchInputV1Schema.parse(payload).observations);
+      }
+      return home.answer(event, payload) ?? { ok: true };
+    } });
+    const reopened = createTestApiSessionClient(ApiSessionClient, 'tok', fixture);
+    try {
+      const contract = { ...serverContract('session_sync_v2_pending_input_v1'), socket: sessionSocketStub };
+      const { durableMutationOutbox } = reopened as unknown as {
+        durableMutationOutbox: { setSessionSyncPendingInputServerContract(result: typeof contract): Promise<void> };
+      };
+      sessionSocketStub.connected = true;
+      await durableMutationOutbox.setSessionSyncPendingInputServerContract(contract);
+      await expect.poll(() => loadSessionClientDurableMutationOutbox(sessionId)).toEqual([]);
+      expect(replayed).toMatchObject([
+        expectedRow,
+        { localId: 'later-answer', content: { v: { content: { data: { message: 'A later row.' } } } } },
+      ]);
+    } finally {
+      sessionSocketStub.connected = false;
+      await reopened.close();
     }
   });
 

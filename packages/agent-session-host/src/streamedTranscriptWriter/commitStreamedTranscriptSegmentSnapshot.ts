@@ -98,6 +98,8 @@ export function commitStreamedTranscriptSegmentSnapshot(params: {
           localId: durableLocalId,
           meta,
           ...(append ? { append } : {}),
+          // The next snapshot can replace this checkpoint once the outbox owns it.
+          ...(state === 'streaming' ? { awaitDelivery: false } : {}),
           ...(params.admission ? { admission: params.admission } : {}),
           provenance: {
             kind: 'non_dependent',

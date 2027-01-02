@@ -4425,14 +4425,16 @@ export class ApiSessionClient extends EventEmitter {
             && typeof metadata.runtimeTurnId === 'string' && metadata.runtimeTurnId.trim().length > 0;
         const turn = nativeForegroundAssistant && metadata.runtimeTurnId === this.hostTurnAnswer?.turnId ? this.hostTurnAnswer : null;
         const answer = body.type === 'message' ? turn?.describe?.(body.message) : undefined;
+        const needsHomeSequence = nativeForegroundAssistant && opts.admission === undefined && opts.awaitDelivery !== false;
         const sourceOptions = { ...opts, meta: { ...metadata, ...(answer ? { happier: answer } : {}),
             ...(turn ? this.readWorkflowAnswerMeta(turn.turnId) : {}),
             ...(evidence ? { [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: projectSessionFollowRuleSharedSourceEvidenceV1(evidence) } : {}) },
-            // Terminal Turn anchors need Home's sequence, not journal-only
-            // custody. Reuse this Session's delivery/cancellation lifetime.
-            ...(nativeForegroundAssistant && opts.admission === undefined ? { admission: {
-                signal: this.socketAckAbortController.signal, requireDelivery: true,
-                localCustodySuffices: this.homeRefusedAbortController.signal,
+            // Persist first, but publish the terminal turn with Home's exact receipt.
+            // A transient disconnect keeps that wait alive; retirement leaves the row in the journal.
+            ...(needsHomeSequence ? { admission: {
+                signal: AbortSignal.any([]), requireDelivery: true,
+                localCustodySuffices: AbortSignal.any([this.socketAckAbortController.signal,
+                    this.handoverSaveAbortController.signal, this.homeRefusedAbortController.signal]),
             } } : {}),
             ...(body.type === 'task_complete' && evidence?.event.kind === 'finished'
                 ? { observeCommitSignal: this.terminalPendingSettlementOperationAbortController.signal } : {}),

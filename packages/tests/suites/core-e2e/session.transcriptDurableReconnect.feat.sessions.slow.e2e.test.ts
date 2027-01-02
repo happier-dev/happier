@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -10,9 +11,10 @@ import {
   type StartedCodexAppServerRemoteHarness,
 } from '../../src/testkit/codexAppServerRemoteHarness';
 import { decryptLegacyBase64Normalized } from '../../src/testkit/decryptLegacyBase64Normalized';
+import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fetchAllMessages } from '../../src/testkit/sessions';
+import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import {
   enqueueSessionPromptForScenario,
   waitForAssistantMessageContaining,
@@ -128,19 +130,22 @@ async function readPersistedCommittedTexts(params: {
   token: string;
   sessionId: string;
   secret: Uint8Array;
-}): Promise<Array<{ localId: string | null; text: string }>> {
+}): Promise<Array<{ localId: string | null; seq: number; text: string }>> {
   const rows = await fetchAllMessages(params.baseUrl, params.token, params.sessionId);
   return rows.flatMap((row) => {
     const text = extractCommittedText(decryptLegacyBase64Normalized(row.content.c, params.secret));
-    return text ? [{ localId: row.localId, text }] : [];
+    return text ? [{ localId: row.localId, seq: row.seq, text }] : [];
   });
 }
 
 describe('core e2e: durable transcript reconnect', () => {
   let harness: StartedCodexAppServerRemoteHarness | null = null;
   let restartedServer: StartedServer | null = null;
+  let restoreHostNetwork: (() => void) | undefined;
 
   afterEach(async () => {
+    restoreHostNetwork?.();
+    restoreHostNetwork = undefined;
     await restartedServer?.stop().catch(() => {});
     restartedServer = null;
     await harness?.stop().catch(() => {});
@@ -149,10 +154,18 @@ describe('core e2e: durable transcript reconnect', () => {
 
   it('coalesces disconnected committed transcript snapshots and flushes only the final content after reconnect', async () => {
     const testDir = run.testDir('session-transcript-durable-reconnect');
+    const hostNetworkRestored = Promise.withResolvers<void>();
+    let hostNetworkIsolated = false;
+    const waitForHostNetwork = () => hostNetworkIsolated ? hostNetworkRestored.promise : undefined;
+    restoreHostNetwork = () => {
+      hostNetworkIsolated = false;
+      hostNetworkRestored.resolve();
+    };
     harness = await startCodexAppServerRemoteHarness({
       testDir,
       runId: run.runId,
       testName: 'session-transcript-durable-reconnect',
+      serverRequestProxy: { onRequestStart: waitForHostNetwork, beforeForwardUpgrade: waitForHostNetwork },
       cliEnvOverrides: {
         HAPPIER_E2E_FAKE_CODEX_APP_SERVER_TURN_DELAY_MS: '1000',
         HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS: '60000',
@@ -178,24 +191,28 @@ describe('core e2e: durable transcript reconnect', () => {
     });
     await waitForFakeCodexTurnStart(requestLogPath);
 
+    hostNetworkIsolated = true;
     await server.stop();
 
+    const readQueuedReplyTexts = async (): Promise<string[]> => {
+      const queued = await readQueuedTranscriptAppendMutations({ cliHome, sessionId });
+      return queued
+        .map((mutation) => extractMutationText(mutation, secret))
+        .filter((text): text is string => text?.includes(prompt) === true);
+    };
     await waitFor(async () => {
-      const transcriptMutations = await readQueuedTranscriptAppendMutations({ cliHome, sessionId });
-      return (
-        transcriptMutations.length === 1
-        && isFinalSentinelText(extractMutationText(transcriptMutations[0], secret), prompt)
-      );
+      const replyTexts = await readQueuedReplyTexts();
+      return replyTexts.length === 1 && isFinalSentinelText(replyTexts[0], prompt);
     }, {
       timeoutMs: 45_000,
       intervalMs: 250,
       context: 'coalesced final transcript append queued while server is down',
     });
 
-    const queuedWhileDisconnected = await readQueuedTranscriptAppendMutations({ cliHome, sessionId });
-    expect(queuedWhileDisconnected).toHaveLength(1);
-    expect(isFinalSentinelText(extractMutationText(queuedWhileDisconnected[0], secret), prompt)).toBe(true);
-    expect(queuedWhileDisconnected.some((mutation) => isPartialOnlySentinelText(extractMutationText(mutation, secret), prompt))).toBe(false);
+    const queuedReplyTexts = await readQueuedReplyTexts();
+    expect(queuedReplyTexts).toHaveLength(1);
+    expect(isFinalSentinelText(queuedReplyTexts[0], prompt)).toBe(true);
+    expect(queuedReplyTexts.some((text) => isPartialOnlySentinelText(text, prompt))).toBe(false);
 
     restartedServer = await startServerLight({
       testDir,
@@ -207,13 +224,24 @@ describe('core e2e: durable transcript reconnect', () => {
       __portAllocator: async () => server.port,
     });
 
-    await waitForSessionActive({ baseUrl: serverBaseUrl, token: auth.token, sessionId, timeoutMs: 45_000 });
+    // The person reaches Home directly, while the Session computer is still cut off.
+    const reconnectedHomeUrl = restartedServer.baseUrl;
+    const secondPrompt = `transcript-durable-followup-${randomUUID()}`;
+    await enqueueSessionPromptForScenario({
+      baseUrl: reconnectedHomeUrl, token: auth.token, sessionId, secret, text: secondPrompt,
+      meta: { source: 'session-transcript-durable-reconnect-e2e' },
+    });
+    const startsDuringOutage = await readFakeCodexAppServerRequestLog(requestLogPath);
+    expect(startsDuringOutage.filter(entry => entry.method === 'turn/start')).toHaveLength(1);
+    restoreHostNetwork();
+
+    await waitForSessionActive({ baseUrl: reconnectedHomeUrl, token: auth.token, sessionId, timeoutMs: 45_000 });
     await waitForAssistantMessageContaining({
-      baseUrl: serverBaseUrl,
+      baseUrl: reconnectedHomeUrl,
       token: auth.token,
       sessionId,
       secret,
-      requiredSubstrings: [prompt, ':done'],
+      requiredSubstrings: [secondPrompt, ':done'],
       timeoutMs: 60_000,
     });
 
@@ -226,8 +254,22 @@ describe('core e2e: durable transcript reconnect', () => {
       context: 'transcript append outbox drained after reconnect',
     });
 
+    const readTurns = async () => {
+      const response = await fetchJson<unknown>(`${reconnectedHomeUrl}/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      expect(response.status).toBe(200);
+      return SessionTurnsProjectionV1Schema.parse(response.data);
+    };
+    await waitFor(async () => {
+      const { latestTurnId, latestTurnStatus } = await fetchSessionV2(reconnectedHomeUrl, auth.token, sessionId);
+      const { turns } = await readTurns();
+      return latestTurnStatus === 'completed' && turns.filter(turn => turn.status === 'completed').length === 2
+        && turns.some(turn => turn.turnId === latestTurnId && turn.status === 'completed');
+    }, { timeoutMs: 30_000, intervalMs: 250, context: 'both completed turns exposed to the App' });
+
     const committedTexts = await readPersistedCommittedTexts({
-      baseUrl: serverBaseUrl,
+      baseUrl: reconnectedHomeUrl,
       token: auth.token,
       sessionId,
       secret,
@@ -237,5 +279,17 @@ describe('core e2e: durable transcript reconnect', () => {
     expect(finalMessages).toHaveLength(1);
     expect(new Set(finalMessages.map((message) => message.localId)).size).toBe(1);
     expect(partialOnlyMessages).toHaveLength(0);
+    const followupMessages = committedTexts.filter(message => isFinalSentinelText(message.text, secondPrompt));
+    expect(followupMessages).toHaveLength(1);
+    const final = finalMessages[0];
+    const followup = followupMessages[0];
+    expect(final.seq).toBeLessThan(followup.seq);
+    const { turns, latestTurnId } = await readTurns();
+    expect(turns.find(turn => turn.turnId !== latestTurnId)).toMatchObject({
+      status: 'completed', transcriptAnchors: { finalAssistantMessageSeq: final.seq },
+    });
+    expect(turns.find(turn => turn.turnId === latestTurnId)).toMatchObject({
+      status: 'completed', transcriptAnchors: { finalAssistantMessageSeq: followup.seq },
+    });
   });
 });
