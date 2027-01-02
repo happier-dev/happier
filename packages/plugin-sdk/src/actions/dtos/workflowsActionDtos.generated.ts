@@ -1106,6 +1106,7 @@ export type WorkflowsActionResultById = {
                     answerRecording?: ActionDtoShape_de1937beac9a7e46;
                     outsideServiceOrigins?: string[] | undefined;
                     resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
+                    alertHistoryUnknown?: true | undefined;
                     alertConditionStates?: ActionDtoShape_fe6cc4779ecc0a24;
                     checkReading?: ActionDtoShape_3c2b842a0748cca8;
                     container?: ActionDtoShape_bbbd148a881bdc9d;
@@ -1215,6 +1216,7 @@ export type WorkflowsActionResultById = {
                 answerRecording?: ActionDtoShape_de1937beac9a7e46;
                 outsideServiceOrigins?: string[] | undefined;
                 resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
+                alertHistoryUnknown?: true | undefined;
                 alertConditionStates?: ActionDtoShape_fe6cc4779ecc0a24;
                 checkReading?: ActionDtoShape_3c2b842a0748cca8;
                 container?: ActionDtoShape_bbbd148a881bdc9d;
@@ -2554,6 +2556,7 @@ export type WorkflowsActionResultById = {
                 answerRecording?: ActionDtoShape_de1937beac9a7e46;
                 outsideServiceOrigins?: string[] | undefined;
                 resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
+                alertHistoryUnknown?: true | undefined;
                 alertConditionStates?: ActionDtoShape_fe6cc4779ecc0a24;
                 checkReading?: ActionDtoShape_3c2b842a0748cca8;
                 container?: ActionDtoShape_bbbd148a881bdc9d;
@@ -2607,6 +2610,7 @@ export type WorkflowsActionResultById = {
                 answerRecording?: ActionDtoShape_de1937beac9a7e46;
                 outsideServiceOrigins?: string[] | undefined;
                 resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
+                alertHistoryUnknown?: true | undefined;
                 alertConditionStates?: ActionDtoShape_fe6cc4779ecc0a24;
                 checkReading?: ActionDtoShape_3c2b842a0748cca8;
                 container?: ActionDtoShape_bbbd148a881bdc9d;
@@ -2671,6 +2675,7 @@ export type WorkflowsActionResultById = {
                 answerRecording?: ActionDtoShape_de1937beac9a7e46;
                 outsideServiceOrigins?: string[] | undefined;
                 resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
+                alertHistoryUnknown?: true | undefined;
                 alertConditionStates?: ActionDtoShape_fe6cc4779ecc0a24;
                 checkReading?: ActionDtoShape_3c2b842a0748cca8;
                 container?: ActionDtoShape_bbbd148a881bdc9d;
