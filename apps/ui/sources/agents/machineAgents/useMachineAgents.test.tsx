@@ -406,10 +406,13 @@ describe('machine inventory lifecycle boundary', () => {
         }
     });
 
-    it('makes no idle capability detects across presence arrivals and still enriches a demanded Machine agents view', async () => {
-        const server = await network.addHome('https://capversion-idle.example.test', 'inventory-account');
+    it.each([
+        { view: 'overview', skipLatestVersion: true as const, initialFact: null, refreshedFact: null },
+        { view: 'full', skipLatestVersion: undefined, initialFact: '2.0.0', refreshedFact: '3.0.0' },
+    ])('acquires $view inventory only while presented and refreshes it explicitly', async ({ view, skipLatestVersion, initialFact, refreshedFact }) => {
+        const server = await network.addHome(`https://capversion-idle-${view}.example.test`, 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
-        const machine = createMachineFixture({ id: 'capversion-idle-machine', active: true, activeAt: Date.now() });
+        const machine = createMachineFixture({ id: `capversion-idle-${view}-machine`, active: true, activeAt: Date.now() });
         storage.setState({ profileScope: scope });
         await publishMachineInventoryForTest(scope, [machine]);
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
@@ -432,7 +435,7 @@ describe('machine inventory lifecycle boundary', () => {
         vi.useFakeTimers();
         let current: ReturnType<typeof useMachineAgents>;
         function Inventory() {
-            const snapshot = useMachineAgents({ serverId: server.id, machineId: machine.id, loadIfMissing: true });
+            const snapshot = useMachineAgents({ serverId: server.id, machineId: machine.id, loadIfMissing: true, skipLatestVersion });
             useLayoutEffect(() => { current = snapshot; }, [snapshot]);
             return null;
         }
@@ -442,7 +445,7 @@ describe('machine inventory lifecycle boundary', () => {
         const screen = await renderScreen(content(false));
         const projectionReads = () => network.requests.filter(request =>
             request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE).length;
-        const detects = () => network.requests.filter(request => request.method === 'capabilities.detect').length;
+        const detects = () => rpc.mock.calls.map(([request]) => request).filter(request => request.method === 'capabilities.detect').length;
         const idle = async () => {
             for (let beat = 0; beat < 30; beat++) await act(async () => {
                 await vi.advanceTimersByTimeAsync(20_000);
@@ -455,10 +458,10 @@ describe('machine inventory lifecycle boundary', () => {
             expect(projectionReads()).toBe(0);
             await screen.update(content(true));
             await vi.waitFor(() => expect(current.agents[0]).toMatchObject({
-                installed: true, version: '1.0.0', latestVersion: '2.0.0', state: 'updateAvailable',
+                installed: true, version: '1.0.0', latestVersion: initialFact, state: skipLatestVersion ? 'ready' : 'updateAvailable',
             }));
             const acquired = detects();
-            expect(acquired).toBe(2);
+            expect(acquired).toBe(skipLatestVersion ? 1 : 2);
             expect(projectionReads()).toBe(1);
             await idle();
             expect(detects()).toBe(acquired);
@@ -469,11 +472,72 @@ describe('machine inventory lifecycle boundary', () => {
             await screen.update(content(true));
             // Reopening keeps the last learned vendor fact under the existing
             // freshness policy; an explicit refresh requests the changed fact.
-            await vi.waitFor(() => expect(current.agents[0]?.latestVersion).toBe('2.0.0'));
+            await vi.waitFor(() => expect(current.agents[0]?.latestVersion).toBe(initialFact));
             expect(projectionReads()).toBe(1);
             await act(async () => { await current.refresh(); });
-            await vi.waitFor(() => expect(current.agents[0]?.latestVersion).toBe('3.0.0'));
+            if (skipLatestVersion) expect(detects()).toBe(acquired + 1);
+            await vi.waitFor(() => expect(current.agents[0]?.latestVersion).toBe(refreshedFact));
         } finally { await screen.unmount(); vi.useRealTimers(); }
+    });
+
+    it.each([
+        { first: 'overview', second: 'agents' },
+        { first: 'agents', second: 'overview' },
+    ] as const)('keeps available updates when opening $first then $second in one document', async ({ first, second }) => {
+        const server = await network.addHome(`https://capversion-page-order-${first}.example.test`, 'inventory-account');
+        const scope = { serverId: server.id, accountId: 'inventory-account' };
+        const machine = createMachineFixture({ id: `capversion-page-order-${first}-machine`, active: true, activeAt: Date.now() });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
+        applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
+        const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
+            id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        } } });
+        const latestVersion = '2.0.0';
+        rpc.mockImplementation(async ({ method, payload }: { method: string;
+            payload?: { requests?: { id: string; params?: { includeLatestVersion?: boolean } }[] } }) => {
+            if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
+            if (method === 'capabilities.detect') return { protocolVersion: 1, results: Object.fromEntries((payload?.requests ?? []).map(({ id, params }) => {
+                if (id === 'tool.acpAgentInventory') return [id, { ok: true, checkedAt: Date.now(), data: { items: [] } }];
+                const { latestVersion: _latestVersion, ...readiness } = item;
+                return [id, { ok: true, checkedAt: Date.now(), data: { ...readiness, version: '1.0.0', updateSupported: true,
+                    update: { supported: true, command: null }, authStatus: { state: 'logged_in', checkedAt: Date.now() },
+                    ...(params?.includeLatestVersion ? { latestVersion } : {}) } }];
+            })) };
+            return { jobs: [] };
+        });
+        let current: ReturnType<typeof useMachineAgents>;
+        const observedVersions: Array<string | null | undefined> = [];
+        function Inventory({ view }: { view: 'overview' | 'agents' }) {
+            const overview = view === 'overview';
+            const snapshot = useMachineAgents({ serverId: server.id, machineId: machine.id,
+                ...(overview ? { loadIfMissing: true, skipLatestVersion: true as const } : {}) });
+            useLayoutEffect(() => {
+                current = snapshot;
+                observedVersions.push(snapshot.agents[0]?.latestVersion);
+            }, [snapshot]);
+            return null;
+        }
+        const content = (view: 'overview' | 'agents') => createElement(PluginSurfaceFocusEligibilityProvider, {
+            active: true, children: createElement(Inventory, { key: view, view }),
+        });
+        const detects = () => rpc.mock.calls.filter(([request]) => request.method === 'capabilities.detect');
+        const screen = await renderScreen(content(first));
+        try {
+            const overviewFirst = first === 'overview';
+            await vi.waitFor(() => expect(current).toMatchObject({ status: 'ready', agents: [{
+                installed: true, version: '1.0.0', latestVersion: overviewFirst ? null : latestVersion,
+                state: overviewFirst ? 'ready' : 'updateAvailable',
+            }] }));
+            expect(detects()).toHaveLength(overviewFirst ? 1 : 2);
+            observedVersions.length = 0;
+            await screen.update(content(second));
+            await vi.waitFor(() => expect(current.agents[0]).toMatchObject({
+                version: '1.0.0', latestVersion, state: 'updateAvailable',
+            }));
+            expect(detects()).toHaveLength(2);
+            if (!overviewFirst) expect(observedVersions.every(version => version === latestVersion)).toBe(true);
+        } finally { await screen.unmount(); }
     });
 
     it.each(['active', 'manual', 'withdrawn'] as const)('keeps capability failure recovery owned by %s inventory demand', async demand => {

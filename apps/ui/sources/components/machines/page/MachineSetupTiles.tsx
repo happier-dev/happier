@@ -80,6 +80,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     serverId: props.serverId,
     machineId,
     loadIfMissing: true,
+    skipLatestVersion: true,
   });
   // Computer control states real availability from the same provider rows as Settings (one shared capability read).
   const computerRows = useMachineComputerProviderRows({

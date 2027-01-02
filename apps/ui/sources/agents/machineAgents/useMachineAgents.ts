@@ -36,7 +36,7 @@ import type { MachineAgent } from './machineAgentTypes';
 import { ensureMachineAgentInstallJobs, subscribeAgentInstallJob, subscribeMachineAgentInstallJobs } from './installJobs/installJobStore';
 
 export type { MachineAgentsSnapshot } from './machineAgentInventoryStore';
-export type MachineAgentsTarget = Readonly<{ serverId?: string | null; machineId: string | null | undefined; agentId?: string; definitionId?: string; enabled?: boolean; load?: boolean; loadIfMissing?: boolean }>;
+export type MachineAgentsTarget = Readonly<{ serverId?: string | null; machineId: string | null | undefined; agentId?: string; definitionId?: string; enabled?: boolean; load?: boolean; loadIfMissing?: boolean; skipLatestVersion?: true }>;
 
 // Retain the previous CLI-detection owner's five-minute auth-probe freshness budget.
 const AUTH_PROBE_STALE_MS = 5 * 60_000;
@@ -313,6 +313,7 @@ function useInventoryDriver(target: MachineAgentsTarget) {
     const enabled = target.enabled !== false && Boolean(machineId && requestedServerId);
     const shouldLoad = target.load !== false && target.loadIfMissing !== false;
     const loadIfMissing = target.loadIfMissing === true;
+    const skipLatestVersion = target.skipLatestVersion;
     const { binding } = useServerCredentialAccountScopeBinding(requestedServerId);
     const lifetime = binding?.isCurrent() ? binding : null;
     const serverId = lifetime?.scope.serverId ?? requestedServerId;
@@ -372,7 +373,7 @@ function useInventoryDriver(target: MachineAgentsTarget) {
                 if (status === 'idle') publishObservation.current();
                 try {
                     await refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
-                        signal: abort.signal, retryWhileObserved: abort.signal });
+                        signal: abort.signal, retryWhileObserved: abort.signal, skipLatestVersion });
                 } finally {
                     releaseThis();
                     // A check that asked nothing (an Agent this Machine doesn't know) leaves the inventory idle again.
@@ -390,16 +391,16 @@ function useInventoryDriver(target: MachineAgentsTarget) {
             });
             return () => { unsubscribe?.(); release(); abort.abort(); };
         });
-    }, [agentId, definitionId, key, lifetime, loadIfMissing, online, presentation, projectionRevisions, machineId, serverId, shouldLoad]);
+    }, [agentId, definitionId, key, lifetime, loadIfMissing, online, presentation, projectionRevisions, machineId, serverId, shouldLoad, skipLatestVersion]);
     const refreshAbort = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => refreshAbort.current?.abort(), [agentId, definitionId, enabled, lifetime, machineId, serverId, shouldLoad]);
+    React.useEffect(() => () => refreshAbort.current?.abort(), [agentId, definitionId, enabled, lifetime, machineId, serverId, shouldLoad, skipLatestVersion]);
     const refresh = React.useCallback(async () => {
         refreshAbort.current?.abort();
         const abort = new AbortController();
         refreshAbort.current = abort;
         if (enabled && lifetime) await refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
-            force: true, signal: abort.signal });
-    }, [agentId, definitionId, enabled, lifetime, machineId, serverId]);
+            force: true, signal: abort.signal, skipLatestVersion });
+    }, [agentId, definitionId, enabled, lifetime, machineId, serverId, skipLatestVersion]);
     return { key, lifetime, machineId, refresh };
 }
 
