@@ -7,6 +7,7 @@ import {
     TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
 } from '@happier-dev/triage-protocol/v1';
+import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { ComposerAttachmentAuthorValueV1Schema, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
@@ -25,6 +26,7 @@ import {
     writeNewSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+import * as hostRandom from '@/platform/randomUUID';
 import { t } from '@/text';
 import { readPluginNewSessionSeedV1, seedAndOpenNewSession } from './newSessionSeedComposer';
 import { clearAllNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
@@ -78,6 +80,36 @@ describe('readPluginNewSessionSeedV1', () => {
 });
 
 describe('seedAndOpenNewSession', () => {
+    it.each([
+        [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, DESIGN_MIX_ATTACHMENT_ID],
+        ['example.other', DESIGN_MIX_ATTACHMENT_ID],
+        [DESIGN_PLUGIN_ID, 'other-attachment'],
+    ])('keeps attachments outside the Design selection in local custody (%s, %s)', (pluginId, attachmentLocalId) => {
+        const value = { key: 'preview-1', value: { intent: DESIGN_AUTOMATIC_BUILD_INTENT }, presentation: { label: 'Selected item' } };
+        expect(seedAndOpenNewSession({ seed: { prompt: 'Look at the selection', attachments: [{ attachmentLocalId, value }] },
+            pluginId, scope, createDraftId: () => draftId, isCurrent: () => true, navigateToNewSession: () => {},
+        }).kind).toBe('opened');
+        const saved = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(saved?.composerAttachments ?? []).toEqual([]);
+        expect(saved?.composerAttachmentSeeds).toMatchObject([{ pluginId, attachmentLocalId, value }]);
+    });
+
+    it('keeps a request that cannot form a portable record in local custody and saves the prompt', () => {
+        const randomUuid = vi.spyOn(hostRandom, 'randomUUID').mockReturnValueOnce(' unusable id ');
+        const value = { key: 'preview', value: { intent: DESIGN_AUTOMATIC_BUILD_INTENT }, presentation: { label: 'Selected item' } };
+        const attachments = [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }];
+        const seed = { prompt: 'Build this design', attachments };
+        const opened = seedAndOpenNewSession({ seed, pluginId: DESIGN_PLUGIN_ID, scope,
+            createDraftId: () => draftId, isCurrent: () => true, navigateToNewSession: () => {},
+        });
+        randomUuid.mockRestore();
+        expect(opened.kind).toBe('opened');
+        const saved = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(saved?.input).toBe(seed.prompt);
+        expect(saved?.composerAttachments ?? []).toEqual([]);
+        expect(saved?.composerAttachmentSeeds).toMatchObject([{ pluginId: DESIGN_PLUGIN_ID, ...attachments[0] }]);
+    });
+
     it('opens a Fix draft with the originating Team model as a qualified draft choice', () => {
         const modelSelection = { v: 2, updatedAt: 7, ref: {
             source: 'team_resource', teamId: 'team-a', resourceId: 'muse-share', expectedResourceRevision: 0,

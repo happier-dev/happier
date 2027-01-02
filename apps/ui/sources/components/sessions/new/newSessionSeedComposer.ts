@@ -4,13 +4,14 @@ import {
     type PluginUiNewSessionSeedV1,
     type SessionNewSessionSeedOutcome,
 } from '@happier-dev/protocol/plugins/ui';
-import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1, PortableComposerAttachmentV1Schema, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { buildSessionInputForgeEvidenceAttachmentValuesV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 }
     from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { internalTaskAddressFromRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
+import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -216,10 +217,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         return openDraft();
     }
 
-    // Only the mounted composer can resolve attachment contribution authority,
-    // generation, presentation and the host-minted instance id. Their author
-    // requests therefore wait in the Account + draft keyed pre-admission owner;
-    // they never enter destructively consumed route data.
+    let designSelection: PortableComposerAttachmentV1 | undefined;
     const attachmentSeeds: readonly NewSessionComposerAttachmentSeedV1[] = [
         ...(seed.forgeEvidence ? buildSessionInputForgeEvidenceAttachmentValuesV1(seed.forgeEvidence).map(value => ({
             instanceId: randomUUID(),
@@ -227,12 +225,24 @@ export function seedAndOpenNewSession(params: Readonly<{
             attachmentLocalId: SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1.localId,
             value,
         })) : []),
-        ...(seed.attachments ?? []).map((attachment) => ({
-            instanceId: randomUUID(),
-            pluginId: pluginId ?? '',
-            attachmentLocalId: attachment.attachmentLocalId,
-            value: attachment.value,
-        })),
+        ...(seed.attachments ?? []).flatMap(({ attachmentLocalId, value }) => {
+            const instanceId = randomUUID();
+            const payload = value.value;
+            // Design's two Build openers use this intent. The mounted composer validates the value.
+            if (pluginId === DESIGN_PLUGIN_ID && attachmentLocalId === DESIGN_MIX_ATTACHMENT_ID
+                && payload && typeof payload === 'object' && 'intent' in payload
+                && payload.intent === DESIGN_AUTOMATIC_BUILD_INTENT) {
+                const portable = PortableComposerAttachmentV1Schema.safeParse({
+                    v: 1, instanceId, attachment: { pluginId, localId: attachmentLocalId },
+                    ...value, presentation: { ...value.presentation, typeLabel: t('plugins.design.text.designSelection') },
+                });
+                if (portable.success) {
+                    designSelection = portable.data;
+                    return [];
+                }
+            }
+            return [{ instanceId, pluginId: pluginId ?? '', attachmentLocalId, value }];
+        }),
         ...(seed.currentUiContext ? [{
             instanceId: randomUUID(),
             pluginId: CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.pluginId,
@@ -245,6 +255,10 @@ export function seedAndOpenNewSession(params: Readonly<{
                     .slice(0, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1).join('').trimEnd() },
             },
         }] : []),
+    ];
+    const hostAttachments = [
+        ...(params.browserTabAttachment ? [params.browserTabAttachment.chip] : []),
+        ...(designSelection ? [designSelection] : []),
     ];
     const prompt = seed.prompt ?? (seed.taskComposer === 'instructions' ? t('newSession.taskInstructionsDefault') : undefined);
     const seededDraftId = (params.seedDraft ?? seedNewSessionDraftV1)({
@@ -281,9 +295,6 @@ export function seedAndOpenNewSession(params: Readonly<{
             ...(seed.directoryIntent === undefined ? {} : { directoryIntent: seed.directoryIntent }),
             ...(seed.projectQuery === undefined ? {} : { projectQuery: seed.projectQuery }),
             ...(seed.origin === undefined ? {} : { origin: seed.origin }),
-            // The public seed retains author-shaped attachment requests in the
-            // draft's local supplement. The Composer owner admits them later;
-            // they must not be projected as canonical records here.
         },
         scope: params.scope,
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
@@ -292,7 +303,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         recordAssociation,
         attachmentSeeds,
         ...(params.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
-        ...(params.browserTabAttachment ? { hostAttachments: [params.browserTabAttachment.chip] } : {}),
+        ...(hostAttachments.length > 0 ? { hostAttachments } : {}),
         ...(media ? { composerItems: media.items } : {}),
     });
     if (seededDraftId === null) {

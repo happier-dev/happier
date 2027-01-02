@@ -11,7 +11,7 @@ import { DesignWorkV1Schema, editDesignWorkLayers, locateDesignGrade, type Desig
 import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from '../ui/editor/designGrading.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE, RESTRICTED_DESIGN_BUILD_INSTRUCTION } from './designBuildInstruction.js';
-import { designMixActions, prepareMix } from './designMixActions.js';
+import { designImplementMessage, designMixActions, prepareMix } from './designMixActions.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
 import { designProposalActions, prepareCanvasEditCandidate } from './designProposalActions.js';
@@ -403,6 +403,33 @@ it.each(['agent', 'Mix'] as const)('opens a proposal review from the %s on a Wor
         expect(offered.thread).toBeUndefined();
         expect(f.rows.get('destination')).toEqual(work('Existing design'));
         expect(f.revisions.get('destination')).toEqual(revision);
+    } finally { await f.dispose(); }
+});
+
+it('gives the Agent only the pinned reference when access to a saved selection is withdrawn', async () => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const destination = pinned('destination');
+        const privateText = 'This private text is too large to include in a selection. '.repeat(512);
+        const snapshot = work(privateText);
+        f.rows.set(destination.ref.artifactId, snapshot);
+        const { attachments } = designImplementMessage({ destination, variants: [] },
+            { work: snapshot, frame: snapshot.frames[frameId]! }, {});
+        const agent = { surface: 'agent', sessionId: session.sessionId } as const;
+        const read = { ref: destination.ref, revision: destination.revision, frameId, format: 'react-inline' };
+        await expect(f.invoke(ids.exportCode, read, agent)).resolves.toMatchObject({ code: expect.stringContaining(privateText.trim()) });
+
+        f.inaccessible.add(destination.ref.artifactId);
+        const resolved = await f.resolveAttachment(attachments[0]!);
+        expect(resolved.attachments).toHaveLength(1);
+        const dispatched = resolved.attachments[0];
+        if (dispatched?.status !== 'ready') throw new Error('Expected the reference to reach the Agent');
+        expect(JSON.parse(dispatched.context!)).toEqual({
+            destination, variants: [], intent: 'automatic_design_build', bundleStatus: 'attachment_limit',
+            views: { viewports: expect.any(Array), modeIds: expect.any(Array) },
+            selection: { kind: 'revision', revision: destination.revision },
+        });
+        await expect(f.invoke(ids.exportCode, read, agent)).rejects.toMatchObject({ code: 'artifact_not_found' });
     } finally { await f.dispose(); }
 });
 
