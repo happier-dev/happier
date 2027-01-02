@@ -724,7 +724,14 @@ describe('built-in workflow catalog', () => {
     const tests = examples.find((entry) => entry.key === 'test-after-every-turn');
     expect(notify).toMatchObject({ triggerSeed: { kind: 'sessionLifecycle', enabled: true,
       events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
-      definition: { blocks: [{ kind: 'action', actionId: 'notifications.notify_me' }] } });
+      definition: { blocks: [
+        { kind: 'action', actionId: 'session.status.get' },
+        {
+          kind: 'if',
+          then: [{ kind: 'action', actionId: 'notifications.notify_me' }],
+          otherwise: [{ kind: 'finish', outcome: 'no_work', summary: { kind: 'literal', value: 'The request is already answered.' } }],
+        },
+      ] } });
     expect(tests).toMatchObject({ triggerSeed: { kind: 'sessionLifecycle', enabled: true,
       events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'], policy: { kind: 'everyMatch' } },
       definition: { blocks: [{ kind: 'action', actionId: 'machines.command.run', input: { command: { kind: 'literal' } } }] } });

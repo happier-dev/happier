@@ -3603,28 +3603,48 @@ describe('editor workflow composer', () => {
         await screen.unmount();
     });
 
-    it('opens a concrete habit seed with its trigger and exact session placement without writing', async () => {
-        const { WORKFLOW_STARTER_EXAMPLES_V1} = await import('@happier-dev/protocol/workflows/builtins/examples');
+    it.each(['notify-when-agent-waits', 'notify-when-session-blocked'] as const)('opens and saves the reminder habit %s', async key => {
+        const { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample } = await import('@happier-dev/protocol/workflows/builtins/examples');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const session = createSessionFixture({ serverId: appliedHome.serverId });
         getStorage().setState({ sessions: { [session.id]: session },
             machineListByServerId: { ...getStorage().getState().machineListByServerId, [appliedHome.serverId]: Object.values(getStorage().getState().machines) } });
-        const example = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === 'notify-when-agent-waits')!;
-        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Notify me', definition: example.definition,
-            trigger: { kind: 'sessionLifecycle', enabled: true, sourceSessionId: session.id,
-                events: ['userActionRequired'], policy: { kind: 'everyMatch' } },
-            sessionTarget: { sessionId: session.id, machineId: 'machine-1' } });
+        const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(entry => entry.key === key)!;
+        const materialized = materializeWorkflowStarterExample(starter, {
+            session: { sessionId: session.id, serverId: appliedHome.serverId, machineId: 'machine-1' },
+        });
+        if (materialized.status !== 'ready') throw new Error('Expected the reminder habit for this Session');
+        const { definition, trigger, sessionTarget } = materialized.example;
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Notify me', definition, trigger, sessionTarget });
+        const automationHome = createWorkflowAutomationHttpBoundary();
+        home.answer(appliedHome.serverId, 'POST /v3/automations', { select: async (_input, request) => {
+            const response = await automationHome.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected the Home Automation persistence boundary');
+            return { status: response.status, body: await response.json() as unknown };
+        } });
         const source = { kind: 'new' as const, definitionDraftSeedId };
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={source} /></AppPaneProvider>);
-        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
-        const body = screen.root.findByType(WorkflowEditorBody);
-        expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
-        await openWhenItRuns(screen);
-        expect(readWhenItRunsTriggers(screen).draft.adds).toMatchObject([{ trigger: { sourceSessionId: session.id, events: ['userActionRequired'] } }]);
-        await act(async () => screen.update(<AppPaneProvider><WorkflowEditorHostScreen source={{ ...source }} /></AppPaneProvider>));
-        expect(readWhenItRunsTriggers(screen).draft.adds).toHaveLength(1);
-        expectNoWorkflowWrites();
+        try {
+            const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+            const body = screen.root.findByType(WorkflowEditorBody);
+            expect(body.props.projectTarget).toEqual({ machineId: 'machine-1', directory: '/Users/tester/project' });
+            await openWhenItRuns(screen);
+            expect(readWhenItRunsTriggers(screen).draft.adds).toMatchObject([{ trigger }]);
+            await act(async () => screen.update(<AppPaneProvider><WorkflowEditorHostScreen source={{ ...source }} /></AppPaneProvider>));
+            expect(readWhenItRunsTriggers(screen).draft.adds).toHaveLength(1);
+            expectNoWorkflowWrites();
+
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await waitForHomeGovernance(() => expect(automationHome.creates).toHaveLength(1));
+            const definitionId = automationHome.creates[0]?.workflowDefinitionId;
+            if (!definitionId) throw new Error('Expected the reminder trigger to reference the saved Workflow');
+            const saved = await getWorkflowDefinition({ definitionId });
+            expect(saved.definition.blocks).toEqual(definition.blocks);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('undoes and redoes an inline habit, its trigger and placement as one editor change', async () => {

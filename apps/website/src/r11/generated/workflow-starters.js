@@ -124,7 +124,7 @@ export const WORKFLOW_STARTERS = [
    "note": "in this session"
   },
   "agentSteps": 0,
-  "actions": 1,
+  "actions": 2,
   "waitsForYou": false
  },
  {
@@ -516,7 +516,7 @@ export const WORKFLOW_STARTERS = [
    "note": "in this session"
   },
   "agentSteps": 0,
-  "actions": 1,
+  "actions": 2,
   "waitsForYou": false
  },
  {

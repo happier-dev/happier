@@ -12,6 +12,7 @@ import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedAc
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../../runtime/input/mentionRefV1.js';
 import { agent, input, literal, result } from './definitionParts.js';
+import { workflowSessionAttentionFieldV1 } from '../workflowTriggerEventReferenceV1.js';
 import { setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks } from '../workflowDefinitionEditV1.js';
 import type { AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
 import type { PluginUiOpenAutomationEventRequestV1 } from '../../plugins/ui/hostApiRequests.js';
@@ -164,27 +165,39 @@ const deployOnPush: WorkflowDefinitionV1 = {
   finalOutput: result('deploy'),
 };
 
-const notifyWhenAgentWaits: WorkflowDefinitionV1 = {
-  version: 1, defaults: {}, inputs: [],
-  blocks: [{ kind: 'action', id: 'notify', name: 'Tell me the agent needs input', actionId: 'notifications.notify_me',
-    input: { title: literal('Agent needs your input'), message: literal('Your agent is waiting for your input. Open the source session to continue.') } }],
-  finalOutput: result('notify'),
-};
+function sessionAttentionReminder(name: string, title: string, message: string): WorkflowDefinitionV1 {
+  return {
+    version: 1, defaults: {}, inputs: [],
+    blocks: [
+      {
+        kind: 'action', id: 'status', name: 'Read pending session requests', actionId: 'session.status.get',
+        input: { sessionId: workflowSessionAttentionFieldV1('sourceSessionId'), live: literal(false) },
+      },
+      {
+        kind: 'if', id: 'request-open', name: 'If the request is still open',
+        when: {
+          kind: 'compare', operator: 'eq',
+          left: result('status', ['triggeringPendingRequest', 'requestId']),
+          right: workflowSessionAttentionFieldV1('requestId'),
+        },
+        then: [{
+          kind: 'action', id: 'notify', name, actionId: 'notifications.notify_me',
+          input: { title: literal(title), message: literal(message) },
+        }],
+        otherwise: [{
+          kind: 'finish', id: 'finish-no-work', name: 'Nothing to remind', outcome: 'no_work',
+          summary: literal('The request is already answered.'),
+        }],
+      },
+    ],
+    finalOutput: result('request-open', ['notify']),
+  };
+}
 
-const notifyWhenSessionBlocked: WorkflowDefinitionV1 = {
-  version: 1, defaults: {}, inputs: [],
-  blocks: [{
-    kind: 'action',
-    id: 'notify',
-    name: 'Tell me the session is blocked',
-    actionId: 'notifications.notify_me',
-    input: {
-      title: literal('Session is blocked'),
-      message: literal('Your session is blocked and needs your attention. Open the source session to unblock it.'),
-    },
-  }],
-  finalOutput: result('notify'),
-};
+const notifyWhenAgentWaits = sessionAttentionReminder('Tell me the agent needs input', 'Agent needs your input',
+  'Your agent is waiting for your input. Open the source session to continue.');
+const notifyWhenSessionBlocked = sessionAttentionReminder('Tell me the session is blocked', 'Session is blocked',
+  'Your session is blocked and needs your attention. Open the source session to unblock it.');
 
 const triageSessionQuestions: WorkflowDefinitionV1 = {
   version: 1,

@@ -186,10 +186,40 @@ export const WORKFLOW_STARTER_MAPS = {
  ],
  "notify-when-agent-waits": [
   {
-   "nodeId": "notify",
+   "nodeId": "status",
    "kind": "action",
    "parentNodeId": null,
+   "label": "Read pending session requests"
+  },
+  {
+   "nodeId": "request-open",
+   "kind": "if",
+   "parentNodeId": null,
+   "label": "If the request is still open"
+  },
+  {
+   "nodeId": "request-open#then",
+   "kind": "thenBranch",
+   "parentNodeId": "request-open",
+   "label": "Yes"
+  },
+  {
+   "nodeId": "notify",
+   "kind": "action",
+   "parentNodeId": "request-open#then",
    "label": "Tell me the agent needs input"
+  },
+  {
+   "nodeId": "request-open#otherwise",
+   "kind": "otherwiseBranch",
+   "parentNodeId": "request-open",
+   "label": "Otherwise"
+  },
+  {
+   "nodeId": "finish-no-work",
+   "kind": "finish",
+   "parentNodeId": "request-open#otherwise",
+   "label": "Nothing to remind"
   }
  ],
  "daily-summary-in-session": [
@@ -2350,10 +2380,40 @@ export const WORKFLOW_STARTER_MAPS = {
  ],
  "notify-when-session-blocked": [
   {
-   "nodeId": "notify",
+   "nodeId": "status",
    "kind": "action",
    "parentNodeId": null,
+   "label": "Read pending session requests"
+  },
+  {
+   "nodeId": "request-open",
+   "kind": "if",
+   "parentNodeId": null,
+   "label": "If the request is still open"
+  },
+  {
+   "nodeId": "request-open#then",
+   "kind": "thenBranch",
+   "parentNodeId": "request-open",
+   "label": "Yes"
+  },
+  {
+   "nodeId": "notify",
+   "kind": "action",
+   "parentNodeId": "request-open#then",
    "label": "Tell me the session is blocked"
+  },
+  {
+   "nodeId": "request-open#otherwise",
+   "kind": "otherwiseBranch",
+   "parentNodeId": "request-open",
+   "label": "Otherwise"
+  },
+  {
+   "nodeId": "finish-no-work",
+   "kind": "finish",
+   "parentNodeId": "request-open#otherwise",
+   "label": "Nothing to remind"
   }
  ],
  "triage-session-questions": [

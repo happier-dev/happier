@@ -817,7 +817,10 @@ describe('WorkflowStartPicker plugin workflows', () => {
         events: ['userActionRequired'],
       },
       definition: {
-        blocks: [{ kind: 'action', actionId: 'notifications.notify_me' }],
+        blocks: [
+          { kind: 'action', actionId: 'session.status.get' },
+          { kind: 'if', then: [{ kind: 'action', actionId: 'notifications.notify_me' }] },
+        ],
       },
     });
     expect(

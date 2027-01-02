@@ -1245,8 +1245,7 @@ function createResolutionRuntime(
         && row.execution?.kind === 'action' && row.execution.actionId === SESSION_STATUS_GET_ACTION_ID_V1) {
         const cause = readSessionAttentionRunCauseV1(automationCause);
         const selector = row.execution.input.pendingRequest;
-        if (cause?.evidence.requestKind === 'permission'
-          && !(isWorkflowJsonObject(selector) && selector.readQuestionCreatedAt === true)) {
+        if (cause && !(isWorkflowJsonObject(selector) && selector.readQuestionCreatedAt === true)) {
           const status = readWorkflowSessionAttentionSource(row.result, cause);
           const unavailable = status && readWorkflowSessionAttentionUnavailable(status);
           if (unavailable) throw new WorkflowSessionAttentionInputUnavailable(unavailable.reason, unavailable.summary);
@@ -4160,7 +4159,8 @@ async function executeBlockBody(
     const failure = persistedFailure(current, context.automationCause);
     if (failure) throw failure;
   }
-  const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+  const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext,
+    undefined, undefined, context.automationCause);
   let deliveredAlert: { observationKey: string; state: WorkflowRunAlertConditionStateV1 } | undefined;
   let recovery: WorkflowAlertRecovery | undefined;
   let alertNotice: WorkflowAlertNotice | undefined;
