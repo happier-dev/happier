@@ -212,6 +212,7 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
 export function createUiAccountAction(params: Readonly<{
     account: LazyActionAccountContext;
     transport?: AccountActionTransport;
+    activeSessionId?: string;
 }>): UiAccountActionExecute {
     const execute = createUiAccountActionTransport({
         account: params.account,
@@ -220,6 +221,7 @@ export function createUiAccountAction(params: Readonly<{
             const execution = await executeOriginalAccountMachineAction({ account: params.account, actionId: input.actionId,
                 machineId: input.machineId, machineTarget: input.target, requestId: input.requestId, input: input.payload, invocation: input.invocation,
                 authority: input.invocation.authority,
+                ...(params.activeSessionId ? { activeSessionId: params.activeSessionId } : {}),
                 ...(input.workflowRequesterDisclosure ? { workflowRequesterDisclosure: input.workflowRequesterDisclosure } : {}),
                 ...(input.acquiredWorkflowComputer ? { acquiredWorkflowComputer: input.acquiredWorkflowComputer } : {}),
                 ...(input.agreedWorkflowFiles ? { agreedWorkflowFiles: input.agreedWorkflowFiles } : {}),

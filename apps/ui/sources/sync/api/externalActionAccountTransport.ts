@@ -4465,6 +4465,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     machineTarget?: Extract<ExternalActionEncryptionBindingV2['target'], { kind: 'machine' }>;
     sessionTarget?: Extract<ExternalActionEncryptionBindingV2['target'], { kind: 'session' }>;
     restrictedShellSessionId?: string;
+    activeSessionId?: string;
     reviewCountSessionId?: string;
     reviewEngineDiscoverySessionId?: string;
     input: unknown;
@@ -4809,16 +4810,24 @@ async function executeOriginalAccountMachineActionWithAuthority(
             nativeErrorReason: 'effective_machine_access_class_unavailable',
         } };
     }
-    // Keep the existing transport for the custodian and Full guests. Home derives
-    // and signs the receiving installation for the Restricted guest's Session.
-    if (requestedShellTarget && foreignCustody && custody.accessClass === 'restricted'
-        && isSessionShellTargetV1(params.actionId, requestedShellTarget)) {
+    const shellTarget = requestedShellTarget && foreignCustody && custody.accessClass === 'restricted'
+        && isSessionShellTargetV1(params.actionId, requestedShellTarget) ? requestedShellTarget : undefined;
+    // Home can recognize a person's Send on another computer only when the root names the exact Session.
+    const sendSessionTarget = foreignCustody && custody.sessionStart !== 'scoped' && target.kind === 'machine'
+        && params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && params.activeSessionId
+        && params.activeSessionId === readRecord(params.input).sessionId && !pluginInvocation && !retainedResource
+        && params.invocation?.surface === 'ui' && params.invocation.authority === 'present_user'
+        && params.invocation.caller.kind === 'host' && !params.invocation.reviewedParent
+        && !params.invocation.actionRequestAttributionV1
+        ? { kind: 'session' as const, sessionId: params.activeSessionId } : undefined;
+    const sessionTarget = shellTarget ?? sendSessionTarget;
+    if (sessionTarget) {
         const confirmation = params.invocation?.presentUserConfirmation;
         if (params.invocation && confirmation?.actionId === params.actionId && confirmation.requestId === params.requestId
             && sameStrictJsonValue(confirmation.target, target)) {
-            params = { ...params, invocation: { ...params.invocation, presentUserConfirmation: { ...confirmation, target: requestedShellTarget } } };
+            params = { ...params, invocation: { ...params.invocation, presentUserConfirmation: { ...confirmation, target: sessionTarget } } };
         }
-        target = requestedShellTarget;
+        target = sessionTarget;
     }
     const requestedRestrictedAttachedReview = actsOnSession && foreignCustody && custody.sessionStart === 'scoped'
         && custody.accessClass === 'restricted' && params.actionId === REVIEW_START_ACTION_ID_V1

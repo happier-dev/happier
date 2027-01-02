@@ -51,6 +51,7 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
   accountEncryptionMode?: 'plain' | 'e2ee';
   publishOwnMachine?: boolean;
   managedMachine?: boolean;
+  foreignMachine?: boolean;
   staleInstallationId?: string;
   liveInstallationId?: string;
   machineResourceMode?: 'plain' | 'e2ee';
@@ -83,6 +84,7 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
   const machineId = `machine-${name}`;
   const liveInstallationId = options?.liveInstallationId ?? 'inst-live-1';
   const sessionId = `session-${name}`;
+  const custodian = options?.foreignMachine ? { accountId: 'lender', displayName: 'Lender' } : undefined;
 
   const boundary = await answerExternalActionAccountForHome(homes, serverId, {
     machineId,
@@ -91,6 +93,7 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
     sessionId,
     tokenEpoch: 0,
     requesterInvocation: 'required',
+    ...(custodian ? { custodian, sharedMachineRole: 'use', accessClass: 'full' } : {}),
     execute: () => ({ status: 'accepted', localId: `local-${name}` }),
   });
 
@@ -140,9 +143,10 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
         installationId: liveInstallationId,
         installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         managedMachineRef,
+        ...(custodian ? { accessClass: 'full' } : {}),
         access: {
-          role: 'manage',
-          custodian: { accountId: scope.accountId, displayName: 'Owner' },
+          role: custodian ? 'use' : 'manage',
+          custodian: custodian ?? { accountId: scope.accountId, displayName: 'Owner' },
           resourceMode,
           accessState: 'ready',
         },
@@ -193,7 +197,10 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
     ]);
   }
 
-  const runSend = async (requestId: string) => {
+  const runSend = async (requestId: string, route?: Readonly<{
+    activeSessionId?: string;
+    authority?: 'present_user' | 'account_automation';
+  }>) => {
     const account = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
     try {
       return await executeOriginalAccountMachineAction({
@@ -202,11 +209,11 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
         machineId,
         requestId,
         input: { sessionId, message: 'hello from perf test' },
-        sessionTarget: { kind: 'session', sessionId },
-        authority: 'present_user',
+        ...(route ? { activeSessionId: route.activeSessionId } : { sessionTarget: { kind: 'session', sessionId } as const }),
+        authority: route?.authority ?? 'present_user',
         invocation: {
           surface: 'ui',
-          authority: 'present_user',
+          authority: route?.authority ?? 'present_user',
           caller: { kind: 'host' },
         },
       });
@@ -217,6 +224,20 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
 
   return { serverId, serverIdentityId, scope, machineId, sessionId, e2eeCredentials, runSend };
 }
+
+it.each([
+  { name: 'foreign-active-person', foreignMachine: true, active: true, authority: 'present_user', expected: 'session' },
+  { name: 'own-active-person', foreignMachine: false, active: true, authority: 'present_user', expected: 'machine' },
+  { name: 'foreign-stopped-person', foreignMachine: true, active: false, authority: 'present_user', expected: 'machine' },
+  { name: 'foreign-active-automation', foreignMachine: true, active: true, authority: 'account_automation', expected: 'machine' },
+] as const)('addresses $name Send to the $expected in the Home mint', async ({ name, foreignMachine, active, authority, expected }) => {
+  const { runSend, sessionId, machineId } = await setupSessionSendHome(name, { foreignMachine });
+  const result = await runSend(`req-${name}`, { authority, ...(active ? { activeSessionId: sessionId } : {}) });
+  const requests = homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`);
+  expect(requests.map(request => ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).envelope.target))
+    .toEqual([expected === 'session' ? { kind: 'session', sessionId } : { kind: 'machine', machineId }]);
+  expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+});
 
 it('skips /v1/machines/read-batch on session.message.send for a settled own unmanaged persistent Machine while keeping live currentness and execution-authorization', async () => {
   const { runSend } = await setupSessionSendHome('settled-unmanaged', {

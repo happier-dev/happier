@@ -62,25 +62,26 @@ async function action(person: Person, id: ActionId, input: unknown) {
 
 const physicalWriterCases = process.platform === 'linux'
   ? (['normal', 'forced', 'cleanup-refused'] as const).map(writerExit => ({
-    agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit,
+    agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit, firstSender: 'owner',
   } as const))
   : [];
 
 it.each([
   ...physicalWriterCases,
-  { agent: 'claude', mode: 'e2ee', sharing: 'Team', journey: 'refusal', writerExit: undefined },
-  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit: undefined },
-  { agent: 'claude', mode: 'plain', sharing: 'editor', journey: 'refusal', writerExit: undefined },
-  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit: undefined },
-  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'withdrawal', writerExit: undefined },
-  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'withdrawal', writerExit: undefined },
-] as const)('keeps the conversation through a $mode $sharing Direct $agent sign-in $journey (writer exit: $writerExit)', async ({
-  agent, mode, sharing, journey, writerExit,
+  { agent: 'claude', mode: 'e2ee', sharing: 'Team', journey: 'refusal', writerExit: undefined, firstSender: 'owner' },
+  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit: undefined, firstSender: 'owner' },
+  { agent: 'claude', mode: 'plain', sharing: 'editor', journey: 'refusal', writerExit: undefined, firstSender: 'owner' },
+  { agent: 'claude', mode: 'plain', sharing: 'editor', journey: 'refusal', writerExit: undefined, firstSender: 'editor' },
+  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'refusal', writerExit: undefined, firstSender: 'owner' },
+  { agent: 'claude', mode: 'plain', sharing: 'friend', journey: 'withdrawal', writerExit: undefined, firstSender: 'owner' },
+  { agent: 'codex', mode: 'plain', sharing: 'friend', journey: 'withdrawal', writerExit: undefined, firstSender: 'owner' },
+] as const)('keeps the conversation through a $mode $sharing Direct $agent sign-in $journey ($firstSender first, writer exit: $writerExit)', async ({
+  agent, mode, sharing, journey, writerExit, firstSender,
 }) => {
   const testsStoppedStarts = agent === 'claude' && sharing === 'friend';
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(`${agent}-${sharing}-${journey}${writerExit ? `-${writerExit}` : ''}`);
+  const testDir = run.testDir(`${agent}-${sharing}-${journey}-${firstSender}${writerExit ? `-${writerExit}` : ''}`);
   const oldToken = `synthetic-old-${randomUUID()}`;
   const renewedToken = `synthetic-new-${randomUUID()}`;
   const queueRenewedToken = `synthetic-queue-renewed-${randomUUID()}`;
@@ -574,9 +575,17 @@ it.each([
   }
   const beforeReconnect = [...vendorCalls];
   const beforeSend = await nativeTurns();
+  const previousPublication = editor ? (await readLenderPublication()).publishedSourceVersion : null;
   const renewed = await save(renewedToken, first);
   expect(renewed.credentialRevision).not.toBe(first.credentialRevision);
   expect(vendorCalls).toEqual(beforeReconnect);
+  const waitForRenewedPublication = async (previous: Awaited<ReturnType<typeof readLenderPublication>>['publishedSourceVersion']) => {
+    await waitForNative(async () => {
+      const publication = await readLenderPublication();
+      return publication.publishedSourceVersion !== null && publication.publishedSourceVersion !== previous
+        && publication.recipients.some(recipient => recipient.recipientAccountId === memberId && recipient.storedTupleCurrent);
+    }, 'Home publishes the renewed sign-in for the Session owner', 65_000);
+  };
   const renewedMessage = 'next message after the lender reconnects';
   if (writerExit === 'cleanup-refused') {
     const localId = randomUUID();
@@ -609,7 +618,9 @@ it.each([
     });
     expect(vendorCalls).toEqual(beforeReconnect);
     await action(member, 'session.access.grant.set', { sessionId, subject, accessLevel: 'edit', canApprovePermissions: false });
-    await action(editor, 'session.message.send', input);
+    await waitForRenewedPublication(previousPublication);
+    if (firstSender === 'owner') await send(renewedMessage);
+    else await action(editor, 'session.message.send', input);
   } else {
     await send(renewedMessage);
   }
@@ -670,8 +681,6 @@ it.each([
     expect(turns[3]?.call).not.toBe(turns[2]?.call);
     const waiting = (editor ? ['waiting maple', 'waiting oak'] : ['waiting maple', 'waiting oak', 'waiting cedar'])
       .map(message => ({ localId: randomUUID(), message }));
-    let deliveryOrder = waiting;
-    const waitingIds = waiting.map(({ localId }) => localId);
     const pending = async () => {
       const result = await listPendingQueueV2({ baseUrl, token: member.credentials.token, sessionId });
       expect(result.status).toBe(200);
@@ -687,23 +696,19 @@ it.each([
       await send(heldPrompt);
       await waitForNative(() => vendorPrompts.slice(vendorPromptsBeforeQueue).some(prompt => prompt.includes(heldPrompt)),
         'the provider reaches the held refusal');
-      const enqueue = async (person: Person, input: typeof waiting[number]) => {
+      // Each Action must finish before the next Account signs in to the same App process.
+      for (const [index, input] of waiting.entries()) {
+        const person = (index === (firstSender === 'editor' ? 0 : 1) && editor) || member;
         expect(await action(person, 'session.message.send', {
           sessionId, ...input, requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none',
         })).toMatchObject({ status: 'accepted', localId: input.localId });
-      };
-      if (editor) {
-        await Promise.all(waiting.map((input, index) => enqueue(index === 0 ? member : editor, input)));
-        const queuedIds = (await pending() ?? []).map(({ localId }) => localId);
-        expect(queuedIds.toSorted()).toEqual(waitingIds.toSorted());
-        deliveryOrder = waiting.toSorted((left, right) => queuedIds.indexOf(left.localId) - queuedIds.indexOf(right.localId));
-      } else {
-        for (const input of waiting) await enqueue(member, input);
       }
-      expect(await pending()).toEqual(deliveryOrder.map(({ localId }) => expect.objectContaining({ localId, status: 'queued' })));
+      expect(await pending()).toEqual(waiting.map(({ localId }) => expect.objectContaining({ localId, status: 'queued' })));
       expect(vendorCalls.slice(vendorCallsBeforeQueue)).toEqual(['renewed']);
+      const previousPublication = editor ? (await readLenderPublication()).publishedSourceVersion : null;
       const queueRenewal = await save(queueRenewedToken, renewed);
       expect(queueRenewal.credentialRevision).not.toBe(renewed.credentialRevision);
+      if (editor) await waitForRenewedPublication(previousPublication);
     } finally {
       releaseRefusal.resolve();
     }
@@ -716,7 +721,7 @@ it.each([
     }, 'the messages already waiting complete after the refusal', 110_000);
     const [rejected, ...delivered] = (await nativeTurns()).slice(turns.length);
     expect(vendorPrompts.slice(vendorPromptsBeforeQueue)).toEqual(
-      [heldPrompt, ...deliveryOrder.map(input => input.message)].map(message => expect.stringContaining(message)),
+      [heldPrompt, ...waiting.map(input => input.message)].map(message => expect.stringContaining(message)),
     );
     expect(vendorCalls.slice(vendorCallsBeforeQueue)).toEqual(['renewed', ...waiting.map(() => 'queue-renewed')]);
     expect(rejected).toEqual(turns.at(-1));

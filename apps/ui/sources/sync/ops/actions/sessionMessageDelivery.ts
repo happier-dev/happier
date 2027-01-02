@@ -595,7 +595,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       const context: ActionExecutorContext = { ...actionContext, actionCaller: args.actionCaller ?? args.context.actionCaller,
         serverId: account.serverId, runtimeAccountId: account.accountId,
         externalActionTarget: { kind: 'machine', machineId } };
-      const execute = createUiAccountAction({ account });
+      const activeSessionId = !target.stopped && !isRecipient && !isApprovalResult
+        && !args.sessionInputSource && args.requestedAction?.kind !== 'reset_start' ? sessionId : undefined;
+      const execute = createUiAccountAction({ account, ...(activeSessionId ? { activeSessionId } : {}) });
       const nameUnavailableMachine = (failure: ActionExecuteFailure): ActionExecuteFailure => {
         if (failure.errorCode !== 'target_unavailable' || !(
           args.reply === 'return' && actionContext.surface === 'ui'
