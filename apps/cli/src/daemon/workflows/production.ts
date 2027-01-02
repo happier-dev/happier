@@ -4150,11 +4150,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }
           }
           if (cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
-            // At this point any fork review has released this exact occurrence and head.
+            // Any fork review has released this exact occurrence and head. A merge already names
+            // the landed commit, and the repository Workflow still comes from the approved base.
             ownerPullRequest = params.machineOwnRuntime === true && repositoryBaseCommit !== undefined
               && (id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
-                || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened)
-              && !mergeCommitSha;
+                || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened);
             const preferredAccount = await readTriggerPublicationAccount(openedPluginTrigger);
             admittedPullRequest = {
               repository: admissionFacts.data.repository, number: admissionFacts.data.number, headSha: expectedHeadSha,

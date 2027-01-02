@@ -538,7 +538,7 @@ describe('Automation event V1 contracts', () => {
   });
 
   it.each(['repo:.happier/workflows/suite.yaml', PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1])(
-    'only admits active pull requests for repository binding %s, including with saved ref filters', workflowBinding => {
+    'admits active and explicitly selected merged pull requests for repository binding %s', workflowBinding => {
     const filter = AutomationEventFilterV1Schema.parse({ v: 1, all: [
       { op: 'eq', field: '/pullRequest/baseRef', value: 'main' },
       { op: 'eq', field: '/pullRequest/headRef', value: 'topic' },
@@ -555,6 +555,20 @@ describe('Automation event V1 contracts', () => {
       expect(evaluateAutomationEventFilterV1(null, payload(action), ordinaryPolicy)).toBe(true);
     }
     expect(evaluateAutomationEventFilterV1(filter, payload('reopened', 'other'), policy)).toBe(false);
+
+    const mergeOnly = AutomationEventFilterV1Schema.parse({ v: 1, all: [
+      ...filter.all,
+      { op: 'eq', field: '/pullRequest/action', value: 'merged' },
+    ] });
+    const updatesAndMerges = AutomationEventFilterV1Schema.parse({ v: 1, all: [
+      ...filter.all,
+      { op: 'in', field: '/pullRequest/action', values: ['synchronize', 'merged', 'closed'] },
+    ] });
+    expect(evaluateAutomationEventFilterV1(mergeOnly, payload('merged'), policy)).toBe(true);
+    expect(evaluateAutomationEventFilterV1(updatesAndMerges, payload('merged'), policy)).toBe(true);
+    expect(evaluateAutomationEventFilterV1(updatesAndMerges, payload('merged', 'other'), policy)).toBe(false);
+    expect(evaluateAutomationEventFilterV1(updatesAndMerges, payload('closed'), policy)).toBe(false);
+    expect(evaluateAutomationEventFilterV1(null, payload('merged'), policy)).toBe(false);
   });
 
   it('uses the one bounded filter grammar and evaluates absent/mismatched fields without coercion', () => {

@@ -97,12 +97,13 @@ const testPath = '.happier/workflows/pr-test.yaml';
 const testRef = `repo:${testPath}`;
 
 function pullRequestOccurrence(occurredAt: number, head: string, base: string | null, fork = false,
-  publication = false) {
+  publication = false, mergeCommitSha?: string) {
   const repository = publication ? GITHUB_REPOSITORY_RESPONSE : { id: 77, full_name: 'octocat/selected' };
   const delivery = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: `pr-${occurredAt}`,
     receivedAtMs: occurredAt, rawBody: new TextEncoder().encode(JSON.stringify({
-      action: 'opened', repository, pull_request: {
-        id: occurredAt, number: publication ? GITHUB_PULL_REQUEST_RESPONSE.number : occurredAt, title: 'Update the project', merged: false,
+      action: mergeCommitSha ? 'closed' : 'opened', repository, pull_request: {
+        id: occurredAt, number: publication ? GITHUB_PULL_REQUEST_RESPONSE.number : occurredAt, title: 'Update the project',
+        merged: mergeCommitSha !== undefined, merge_commit_sha: mergeCommitSha, merged_at: mergeCommitSha ? '2026-08-10T12:06:06Z' : undefined,
         created_at: '2026-08-10T12:05:06Z',
         user: { id: 101, login: 'contributor', type: 'User' },
         head: { sha: head, ref: 'review', repo: fork ? { id: 88, full_name: 'contributor/selected' } : repository },
@@ -796,6 +797,50 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
     expect(accepted.target).toMatchObject({ expectedHeadSha: mergeCommitSha });
     expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toContain(`HEAD ${mergeCommitSha}`);
   });
+
+  it.each(['approved', 'approved fork', 'changed suite', 'changed child'] as const)(
+    'checks base-file consent before running a merged PR suite (%s)', async consent => {
+      const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true, ownerComputer: true });
+      const directory = computer.checkout.rootPath;
+      await computer.edit('present_user', null, 'suite', { call: testRef });
+      await computer.edit('present_user', null, 'child', { workflow: testRef, blocks: [{
+        kind: 'action', id: 'open-test-page', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
+        input: Object.fromEntries(Object.entries({ browserSessionId: 'merge-test', viewId: 'test-page',
+          kind: 'openView', commandId: 'open-test-page', platform: 'web', engineOverride: 'managed',
+          target: { kind: 'externalUrl', targetId: 'test-page', url: 'http://localhost:3000/test' },
+        }).map(([key, value]) => [key, { kind: 'literal', value }])),
+      }] });
+      const changed = consent === 'changed suite' ? workflowPath : consent === 'changed child' ? testPath : undefined;
+      if (changed) {
+        const path = join(directory, changed);
+        await writeFile(path, `${await readFile(path, 'utf8')}\n`);
+      }
+      runGit(directory, ['add', '.happier']);
+      runGit(directory, ['commit', '-m', 'Base suite and child']);
+      const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
+      runGit(directory, ['commit', '--allow-empty', '-m', 'Pull request head']);
+      const head = runGit(directory, ['rev-parse', 'HEAD']).trim();
+      runGit(directory, ['commit', '--allow-empty', '-m', 'Landed merge']);
+      const mergeCommitSha = runGit(directory, ['rev-parse', 'HEAD']).trim();
+
+      const occurrence = pullRequestOccurrence(22, head, base, consent === 'approved fork', false, mergeCommitSha);
+      const result = await computer.tick(22, undefined, occurrence);
+
+      if (changed) {
+        expect(result.outcome).toMatchObject({ state: 'failed', reason: 'approval_required', admission: 'refused' });
+        expect(result.envelope).toBeNull();
+        expect(computer.openedViews).toEqual([]);
+      } else {
+        expect(result.outcome, JSON.stringify(result.outcome)).toMatchObject({ state: 'succeeded' });
+        expect(result.source).toMatchObject({ kind: 'repo', commit: base,
+          versionApproval: { kind: 'pullRequest', accountId: 'guest' } });
+        expect(result.target).toMatchObject({ expectedHeadSha: mergeCommitSha });
+        expect(result.rows.some(row => row.index.lifecycle === 'waiting_for_review'
+          || row.index.lifecycle === 'waiting_for_approval')).toBe(false);
+        expect(computer.openedViews).toEqual(['open-test-page']);
+      }
+    },
+  );
 
   it('runs the separate merged start only at the merge commit', async () => {
     const computer = await createPoolComputer({ startedBy: 'event', inlineInCheckout: true });

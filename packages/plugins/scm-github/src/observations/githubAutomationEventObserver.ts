@@ -11,6 +11,7 @@ import {
 import { sameQualifiedConnectedAccountRef, type ConnectedAccountActionFormSelectionV1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createProtocolStoredReadSchema, defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import {
+  automationEventFilterExplicitlySelectsPullRequestMergeV1,
   type PluginEventAutomationHistoryGapResetActionResultV1,
   type PluginEventObservationV1,
 } from '@happier-dev/plugin-sdk/events';
@@ -1616,8 +1617,8 @@ async function runObservedSource(input: Readonly<{
     const cursor = previous ?? createGithubRepositoryEventsBaseline({
       observationStartsAtMs: start, observedAtMs: start, events: [], etag: null,
     });
-    // Repository-file starts only admit active actions, so a merge needs no detail read for them.
-    const hydrateMerge = input.source.definition.filterPolicy !== 'activePullRequest';
+    const hydrateMerge = input.source.definition.filterPolicy !== 'activePullRequest'
+      || automationEventFilterExplicitlySelectsPullRequestMergeV1(input.source.definition.filter);
     const classified = classifyGithubRepositoryEvents({
       cursor,
       observedAtMs,

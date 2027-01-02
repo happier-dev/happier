@@ -766,6 +766,13 @@ export function readAutomationEventFilterPolicyV1(workflowBinding: unknown,
     ? 'activePullRequest' : undefined;
 }
 
+const pullRequestActionField = '/pullRequest/action';
+
+export function automationEventFilterExplicitlySelectsPullRequestMergeV1(filter: AutomationEventFilterV1 | null): boolean {
+  return filter?.all.some(clause => clause.field === pullRequestActionField
+    && (clause.op === 'eq' ? clause.value === 'merged' : clause.op === 'in' && clause.values.includes('merged'))) ?? false;
+}
+
 /** A total, coercion-free runtime evaluator; authoring validates schema leaf types separately. */
 export function evaluateAutomationEventFilterResultV1(
   filter: AutomationEventFilterV1 | null,
@@ -775,13 +782,20 @@ export function evaluateAutomationEventFilterResultV1(
   if (filter === null && policy === undefined) return { matched: true };
   const parsedPayload = PluginJsonValueV2Schema.safeParse(payload);
   if (!parsedPayload.success) return { matched: false };
+  let requiresMergeSelection = false;
   if (policy === 'activePullRequest') {
-    const action = resolveJsonPointer(parsedPayload.data, '/pullRequest/action');
-    if (!SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1.some(active => active === action)) return { matched: false };
+    const action = resolveJsonPointer(parsedPayload.data, pullRequestActionField);
+    requiresMergeSelection = action === 'merged';
+    if (!requiresMergeSelection && !SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1.some(active => active === action)) {
+      return { matched: false };
+    }
   }
-  if (filter === null) return { matched: true };
+  if (filter === null) return { matched: !requiresMergeSelection };
   const parsedFilter = AutomationEventFilterV1Schema.safeParse(filter);
   if (!parsedFilter.success) return { matched: false };
+  if (requiresMergeSelection && !automationEventFilterExplicitlySelectsPullRequestMergeV1(parsedFilter.data)) {
+    return { matched: false };
+  }
   const matches = (clause: AutomationEventFilterClauseV1): boolean => {
     const candidate = resolveJsonPointer(parsedPayload.data, clause.field);
     if (clause.op === 'eq') return sameAutomationJsonScalar(candidate, clause.value);
