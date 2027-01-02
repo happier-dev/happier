@@ -5,7 +5,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { renderScreen, renderHook, standardCleanup, findTestInstanceByTypeContainingText } from '@/dev/testkit';
+import { createDeferred, pressTestInstanceAsync, renderScreen, renderHook, standardCleanup, findTestInstanceByTypeContainingText } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -35,6 +35,7 @@ let restoreWebGlobals: (() => void) | undefined;
 let previousAppliedSnapshot = getAppliedActiveServerSnapshot();
 let previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 
+const dimensions = vi.hoisted(() => ({ width: 390, height: 844, scale: 1, fontScale: 1 }));
 const routerMock = vi.hoisted(() => ({ value: null as { spies: { push: ReturnType<typeof vi.fn> } } | null }));
 const machineRpc = vi.hoisted(() => vi.fn(async (_request: Readonly<{ method: string; payload?: unknown }>): Promise<unknown> => {
     throw new Error('Machine capability RPC unavailable in this fixture');
@@ -42,7 +43,6 @@ const machineRpc = vi.hoisted(() => vi.fn(async (_request: Readonly<{ method: st
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    const dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 };
     const native = await createReactNativeWebMock({ useWindowDimensions: () => dimensions });
     return { ...native, Dimensions: { ...native.Dimensions, get: () => dimensions } };
 });
@@ -1728,6 +1728,79 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         // no Automation is written.
         expectNoWorkflowWrites();
         expect(pushSpy()).not.toHaveBeenCalled();
+    });
+
+    it('keeps Run now on the visible Workflow when a retained editor finishes its Run entry', async () => {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const releaseId = '00000000-0000-4000-8000-000000000311';
+        const buildId = '00000000-0000-4000-8000-000000000312';
+        await createWorkflowDefinition({ definitionId: releaseId, definition: savedDefinition().definition, metadata: { title: 'Release check' } });
+        await createWorkflowDefinition({ definitionId: buildId, definition: { ...savedDefinition().definition,
+            inputs: [{ name: 'branch', valueType: 'string', required: true }] }, metadata: { title: 'Build check' } });
+        home.requests.splice(0);
+
+        let queryStarted = false;
+        const releaseQuery = createDeferred<void>();
+        for (const route of ['GET /v3/automations', 'POST /v3/automations/query']) {
+            home.answer(serverId, route, { select: async (input, request) => {
+                if (new URL(request.url).searchParams.get('workflowDefinitionId') === releaseId
+                    || JSON.stringify(input)?.includes(releaseId)) {
+                    queryStarted = true;
+                    await releaseQuery.promise;
+                }
+                return { body: { automations: [], nextCursor: null } };
+            } });
+        }
+        const releaseRef = { kind: 'workflow', params: { id: releaseId, intent: 'run' } };
+        const buildRef = { kind: 'workflow', params: { id: buildId } };
+        function tabs(showRelease: boolean, buildMounted = true) {
+            return <>
+                <DestinationInstanceHost tabId="release" ref={releaseRef} pathname={`/workflows/${releaseId}`}
+                    focused={showRelease} visible={showRelease} stackOwned>
+                    <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: releaseId, intent: 'run' }} />
+                </DestinationInstanceHost>
+                <DestinationInstanceHost tabId="build" ref={buildRef} pathname={`/workflows/${buildId}`}
+                    focused={!showRelease} visible={!showRelease} stackOwned>
+                    {buildMounted ? <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: buildId }} /> : null}
+                </DestinationInstanceHost>
+            </>;
+        }
+        dimensions.width = 1440;
+        onTestFinished(() => { dimensions.width = 390; });
+        const screen = await renderScreen(tabs(true, false), {
+            wrapper: EditorPaneWrapper,
+            createNodeMock: node => {
+                const child: unknown = node.props.children;
+                if (!React.isValidElement<{ testID?: string }>(child) || child.props.testID !== 'workflow-editor-run-now') return null;
+                return { getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+                    addEventListener: () => {}, removeEventListener: () => {}, focus: () => {} };
+            },
+        });
+        const editor = () => screen.findAllByType(WorkflowEditorBody);
+        const openReviews = () => visibleModals().map(modal => 'props' in modal && modal.props?.workflowName);
+        try {
+            await waitForHomeGovernance(() => expect(queryStarted).toBe(true));
+            await waitForHomeGovernance(() => expect(editor()[0]?.props.triggersSection?.props.status).toBe('loading'));
+            expect(openReviews()).toEqual([]);
+            await screen.update(tabs(false));
+            await waitForHomeGovernance(() => expect(editor()).toHaveLength(2));
+            await pressTestInstanceAsync(screen.findAllHostsByTestId('workflow-editor-run-now')[1], 'Build check Run now');
+            await waitForHomeGovernance(() => expect(openReviews()).toEqual(['Build check']));
+            expect(visibleModals()[0]).toMatchObject({ chrome: { anchor: { kind: 'view' } } });
+            await act(async () => { releaseQuery.resolve(); });
+            await waitForHomeGovernance(() => expect(editor()[0]?.props.triggersSection?.props.status).toBe('ready'));
+
+            expect(openReviews()).toEqual(['Build check']);
+            await screen.update(tabs(true));
+            await waitForHomeGovernance(() => expect(openReviews()).toEqual(['Release check']));
+            await screen.update(tabs(false));
+            await waitForHomeGovernance(() => expect(openReviews()).toEqual(['Build check']));
+            expectNoWorkflowWrites();
+        } finally {
+            releaseQuery.resolve();
+            await screen.unmount();
+        }
     });
 
     it('starts a Workflow without inputs on the press that opened it, never from its address alone', async () => {

@@ -10,6 +10,7 @@ import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentIn
 import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot } from '@/keyboard';
 
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
 import type { ExperimentOfferedVersions, ExperimentStartSeed } from '@/components/experiments/experimentStartDraft';
@@ -93,8 +94,11 @@ export function useWorkflowRunComposerModal(params: Readonly<{
 }>): React.ReactElement | null {
     const keyboardContext = useKeyboardShortcutContextSnapshot();
     const accountLifetime = useWorkflowAccountLifetime(params.accountLifetime);
+    // A retained page can finish preparing its review while a different page is shown.
+    const presented = useLayoutPresentationActive(params.open);
+    const open = params.open && presented;
     const hostedIntentRef = React.useRef(false);
-    hostedIntentRef.current = params.open && params.props !== null;
+    hostedIntentRef.current = open && params.props !== null;
     const onRunRef = React.useRef(params.props?.onRun);
     onRunRef.current = params.props?.onRun;
     // The canonical host retains content for its exit motion. Its retired Start must not
@@ -115,7 +119,7 @@ export function useWorkflowRunComposerModal(params: Readonly<{
     const experiment = React.useMemo(() => isUnchangedExperimentStarter(definition), [definition]);
     const question = params.props?.reuseReview !== undefined;
     useWorkflowCardModal({
-        open: params.open,
+        open,
         component: experiment ? WorkflowExperimentStartModal : WorkflowRunComposerModal,
         props: modalProps,
         title: params.props?.workflowName ?? t('workflows.start.workflow'),

@@ -53,15 +53,22 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
     const guarded = params.onDismissRequest !== undefined;
     const webPlacement = params.webPlacement;
 
+    const presenting = open && props !== null;
+    // Retire outgoing cards in effect cleanup before any incoming page can show its card.
+    // The global host treats an anchored card shown over another card as that card's child.
     React.useEffect(() => {
-        const current = modalRef.current;
-        if (!open || props === null) {
-            if (current !== null) {
-                Modal.hide(current.id);
+        if (!presenting) return;
+        return () => {
+            if (modalRef.current !== null) {
+                Modal.hide(modalRef.current.id);
                 modalRef.current = null;
             }
-            return;
-        }
+        };
+    }, [presenting]);
+
+    React.useEffect(() => {
+        if (!open || props === null) return;
+        const current = modalRef.current;
         if (current !== null && current.identity === identity) {
             Modal.update(current.id, props);
             return;
@@ -89,12 +96,4 @@ export function useWorkflowCardModal<C extends CustomModalComponentType<any>>(pa
         });
         modalRef.current = { id, identity };
     }, [component, focusReturnRef, guarded, identity, material, open, phonePresentation, props, scrollHost, subtitle, testID, title, webPlacement]);
-
-    // A route change while the sheet is up must not leave it mounted.
-    React.useEffect(() => () => {
-        if (modalRef.current !== null) {
-            Modal.hide(modalRef.current.id);
-            modalRef.current = null;
-        }
-    }, []);
 }
