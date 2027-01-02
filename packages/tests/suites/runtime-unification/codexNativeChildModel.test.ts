@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { DisposableCodexAppServerClient } from '../../../plugins/codex/src/agent/runtime/appServer/client';
+import { createCodexNativeEventFixture } from '../../../plugins/codex/src/agent/runtime/appServer/client.test-support';
 import { createCodexNativeAppServerSessionRuntime } from '../../../plugins/codex/src/agent/runtime/appServer/native';
 import { createCodexAppServerRuntime, startCodexAppServerRuntime } from '../../../plugins/codex/src/agent/runtime/appServer/runtime';
 import { createReducer, reducer } from '../../../session-core/src/reducer/reducer';
@@ -21,8 +22,9 @@ const childTitle = createSubagentToolPresenter({
 // that Codex CLI 0.177.3 generates (`Thread.model`, `subAgentActivity`, `collabAgentToolCall`).
 async function openSession() {
   const handlers = new Map<string, (params: unknown) => void | Promise<void>>();
+  const nativeEvents = createCodexNativeEventFixture();
   const client: DisposableCodexAppServerClient = {
-    onNativeEvent: () => () => {},
+    onNativeEvent: nativeEvents.onNativeEvent,
     launchFeatures: { realtimeConversationAdvertised: false },
     async request(method) {
       if (method === 'thread/start') return { thread: { id: 'parent', model: PARENT_MODEL }, model: PARENT_MODEL };
@@ -66,7 +68,10 @@ async function openSession() {
     return tool && threadId ? [[threadId, childTitle({ tool: { ...tool, id: tool.id ?? undefined }, metadata: null }).title]] : [];
   }));
   return {
-    notify: async (method: string, params: unknown) => { await handlers.get(method)?.(params); },
+    notify: async (method: string, params: unknown) => {
+      nativeEvents.publish(method, params);
+      await handlers.get(method)?.(params);
+    },
     async readTitles() {
       await pending;
       const reopened = createReducer();
