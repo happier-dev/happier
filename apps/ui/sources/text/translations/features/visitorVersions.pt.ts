@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "O flag {flag} em {environment} voltou automaticamente à variante anterior. {what}. Descubra o motivo e me mostre uma correção antes de publicar qualquer coisa.",
     guardGapPrompt: "O flag {flag} em {environment} está sendo verificado, mas falta parte da contagem. Descubra se os eventos dele ainda chegam e me mostre uma correção antes de publicar qualquer coisa.",
     stepCheckAway: "Esta etapa não pode ser verificada: a contagem não está configurada para {environment}.",
+    stepCheckOnComputer: "Os números de {environment} ficam em {computer}, por isso as etapas não avançam nem voltam sozinhas. Você ainda pode avançar, voltar e desativar manualmente.",
+    stepCheckOnSomeComputer: "Os números de {environment} ficam em um computador, por isso as etapas não avançam nem voltam sozinhas. Você ainda pode avançar, voltar e desativar manualmente.",
+    stepCheckNeedsHome: "As etapas só avançam ou voltam sozinhas com o Insights no seu Home. Você ainda pode avançar, voltar e desativar manualmente.",
     guardNotice: "{change} voltou atrás automaticamente",
     guardNoticeBody: "O que você mandou verificar piorou com a nova variante",
 });

@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "{environment}のフラグ{flag}が自動で以前の版に戻りました。{what}。原因を調べ、公開する前に修正案を見せてください。",
     guardGapPrompt: "{environment}のフラグ{flag}を確認していますが、集計の一部が欠けています。イベントがまだ届いているか調べ、公開する前に修正案を見せてください。",
     stepCheckAway: "この段階は確認できません。{environment}では集計が設定されていません。",
+    stepCheckOnComputer: "{environment}の数値は{computer}に保存されているため、段階が自動で進んだり戻ったりすることはありません。手動で進める、戻す、オフにすることはできます。",
+    stepCheckOnSomeComputer: "{environment}の数値はコンピューターに保存されているため、段階が自動で進んだり戻ったりすることはありません。手動で進める、戻す、オフにすることはできます。",
+    stepCheckNeedsHome: "段階が自動で進んだり戻ったりするには、HomeのInsightsが必要です。手動で進める、戻す、オフにすることはできます。",
     guardNotice: "{change}が自動で元に戻りました",
     guardNoticeBody: "確認対象の数字が、新しい版で悪化しました",
 });

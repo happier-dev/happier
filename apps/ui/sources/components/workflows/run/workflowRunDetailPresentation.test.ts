@@ -1,4 +1,4 @@
-import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { describe, expect, it } from 'vitest';
 import { WORKFLOW_STEP_STOPPED_BY_PERSON, WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -645,6 +645,19 @@ describe('managed workflow Run presentation', () => {
         const headline = cause?.kind === 'reported_failure' ? cause.headline : undefined;
         if (changed) expect(headline).toBe(t('workflows.recovery.deploymentVersionsChanged'));
         else expect(headline).not.toBe(t('workflows.recovery.deploymentVersionsChanged'));
+    });
+
+    it('says why a step of a flag was refused where nothing can look after it', () => {
+        const code = 'deployment_conflict';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'open', scope: [] },
+            execution: { kind: 'action', actionId: 'deployment.version.setAudience', actionRequestId: 'request-1', localInputId: 'input-1', input: {} },
+            result: { ok: false, error: code, details: { reason: DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } }, reason: { code } });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ headline: t('visitorVersions.stepCheckNeedsHome') });
     });
 
     it('explains a refused Deploy using only the visible Run Machine name', () => {

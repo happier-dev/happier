@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVisitorChange, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
-import type { DeploymentVersionActions, DeploymentVersionAudienceView } from './deploymentVersionViews';
+import type { DeploymentVersionActions, DeploymentVersionAudienceView, DeploymentVersionEffectResult } from './deploymentVersionViews';
 import type { VersionVisitor } from './FlagWhy';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -454,6 +454,29 @@ it('takes the first step without a check nobody asked for when the Home can’t 
     await screen.pressByTestIdAsync('visitor-flag.apply');
     expect(given.map(({ steps }) => steps?.guards?.length ?? 0)).toEqual([2, 0]);
     expect(screen.getTextContent(screen.findByTestId('visitor-versions.effect')!)).toBe(t('visitorVersions.stepCheckAway', { environment: version.environmentName }));
+});
+
+it.each([['Studio Mac', 'Studio Mac'], [null, 'a computer']])('says that the numbers are kept on a computer (%s), and still takes the step', async (numbersComputer, named) => {
+    const given: Change[] = [];
+    const failure = { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' } as const;
+    const version = createVisitorVersion({ audience: shareOf(0), supportsSteps: true, supportsStepGuards: true });
+    const save = async (input: Change): Promise<DeploymentVersionEffectResult> => {
+        given.push(input);
+        return input.steps?.guards ? { status: 'refused', reason: 'stepCheckAway', code: failure.errorCode, failure } : { status: 'done' };
+    };
+    const screen = await renderScreen(guardedPage(version, save, { numbersComputer }));
+    const said = () => screen.getTextContent(screen.findByTestId('visitor-versions.effect')!);
+    const words = `The numbers for ${version.environmentName} are kept on ${named}, so steps don’t go on or back by themselves. You can still go on, go back and turn it off by hand.`;
+    // Nobody asked for this check, so the step is taken without it.
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    expect(given.map(({ steps }) => steps?.guards?.length ?? 0)).toEqual([2, 0]);
+    expect(said()).toBe(words);
+    // Asked for, the step is refused and says the same.
+    await screen.update(guardedPage(createGuardedSteps(createVisitorVersion({ audience: shareOf(10), revision: 2 }), {}), save, { numbersComputer }));
+    await screen.pressByTestIdAsync('visitor-flag.place.half');
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    expect(given).toHaveLength(3);
+    expect(said()).toBe(words);
 });
 
 it('says why a step waits, and what got worse once it went back by itself', async () => {

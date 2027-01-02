@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "Il flag {flag} in {environment} è tornato da solo alla variante precedente. {what}. Scopri perché e mostrami una correzione prima di pubblicare qualsiasi cosa.",
     guardGapPrompt: "Il flag {flag} in {environment} è sotto controllo, ma manca una parte del conteggio. Scopri se i suoi eventi arrivano ancora e mostrami una correzione prima di pubblicare qualsiasi cosa.",
     stepCheckAway: "Questo passo non può essere controllato: il conteggio non è configurato per {environment}.",
+    stepCheckOnComputer: "I numeri di {environment} sono conservati su {computer}, quindi i passi non vanno avanti né indietro da soli. A mano puoi sempre andare avanti, tornare indietro e disattivarlo.",
+    stepCheckOnSomeComputer: "I numeri di {environment} sono conservati su un computer, quindi i passi non vanno avanti né indietro da soli. A mano puoi sempre andare avanti, tornare indietro e disattivarlo.",
+    stepCheckNeedsHome: "I passi vanno avanti o indietro da soli solo con Insights sul tuo Home. A mano puoi sempre andare avanti, tornare indietro e disattivarlo.",
     guardNotice: "{change} è tornato indietro da solo",
     guardNoticeBody: "Quello che fai controllare è peggiorato con la nuova variante",
 });

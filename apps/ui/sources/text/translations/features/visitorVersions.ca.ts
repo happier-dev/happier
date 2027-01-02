@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "El flag {flag} a {environment} ha tornat automàticament a la variant anterior. {what}. Esbrina per què i ensenya’m una correcció abans de publicar res.",
     guardGapPrompt: "S’està comprovant el flag {flag} a {environment}, però falta una part del recompte. Esbrina si encara arriben els seus esdeveniments i ensenya’m una correcció abans de publicar res.",
     stepCheckAway: "Aquest pas no es pot comprovar: el recompte no està configurat per a {environment}.",
+    stepCheckOnComputer: "Els números de {environment} es guarden a {computer}, per això els passos no avancen ni tornen enrere sols. A mà pots continuar avançant, tornant enrere i desactivant-lo.",
+    stepCheckOnSomeComputer: "Els números de {environment} es guarden en un ordinador, per això els passos no avancen ni tornen enrere sols. A mà pots continuar avançant, tornant enrere i desactivant-lo.",
+    stepCheckNeedsHome: "Els passos només avancen o tornen enrere sols amb Insights al teu Home. A mà pots continuar avançant, tornant enrere i desactivant-lo.",
     guardNotice: "{change} ha tornat enrere automàticament",
     guardNoticeBody: "El que fas comprovar ha empitjorat amb la nova variant",
 });

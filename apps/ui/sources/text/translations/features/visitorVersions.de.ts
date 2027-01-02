@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "Der Feature-Flag {flag} in {environment} ist von selbst zur früheren Version zurückgegangen. {what}. Finde heraus, warum, und zeig mir eine Reparatur, bevor etwas online geht.",
     guardGapPrompt: "Der Feature-Flag {flag} in {environment} wird geprüft, aber ein Teil der Zählung fehlt. Finde heraus, ob seine Ereignisse noch ankommen, und zeig mir eine Reparatur, bevor etwas online geht.",
     stepCheckAway: "Dieser Schritt kann nicht geprüft werden: Für {environment} ist die Zählung nicht eingerichtet.",
+    stepCheckOnComputer: "Die Zahlen für {environment} liegen auf {computer}, deshalb geht es nicht von selbst weiter oder zurück. Von Hand kannst du trotzdem weitergehen, zurückgehen und ausschalten.",
+    stepCheckOnSomeComputer: "Die Zahlen für {environment} liegen auf einem Computer, deshalb geht es nicht von selbst weiter oder zurück. Von Hand kannst du trotzdem weitergehen, zurückgehen und ausschalten.",
+    stepCheckNeedsHome: "Von selbst geht es nur mit Insights auf deinem Home weiter oder zurück. Von Hand kannst du trotzdem weitergehen, zurückgehen und ausschalten.",
     guardNotice: "{change} ging von selbst zurück",
     guardNoticeBody: "Was du prüfen lässt, wurde mit der neuen Version schlechter",
 });

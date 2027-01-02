@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "El flag {flag} en {environment} volvió automáticamente a la variante anterior. {what}. Averigua por qué y enséñame una corrección antes de publicar nada.",
     guardGapPrompt: "Se está comprobando el flag {flag} en {environment}, pero falta parte del recuento. Averigua si sus eventos siguen llegando y enséñame una corrección antes de publicar nada.",
     stepCheckAway: "Este paso no se puede comprobar: el recuento no está configurado para {environment}.",
+    stepCheckOnComputer: "Los números de {environment} se guardan en {computer}, por eso los pasos no avanzan ni retroceden solos. A mano puedes seguir avanzando, retrocediendo y desactivándolo.",
+    stepCheckOnSomeComputer: "Los números de {environment} se guardan en un ordenador, por eso los pasos no avanzan ni retroceden solos. A mano puedes seguir avanzando, retrocediendo y desactivándolo.",
+    stepCheckNeedsHome: "Los pasos solo avanzan o retroceden solos con Insights en tu Home. A mano puedes seguir avanzando, retrocediendo y desactivándolo.",
     guardNotice: "{change} volvió atrás automáticamente",
     guardNoticeBody: "Lo que haces comprobar empeoró con la nueva variante",
 });

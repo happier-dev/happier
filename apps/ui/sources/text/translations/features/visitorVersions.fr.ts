@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "Le flag {flag} dans {environment} est revenu automatiquement à la variante précédente. {what}. Trouve pourquoi et montre-moi une correction avant toute mise en ligne.",
     guardGapPrompt: "Le flag {flag} dans {environment} est surveillé, mais une partie du comptage manque. Vérifie si ses événements arrivent encore et montre-moi une correction avant toute mise en ligne.",
     stepCheckAway: "Cette étape ne peut pas être vérifiée : le comptage n’est pas configuré pour {environment}.",
+    stepCheckOnComputer: "Les chiffres de {environment} sont conservés sur {computer}, donc les étapes n’avancent pas et ne reculent pas toutes seules. Vous pouvez toujours avancer, revenir en arrière et désactiver à la main.",
+    stepCheckOnSomeComputer: "Les chiffres de {environment} sont conservés sur un ordinateur, donc les étapes n’avancent pas et ne reculent pas toutes seules. Vous pouvez toujours avancer, revenir en arrière et désactiver à la main.",
+    stepCheckNeedsHome: "Les étapes n’avancent ou ne reculent toutes seules qu’avec Insights sur votre Home. Vous pouvez toujours avancer, revenir en arrière et désactiver à la main.",
     guardNotice: "{change} : retour en arrière automatique",
     guardNoticeBody: "Ce que vous faites vérifier s’est dégradé avec la nouvelle variante",
 });

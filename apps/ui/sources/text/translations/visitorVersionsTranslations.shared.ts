@@ -392,6 +392,9 @@ export type VisitorVersionsCopy = Readonly<{
     guardPrompt: string;
     guardGapPrompt: string;
     stepCheckAway: string;
+    stepCheckOnComputer: string;
+    stepCheckOnSomeComputer: string;
+    stepCheckNeedsHome: string;
     guardNotice: string;
     guardNoticeBody: string;
     releaseGapChecking: string;
@@ -1057,6 +1060,8 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             guardPrompt: fillTranslation<{ flag: string; environment: string; what: string }>(copy.guardPrompt),
             guardGapPrompt: fillTranslation<{ flag: string; environment: string }>(copy.guardGapPrompt),
             stepCheckAway: fillTranslation<{ environment: string }>(copy.stepCheckAway),
+            stepCheckOnComputer: fillTranslation<{ environment: string; computer: string }>(copy.stepCheckOnComputer),
+            stepCheckOnSomeComputer: fillTranslation<{ environment: string }>(copy.stepCheckOnSomeComputer),
             guardNotice: fillTranslation<{ change: string }>(copy.guardNotice),
             countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
             countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),

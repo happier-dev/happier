@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "Flaga {flag} w środowisku {environment} sama wróciła do poprzedniej wersji. {what}. Ustal dlaczego i pokaż mi poprawkę, zanim cokolwiek trafi na produkcję.",
     guardGapPrompt: "Flaga {flag} w środowisku {environment} jest sprawdzana, ale brakuje części zliczeń. Ustal, czy jej zdarzenia nadal docierają, i pokaż mi poprawkę, zanim cokolwiek trafi na produkcję.",
     stepCheckAway: "Tego kroku nie można sprawdzać: dla {environment} nie skonfigurowano zliczania.",
+    stepCheckOnComputer: "Liczby dla {environment} są przechowywane na komputerze {computer}, więc kroki nie idą same dalej ani wstecz. Ręcznie nadal możesz iść dalej, wrócić i wyłączyć.",
+    stepCheckOnSomeComputer: "Liczby dla {environment} są przechowywane na komputerze, więc kroki nie idą same dalej ani wstecz. Ręcznie nadal możesz iść dalej, wrócić i wyłączyć.",
+    stepCheckNeedsHome: "Kroki idą same dalej lub wstecz tylko z Insights na twoim Home. Ręcznie nadal możesz iść dalej, wrócić i wyłączyć.",
     guardNotice: "{change}: samoczynny powrót",
     guardNoticeBody: "To, co jest sprawdzane, pogorszyło się z nową wersją",
 });

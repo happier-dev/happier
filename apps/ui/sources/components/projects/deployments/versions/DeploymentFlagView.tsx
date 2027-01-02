@@ -64,7 +64,7 @@ const NO_CLOSED: readonly DeploymentClosedEnvironmentView[] = [];
 const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
 
 /** One flag: what it shows, who gets it in each Environment, and one line to move it on. */
-export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, guarding: looked, onLookInto, onTurnOnInsights, making: made, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
+export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, guarding: looked, numbersComputer, onLookInto, onTurnOnInsights, making: made, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     environmentId: string;
     actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
@@ -94,6 +94,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     onRemoveFromCode?: () => void;
     /** What a step can be checked with here; undefined while it is read, null where nothing can be read. */
     guarding?: Readonly<{ counted: boolean; numbers: TestStartNumbers | null | undefined }>;
+    /** The computer that keeps the numbers, so that no step goes on or back by itself; null while it has no name. */
+    numbersComputer?: string | null;
     /** An agent finds out why a step went back or has no numbers. */
     onLookInto?: () => void;
     onTurnOnInsights?: () => void;
@@ -108,7 +110,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const { theme } = useUnistyles();
     const phone = useNarrowPage();
     const backControl = usePageBackControl('visitor-flag.back', onBack, t('visitorVersions.flags'));
-    const { busy, note, run, setNote } = useVersionEffect(version.environmentName);
+    const { busy, note, run, setNote } = useVersionEffect(version.environmentName, undefined, numbersComputer);
     const [choosing, setChoosing] = React.useState(false);
     const [draft, setDraft] = React.useState<FlagPlace | null>(null);
     /** A number tried with − and +; visitors get it only after Save. */
@@ -210,7 +212,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     }).then((result) => {
         // Nobody asked for the check, so the step itself isn't held up by it.
         if (unasked.length > 0 && result?.status === 'refused' && result.reason === 'stepCheckAway') return run('audience', () => setLine(audienceAt(place, audience), { guards: [] }))
-            .then((again) => { if (again?.status === 'done') setNote(versionEffectNote(result, version.environmentName)); });
+            .then((again) => { if (again?.status === 'done') setNote(versionEffectNote(result, version.environmentName, undefined, numbersComputer)); });
     });
     // The Home keeps the version and the share from before the last step. Going back to nobody is Turn off.
     const { restore } = readDeploymentVersionStepControls(version);

@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "The feature flag {flag} in {environment} went back to the earlier version by itself. {what}. Find out why, and show me a repair before anything goes live.",
     guardGapPrompt: "The feature flag {flag} in {environment} is being checked, but some of the counting is missing. Find out whether its events still arrive, and show me a repair before anything goes live.",
     stepCheckAway: "This step can’t be checked: counting isn’t set up for {environment}.",
+    stepCheckOnComputer: "The numbers for {environment} are kept on {computer}, so steps don’t go on or back by themselves. You can still go on, go back and turn it off by hand.",
+    stepCheckOnSomeComputer: "The numbers for {environment} are kept on a computer, so steps don’t go on or back by themselves. You can still go on, go back and turn it off by hand.",
+    stepCheckNeedsHome: "Steps only go on or back by themselves with Insights on your Home. You can still go on, go back and turn it off by hand.",
     guardNotice: "{change} went back by itself",
     guardNoticeBody: "What you have checked got worse with the new version",
 });

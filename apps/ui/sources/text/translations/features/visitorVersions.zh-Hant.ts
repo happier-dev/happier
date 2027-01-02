@@ -802,6 +802,9 @@ export const visitorVersions = createVisitorVersionsTranslations({
     guardPrompt: "{environment} 中的功能開關 {flag} 已自動退回到之前的版本。{what}。請查明原因，並在上線前先給我看修復方案。",
     guardGapPrompt: "正在檢查 {environment} 中的功能開關 {flag}，但部分計數缺失。請查明它的事件是否仍能送達，並在上線前先給我看修復方案。",
     stepCheckAway: "無法檢查這一步：{environment} 尚未設定計數。",
+    stepCheckOnComputer: "{environment} 的資料保存在 {computer} 上，所以步驟不會自動繼續或退回。你仍然可以手動繼續、退回和關閉。",
+    stepCheckOnSomeComputer: "{environment} 的資料保存在一台電腦上，所以步驟不會自動繼續或退回。你仍然可以手動繼續、退回和關閉。",
+    stepCheckNeedsHome: "只有在你的 Home 上使用 Insights，步驟才會自動繼續或退回。你仍然可以手動繼續、退回和關閉。",
     guardNotice: "{change}已自動退回",
     guardNoticeBody: "你要檢查的指標在新版本中變差了",
 });

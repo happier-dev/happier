@@ -23,6 +23,7 @@ import type {
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
+import { describeVersionFailure } from '@/components/projects/deployments/versions/useVersionEffect';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
 import { nameMissingAgentProblem, describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowScmFailure, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowAccessRefusal, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, readWorkflowOperationProblemCopyV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -265,10 +266,11 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
 /** A step on an Environment's versions that was refused because somebody changed them since it read them. */
 function describeDeploymentVersionConflict(actionId: string, code: string, result: unknown): string | null {
     if (code !== 'deployment_conflict' || !isDeploymentVersionWriteActionIdV1(actionId)) return null;
-    // A running test or a step check that isn't set up refuses with the same code, though nothing changed.
+    // A running test or a step nothing can look after refuses with the same code, though nothing changed.
     const { reason } = readRecord(readRecord(result).details);
-    return reason === DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 || reason === DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1
-        ? null : t('workflows.recovery.deploymentVersionsChanged');
+    // The Run knows neither the Environment's name nor where its numbers are kept.
+    if (reason === DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1) return describeVersionFailure(reason);
+    return reason === DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 ? null : t('workflows.recovery.deploymentVersionsChanged');
 }
 
 /**
