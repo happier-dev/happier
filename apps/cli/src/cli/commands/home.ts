@@ -676,6 +676,10 @@ function reportLocalRestoreOutcome(operation: string, data: SystemTaskJsonValue,
   else throw failure;
 }
 
+function printOldComputerAdvice(json: boolean): void {
+  if (!json) console.log("If this Home ran on another computer, stop Happier there: what is still saved there doesn't reach the restored Home.");
+}
+
 async function confirmDestructive(params: Readonly<{
   yes: boolean;
   interactive: boolean;
@@ -1842,6 +1846,7 @@ export async function handleHomeCommand(
         expectedHomeServerIdentityId: backup.homeServerIdentityId,
       }), true, 'Restore');
       reportLocalRestoreOutcome(subcommand, result, json);
+      printOldComputerAdvice(json);
     });
     return;
   }
@@ -1936,6 +1941,7 @@ export async function handleHomeCommand(
       expectedHomeServerIdentityId,
     }), true, 'Restore');
     reportLocalRestoreOutcome(subcommand, result, json);
+    if (destinationEmpty) printOldComputerAdvice(json);
     return;
   }
 

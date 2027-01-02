@@ -21121,7 +21121,11 @@ does not lower the client's admitted frontier. A Personal Home backup carries no
 publisher history. Its restore raises the destination's revision to the current
 time in seconds before the restored Home starts, never lowers it, and keeps a
 retained endpoint pin, so clients that know the Home follow it without signing in
-again. A shared-database consumer's
+again. The restore writes that number itself instead of calling the server's
+`--materialize-iroh-endpoint-descriptor` command. That command is admitted only for
+the destination of a running Home move, and never while a restore is still replacing
+data. It also fails without a usable endpoint setup and drops the retained endpoint
+pin when Iroh isn't available, so an otherwise good restore would fail or lose the pin. A shared-database consumer's
 private continuity therefore belongs with that consumer when its server moves.
 Public privacy-reduced observations do not allocate a revision or erase private
 facts from the retained authenticated descriptor. In 0.3 development the daemon

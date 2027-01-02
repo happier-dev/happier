@@ -2504,7 +2504,7 @@ describe('handleHomeCommand', () => {
   });
 
   it('verifies before restore and --yes starts the exact confirmed restore task', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     const verified = success('verify', {
       identityMatchesCurrentHome: 'match',
       manifest: { format: 'happier-personal-home-backup', version: 1, homeServerIdentityId: 'home-1' },
@@ -2527,6 +2527,7 @@ describe('handleHomeCommand', () => {
         expectedHomeServerIdentityId: 'home-1',
       },
     } });
+    expect(output.mock.calls.flat().join('\n')).not.toContain('another computer');
   });
 
   it('prints retained restore recovery facts and rejects a rolled-back restore outcome', async () => {
@@ -2564,8 +2565,11 @@ describe('handleHomeCommand', () => {
     expect(start.mock.calls.some(([input]) => input.spec.kind === PERSONAL_HOME_SYSTEM_TASK_KINDS.restore)).toBe(false);
   });
 
-  it('restores a verified archive into an owner-proven empty destination without overwrite confirmation', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+  it.each([
+    ['terminal', []],
+    ['JSON', ['--json']],
+  ] as const)('restores a verified archive into an owner-proven empty destination without overwrite confirmation (%s)', async (format, flags) => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     const verified = success('verify', {
       identityMatchesCurrentHome: 'unknown',
       manifest: { format: 'happier-personal-home-backup', version: 1, homeServerIdentityId: 'home-from-backup' },
@@ -2573,7 +2577,7 @@ describe('handleHomeCommand', () => {
     const restored = success('restore', { outcome: 'restored' });
     const { deps, start } = createDeps([homeStatus, emptyInspection, verified, restored]);
 
-    await handleHomeCommand(['restore', './backup.tar'], deps);
+    await handleHomeCommand(['restore', './backup.tar', ...flags], deps);
 
     expect(start).toHaveBeenNthCalledWith(4, { spec: {
       protocolVersion: 1,
@@ -2587,6 +2591,7 @@ describe('handleHomeCommand', () => {
         expectedHomeServerIdentityId: 'home-from-backup',
       },
     } });
+    expect(output.mock.calls.flat().join('\n').includes('another computer, stop Happier there')).toBe(format === 'terminal');
   });
 
   it('installs an absent runtime at the verified backup address and restores its Home identity', async () => {
@@ -2645,6 +2650,7 @@ describe('handleHomeCommand', () => {
       });
       expect(start.mock.calls[2]?.[0].spec.params).not.toHaveProperty('confirmOverwrite');
       expect(output.text()).toContain(`the backup address ${canonicalServerUrl}`);
+      expect(output.text()).toContain('another computer, stop Happier there');
     } finally {
       output.restore();
       await rm(root, { recursive: true, force: true });

@@ -14,6 +14,10 @@ const UNPUBLISHED_CONTENT_KEY = `v1:n:${'0'.repeat(64)}`;
  * remember it and only follow a higher one. The server counts on from this record, so a restored Home starts
  * from the current time in seconds: above every number the Home reached by counting, or by an earlier restore.
  * The server owns the record's format and keeps refusing one it can't read.
+ *
+ * The server's `--materialize-iroh-endpoint-descriptor` command doesn't fit here: it is admitted only for the
+ * destination of a running Home move, and never while a restore is still replacing data. It also fails without a
+ * usable endpoint setup and drops a kept endpoint pin when Iroh isn't available; a good restore must do neither.
  */
 export async function advanceRestoredHomeConnectionDescriptorRevision(
   layout: PersonalHomeRuntimeLayout,

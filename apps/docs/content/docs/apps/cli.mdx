@@ -959,7 +959,7 @@ happier home recover-restore --ssh user@host [--yes]
 
 Restore verifies the archive and inspects the destination before touching anything. A backup whose Home identity mismatches the current Home is refused, as is an archive whose schema is newer than the installed runtime can handle. Restoring over a Home that already contains data requires an explicit confirmation — the interactive prompt, or `--yes` in non-interactive runs.
 
-On a replacement computer with only the CLI installed, run `happier home restore PATH` to install the Home runtime and restore the identity and address from the backup. Make that address reachable on the replacement computer so your devices can reconnect.
+On a replacement computer with only the CLI installed, run `happier home restore PATH` to install the Home runtime and restore the identity and address from the backup. Make that address reachable on the replacement computer so your devices can reconnect. Stop Happier on the old computer if it still runs there: what is still saved there doesn't reach the restored Home.
 
 The restore itself is staged: the new data is extracted and validated beside the Home, migrated forward using only the migrations shipped with the installed runtime (never a downgrade), then swapped in and health-checked with its Home identity verified before success is reported. If a step after the swap fails, Happier attempts to restore the previous data; if rollback itself cannot finish, the Home stays stopped with recovery material retained instead of silently running mixed data.
 
