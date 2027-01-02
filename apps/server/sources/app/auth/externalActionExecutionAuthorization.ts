@@ -342,6 +342,7 @@ import { readExternalActionNativeCredentialSpawnChildInTx } from './externalActi
 import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTriggerCauseChain';
 import { hasCurrentDeploymentWorkflowOriginInTx, readCurrentMachineWorkflowOriginInTx, readDeploymentWorkflowOriginInTx,
     type DeploymentWorkflowOriginInput, type MachineWorkflowOriginPhase, type WorkflowOriginAdmission } from './deploymentWorkflowOrigin';
+import { ProjectSourceOwnerV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountQuotaQueryV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -986,12 +987,32 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         const resolvedAuthority = input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined);
         const isDatabaseScope = deploymentReadScope !== undefined && isEnvironmentDatabaseAdmissionV1(deploymentReadScope);
-        const ordinaryCarrier = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
+        const carrierInput = { actorAccountId: input.actorAccountId, machineId: input.machineId,
             callerAuthority: resolvedAuthority,
             sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
-            executionBinding: input.executionBinding, requireOnline: input.requireOnline ?? false,
+            executionBinding: input.executionBinding, requireOnline: input.requireOnline ?? false };
+        const ordinaryCarrier = await resolveMachineAdmissionInTx(reader, { ...carrierInput,
             ...(deploymentReadScope && !isDatabaseScope ? { actionId: input.actionId } : {}) });
         if (ordinaryCarrier.kind === 'admitted' || !deploymentReadScope) return ordinaryCarrier;
+        if (ordinaryCarrier.requiredRole === 'manage' && deploymentReadScope.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1
+            && deploymentReadScope.kind === 'build') {
+            const receipt = await reader.deployment.findFirst({
+                where: {
+                    id: deploymentReadScope.deploymentId,
+                    environmentId: deploymentReadScope.environmentId,
+                    ...(deploymentReadScope.targetLinkId ? { targetLinkId: deploymentReadScope.targetLinkId } : {}),
+                    targetLink: { sourceKind: 'plugin', environmentId: deploymentReadScope.environmentId },
+                    environment: { controllerMachineId: input.machineId },
+                },
+                select: { environment: { select: { projectSource: { select: { owner: true } } } } },
+            });
+            const owner = ProjectSourceOwnerV1Schema.safeParse(receipt?.environment?.projectSource.owner);
+            if (owner.success && owner.data.kind === 'team') {
+                // Use carries this receipt read. The Environment admits the reader with its Deploy policy.
+                const readCarrier = await resolveMachineAdmissionInTx(reader, carrierInput);
+                if (readCarrier.kind === 'admitted') return readCarrier;
+            }
+        }
         const authentication = {
             ...input.authentication,
             authenticationAuthority: resolvedAuthority,

@@ -28,7 +28,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import { canEditDeploymentEnvironmentData, projectDeploymentEnvironmentIssueAccess, projectDeploymentSourceAdmission,
+import { canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData, projectDeploymentEnvironmentIssueAccess, projectDeploymentSourceAdmission,
     projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -494,6 +494,16 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     }
     if (!target?.ok) return target;
     const { platformLogContents, ...authorized } = target;
+    // Historical reads keep their access after archive. Readers without full Source history
+    // have already proved an exact Link grant above when the receipt has a Link.
+    if (platformLogContents && admission.actionId === deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1
+        && admission.kind === 'build' && loaded.admission.owner.kind === 'team'
+        && !canDeployDeploymentEnvironment(loaded.admission, { ...loaded.row, deletedAt: null })
+        && !loaded.linkGrantOnly
+        && !(effectiveLinkId && (!loaded.admission.canDeployMember
+            || await hasReceiptLinkGrantInTx(tx, effectiveLinkId, binding.accountId, authentication)))) {
+        return { ok: false, code: 'source_access_denied' };
+    }
     return { ...authorized, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded),
         ...(platformLogContents && loaded.admission.owner.kind === 'team' ? { platformLogContents } : {}) };
 }

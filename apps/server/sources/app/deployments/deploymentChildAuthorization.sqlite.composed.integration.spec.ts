@@ -7037,6 +7037,73 @@ describe('deployment children retain their controller Action authority', () => {
             }, { authentication: 'real' });
         });
 
+    it.each(['archived manager', 'Link-only guest', 'Member with a Link grant', 'foreign receipt', 'non-deploying Member Session'] as const)(
+        'checks Team platform build log admission for $0', async scenario => {
+            const f = await fixture('team', 'account', { platformTarget: 'vercel', separateMemberCustodian: true });
+            const machine = f.controller;
+            const member = await db.account.findUniqueOrThrow({ where: { id: f.member.accountId } });
+            const actor = scenario === 'Link-only guest'
+                ? await db.account.create({ data: { encryptionMode: 'plain' } })
+                : scenario === 'foreign receipt' || scenario === 'archived manager' ? f.account : member;
+            if (scenario === 'archived manager') {
+                const deletedAt = new Date();
+                await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { deletedAt } });
+                await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { deletedAt } });
+                await expect(inTx(tx => readDeploymentReceiptInTx(tx, actor.id, { serverId, deploymentId: f.receipt.id })))
+                    .resolves.toMatchObject({ ok: true, deployment: { id: f.receipt.id } });
+            }
+            if (scenario === 'Link-only guest' || scenario === 'Member with a Link grant') {
+                await db.artifactGrant.create({ data: {
+                    artifactId: f.link.contentArtifactId!, principalKind: 'account', accountId: actor.id,
+                    accessLevel: 'view', createdByAccountId: f.account.id,
+                } });
+            }
+            const session = scenario === 'non-deploying Member Session'
+                ? await db.session.create({ data: { accountId: member.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } })
+                : undefined;
+            if (session) {
+                await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'account', accountId: member.id,
+                    accessLevel: 'admin', createdByAccountId: f.account.id } });
+                await db.accessKey.create({ data: { accountId: member.id, machineId: f.member.id, sessionId: session.id, data: 'log-session' } });
+            }
+            const receipt = scenario === 'foreign receipt'
+                ? (await fixture('team', 'account', { platformTarget: 'vercel' })).receipt : f.receipt;
+            const actionId = 'deployments.logs.read' as const;
+            const target = { kind: 'machine' as const, machineId: machine.id };
+            const input = { serverId, environmentId: f.environment.id, deploymentId: receipt.id, kind: 'build' as const };
+            const requestId = crypto.randomUUID();
+            const envelope = { v: 1 as const, requestId, target, input };
+            const sessionActionOrigin = session && { v: 1 as const, requestId,
+                caller: { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'build-log-turn', callerPermissionMode: null };
+            const callerAuthority = session ? 'account_automation' as const : 'present_user' as const;
+            const carrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: actor.id, machineId: machine.id, actionId, envelope, sessionActionOrigin, callerAuthority,
+            }));
+            expect(carrier).toMatchObject({ kind: 'admitted' });
+            if (carrier.kind !== 'admitted') throw new Error(`Build log carrier refused: ${carrier.code}`);
+            const deploymentReadAdmission = projectDeploymentReadAdmissionV1(actionId, input);
+            if (!deploymentReadAdmission) throw new Error('Expected build log read admission');
+            const mint = auth.mintExternalActionExecutionAuthorization({
+                accountId: actor.id, serverIdentityId: serverId, authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
+                actionId, machineId: machine.id, admittedMachineRole: carrier.role, target, requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), deploymentReadAdmission,
+                ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource: { machineId: f.member.id, installationId: f.member.installationId } } : {}),
+            }, { input, callerAuthority, ...(session ? { resolveCurrentSessionMachine: async () => f.member.id } : {}) });
+            if (scenario === 'foreign receipt' || scenario === 'non-deploying Member Session') {
+                await expect(mint).rejects.toMatchObject({
+                    code: scenario === 'foreign receipt' ? 'credential_scope_denied' : 'source_access_denied',
+                });
+                return;
+            }
+            const { binding } = await mint;
+            expect(binding).toMatchObject({ accountId: actor.id, actionId, deploymentReadAdmission });
+            await expect(inTx(tx => readDeploymentReadAuthorizationInTx(tx, binding, deploymentReadAdmission)))
+                .resolves.toMatchObject({ ok: true, receiptTargetLinkId: f.link.id, platformLogContents: expect.arrayContaining([
+                    { contentArtifactId: f.receipt.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
+                ]) });
+        });
+
     it('selects compact platform log custody from its exact receipt and refuses an explicit different link', async () => {
         // RECEIPT-SETTLE-1115: a compact platform log read omits its link. Prisma reads an undefined id as no filter, so the
         // first same-Environment link (a decoy) was selected instead of the receipt's own link.

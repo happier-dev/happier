@@ -755,6 +755,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         return parsed.data;
     }
 
+    function actionInterrupted(indexed: IndexedAction, retirementMessage: string): PluginError {
+        return indexed.isCurrent()
+            ? new PluginError({ code: 'plugin_action_aborted', message: 'Plugin action invocation was cancelled' })
+            : new PluginError({ code: 'plugin_action_generation_retired', message: retirementMessage });
+    }
+
     async function invokeHandler(
         indexed: IndexedAction,
         preparedInput: Extract<ReturnType<IndexedAction['invocation']['prepare']>, { kind: 'ready' }>,
@@ -1032,10 +1038,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         }), { invocationId: correlationId });
                     if (params.prepareInvocationServices) {
                         if (signal.aborted || lifetime.signal.aborted || !indexed.isCurrent()) {
-                            throw new PluginError({
-                                code: 'plugin_action_generation_retired',
-                                message: 'Plugin action retired during service preparation',
-                            });
+                            throw actionInterrupted(indexed, 'Plugin action retired during service preparation');
                         }
                     }
                     // Currentness was admitted in `prepare` and re-checked once
@@ -1076,10 +1079,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     }
                     connectedAccountOperationBinding = operationResult ?? null;
                     if (signal.aborted || lifetime.signal.aborted) {
-                        throw new PluginError({
-                            code: 'plugin_action_generation_retired',
-                            message: 'Plugin action operation retired before dispatch',
-                        });
+                        throw actionInterrupted(indexed, 'Plugin action operation retired before dispatch');
                     }
                     const executeBrokeredAction = invocation.executeBrokeredAction
                         ?? connectedAccountOperationBinding?.executeBrokeredAction;
@@ -1214,10 +1214,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     });
                     const preparation = invocation.readObservation ? undefined : actionPreparation;
                     if (registration.prepareApproval && (signal.aborted || lifetime.signal.aborted || !indexed.isCurrent())) {
-                        throw new PluginError({
-                            code: 'plugin_action_generation_retired',
-                            message: 'Plugin action retired during approval preparation',
-                        });
+                        throw actionInterrupted(indexed, 'Plugin action retired during approval preparation');
                     }
                     if (invocation.beforeHandlerInvocation) {
                         await invocation.beforeHandlerInvocation();
@@ -1225,10 +1222,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         // wait still forbids the plugin effect, even if the server accepted
                         // the transition and must now recover an ambiguous started lease.
                         if (signal.aborted || lifetime.signal.aborted || !indexed.isCurrent()) {
-                            throw new PluginError({
-                                code: 'plugin_action_generation_retired',
-                                message: 'Plugin action retired during custody admission',
-                            });
+                            throw actionInterrupted(indexed, 'Plugin action retired during custody admission');
                         }
                     }
                     actionHandlerInvocation = undefined;
@@ -1257,7 +1251,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         }
                         if (lifetime.signal.aborted || !indexed.isCurrent()) {
                             await subscription.dispose();
-                            throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Observed Action authority retired during attachment' });
+                            throw actionInterrupted(indexed, 'Observed Action authority retired during attachment');
                         }
                         let disposed = false;
                         let cleanup: void | Promise<void>;
@@ -1834,7 +1828,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             services: params.createServices(seed, binding),
                         }));
                         if (lifetime.signal.aborted || !indexed.isCurrent()) {
-                            throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Plugin action retired during approval preparation' });
+                            throw actionInterrupted(indexed, 'Plugin action retired during approval preparation');
                         }
                     }
                     let approvalByActionSettings: ReturnType<NonNullable<InvokeTargetActionParams['isApprovalRequiredByActionSettings']>> | undefined;
@@ -2007,7 +2001,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             const requireCurrentIntent = requiresIntentRound ? true : proposesSharedSave && 'ifUnreviewed';
             const assertSharedSaveCurrent = () => {
                 if (lifetime.signal.aborted || !indexed.isCurrent()) {
-                    throw new PluginError({ code: 'plugin_action_generation_retired', message: 'Shared save Action authority retired' });
+                    throw actionInterrupted(indexed, 'Shared save Action authority retired');
                 }
             };
             const completeAfterSettlement = async () => {

@@ -5078,6 +5078,8 @@ credential and updates the existing receipt if the provider confirms an
 outcome. For a Broker-held key, the Home admits the receipt read and the Broker
 uses that job's retained provider target. The reader signs with the entry owner's
 key or with the key that the owner's active Team permission authorizes for Deploy.
+A Team Member who manages the Machine still needs Deploy access for that app or
+a grant on the receipt's target Link to read the build log.
 The Broker masks the platform credential in the complete log text and
 seals the answer to the reader in either Account mode, including deployments
 started by a push. The App opens the log on the reader's device. The Home receives

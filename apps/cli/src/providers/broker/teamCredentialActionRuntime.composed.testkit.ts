@@ -85,13 +85,24 @@ const vercelProvider = vi.hoisted(() => ({
   deployments: [] as string[],
   uploadedFiles: [] as string[],
   servingDeployment: null as string | null,
+  projectDeleted: false,
   variables: [] as { id: string; key: string; value: string; target: string[]; type: string; updatedAt: number }[],
   fetch(url: string, init?: { headers?: HeadersInit; method?: string; body?: unknown }) {
     const { pathname: path } = new URL(url);
     vercelProvider.requests.push({ method: init?.method ?? 'GET', path,
       authorization: new Headers(init?.headers).get('authorization') });
+    if (path === '/v11/projects' && init?.method === 'POST') {
+      return Response.json({ id: 'prj_orders', accountId: 'team_orders', name: 'orders' });
+    }
     if (path === '/v10/projects') return Response.json({ projects: [{ id: 'prj_orders', accountId: 'team_orders', name: 'orders' }], pagination: { next: null } });
     if (path === '/v9/projects/prj_orders/custom-environments') return Response.json({ environments: [] });
+    if (path === '/v9/projects/prj_orders' && init?.method === 'DELETE') {
+      vercelProvider.projectDeleted = true;
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/v9/projects/prj_orders' && vercelProvider.projectDeleted) {
+      return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+    }
     if (path === '/v9/projects/prj_orders') return Response.json({ id: 'prj_orders', accountId: 'team_orders', name: 'orders',
       link: { type: 'github', org: 'team', repo: 'orders', repoId: '123', productionBranch: 'main' },
       ...(vercelProvider.servingDeployment
@@ -241,7 +252,17 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   if (railwayRole === 'owner') {
     await db.teamMembership.updateMany({ where: { teamId: shared.team.id, accountId: shared.recipient.id }, data: { role: 'owner' } });
   }
-  let share = shared.resource;
+  const { id: resourceId } = shared.resource;
+  let audienceRevision = shared.resource.revision;
+  const setAudience = async (allMembersAllowedRoutes: ['brokered'] | null) => {
+    const result = await inTx(tx => setTeamCredentialAudienceInTx(tx, {
+      actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
+      input: { resourceId, expectedRevision: audienceRevision, allMembersAllowedRoutes,
+        groupGrants: [], memberGrants: [], accountGrants: [] },
+    }));
+    if (result.ok) audienceRevision = result.revision;
+    return result;
+  };
   if (vercelTeam) {
     const { mutateQualifiedConnectedAccountConfiguration }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository') =
       await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository');
@@ -249,13 +270,8 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
       target: { kind: 'account', ref: shared.sourceAccount }, expectedCredentialRevision: shared.primary.credentialRevision,
       expectedConfigurationRevision: null, replacementContentEnvelope: { t: 'plain', v: { values: { teamId: 'team_orders' }, secretRefs: {} } } });
     if (configured.status !== 'written') throw new Error(`Fixture Vercel configuration refused: ${configured.status}`);
-    const audience = await inTx(tx => setTeamCredentialAudienceInTx(tx, {
-      actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
-      input: { resourceId: share.id, expectedRevision: share.revision, allMembersAllowedRoutes: ['brokered'],
-        groupGrants: [], memberGrants: [], accountGrants: [] },
-    }));
+    const audience = await setAudience(['brokered']);
     if (!audience.ok) throw new Error('Could not share the Vercel connection with the Team');
-    share = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: share.id } });
   }
   const app = createAuthenticatedTestApp({ authentication: 'real' });
   registerTeamCredentialResourceRoutes(app);
@@ -334,6 +350,7 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     vercelProvider.deployments.length = 0;
     vercelProvider.uploadedFiles.length = 0;
     vercelProvider.servingDeployment = null;
+    vercelProvider.projectDeleted = false;
     vercelProvider.variables.length = 0;
     railwayProvider.workspaceAvailable = true;
     const realFetch = globalThis.fetch;
@@ -604,11 +621,16 @@ api.actions.register('options', async (input, context) => {
   const setColleagueRole = (role: 'member' | 'admin') => db.teamMembership.update({
     where: { teamId_accountId: { teamId: shared.team.id, accountId: shared.recipient.id } }, data: { role },
   });
-  const revokeAudience = () => inTx(tx => setTeamCredentialAudienceInTx(tx, {
-    actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
-    input: { resourceId: share.id, expectedRevision: share.revision, allMembersAllowedRoutes: null,
-      groupGrants: [], memberGrants: [], accountGrants: [] },
-  }));
+  const addOutsideMachineUser = async (machineId: string) => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
+    await db.machineGrant.create({ data: { principalKind: 'account', accountId: account.id, accessLevel: 'view',
+      createdByAccountId: shared.custodian.id, machineId } });
+    return { accountId: account.id, credentials: {
+      token: await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' }), encryption: null,
+    } };
+  };
+  const setEnvironmentDeployerMode = (environmentId: string, deployerMode: 'members' | 'managers') =>
+    db.deploymentEnvironment.update({ where: { id: environmentId }, data: { deployerMode } });
   const receivedActionIds: string[] = [];
   const operationRuntimes = new Map<string, HostActionOperationRuntime>();
   const registerRequester = async ({ socket, machineId, installationIdentity, keys, credentials, accountId, encryption, runtime, executeBrokered }: Readonly<{
@@ -747,11 +769,13 @@ api.actions.register('options', async (input, context) => {
       onTestFinished(scm.dispose);
       const { createProjectAccountSnapshotMutation } = await import('@/workspaces/projectAccountRows');
       for (const [requester, credentials] of [['owner', custodianCredentials], ['colleague', recipientCredentials]] as const) {
+        const requesterWorkspaceId = requester === 'owner' ? workspaceId : crypto.randomUUID();
         const rootPath = join(directory, `orders-${requester}`);
         await mkdir(rootPath);
         await writeFile(join(rootPath, 'index.html'), `${requester} folder bytes\n`);
         const updated = await runWithServerHttpBaseUrl(serverUrl, () => createProjectAccountSnapshotMutation({ credentials, serverId: homeId })(snapshot => ({
-          ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, { id: workspaceId, serverId: homeId, machineId: controllerMachineId,
+          ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, { id: requesterWorkspaceId,
+            serverId: homeId, machineId: controllerMachineId,
             rootPath, createdAtMs: Date.now() }],
         })));
         expect(updated.status).toBe('applied');
@@ -785,7 +809,8 @@ api.actions.register('options', async (input, context) => {
     return environment;
   };
   return { app, serverUrl, homeId, shared, recipientCredentials, installationId, keys, manifest, recipient, custodian,
-    custodianCredentials, createSavedEnvironment, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, revokeAudience, receivedActionIds,
+    custodianCredentials, createSavedEnvironment, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, setColleagueRole, addOutsideMachineUser, setEnvironmentDeployerMode, receivedActionIds,
+    revokeAudience: () => setAudience(null), lendAudience: () => setAudience(['brokered']),
     setWorkspaceAvailable(available: boolean) { railwayProvider.workspaceAvailable = available; },
     waitForOperation(accountId: string, machineId: string, operationId: string, signal: AbortSignal) {
       const runtime = operationRuntimes.get(machineId);

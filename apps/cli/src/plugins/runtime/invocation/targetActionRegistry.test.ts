@@ -1817,6 +1817,31 @@ describe('target action invocation registry', () => {
         expect(handler).not.toHaveBeenCalled();
     });
 
+    it('reports operation cancellation during custody admission without retiring the action', async () => {
+        const handler = vi.fn(async () => ({ echoed: 'value' }));
+        const controller = new AbortController();
+        const registry = createRegistry({ actions: [{ ...action(), handler }] });
+        const invocation = {
+            pluginId: 'acme.alpha', localId: 'run', input: { value: 'value' }, surface: 'cli' as const,
+        };
+        try {
+            const prepared = await registry.prepare({
+                ...invocation,
+                beforeHandlerInvocation: async () => { controller.abort(new Error('operation cancelled')); },
+            });
+            if (prepared.kind !== 'ready') throw new Error('Expected prepared invocation');
+            await expect(prepared.run({ signal: controller.signal })).resolves.toMatchObject({
+                status: 'failed',
+                code: 'plugin_action_aborted',
+                actionHandlerInvocation: 'notStarted',
+            });
+            expect(handler).not.toHaveBeenCalled();
+            await expect(registry.invoke(invocation)).resolves.toMatchObject({ status: 'executed' });
+        } finally {
+            registry.dispose();
+        }
+    });
+
     it('passes one executable-parser-normalized input to host admission and the handler', async () => {
         const inputParser = vi.fn((input: unknown) => Object.freeze({
             success: true as const,
