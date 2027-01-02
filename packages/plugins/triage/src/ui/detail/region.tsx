@@ -1957,7 +1957,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       id != null && !linkedSessionIds.includes(id));
     return added.length === 0 ? linkedSessionIds : [...new Set([...linkedSessionIds, ...added])];
   }, [linkedSessionIds, liveSessionId, workedTaskSessionId]);
+  const claimedRunId = taskReview?.claim?.attemptBinding.runId;
+  const taskClaimRunIdsBySession = React.useMemo(() =>
+    claimedSessionId === undefined || claimedRunId === undefined ? undefined : new Map([[claimedSessionId, [claimedRunId]]]),
+  [claimedSessionId, claimedRunId]);
   const linkedSessionStates = useSessionStates(sessionReadIds, {
+    taskClaimRunIdsBySession,
     includeActivity: tabSelection.value === 'activity',
     includeArchivedStop: isInternalTaskReferenceV1(row.entryRef) ? true : undefined,
     includeWaitingAnswer: true,
@@ -2102,7 +2107,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     </>
   );
   const claimRelease = claimedSessionId === undefined || taskReview?.claim === undefined ? null
-    : readTriageTaskClaimReleaseV1(taskReview.claim, linkedSessionStates.get(claimedSessionId)?.state?.taskClaimFacts);
+    : readTriageTaskClaimReleaseV1(taskReview.claim, row.entryRef.entryId, linkedSessionStates.get(claimedSessionId)?.state?.taskClaimFacts)?.reason ?? null;
   const activeClaim = claimedSessionId !== undefined && claimRelease === null ? taskReview?.claim?.attemptBinding : undefined;
   const assignedSessionId = taskReview?.assignedAgent?.sessionId;
   const questionSessionId = claimedSessionId !== undefined

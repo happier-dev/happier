@@ -68,7 +68,7 @@ import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
 import { parseCorpusSmartPolicy, type CorpusSmartPolicyV1 } from '../../corpus/query/smartPolicy.js';
-import {
+import { createTriageListLensMatcherV1, matchesTriageWorkflowReleaseV1,
   triageEntryRowKey,
   type TriageListLensV1,
   type TriageListRowV1,
@@ -719,6 +719,22 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   );
   // Pause list-level demand/hydration on cold direct detail open or when pushed detail hides the list.
   const listActive = surfaceActivity.active && !coldDetailCanQualifyWithoutWindow && (openEntry === null || listVisible);
+  const matchesClaimEntry = React.useMemo(() => {
+    const listed = new Set(listedEntryRefs.map(triageEntryRowKey));
+    const pinned = new Set(marks.pins.map(pin => triageEntryRowKey(pin.entryRef)));
+    // A held row can enter Ready after Workflow release. Observe only retained
+    // candidates that match the other filters, without displaying them yet.
+    const matchesPotentialReady = surface.filters.ready === true
+      ? createTriageListLensMatcherV1({ query: surface.search.query, filters: surface.filters }, undefined, () => true)
+      : undefined;
+    return (entryRef: TriageEntryRefV1) => {
+      const key = triageEntryRowKey(entryRef);
+      if (listed.has(key)) return true;
+      if (matchesPotentialReady === undefined && !pinned.has(key)) return false;
+      const row = window.readOwner?.getRow(key);
+      return row != null && (matchesPotentialReady?.(row) ?? true);
+    };
+  }, [listedEntryRefs, marks.pins, surface.filters, surface.search.query, window.readOwner]);
   const sessionActivity = useTriageListSessionActivityV1({
     entryRefs: listedEntryRefs,
     sourceInstanceIds,
@@ -733,7 +749,14 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     pauseLinkReads: openEntry !== null,
     withSessionTitle: surface.filters.tasks === 'agents',
     observeClaimRelease: true,
+    matchesClaimEntry,
   });
+  const workflowReleases = React.useMemo(() => new Map(
+    Array.from(sessionActivity.releasedClaims).filter(([, release]) => release.workflowStep === true),
+  ), [sessionActivity.releasedClaims]);
+  React.useEffect(() => {
+    window.readOwner?.setWorkflowReleases(workflowReleases);
+  }, [window.readOwner, workflowReleases]);
   const listOwnDelete = openEntry === null && !creatingTask && props.ownDelete?.parent === null ? props.ownDelete : undefined;
   const [removedFromList, setRemovedFromList] = React.useState<readonly string[]>(NO_REMOVED_TASKS);
   const ownDeleteRead = useTriageTaskInventory(listOwnDelete === undefined ? null : triageEntryRowKey(listOwnDelete.task),
@@ -870,6 +893,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   ], [exactPinReads, marks.pins, window.readOwner]);
   const workflowSubjectOf = React.useCallback((entryRef: TriageEntryRefV1) =>
     projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entryRef.source), entryRef.kindId), [readSourceDescriptor]);
+  const { releasedClaims } = sessionActivity;
   const taskProjectionEntries = window.snapshot.taskProjection?.entries;
   const taskEntriesByKey = React.useMemo(() => new Map(taskProjectionEntries
     ?.map(entry => [triageEntryRowKey(entry.entryRef), entry] as const)), [taskProjectionEntries]);
@@ -890,6 +914,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           workflowSubjectOf,
           agentStatesOf: (key) => sessionActivity.agentStates.get(key) ?? [],
           readStoppedTaskWorker: sessionActivity.readStoppedTaskWorker,
+          isTaskClaimReleased: row => matchesTriageWorkflowReleaseV1(row, workflowReleases),
           // One freshness owner, stated per row. `text` is the reader's own catalog for the words this plugin
           // authors; the window's `stale` claim is the same one the page's freshness line reads.
           display: { text, stale: listedStale, ...(staleCompletedAtMs === undefined ? {} : { completedAtMs: staleCompletedAtMs }) },
@@ -912,7 +937,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           } }),
     }, previous);
   },
-    [completedSinceMs, groupOf, taskEntriesByKey, listPublication, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, removedFromList, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStoppedTaskWorker, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, taskEntriesByKey, listPublication, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, removedFromList, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, workflowReleases, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStoppedTaskWorker, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;
@@ -1860,7 +1885,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     : findInternalTaskStartActionV1(configuredActions.actions);
   const isSelecting = React.useSyncExternalStore(bulkSelection.subscribe,
     () => bulkSelection.getSnapshot().isSelectionMode, () => bulkSelection.getSnapshot().isSelectionMode);
-  const { releasedClaims } = sessionActivity;
   const takeTask = React.useCallback((key: string) => {
     const row = window.readOwner === null
       ? windowRowsRef.current.find(candidate => triageEntryRowKey(candidate.entryRef) === key) : window.readOwner.getRow(key);

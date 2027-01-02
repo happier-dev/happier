@@ -5282,7 +5282,7 @@ export function useAutomationRuns(automationId: string): AutomationDefinitionRun
 
 const inFlightDeferredWorkflowRuns = new WeakMap<ActiveServerAccountScopeLifetime, Set<string>>();
 
-function catchUpDeferredWorkflowRuns(lifetime: ActiveServerAccountScopeLifetime, runIds: readonly string[]): void {
+export function catchUpDeferredWorkflowRuns(lifetime: ActiveServerAccountScopeLifetime, runIds: readonly string[]): void {
   const inFlight = inFlightDeferredWorkflowRuns.get(lifetime);
   const stale = readDeferredWorkflowRunIds(lifetime, runIds).filter((id) => !inFlight?.has(id));
   if (stale.length === 0) return;

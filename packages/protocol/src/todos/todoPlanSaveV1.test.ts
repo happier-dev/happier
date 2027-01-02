@@ -4,7 +4,7 @@ import type { TaskResourceClientOptionsV1 } from './taskResourceClientV1.js';
 import { TaskPlanBatchRequestV1Schema, TaskResourceContentV1Schema } from './taskResourceV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvMutation } from './todoActionOperationsV1.js';
 import { planTodoRemovalV1 } from './todoRemovalV1.js';
-import { savedWorkRunNameV1 } from './todoPlanSaveV1.js';
+import { savedWorkRunNameV1, savedWorkWorkflowPartNameV1 } from './todoPlanSaveV1.js';
 import { createTodoItemV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, updateTodoItemV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 type PlanTask = { id: string; title: string; details?: string; howTested?: string; parts?: string[]; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown; endedAttempt?: unknown; representedBy?: unknown };
@@ -672,6 +672,34 @@ describe('Saving work underway', () => {
       .toMatchObject({ status: 'applied', todo: { state: 'completed' } });
     expect(await home.run('tasks.internal.list', { ready: true }))
       .toMatchObject({ status: 'ok', todos: [{ id: waiting }] });
+  });
+
+  it('refreshes the first lead claim and preserves the same worker’s second claim on another Save', async () => {
+    const home = planHome();
+    const runId = 'lead-workflow';
+    const fields = { source: workSource };
+    const part = { id: savedWorkWorkflowPartNameV1(runId, { blockId: 'draft', scope: [] }), title: 'Write draft' };
+    const first = await home.saved([{ ...part, work: { state: 'working', attempt: { sessionId: 'lead', runId } } }], fields);
+    const taskId = first.tasks[0]!.taskId;
+    expect(home.todo(taskId)).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'lead', runId } });
+
+    await home.saved([{ ...part, work: { state: 'working', attempt: working } }], fields);
+    expect(home.todo(taskId)).toMatchObject({ state: 'started', attemptBinding: working });
+    expect(hasTodoEarlierWorkV1(home.todo(taskId))).toBe(false);
+
+    await expect(home.run('tasks.internal.transition', { taskId, expectedVersion: 1, state: 'ready_for_review',
+      claim: { kind: 'result', report: 'First result' } }, working))
+      .resolves.toMatchObject({ status: 'applied', todo: { state: 'ready_for_review', report: 'First result' } });
+    await expect(home.run('tasks.internal.transition', { taskId, expectedVersion: 2, state: 'started',
+      claim: { kind: 'take', replaceAttempt: working, requestChanges: true, returnVersion: 2 } }, working))
+      .resolves.toMatchObject({ status: 'applied', todo: { state: 'started' } });
+    const secondClaim = home.rows.get(`todo.${taskId}`);
+    expect(home.todo(taskId)).toMatchObject({ state: 'started', attemptBinding: working });
+    expect(hasTodoEarlierWorkV1(home.todo(taskId))).toBe(true);
+
+    const refreshed = await home.saved([{ ...part, work: { state: 'returned', attempt: working, report: 'First result' } }], fields);
+    expect(refreshed.tasks).toEqual(first.tasks);
+    expect(home.rows.get(`todo.${taskId}`)).toEqual(secondClaim);
   });
 
   it('finds the same saved work after a lost reply and after the working helper returns', async () => {

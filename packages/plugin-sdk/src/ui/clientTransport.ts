@@ -545,6 +545,7 @@ export async function createPluginUiHostApiClientFromTransport(
                 ...(requestOptions?.includeActivity !== undefined ? { includeActivity: requestOptions.includeActivity } : {}),
                 ...(requestOptions?.includeModelSelection !== undefined ? { includeModelSelection: requestOptions.includeModelSelection } : {}),
                 ...(requestOptions?.includeArchivedStop ? { includeArchivedStop: requestOptions.includeArchivedStop } : {}),
+                ...(requestOptions?.taskClaimRunIds?.length ? { taskClaimRunIds: [...requestOptions.taskClaimRunIds] } : {}),
                 ...(requestOptions?.includeWaitingAnswer ? { includeWaitingAnswer: requestOptions.includeWaitingAnswer } : {}),
             });
             if (!payload.success) {
@@ -597,6 +598,7 @@ export async function createPluginUiHostApiClientFromTransport(
             const payload = PluginUiWatchSessionRequestV1Schema.safeParse({ sessionId,
                 ...(requestOptions?.includeActivity !== undefined ? { includeActivity: requestOptions.includeActivity } : {}),
                 ...(requestOptions?.includeArchivedStop ? { includeArchivedStop: requestOptions.includeArchivedStop } : {}),
+                ...(requestOptions?.taskClaimRunIds?.length ? { taskClaimRunIds: [...requestOptions.taskClaimRunIds] } : {}),
                 ...(requestOptions?.includeWaitingAnswer ? { includeWaitingAnswer: requestOptions.includeWaitingAnswer } : {}),
             });
             if (!payload.success) {

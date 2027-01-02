@@ -69,6 +69,7 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
 export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; encrypted?: boolean;
   /** What a shared reader may do with the Task. */
   rows?: Map<string, { value: unknown; version: number }>;
+  sharedTaskIds?: readonly string[];
   access?: 'edit' | 'view'; spending?: SpendingPort; linkedEvidence?: TodoLinkedEvidenceReaderV1; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
   const viewer = options.childOnly ? { ...scope, accountId: 'guest' } : scope;
   const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, options.childOnly ? scope.accountId : undefined) });
@@ -88,6 +89,7 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
     encryptionMode: options.encrypted ? 'e2ee' : 'plain', encryptedDataKey: null,
     content: options.encrypted ? { t: 'encrypted', c: seal(row.value) } : { t: 'plain', v: row.value },
   });
+  const sharedTaskIds = new Set(options.sharedTaskIds ?? ['old']);
   const requests: string[] = [];
   const network: { down: boolean; readStatus?: number } = { down: false };
   const rejectCrypto = (): never => { throw new Error('Unexpected encrypted Task'); };
@@ -117,13 +119,13 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
         return { status: 200, body: { success: true, results } };
       }
       if (path.startsWith('/v1/tasks?') || path === '/v1/tasks') {
-        return { status: 200, body: { tasks: [...rows].filter(([key]) => key !== 'todo.index' && (!options.childOnly || key === 'todo.old'))
+        return { status: 200, body: { tasks: [...rows].filter(([key]) => key !== 'todo.index' && (!options.childOnly || sharedTaskIds.has(key.slice(5))))
           .map(([key, row]) => resource(key.slice(5), row)), selectionApplied: true } };
       }
       const [, , , , id] = path.split('/');
       const key = `todo.${id}`;
       const current = rows.get(key);
-      if (current === undefined || (options.childOnly && id !== 'old')) return { status: 404, body: { error: 'task_not_found' } };
+      if (current === undefined || (options.childOnly && !sharedTaskIds.has(id))) return { status: 404, body: { error: 'task_not_found' } };
       if (method === 'GET' && network.readStatus !== undefined) {
         return { status: network.readStatus, body: { error: 'task_storage_unavailable' } };
       }

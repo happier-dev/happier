@@ -3,6 +3,8 @@ import { projectTriageRowPreview, sameTriagePreviewAddressV1, type TriageListPre
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { TriageListInvocationErrorV1 } from '../actions/listEntriesProtocol.js';
 import type { TriageListPinnedEntriesResultV1 } from '../actions/userMarksProtocol.js';
+import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
+import type { TriageReleasedTaskClaimV1 } from '../internalTasks/listProjection.js';
 import {
     MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
     triageEntryRowKey,
@@ -570,9 +572,18 @@ function compileTriageListFilterMatcherV1(
 /** Pins retain identity and display text, but cannot claim unread status, attention or connection facts. */
 type TriageListNotReadyReasonCountsV1 = { blocker_not_terminal: number; blocker_unreadable: number; on_hold: number };
 
+/** Release can qualify a Ready row only while it names the same Task record we observed. */
+export function matchesTriageWorkflowReleaseV1(
+    row: TriageListRowV1, releases: ReadonlyMap<string, TriageReleasedTaskClaimV1>,
+): boolean {
+    const release = releases.get(triageEntryRowKey(row.entryRef));
+    return release?.workflowStep === true && release.version === row.content?.outcome.snapshot.version;
+}
+
 export function createTriageListLensMatcherV1(
     lens: Pick<TriageListLensV1, 'query' | 'filters'>,
     notReadyReasonCounts?: TriageListNotReadyReasonCountsV1,
+    includeHeldTask?: (row: TriageListRowV1) => boolean,
 ) {
     const terms = parseTriageSearchQuery(lens.query);
     const matchesCompiledFilters = compileTriageListFilterMatcherV1(lens.filters);
@@ -594,7 +605,9 @@ export function createTriageListLensMatcherV1(
             && (readiness.reason === 'blocker_not_terminal' || readiness.reason === 'blocker_unreadable' || readiness.reason === 'on_hold')) {
             notReadyReasonCounts[readiness.reason] += 1;
         }
-        return readiness !== undefined && canPickUp === lens.filters.ready;
+        return (readiness !== undefined && canPickUp === lens.filters.ready) || (lens.filters.ready === true && readiness?.ready === false
+            && readiness.reason === 'task_claimed' && isInternalTaskReferenceV1(entry.entryRef)
+            && includeHeldTask?.(entry) === true);
     };
 }
 
@@ -691,6 +704,8 @@ export function foldTriageListWindow(input: Readonly<{
     assembledAtMs: number;
     baseline?: TriageListFoldBaselineV1;
     includePreviewMembers?: boolean;
+    /** Let the mounted Ready list observe a held Task's existing claim before deciding whether to display it. */
+    workflowReleases?: ReadonlyMap<string, TriageReleasedTaskClaimV1>;
     /** Owner diagnostic: one semantic row derivation, independent of global lens/order traversal. */
     onRowProjected?: (entryRef: TriageEntryRefV1) => void;
 }>): TriageListWindowV1 {
@@ -725,6 +740,7 @@ export function foldTriageListWindow(input: Readonly<{
     const matchesLens = createTriageListLensMatcherV1(
         previewMembers === undefined ? input.lens : { ...input.lens, query: '' },
         notReadyReasonCounts,
+        input.workflowReleases === undefined ? undefined : row => matchesTriageWorkflowReleaseV1(row, input.workflowReleases!),
     );
     const searchTerms = previewMembers === undefined ? undefined : parseTriageSearchQuery(input.lens.query);
     for (const [key, { entryRef, observations: answers }] of grouped) {

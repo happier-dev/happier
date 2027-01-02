@@ -1026,6 +1026,7 @@ function createClientActionUi(
                     signal: cancellation.signal,
                     includeActivity: options?.includeActivity,
                     includeArchivedStop: options?.includeArchivedStop,
+                    taskClaimRunIds: options?.taskClaimRunIds,
                     includeWaitingAnswer: options?.includeWaitingAnswer,
                 });
                 const failure = readPluginSurfaceHostApiErrorPayload(result);

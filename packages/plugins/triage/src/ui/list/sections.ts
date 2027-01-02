@@ -254,6 +254,7 @@ export function planTriageListItemsV1(input: Readonly<{
    */
   agentStatesOf?: (key: string) => readonly TriageAgentStateV1[];
   readStoppedTaskWorker?: (key: string, readiness: PieceGroupInput['readiness']) => TriageAgentStateV1 | undefined;
+  isTaskClaimReleased?: (row: TriageListRowV1) => boolean;
   /** How the rows say the words this plugin authors, and whether the window they came from is current. */
   display?: TriageListRowProjectionOptionsV1;
   tasks?: Readonly<{
@@ -277,7 +278,9 @@ export function planTriageListItemsV1(input: Readonly<{
   }>;
 }>, previous: readonly TriageListItemV1[] = []): readonly TriageListItemV1[] {
   const pinIndex = indexTriagePinsByEntry(input.pins);
-  const matchesLens = input.lens === undefined ? undefined : createTriageListLensMatcherV1(input.lens);
+  const matchesLens = input.lens === undefined ? undefined
+    : createTriageListLensMatcherV1(input.lens, undefined, input.isTaskClaimReleased);
+  const matchesReadyLens = input.lens?.filters.ready === true ? matchesLens : undefined;
   const sharedTaskScopes = input.tasks?.audience === 'mine' ? input.lens?.filters.scopes.filter(
     scope => sameTriageSourceIdentity(scope.source, INTERNAL_TASK_SOURCE_V1) && scope.unitId === INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared,
   ) : undefined;
@@ -373,7 +376,7 @@ export function planTriageListItemsV1(input: Readonly<{
   const workInListedJobs: TriageListItemV1[] = [];
   const outsideWorkOf = input.tasks?.outsideWorkOf;
   for (const windowRow of input.rows) {
-    if (!included(windowRow.entryRef, windowRow)) continue;
+    if (!included(windowRow.entryRef, windowRow) || matchesReadyLens?.(windowRow) === false) continue;
     const displayed = input.projectDisplayedRow?.(windowRow) ?? windowRow;
     const row = projectTriageWindowRow(displayed, pinIndex, input.display);
     if (row.pinned || input.removedKeys?.includes(row.key)) continue;

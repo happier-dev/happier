@@ -33,6 +33,10 @@ export type SessionStatesReadV1<T = SessionStateV1> = Readonly<{
 }>;
 
 type SessionProjectionOptions = Pick<NonNullable<Parameters<PluginUiHostApi['readSession']>[1]>, 'includeActivity' | 'includeArchivedStop' | 'includeWaitingAnswer'>;
+type SessionStatesOptions = SessionProjectionOptions & Readonly<{
+  taskClaimRunIdsBySession?: ReadonlyMap<string, readonly string[]>;
+}>;
+
 const selectSessionState = (state: SessionStateV1) => state;
 
 /**
@@ -70,12 +74,12 @@ export function useSessionState<T>(
  * Set `includeActivity: false` when that projection does not need latestActivity;
  * the host then skips transcript-tail reads and transcript-only invalidations.
  */
-export function useSessionStates(sessionIds: readonly string[], options?: SessionProjectionOptions): SessionStatesReadV1;
+export function useSessionStates(sessionIds: readonly string[], options?: SessionStatesOptions): SessionStatesReadV1;
 export function useSessionStates<T>(
-  sessionIds: readonly string[], options: SessionProjectionOptions & Readonly<{ select(state: SessionStateV1): T }>,
+  sessionIds: readonly string[], options: SessionStatesOptions & Readonly<{ select(state: SessionStateV1): T }>,
 ): SessionStatesReadV1<T>;
 export function useSessionStates<T>(
-  sessionIds: readonly string[], options?: SessionProjectionOptions & Readonly<{ select?(state: SessionStateV1): T }>,
+  sessionIds: readonly string[], options?: SessionStatesOptions & Readonly<{ select?(state: SessionStateV1): T }>,
 ): SessionStatesReadV1<T | SessionStateV1> {
   const host = usePluginHostApi();
   const active = usePluginHostApiResourceActive();
@@ -95,10 +99,11 @@ export function useSessionStates<T>(
   const includeActivity = options?.includeActivity;
   const includeArchivedStop = options?.includeArchivedStop;
   const includeWaitingAnswer = options?.includeWaitingAnswer;
+  const taskClaimRunIdsBySession = options?.taskClaimRunIdsBySession;
   type Read = SessionStateReadV1<T | SessionStateV1>;
   const [reads, setReads] = React.useState<ReadonlyMap<string, Read>>(() => new Map());
   const snapshots = React.useRef(new Map<string, Read>());
-  const readers = React.useRef(new Map<string, () => void>());
+  const readers = React.useRef(new Map<string, { claimKey: string; stop: () => void }>());
   const [demand, setDemand] = React.useState(0);
   const refresh = React.useCallback(() => setDemand((value) => value + 1), []);
   const previousHost = React.useRef(host);
@@ -121,7 +126,7 @@ export function useSessionStates<T>(
     }
     if (pruned) setReads(new Map(currentReads));
     return () => {
-      for (const stop of activeReaders.values()) stop();
+      for (const { stop } of activeReaders.values()) stop();
       activeReaders.clear();
     };
   }, [active, canRead, canWatch, demand, host, includeActivity, includeArchivedStop, includeWaitingAnswer, select]);
@@ -129,23 +134,26 @@ export function useSessionStates<T>(
   React.useEffect(() => {
     const activeReaders = readers.current;
     const currentReads = snapshots.current;
-    const wanted = new Set(ids);
-    for (const [id, stop] of activeReaders) {
-      if (wanted.has(id)) continue;
+    const claims = new Map(ids.map(id => [id, JSON.stringify([...new Set(taskClaimRunIdsBySession?.get(id))].sort())]));
+    let pruned = false;
+    for (const [id, { stop, claimKey }] of activeReaders) {
+      if (claims.get(id) === claimKey) continue;
       stop();
       activeReaders.delete(id);
+      if (claims.has(id) && currentReads.delete(id)) pruned = true;
     }
-    let pruned = false;
     for (const id of currentReads.keys()) {
-      if (!wanted.has(id)) {
+      if (!claims.has(id)) {
         currentReads.delete(id);
         pruned = true;
       }
     }
     if (pruned) setReads(new Map(currentReads));
     if (!active || !canRead) return;
-    for (const sessionId of ids) {
+    for (const [sessionId, claimKey] of claims) {
       if (activeReaders.has(sessionId)) continue;
+      const taskClaimRunIds = taskClaimRunIdsBySession?.get(sessionId);
+      const projection = { includeActivity, includeArchivedStop, includeWaitingAnswer, taskClaimRunIds };
       const cancellation = new AbortController();
       let subscription: Readonly<{ dispose(): void }> | undefined;
       let snapshotSettled = false;
@@ -161,7 +169,7 @@ export function useSessionStates<T>(
       const refresh = async (): Promise<void> => {
         if (cancellation.signal.aborted) return;
         try {
-          const state = await host.readSession(sessionId, { signal: cancellation.signal, includeActivity, includeArchivedStop, includeWaitingAnswer });
+          const state = await host.readSession(sessionId, { signal: cancellation.signal, ...projection });
           publish(state ? Object.freeze({ status: 'ready', state: select === undefined ? state : select(state) }) : MISSING);
         } catch (error) {
           publish(isPluginError(error) && !error.retryable ? NON_RETRYABLE : UNAVAILABLE);
@@ -170,11 +178,11 @@ export function useSessionStates<T>(
         }
       };
       const scheduler = createCoalescedScheduler({ drain: refresh });
-      activeReaders.set(sessionId, () => {
+      activeReaders.set(sessionId, { claimKey, stop: () => {
         cancellation.abort();
         scheduler.dispose();
         subscription?.dispose();
-      });
+      } });
       if (!canWatch) {
         scheduler.trigger();
         continue;
@@ -185,7 +193,7 @@ export function useSessionStates<T>(
             // A terminated watch establishes no snapshot fact. Read once to distinguish
             // terminal absence from a failed read, without reopening the watch or polling.
             scheduler.trigger();
-          }, { signal: cancellation.signal, includeActivity, includeArchivedStop, includeWaitingAnswer });
+          }, { signal: cancellation.signal, ...projection });
           if (cancellation.signal.aborted) {
             established.dispose();
             return;
@@ -203,7 +211,7 @@ export function useSessionStates<T>(
 
     // The key encodes the deduplicated set, so equivalent input arrays do not
     // retire and recreate the host subscriptions.
-  }, [active, canRead, canWatch, demand, host, ids, includeActivity, includeArchivedStop, includeWaitingAnswer, select]);
+  }, [active, canRead, canWatch, demand, host, ids, includeActivity, includeArchivedStop, includeWaitingAnswer, select, taskClaimRunIdsBySession]);
 
   const sessions = React.useMemo(() => new Map(ids.map((id) => [
     id, reads.get(id) ?? (canRead ? LOADING : UNSUPPORTED),

@@ -2,6 +2,7 @@ import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributio
 import { readPieceAgentFacts, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/presentation';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { buildTaskAddressKeyV1, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+import { savedWorkWorkflowPartNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowInvocationPathV1';
 import { buildTriageEntryRouteSegmentV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -124,7 +125,7 @@ export function readWorkPieceKey(ref: WorkPieceRef): string {
         case 'task': return `task:${buildTaskAddressKeyV1(ref)}`;
         case 'source': return `source:${buildTriageEntryRouteSegmentV1(ref.entryRef)}`;
         case 'session': return readWorkSessionKey(ref.sessionId);
-        case 'workflow_item': return `workflow_item:${JSON.stringify([ref.runId, ref.path.blockId, ref.path.scope])}`;
+        case 'workflow_item': return savedWorkWorkflowPartNameV1(ref.runId, ref.path);
         case 'assignment': return 'sessionId' in ref
             ? `assignment:session:${JSON.stringify([ref.sessionId, ref.name])}`
             : `assignment:run:${JSON.stringify([ref.runId, ref.name])}`;

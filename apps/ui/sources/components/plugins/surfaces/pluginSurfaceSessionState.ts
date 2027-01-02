@@ -38,6 +38,7 @@ import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/proje
 import { subscribeMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjection';
 import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { storage } from '@/sync/domains/state/storageStore';
+import { sessionWorkflowRunListFilterId, workflowRunListWindowStoreKey, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { sync } from '@/sync/sync';
 import { serverFetch } from '@/sync/http/client';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -60,7 +61,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
-import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { isTerminalWorkflowRunState, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { sessionWorkStatusFactsFromStatus } from '@/components/work/status/sessionWorkStatusFacts';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { getSessionName, getSessionStatus } from '@/utils/sessions/sessionUtils';
@@ -70,6 +71,11 @@ import { deriveSessionListRenderableHasUnreadMessagesFromSession } from '@/sync/
 import { readSessionLatestExternalShareableActivity } from '@/sync/api/session/sessionLatestExternalShareableActivity';
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readRunningExecutionRunRosterSnapshot, subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+
+import { projectWorkflowUndoneTaskIds } from '@/components/sessions/work/projectWorkflowWorkTasks';
+import { readSessionManagedWorkflowRunFlow } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
+import { catchUpDeferredWorkflowRuns } from '@/sync/store/hooks';
 
 import { readPluginSessionQuestionTaskAddresses } from './pluginSessionOpenQuestions';
 import {
@@ -110,8 +116,22 @@ type ProjectedSession = Readonly<{
     requests: ReadonlyMap<string, ProjectedPendingPermission>;
 }>;
 
+function sessionWorkRunWindowKey(sessionId: string, scope: ServerAccountScope) {
+    return workflowRunListWindowStoreKey(sessionWorkflowRunListFilterId(sessionId, 'work'), scope);
+}
+
+type TerminalWorkflowRun = NonNullable<NonNullable<PluginUiSessionStateV1['taskClaimFacts']>['terminalWorkflowRuns']>[number];
+
+function readSessionWorkRun(
+    state: ReturnType<typeof storage.getState>, sessionId: string, scope: ServerAccountScope, runId: string,
+) {
+    if (readScopedSession(sessionId, scope, state)?.access?.capabilities.readTranscript !== true) return;
+    if (!state.workflowRunListWindows[sessionWorkRunWindowKey(sessionId, scope)]?.runIds.includes(runId)) return;
+    return state.workflowRunsById[workflowRunStoreKey(runId, scope)]?.summary;
+}
+
 function projectSession(storageState: ReturnType<typeof storage.getState>, session: Session, accountScope: ServerAccountScope | null, includeActivity = true,
-    terminalSocketRunIds?: ReadonlySet<string>, pendingMessages?: readonly PendingMessage[], includeArchivedStop?: true): ProjectedSession {
+    terminalSocketRunIds?: ReadonlySet<string>, pendingMessages?: readonly PendingMessage[], includeArchivedStop?: true, terminalWorkflowRuns: TerminalWorkflowRun[] = []): ProjectedSession {
     const status = getSessionStatus(session, Date.now(), { vibingIndex: 0 });
     const { awareness } = status;
     const agentId = readSessionPresentationAgentId(session);
@@ -203,11 +223,12 @@ function projectSession(storageState: ReturnType<typeof storage.getState>, sessi
         } } : {}),
         lifecycle: awareness.lifecycle,
         runtime: awareness.runtime,
-        ...(hostLostAt === undefined && !questionPending && !terminalRunIds?.size ? {} : { taskClaimFacts: {
+        ...(hostLostAt === undefined && !questionPending && !terminalRunIds?.size && !terminalWorkflowRuns.length ? {} : { taskClaimFacts: {
             ...(hostLostAt === undefined ? {} : { hostLostAt }),
             ...(questionPending ? { questionPending: true } : {}),
             ...(questionTaskAddresses ? { questionTaskAddresses } : {}),
             ...(terminalRunIds?.size ? { terminalRunIds: [...terminalRunIds] } : {}),
+            ...(terminalWorkflowRuns.length ? { terminalWorkflowRuns } : {}),
         } }),
         ...(explicitStop && !('status' in explicitStop) ? { hasExplicitStopHold: true } : {}),
         ...(statusFacts.settled ? { settled: true } : {}),
@@ -255,6 +276,7 @@ export type PluginSurfaceSessionHandlers = Readonly<{
     readSession: (sessionId: string, options?: PluginSurfaceHostApiRequestOptions & Readonly<{
         includeActivity?: boolean;
         includeArchivedStop?: true;
+        taskClaimRunIds?: readonly string[];
         includeWaitingAnswer?: true;
     }>) => Promise<PluginUiJsonValueV1>;
     handlers: Required<Pick<
@@ -272,18 +294,85 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
     deliver: (event: PluginUiResourceSubscriptionEventV1) => void;
 }>): PluginSurfaceSessionHandlers {
     const watches = new Map<string, ActiveSessionWatch>();
+    const lifetime = new AbortController();
+    const workRunKey = (sessionId: string, runId: string) => JSON.stringify([sessionId, runId]);
+    const workRunReads = new Map<string, { revision: number; undoneTaskIds?: string[] }>();
+    const workRunWatches = new Map<string, { listeners: Set<() => void>; release: () => void }>();
+    const readWorkflowClaims = (state: ReturnType<typeof storage.getState>, sessionId: string, runIds: readonly string[] | undefined): TerminalWorkflowRun[] => {
+        if (!input.accountScope || !runIds?.length) return [];
+        const scope = input.accountScope;
+        return [...new Set(runIds)].flatMap(runId => {
+            const run = readSessionWorkRun(state, sessionId, scope, runId);
+            if (!run || !isTerminalWorkflowRunState(run.state)) return [];
+            if (run.workflowCustodyState === 'pending') return [{ runId }];
+            const read = workRunReads.get(workRunKey(sessionId, runId));
+            return [{ runId, ...(read?.revision === run.revision && read.undoneTaskIds !== undefined
+                ? { undoneTaskIds: read.undoneTaskIds } : {}) }];
+        });
+    };
+    const watchWorkRuns = (sessionId: string, runIds: readonly string[], onChange: () => void) => {
+        const { accountLifetime } = input;
+        const { scope } = accountLifetime;
+        const windowKey = sessionWorkRunWindowKey(sessionId, scope);
+        const stops = [...new Set(runIds)].map(runId => {
+            const key = workRunKey(sessionId, runId);
+            let watch = workRunWatches.get(key);
+            if (!watch) {
+                const listeners = new Set([onChange]);
+                let previous = readSessionWorkRun(storage.getState(), sessionId, scope, runId);
+                const openTerminalHistory = () => {
+                    const run = previous;
+                    if (!run || !isTerminalWorkflowRunState(run.state) || run.workflowCustodyState === 'pending'
+                        || workRunReads.get(key)?.revision === run.revision) return;
+                    const read: { revision: number; undoneTaskIds?: string[] } = { revision: run.revision };
+                    workRunReads.set(key, read);
+                    void readSessionManagedWorkflowRunFlow(runId, accountLifetime, lifetime.signal, run.revision).then(flow => {
+                        if (lifetime.signal.aborted || workRunReads.get(key) !== read) return;
+                        read.undoneTaskIds = projectWorkflowUndoneTaskIds(runId, sessionId, flow);
+                        for (const listener of workRunWatches.get(key)?.listeners ?? []) listener();
+                    }).catch(() => {
+                        if (workRunReads.get(key) === read) workRunReads.delete(key);
+                    });
+                };
+                const releaseDemand = retainWorkflowRunReadDemand(accountLifetime);
+                const unsubscribe = storage.subscribe(state => {
+                    const next = readSessionWorkRun(state, sessionId, scope, runId);
+                    if (next === previous) return;
+                    const newlyAdmitted = previous === undefined && next !== undefined;
+                    previous = next;
+                    if (newlyAdmitted) catchUpDeferredWorkflowRuns(accountLifetime, [runId]);
+                    openTerminalHistory();
+                    for (const listener of listeners) listener();
+                }, { sessions: [sessionId], workflowRunListWindows: [windowKey], workflowRunsById: [workflowRunStoreKey(runId, scope)] });
+                watch = { listeners, release: () => { unsubscribe(); releaseDemand(); } };
+                workRunWatches.set(key, watch);
+                if (previous) catchUpDeferredWorkflowRuns(accountLifetime, [runId]);
+                openTerminalHistory();
+            } else {
+                watch.listeners.add(onChange);
+            }
+            const retained = watch;
+            return () => {
+                retained.listeners.delete(onChange);
+                if (retained.listeners.size > 0) return;
+                workRunWatches.delete(key);
+                retained.release();
+            };
+        });
+        return () => { for (const stop of stops) stop(); };
+    };
     // Retain only validated terminal events received by this Account mount's
     // watches. Rebinding a window should not forget evidence it already read.
     const terminalRunsBySession = new Map<string, Set<string>>();
     const readProjectedSession = (sessionId: string, includeActivity = true, includeWaitingAnswer?: true,
-        includeArchivedStop?: true): ProjectedSession | null => {
+        includeArchivedStop?: true, taskClaimRunIds?: readonly string[]): ProjectedSession | null => {
         const state = storage.getState();
         const session = readScopedSession(sessionId, input.accountScope, state);
         const pendingMessages = includeWaitingAnswer ? state.sessionPending[normalizeSessionId(sessionId)]?.messages : undefined;
-        return session ? projectSession(state, session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId), pendingMessages, includeArchivedStop) : null;
+        return session ? projectSession(state, session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId), pendingMessages,
+            includeArchivedStop, readWorkflowClaims(state, sessionId, taskClaimRunIds)) : null;
     };
     let disposed = false;
-    const lifetime = new AbortController();
 
     const refusal = (options?: PluginSurfaceHostApiRequestOptions): PluginUiJsonValueV1 | null => {
         if (disposed || !input.isCurrent()) return createPluginSurfaceHostApiError('stale_surface', ['plugin_surface_retired']);
@@ -364,8 +453,8 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             if (retired) return retired;
         }
         const includeActivity = parsed.data.includeActivity !== false;
-        const { includeArchivedStop, includeWaitingAnswer } = parsed.data;
-        const projected = readProjectedSession(parsed.data.sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+        const { includeArchivedStop, includeWaitingAnswer, taskClaimRunIds } = parsed.data;
+        const projected = readProjectedSession(parsed.data.sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop, taskClaimRunIds);
         if (!projected) return createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
         const modelSelection = parsed.data.includeModelSelection
             ? readSessionChosenModel(readScopedSession(parsed.data.sessionId, input.accountScope), projected.state.agentTarget) : null;
@@ -382,7 +471,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             const retired = refusal(options);
             if (retired) return retired;
             // Reproject after the read so concurrent Work/read-state changes are current too.
-            const current = readProjectedSession(parsed.data.sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+            const current = readProjectedSession(parsed.data.sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop, taskClaimRunIds);
             return current ? projectNativeJsonValueForTransport(PluginUiSessionStateV1Schema.parse({ ...current.state, ...chosen,
                 latestActivity: current.state.latestActivity?.kind === 'hidden' ? { kind: 'hidden' } : latestActivity,
             })) : createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
@@ -401,13 +490,14 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             record ? { sessionId: record.sessionId,
                 ...(record.includeActivity !== undefined ? { includeActivity: record.includeActivity } : {}),
                 ...(record.includeArchivedStop !== undefined ? { includeArchivedStop: record.includeArchivedStop } : {}),
+                ...(record.taskClaimRunIds !== undefined ? { taskClaimRunIds: record.taskClaimRunIds } : {}),
                 ...(record.includeWaitingAnswer !== undefined ? { includeWaitingAnswer: record.includeWaitingAnswer } : {}),
             } : undefined,
         );
         if (!subscriptionId || !parsed.success) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_payload_invalid']);
         }
-        const { sessionId, includeArchivedStop, includeWaitingAnswer } = parsed.data;
+        const { sessionId, includeArchivedStop, includeWaitingAnswer, taskClaimRunIds } = parsed.data;
         const pendingSessionId = normalizeSessionId(sessionId);
         const includeActivity = parsed.data.includeActivity !== false;
         // Capture a return during the opening read so its failure can use that wake.
@@ -440,7 +530,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_subscription_reused']);
         }
         if (observable === false) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
-        const initial = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+        const initial = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop, taskClaimRunIds);
         if (initial) stopWatchingHome();
         const endWatch = (diagnostics = ['session_unavailable']) => {
             terminalRunsBySession.delete(sessionId);
@@ -461,7 +551,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 machineId, serverId: input.accountScope?.serverId ?? null,
             }, () => {
                 if (!input.isCurrent()) return;
-                const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+                const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop, taskClaimRunIds);
                 if (current) input.deliver({
                     version: 1, subscriptionId, kind: 'invalidated', digest: digestSessionState(current.state),
                 });
@@ -482,7 +572,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             if (questionPending && input.accountScope) {
                 unsubscribeRecording ??= subscribeSessionRecordingVisibility(() => {
                     if (!input.isCurrent()) return;
-                    const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+                    const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop, taskClaimRunIds);
                     if (current) publishProjected(current.state);
                 });
             } else {
@@ -498,6 +588,14 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             lastDigest = digest;
             input.deliver({ version: 1, subscriptionId, kind: 'invalidated', digest });
         };
+        const projectRunChange = () => {
+            if (!input.isCurrent()) return;
+            const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop, taskClaimRunIds);
+            if (current) publishProjected(current.state);
+        };
+        const unsubscribeWorkflowRuns = taskClaimRunIds?.length && input.accountScope
+            && areServerAccountScopesEqual(input.accountScope, input.accountLifetime.scope)
+            ? watchWorkRuns(sessionId, taskClaimRunIds, projectRunChange) : () => {};
         const unsubscribeRuns = input.accountScope ? subscribeExecutionRunActivity({ serverId: input.accountScope.serverId, sessionId },
             ({ runId, terminal, source }) => {
                 if ((!terminal && source !== 'roster') || runId === null || !input.isCurrent()) return;
@@ -506,8 +604,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                     known.add(runId);
                     terminalRunsBySession.set(sessionId, known);
                 }
-                const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
-                if (current) publishProjected(current.state);
+                projectRunChange();
             }) : () => {};
         let lastInputs = readInputs(storage.getState());
         const unsubscribe = storage.subscribe((state) => {
@@ -536,7 +633,8 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 && nextInputs.displayRow === previousInputs.displayRow && nextInputs.workspaceRefs === previousInputs.workspaceRefs
                 && nextInputs.locale === previousInputs.locale) return;
             const projected = projectSession(state, nextInputs.session, input.accountScope, includeActivity,
-                terminalRunsBySession.get(sessionId), includeWaitingAnswer ? nextInputs.pendingMessages : undefined, includeArchivedStop).state;
+                terminalRunsBySession.get(sessionId), includeWaitingAnswer ? nextInputs.pendingMessages : undefined,
+                includeArchivedStop, readWorkflowClaims(state, sessionId, taskClaimRunIds)).state;
             bindCatalog(projected);
             publishProjected(projected, transcriptChanged);
         }, { sessions: [sessionId], sessionMessages: [pendingSessionId], sessionListRowsByServerId: input.accountScope ? resolveSessionListHomeSubscriptionKeys(input.accountScope.serverId) : [],
@@ -545,7 +643,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         syncRecordingSubscription();
         watches.set(subscriptionId, { release: () => {
             stopWatchingHome();
-            unsubscribe(); unsubscribeCatalog(); unsubscribeRuns(); unsubscribeRecording?.();
+            unsubscribe(); unsubscribeCatalog(); unsubscribeRuns(); unsubscribeWorkflowRuns(); unsubscribeRecording?.();
         } });
         if (unsubscribeHome) {
             const canRecover = () => unsubscribeHome !== undefined && !refusal();
@@ -637,6 +735,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         readSession: (sessionId, options) => readSession({ payload: { sessionId,
             ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
             ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
+            ...(options?.taskClaimRunIds?.length ? { taskClaimRunIds: [...options.taskClaimRunIds] } : {}),
             ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
         } }, options),
         handlers: Object.freeze({ readSession, watchSession, respondToSessionPermission, disposeHostResource }),
@@ -646,6 +745,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             lifetime.abort();
             for (const subscriptionId of [...watches.keys()]) releaseWatch(subscriptionId);
             terminalRunsBySession.clear();
+            workRunReads.clear();
         },
     });
 }

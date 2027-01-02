@@ -42,7 +42,7 @@ import { retainTriageObservation, retainTriageProjectionArray, retainTriageProje
 import { projectTriageEntrySearchText } from './entrySearch.js';
 import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, isTriageSourceSortFallbackV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
-import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
+import type { InternalTaskListProjection, TriageReleasedTaskClaimV1 } from '../internalTasks/listProjection.js';
 
 /** Built-in Account-data sources owned by Triage itself (never stored in `source-instances` or bound to a Machine). */
 export function isTriageBuiltinAccountDataSourceV1(
@@ -245,6 +245,7 @@ export type TriageListWindowStoreV1 = Readonly<{
      * acquisition and its frontiers; text and facets remain local projections.
      */
     setLens(lens: TriageListLensV1): void;
+    setWorkflowReleases(claims: ReadonlyMap<string, TriageReleasedTaskClaimV1>): void;
     /**
      * Append one more bounded window to this mount, or retry the append that
      * failed.
@@ -456,6 +457,7 @@ function openListWindowScope(
     /** Provider frontiers retained only for this mounted store's lifetime. */
     const continuations = new Map<string, LaneContinuation>();
     let lens: TriageListLensV1 = deps.lens ?? TRIAGE_LIST_DEFAULT_LENS_V1;
+    let workflowReleases: ReadonlyMap<string, TriageReleasedTaskClaimV1> = new Map();
     /** Entry order emitted by the aggregate for this mounted sorted prefix. */
     let orderedEntryKeys: readonly string[] | null = null;
     let configuredSources: TriageListEntriesResultV1['configuredSources'] = retained?.configuredSources ?? [];
@@ -844,6 +846,7 @@ function openListWindowScope(
             // A one-off reader shares admitted rows, but does not replace the mounted lens's window baseline.
             baseline: retainWindow ? foldBaseline : { ...foldBaseline, entries: new Map(foldBaseline.entries) },
             includePreviewMembers: retainWindow && projectionLens.tasks === undefined,
+            ...(retainWindow && workflowReleases.size > 0 ? { workflowReleases } : {}),
             onRowProjected: entryRef => {
                 if (retainWindow) changedRowKeys.add(triageEntryRowKey(entryRef));
                 deps.onRowProjected?.(entryRef);
@@ -1929,6 +1932,14 @@ function openListWindowScope(
             pendingTrigger = 'manual';
             publish();
             scheduler.trigger();
+        },
+        setWorkflowReleases(claims) {
+            if (workflowReleases === claims || (!workflowReleases.size && !claims.size)) return;
+            workflowReleases = claims;
+            if (lens.filters.ready === true && window !== null) {
+                rebuild();
+                publish();
+            }
         },
         setLens(next) {
             // Re-applying the lens this mount already projects (every shell mount does) changes nothing.

@@ -15,7 +15,7 @@ import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflow
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { TodoItemV1Schema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { changeTodoAskV1, TodoIndexV1StoredSchema, TodoItemV1Schema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { act, createDeferred, findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -350,7 +350,6 @@ it.each(['agent', 'user'] as const)('saves the same four workflow Tasks once whe
         { title: 'Send the draft', state: 'started', attemptBinding: { sessionId: 'lead', runId: run.id }, blockedBy: [tasks[2]!.id] },
     ]);
     const upcomingKey = `todo.${tasks[2]!.id}`;
-    const originalUpcoming = rows.get(upcomingKey);
 
     setHistory('completed');
     await screen.pressByTestIdAsync(CHECK);
@@ -359,12 +358,14 @@ it.each(['agent', 'user'] as const)('saves the same four workflow Tasks once whe
     expect(read.mock.calls).toEqual([write.mock.calls[0]]);
     await screen.pressByTestIdAsync(CLOSE);
     await screen.save();
-    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.workAlreadySaved')));
+    await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
     expect(replies[1]).toMatchObject({ jobTaskId: first.jobTaskId, tasks: first.tasks });
     expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[1]?.[0]).plan.tasks[2]).toMatchObject({
         work: { state: 'returned', attempt: { sessionId: 'worker-2' }, report: 'The brief is ready.' },
     });
-    expect(rows.get(upcomingKey)).toEqual(originalUpcoming);
+    expect(TodoItemV1Schema.parse(rows.get(upcomingKey)?.value)).toMatchObject({
+        state: 'ready_for_review', settledClaim: { attempt: { sessionId: 'worker-2' } }, report: 'The brief is ready.',
+    });
     expect(getRun).toHaveBeenCalledTimes(1);
     expect(history).toHaveBeenCalledTimes(2);
 });
@@ -495,7 +496,7 @@ it('starts an upcoming saved Task only once while its Workflow is still running'
         expect(await execute('tasks.internal.transition', { taskId: active.id, expectedVersion: active.version, state: 'completed' }))
             .toMatchObject({ status: 'applied', todo: { state: 'completed' } });
         const taken = await take();
-        if (taken.status === 'applied' && taken.todo.attemptBinding?.sessionId === 'task-verify') starts.push('task:verify');
+        if (taken.status === 'applied' && 'todo' in taken && taken.todo.attemptBinding?.sessionId === 'task-verify') starts.push('task:verify');
         expect.soft(taken).toMatchObject({ status: 'refused', reason: 'task_claimed' });
         expect(store.list().find(row => row.blockId === 'draft')).toMatchObject({ lifecycle: 'running' });
     } finally {
@@ -504,6 +505,225 @@ it('starts an upcoming saved Task only once while its Workflow is still running'
     }
     expect(outcome).toMatchObject({ state: 'succeeded' });
     expect(starts.filter(start => start.endsWith(':verify'))).toHaveLength(1);
+});
+
+it.each(['finish', 'stop', 'takeover', 'loop', 'edit', 'question', 'answer', 'race'] as const)('refreshes five saved Workflow Tasks in place (%s)', async scenario => {
+    const stopping = scenario === 'stop' || scenario === 'takeover';
+    const loop = scenario === 'loop';
+    const takeover = scenario === 'takeover';
+    const { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } =
+        await import('../../../../../cli/src/daemon/workflows/workflowCoordinator.testkit');
+    const { mount, home } = await setup();
+    const run = createWorkflowRunSummaryFixture({
+        id: 'release-run', ownerAccountId: 'owner', origin: { kind: 'direct', originSessionId: 'lead' }, startedBy: 'agent',
+    });
+    const step = (id: string) => ({
+        kind: 'step' as const, id, name: id, document: { text: id, references: [], attachments: [] },
+        input: [], result: { kind: 'text' as const },
+    });
+    const definition = createWorkflowDefinitionFixture({
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+        blocks: [step('brief'), step('draft'), loop ? {
+            kind: 'loop', id: 'verify', name: 'verify',
+            repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [step('repeat')],
+        } : step('verify'), step('send'), step('close')],
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const firstStarted = createDeferred<void>();
+    const finishFirst = createDeferred<void>();
+    const fourthStarted = createDeferred<void>();
+    const finishFourth = createDeferred<void>();
+    const secondRepetitionStarted = createDeferred<void>();
+    const finishSecondRepetition = createDeferred<void>();
+    let repetitions = 0;
+    const coordinator = createTestWorkflowCoordinator({
+        store,
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+        executeStep: async ({ step, beforeInputAdmission, onInputAccepted }) => {
+            await beforeInputAdmission(step.name);
+            await onInputAccepted({ kind: 'session', sessionId: `worker-${step.id}`, localInputId: step.id });
+            if (step.id === 'draft') {
+                firstStarted.resolve();
+                await finishFirst.promise;
+            }
+            if (step.id === 'repeat' && ++repetitions === 2) {
+                secondRepetitionStarted.resolve();
+                await finishSecondRepetition.promise;
+            }
+            if (step.id === 'send' && stopping) {
+                fourthStarted.resolve();
+                await finishFourth.promise;
+                return { kind: 'cancelled' };
+            }
+            return { kind: 'completed', result: `Result from ${step.id}` };
+        },
+    });
+    getRun.mockReturnValue({ ok: true, result: WorkflowRunGetResultV1Schema.parse({
+        run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+        acceptedContext: {
+            startedBy: 'agent', source: { kind: 'inline' }, inputs: {},
+            machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: run.origin,
+        },
+    }) });
+    history.mockImplementation(async () => {
+        const rows = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
+        const parentRevision = store.list().some(row => row.blockId === 'close' || row.blockId === 'send') ? 2 : 1;
+        const root = rows.find(row => row?.index.parentRecordId)?.index.parentRecordId;
+        if (root && !rows.some(row => row?.index.id === root)) rows.unshift(await store.readInvocationBindingRow(root));
+        const invocationDetails = rows.flatMap(row => row ? [WorkflowInvocationDetailV1Schema.parse({ ...row, parentRevision })] : []);
+        return { ok: true, result: { invocations: invocationDetails.map(({ index }) => index), invocationDetails, parentRevision } };
+    });
+
+    const rows = new Map<string, { key: string; value: unknown; version: number }>();
+    let beforeMutation: (() => Promise<void>) | undefined;
+    const port: AccountJsonKvCollectionPort = {
+        read: async key => rows.get(key) ?? { value: null, version: -1 },
+        list: async () => [...rows.values()],
+        mutate: async mutations => {
+            const intervene = beforeMutation;
+            beforeMutation = undefined;
+            await intervene?.();
+            const errors = mutations.flatMap(row => {
+                const current = rows.get(row.key) ?? { key: row.key, value: null, version: -1 };
+                return current.version === row.version ? [] : [current];
+            });
+            if (errors.length) return { success: false, errors };
+            const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+            for (const row of results) rows.set(row.key, row);
+            return { success: true, results };
+        },
+    };
+    const scope = { serverId: home.homes.home!.id, accountId: 'owner' };
+    const execute = (actionId: 'tasks.internal.create' | 'tasks.internal.transition' | 'tasks.internal.edit', input: unknown) =>
+        executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+            acceptanceAuthor: { kind: 'person', accountId: scope.accountId } });
+    write.mockImplementation(async input => ({ ok: true, result: InternalTaskPlanCreateAppliedSchema.parse(
+        await execute('tasks.internal.create', input),
+    ) }));
+    const running = coordinator.run({ runId: run.id, definition, inputs: {}, originSessionId: 'lead',
+        executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    try {
+        await Promise.race([firstStarted.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+        const screen = await mount(work('lead', { managedRuns: [{ run, title: 'Release', word: 'Running' }], reportSessions: [] }));
+        const readTasks = () => [...rows.values()].flatMap(({ value, version }) => {
+            const parsed = TodoItemV1Schema.safeParse(value);
+            return parsed.success && !parsed.data.group ? [{ ...parsed.data, version }] : [];
+        });
+        await screen.save();
+        await vi.waitFor(() => expect(readTasks()).toHaveLength(5));
+        await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+        expect(screen.findHostByTestId(SAVE)?.props.accessibilityLabel).toBe('Save as tasks');
+        const first = readTasks();
+        expect(first.find(task => task.title === 'draft')).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'worker-draft' } });
+        expect(first.find(task => task.title === 'verify')).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'lead', runId: run.id } });
+        const verify = first.find(task => task.title === 'verify')!;
+        const verifyKey = `todo.${verify.id}`;
+        const originalOrder = TodoIndexV1StoredSchema.parse(rows.get('todo.index')?.value).undoneOrder;
+        const editVerify = async () => {
+            expect(await execute('tasks.internal.edit', { taskId: verify.id, expectedVersion: verify.version,
+                fields: { title: 'Verify the owner’s way', notes: 'Keep my note' } })).toMatchObject({ status: 'applied' });
+        };
+        if (scenario === 'edit') await editVerify();
+        if (scenario === 'question' || scenario === 'answer') {
+            // Use the canonical question transition at this fixture's Account persistence boundary.
+            const current = rows.get(verifyKey)!;
+            const opened = changeTodoAskV1(TodoItemV1Schema.parse(current.value), { ask: 'reviewer' }, 'owner', Date.now());
+            if (!opened.ok) throw new Error(opened.reason);
+            const question = scenario === 'answer'
+                ? changeTodoAskV1(opened.todo, 'take', 'reviewer', Date.now()) : opened;
+            if (!question.ok) throw new Error(question.reason);
+            expect(await port.mutate([{ ...current, value: question.todo }])).toMatchObject({ success: true });
+        }
+        const beforeResave = rows.get(verifyKey);
+        finishFirst.resolve();
+        if (loop) {
+            await Promise.race([secondRepetitionStarted.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+            await screen.pressByTestIdAsync(CLOSE);
+            await screen.save();
+            await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+            expect(readTasks().filter(task => task.title === 'verify')).toEqual([
+                expect.objectContaining({ id: first.find(task => task.title === 'verify')!.id, state: 'started', attemptBinding: { sessionId: 'lead', runId: run.id } }),
+            ]);
+            finishSecondRepetition.resolve();
+        }
+        if (stopping) {
+            await Promise.race([fourthStarted.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+            if (takeover) {
+                for (const id of ['brief', 'draft', 'verify']) {
+                    const task = first.find(task => task.title === id)!;
+                    const changed = await execute('tasks.internal.transition', { taskId: task.id, expectedVersion: task.version, state: 'completed' });
+                    expect(changed).toMatchObject({ status: 'applied' });
+                }
+                const fourth = first.find(task => task.title === 'send')!;
+                expect(await execute('tasks.internal.transition', {
+                    taskId: fourth.id, expectedVersion: fourth.version, state: 'started',
+                    claim: { kind: 'take', replaceAttempt: { sessionId: 'lead', runId: run.id },
+                        attemptBinding: { sessionId: 'other-worker' } },
+                })).toMatchObject({ status: 'applied' });
+            }
+            finishFourth.resolve();
+        }
+        const outcome = await running;
+        const state = stopping ? 'cancelled' : 'succeeded';
+        expect(outcome).toMatchObject({ state });
+        storage.getState().applyWorkflowRunListPage({ scope, windowId: 'automationLatest', runs: [{ ...run, state, revision: 2 }], nextCursor: null, mode: 'replace' });
+        await screen.show(work('lead', { managedRuns: [{ run: { ...run, state }, title: 'Release', word: 'Ended' }], reportSessions: [] }));
+        expect(screen.findHostByTestId(SAVE)?.props.accessibilityLabel).toBe('Save as tasks');
+        await screen.pressByTestIdAsync(CLOSE);
+        if (scenario === 'race') beforeMutation = editVerify;
+        await screen.save();
+        await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(loop ? 3 : 2));
+        await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+        const second = readTasks();
+        expect(second.map(task => task.id)).toEqual(first.map(task => task.id));
+        expect([...rows.values()].filter(({ value }) => TodoItemV1Schema.safeParse(value).data?.group)).toHaveLength(1);
+        if (takeover) {
+            expect(second.find(task => task.title === 'send')).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'other-worker' } });
+            expect(second.find(task => task.title === 'verify')).toMatchObject({ state: 'completed' });
+        } else {
+            for (const title of stopping ? ['draft', 'verify'] : ['draft', 'verify', 'send', 'close']) {
+                if (title === 'verify' && (scenario === 'question' || scenario === 'answer')) {
+                    expect(beforeResave?.value).toMatchObject({
+                        state: 'started', attemptBinding: { sessionId: 'lead', runId: run.id },
+                        ask: { to: 'reviewer', ...(scenario === 'answer' ? { answer: 'taken' } : {}) },
+                    });
+                    expect(rows.get(verifyKey)).toEqual(beforeResave);
+                    continue;
+                }
+                if (title === 'verify' && (scenario === 'edit' || scenario === 'race')) {
+                    expect(second.find(task => task.id === verify.id)).toMatchObject({
+                        title: 'Verify the owner’s way', notes: 'Keep my note',
+                        state: 'ready_for_review', report: 'Result from verify',
+                        settledClaim: { attempt: { sessionId: 'worker-verify' } },
+                    });
+                    expect(second.find(task => task.id === verify.id)?.owner).toEqual(verify.owner);
+                    expect(rows.get('todo.index')?.value).toMatchObject({
+                        undoneOrder: originalOrder,
+                    });
+                    continue;
+                }
+                if (loop && title === 'verify') {
+                    expect(repetitions).toBe(2);
+                    expect(second.find(task => task.title === title)).toMatchObject({
+                        state: 'ready_for_review', settledClaim: { attempt: { sessionId: 'lead', runId: run.id } },
+                    });
+                    continue;
+                }
+                expect(second.find(task => task.title === title)).toMatchObject({
+                    state: 'ready_for_review', report: `Result from ${title}`, settledClaim: { attempt: { sessionId: `worker-${title}` } },
+                });
+            }
+        }
+    } finally {
+        finishFirst.resolve();
+        finishFourth.resolve();
+        finishSecondRepetition.resolve();
+        await running;
+    }
 });
 
 it('leaves all Work unsaved if the Run history cannot be read and reads again on retry', async () => {

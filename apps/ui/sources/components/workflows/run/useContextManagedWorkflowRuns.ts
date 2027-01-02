@@ -261,7 +261,7 @@ function projectRunFlowStates(
 
 /** One press uses the mini-map's authored flow and full history with the opened worker/result evidence. */
 export async function readSessionManagedWorkflowRunFlow(
-    runId: string, lifetime: ServerAccountScopeLifetime, signal: AbortSignal,
+    runId: string, lifetime: ServerAccountScopeLifetime, signal: AbortSignal, minimumHistoryRevision?: number,
 ): Promise<SessionManagedWorkflowRunFlow & Readonly<{
     runState: WorkflowRunSummaryV1['state'];
     evidence: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
@@ -276,6 +276,8 @@ export async function readSessionManagedWorkflowRunFlow(
     const runState = state.workflowRunsById[key]?.summary?.state;
     if (runState === undefined) throw new Error('Workflow Run content unavailable');
     const history = state.workflowRunInvocationsByRunId[key];
+    if (minimumHistoryRevision !== undefined && (!history?.history.loaded || history.history.nextCursor !== null
+        || (history.history.parentRevision ?? -1) < minimumHistoryRevision)) throw new Error('Workflow Run history unavailable');
     const invocations = selectWorkflowRunWindowInvocations(history, 'history');
     const evidence = new Map<string, WorkflowInvocationOpenedEvidence>();
     for (const invocation of invocations) {

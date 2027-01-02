@@ -390,6 +390,11 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
     /** All open questions have these Task addresses. Omitted when their scope is unknown. */
     questionTaskAddresses: z.optional(z.array(TaskResourceAddressV1Schema).check(z.minLength(1))),
     terminalRunIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+    /** A terminal Workflow alone cannot tell whether an individual saved Task is finished. */
+    terminalWorkflowRuns: z.optional(z.array(z.strictObject({
+      runId: z.string().check(z.minLength(1)),
+      undoneTaskIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+    }))),
   })),
   /** A recorded explicit Stop hold, independent of runner lifecycle. */
   hasExplicitStopHold: z.optional(z.literal(true)),
@@ -427,6 +432,8 @@ export const PluginUiReadSessionRequestV1Schema = lazyZodSchema(() => z.strictOb
   includeModelSelection: z.optional(z.boolean()),
   /** Opts in to archived stop evidence alongside the ordinary Session status. */
   includeArchivedStop: z.optional(z.literal(true)),
+  /** Only request terminal Workflow evidence for Runs holding Tasks shown by this view. */
+  taskClaimRunIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   /** Opts in to the waiting-answer field on pending permission requests. */
   includeWaitingAnswer: z.optional(z.literal(true)),
 }));

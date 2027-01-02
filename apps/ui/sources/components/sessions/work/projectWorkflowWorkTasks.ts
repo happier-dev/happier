@@ -1,5 +1,6 @@
+import { savedWorkTaskIdV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import { projectWorkerTaskReturnV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowInvocationLifecycleV1, WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowReturnedResultTextV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
@@ -14,22 +15,24 @@ type ReadFlow = Awaited<ReturnType<typeof readSessionManagedWorkflowRunFlow>>;
 type Scope = WorkflowInvocationPathV1['scope'];
 type SavedState = Pick<WorkTaskSavePart, 'group' | 'work' | 'endedAttempt'>;
 
+function isWorkflowWorkReturned(lifecycle: WorkflowInvocationLifecycleV1, progress: WorkflowProgressEnvelopeV1): boolean {
+    return lifecycle === 'completed' || (lifecycle === 'waiting_for_review' && progress.result !== undefined);
+}
+
 function readSavedState(opened: WorkflowInvocationOpenedEvidence | undefined, sessionId: string, runId: string, upcoming: SavedState): SavedState {
     if (!opened) return upcoming;
     const { index, progress } = opened;
     const worker = projectWorkflowItemInvocationEvidence(index, opened, true)?.workerRef;
     const attempt = worker?.kind === 'session' ? { sessionId: worker.sessionId } : { sessionId, runId: worker?.runId ?? runId };
+    if (isWorkflowWorkReturned(index.lifecycle, progress)) {
+        const result = readWorkflowReturnedResultTextV1(progress.result) ?? JSON.stringify(progress.result);
+        return { group: 'ready_for_review', work: { state: 'returned', attempt, ...projectWorkerTaskReturnV1({ result }) } };
+    }
     switch (index.lifecycle) {
         case 'pending':
         case 'waiting_for_capacity':
             if (!worker) return upcoming;
             break;
-        case 'completed':
-        case 'waiting_for_review': {
-            if (index.lifecycle === 'waiting_for_review' && progress.result === undefined) break;
-            const result = readWorkflowReturnedResultTextV1(progress.result) ?? JSON.stringify(progress.result);
-            return { group: 'ready_for_review', work: { state: 'returned', attempt, ...projectWorkerTaskReturnV1({ result }) } };
-        }
         case 'failed':
         case 'cancelled':
             return { group: 'waiting', endedAttempt: attempt };
@@ -42,6 +45,17 @@ function readSavedState(opened: WorkflowInvocationOpenedEvidence | undefined, se
 
 /** Turn the mini-map's authored order and correlated states into one Task graph. */
 export function projectWorkflowWorkTasks({ runId }: WorkTaskSaveRun, sessionId: string, flow: ReadFlow): readonly WorkTaskSavePart[] {
+    return projectWorkflowTaskParts(runId, sessionId, flow, 'save');
+}
+
+/** Only an authored Task address with no recorded return can be given back. */
+export function projectWorkflowUndoneTaskIds(runId: string, sessionId: string, flow: ReadFlow): string[] {
+    return projectWorkflowTaskParts(runId, sessionId, flow, 'release');
+}
+
+function projectWorkflowTaskParts(runId: string, sessionId: string, flow: ReadFlow, purpose: 'save'): WorkTaskSavePart[];
+function projectWorkflowTaskParts(runId: string, sessionId: string, flow: ReadFlow, purpose: 'release'): string[];
+function projectWorkflowTaskParts(runId: string, sessionId: string, flow: ReadFlow, purpose: 'save' | 'release') {
     const { projection, runState, runStates, evidence } = flow;
     const notTaken = listWorkflowFlowNotTakenNodeIds(projection, runStates, { runSucceeded: runState === 'succeeded' });
     // The parent Run can still dispatch a step before it has a worker of its own.
@@ -50,6 +64,8 @@ export function projectWorkflowWorkTasks({ runId }: WorkTaskSaveRun, sessionId: 
         : { group: 'waiting', work: { state: 'working', attempt: { sessionId, runId } } };
     const unreached = listWorkflowFlowUnreachedNodeIds(projection, runStates);
     const parts: WorkTaskSavePart[] = [];
+    const undoneTaskIds: string[] = [];
+    const latestByPath = readLatestWorkflowWorkByPath(runId, evidence.values());
 
     function saveList(nodeIds: readonly string[], prerequisites: readonly string[], scope: Scope): readonly string[] {
         let tails = prerequisites;
@@ -83,21 +99,21 @@ export function projectWorkflowWorkTasks({ runId }: WorkTaskSaveRun, sessionId: 
                 return saveList(node.childNodeIds, prerequisites, scope);
         }
 
-        let latest: WorkflowInvocationOpenedEvidence | undefined;
-        for (const state of runStates.get(node.nodeId) ?? []) {
-            if (state.lifecycle === 'superseded') continue;
-            const opened = evidence.get(state.invocationId);
-            if (opened && (!latest || BigInt(opened.index.sequence) > BigInt(latest.index.sequence))) latest = opened;
-        }
-        if (latest?.index.lifecycle === 'skipped') return prerequisites;
-
         // A loop or branch choice stays one authored part as its runtime children materialize.
         // Never key it or any authored step by its current physical attempt.
         const key = readWorkPieceKey({ kind: 'workflow_item', runId, path: { blockId: node.blockId, scope } });
-        parts.push({
-            key, title: node.label, ...(prerequisites.length ? { blockedBy: [...prerequisites] } : {}),
-            ...readSavedState(latest, sessionId, runId, upcoming),
-        });
+        const latest = latestByPath.get(key);
+        if (purpose === 'release') {
+            if (!latest || !isWorkflowWorkReturned(latest.index.lifecycle, latest.progress)) {
+                undoneTaskIds.push(savedWorkTaskIdV1(sessionId, key));
+            }
+        } else {
+            if (latest?.index.lifecycle === 'skipped') return prerequisites;
+            parts.push({
+                key, title: node.label, ...(prerequisites.length ? { blockedBy: [...prerequisites] } : {}),
+                ...readSavedState(latest, sessionId, runId, upcoming),
+            });
+        }
         for (const id of node.childNodeIds) {
             const handler = projection.nodesById.get(id);
             if (handler?.kind === 'stepFailure' && !unreached.has(id)) saveList(handler.childNodeIds, prerequisites, scope);
@@ -106,5 +122,17 @@ export function projectWorkflowWorkTasks({ runId }: WorkTaskSaveRun, sessionId: 
     }
 
     saveList(projection.rootNodeIds, [], []);
-    return parts;
+    return purpose === 'save' ? parts : undoneTaskIds;
+}
+
+/** A physical retry or repetition cannot become a second authored Task. */
+function readLatestWorkflowWorkByPath(runId: string, evidence: Iterable<WorkflowInvocationOpenedEvidence>) {
+    const latest = new Map<string, WorkflowInvocationOpenedEvidence>();
+    for (const opened of evidence) {
+        if (opened.index.lifecycle === 'superseded') continue;
+        const key = readWorkPieceKey({ kind: 'workflow_item', runId, path: opened.progress.invocationPath });
+        const previous = latest.get(key);
+        if (!previous || BigInt(opened.index.sequence) > BigInt(previous.index.sequence)) latest.set(key, opened);
+    }
+    return latest;
 }

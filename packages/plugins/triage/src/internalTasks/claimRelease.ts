@@ -5,17 +5,20 @@ export type TriageTaskClaimReleaseReasonV1 = NonNullable<
   ReturnType<typeof deriveTodoClaimReleaseV1>
 >;
 
+type TriageTaskReleaseV1 = Readonly<{ reason: TriageTaskClaimReleaseReasonV1; workflowStep?: true }>;
+
 export type TriageTaskClaimActivityV1 =
-  | Readonly<{ kind: 'released'; reason: TriageTaskClaimReleaseReasonV1 }>
+  | (Readonly<{ kind: 'released' }> & TriageTaskReleaseV1)
   | Readonly<{ kind: 'held'; activity: 'working' | 'notWorking' | 'unobserved' }>;
 
 /** Only the observed Session of this claim can supply its activity. */
 export function readTriageTaskClaimActivityV1(
   claim: Parameters<typeof deriveTodoClaimReleaseV1>[0],
+  taskId: string,
   claimant: Readonly<Pick<SessionStateV1, 'taskClaimFacts'> & { workStatus: Pick<SessionStateV1['workStatus'], 'bucket'> }> | undefined,
 ): TriageTaskClaimActivityV1 {
-  const reason = readTriageTaskClaimReleaseV1(claim, claimant?.taskClaimFacts);
-  if (reason !== null) return { kind: 'released', reason };
+  const release = readTriageTaskClaimReleaseV1(claim, taskId, claimant?.taskClaimFacts);
+  if (release !== null) return { kind: 'released', ...release };
   return { kind: 'held', activity: claimant === undefined ? 'unobserved' : claimant.workStatus.bucket === 'working' ? 'working' : 'notWorking' };
 }
 
@@ -26,28 +29,25 @@ export function readTriageTaskClaimActivityV1(
  */
 export function readTriageTaskClaimReleaseV1(
   claim: Parameters<typeof deriveTodoClaimReleaseV1>[0],
+  taskId: string,
   facts: SessionStateV1['taskClaimFacts'] | undefined,
-): TriageTaskClaimReleaseReasonV1 | null {
+): TriageTaskReleaseV1 | null {
   const binding = claim.attemptBinding;
   if (binding === undefined || facts === undefined || facts.questionPending)
     return null;
   const { sessionId, runId } = binding;
+  const workflow = runId === undefined ? undefined : facts.terminalWorkflowRuns?.find(run => run.runId === runId);
+  if (workflow && !workflow.undoneTaskIds?.includes(taskId)) return null;
   const terminal =
-    runId !== undefined && facts.terminalRunIds?.includes(runId)
+    runId !== undefined && (workflow !== undefined || facts.terminalRunIds?.includes(runId))
       ? deriveTodoClaimReleaseV1(claim, {
           kind: 'run_terminal',
           sessionId,
           runId,
         })
       : null;
-  return (
-    terminal ??
-    (facts.hostLostAt === undefined
-      ? null
-      : deriveTodoClaimReleaseV1(claim, {
-          kind: 'host_lost',
-          sessionId,
-          observedAt: facts.hostLostAt,
-        }))
-  );
+  if (terminal !== null) return { reason: terminal, ...(workflow === undefined ? {} : { workflowStep: true }) };
+  const hostLost = facts.hostLostAt === undefined ? null
+    : deriveTodoClaimReleaseV1(claim, { kind: 'host_lost', sessionId, observedAt: facts.hostLostAt });
+  return hostLost === null ? null : { reason: hostLost };
 }

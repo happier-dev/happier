@@ -962,6 +962,7 @@ export interface PluginUiHostApi {
         includeModelSelection?: boolean;
         /** Include the stop word for an archived Session that ended by stopping. */
         includeArchivedStop?: true;
+        taskClaimRunIds?: readonly string[];
         /** Include waiting answers on pending permissions when the Home still holds them. */
         includeWaitingAnswer?: true;
     }>): Promise<SessionStateV1 | null>;
@@ -989,6 +990,7 @@ export interface PluginUiHostApi {
             includeActivity?: boolean;
             /** Match the read's demand for archived stop evidence. */
             includeArchivedStop?: true;
+            taskClaimRunIds?: readonly string[];
             /** Match the read's demand for waiting-answer changes. */
             includeWaitingAnswer?: true;
         }>,

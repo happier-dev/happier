@@ -150,6 +150,7 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   withSessionTitle?: boolean;
   /** A readiness filter can use claim facts even for Tasks outside the displayed window. */
   observeClaimRelease?: boolean;
+  matchesClaimEntry?: (entryRef: TriageEntryRefV1) => boolean;
   /** The list winner's selected connection, independent of relation ownership. */
   sourceInstanceIds?: ReadonlyMap<string, string>;
   taskProjection?: InternalTaskListProjection;
@@ -490,17 +491,18 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     status: 'reading' as const, linkedReadFailed: false };
 
   const observedClaims = useMemo(() => {
-    const claims = new Map<string, NonNullable<InternalTaskListProjection['entries'][number]['claim']>>();
+    const claims = new Map<string, NonNullable<InternalTaskListProjection['entries'][number]['claim']> & { taskId: string }>();
     if (!input.active || !input.observeClaimRelease || read.owner !== owner || input.taskProjection?.failure !== undefined) return claims;
     for (const { entryRef, result, claim } of input.taskProjection?.entries ?? []) {
       // A Ready lens can hide a still-claimed Task while its Session is being
       // observed. Use its admitted window relation, independently of display.
-      if (claim && result.kind === 'complete' && result.links.some(link => link.sessionId === claim.attemptBinding.sessionId)) {
-        claims.set(triageEntryRowKey(entryRef), claim);
+      if (claim && input.matchesClaimEntry?.(entryRef) !== false && result.kind === 'complete'
+        && result.links.some(link => link.sessionId === claim.attemptBinding.sessionId)) {
+        claims.set(triageEntryRowKey(entryRef), { ...claim, taskId: entryRef.entryId });
       }
     }
     return claims;
-  }, [input.active, input.observeClaimRelease, input.taskProjection, owner, read.owner]);
+  }, [input.active, input.matchesClaimEntry, input.observeClaimRelease, input.taskProjection, owner, read.owner]);
   const taskStatusFacts = useMemo(() => {
     const facts = new Map<string, { takenBySessionId: string | undefined; hasEarlierWork: true | undefined;
       savedJobLeadSessionId: string | undefined; jobTasks: InternalTaskListProjection['entries'][number]['jobTasks'] }>();
@@ -525,25 +527,36 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     [statusSessionIds]);
   const sessionIds = useMemo(() => [...displayedSessionIds, ...Array.from(observedClaims.values(), claim => claim.attemptBinding.sessionId)],
     [displayedSessionIds, observedClaims]);
+  const taskClaimRunIdsBySession = useMemo(() => {
+    const bySession = new Map<string, string[]>();
+    for (const { attemptBinding: { sessionId, runId } } of observedClaims.values()) {
+      if (runId === undefined) continue;
+      const ids = bySession.get(sessionId);
+      if (ids === undefined) bySession.set(sessionId, [runId]);
+      else ids.push(runId);
+    }
+    return bySession;
+  }, [observedClaims]);
   const { sessions, refresh: refreshSessions } = useSessionStates(input.active ? sessionIds : EMPTY_SESSION_IDS, { includeActivity: false,
+    taskClaimRunIdsBySession,
     includeArchivedStop: input.taskProjection === undefined ? undefined : true,
     select: input.withSessionTitle === true ? selectAgentStateWithTitle : selectAgentState });
   const readClaimActivity = useCallback((entryRef: TriageEntryRefV1) => {
     const claim = observedClaims.get(triageEntryRowKey(entryRef));
     if (claim === undefined) return undefined;
-    return { claim, activity: readTriageTaskClaimActivityV1(claim, sessions.get(claim.attemptBinding.sessionId)?.state ?? undefined) };
+    return { claim, activity: readTriageTaskClaimActivityV1(claim, claim.taskId, sessions.get(claim.attemptBinding.sessionId)?.state ?? undefined) };
   }, [observedClaims, sessions]);
   const previousReleased = useRef<ReadonlyMap<string, TriageReleasedTaskClaimV1>>(new Map());
   const releasedClaims = useMemo(() => {
     const released = new Map<string, TriageReleasedTaskClaimV1>();
     for (const [key, claim] of observedClaims) {
-      const reason = readTriageTaskClaimReleaseV1(claim, sessions.get(claim.attemptBinding.sessionId)?.state?.taskClaimFacts);
-      if (reason !== null) released.set(key, { ...claim, reason });
+      const release = readTriageTaskClaimReleaseV1(claim, claim.taskId, sessions.get(claim.attemptBinding.sessionId)?.state?.taskClaimFacts);
+      if (release !== null) released.set(key, { ...claim, ...release });
     }
     const previous = previousReleased.current;
     if (previous.size === released.size && Array.from(released).every(([key, claim]) => {
       const existing = previous.get(key);
-      return claim.version === existing?.version && claim.reason === existing.reason;
+      return claim.version === existing?.version && claim.reason === existing.reason && claim.workflowStep === existing.workflowStep;
     })) return previous;
     previousReleased.current = released;
     return released;

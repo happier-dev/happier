@@ -39,6 +39,7 @@ export const InternalTaskListProjectionSchema = defineProtocolObject({
 export type InternalTaskListProjection = ReturnType<typeof InternalTaskListProjectionSchema.parse>;
 export type TriageReleasedTaskClaimV1 = NonNullable<InternalTaskListProjection['entries'][number]['claim']> & Readonly<{
   reason: 'run_terminal' | 'host_lost';
+  workflowStep?: true;
 }>;
 
 /** Only entries in this Account's unfinished index have a personal order rank. */

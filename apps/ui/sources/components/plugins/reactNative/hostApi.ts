@@ -398,6 +398,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
             ...(payload.includeActivity === undefined ? {} : { includeActivity: payload.includeActivity }),
             ...(payload.includeWaitingAnswer ? { includeWaitingAnswer: payload.includeWaitingAnswer } : {}),
             ...(payload.includeArchivedStop ? { includeArchivedStop: payload.includeArchivedStop } : {}),
+            ...(payload.taskClaimRunIds?.length ? { taskClaimRunIds: payload.taskClaimRunIds } : {}),
         });
         const subscriptionId = payload.subscriptionId.trim();
         if (!parsedPayload.success || !subscriptionId) {
@@ -1454,6 +1455,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 ...(options?.includeModelSelection !== undefined ? { includeModelSelection: options.includeModelSelection } : {}),
                 ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
                 ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
+                ...(options?.taskClaimRunIds?.length ? { taskClaimRunIds: [...options.taskClaimRunIds] } : {}),
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(
@@ -1498,6 +1500,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                     ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                     ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
                     ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
+                    ...(options?.taskClaimRunIds?.length ? { taskClaimRunIds: [...options.taskClaimRunIds] } : {}),
                 },
                 deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined,
