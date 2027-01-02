@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: '録画', notYet: '録画はまだありません', notRecorded: 'このテストは録画されませんでした',
         noStorage: '録画なし：保存容量が足りませんでした', couldNotRecord: '録画なし：このコンピューターでは録画できませんでした', notSaved: '録画を保存できませんでした', cutShort: '録画は途中で中断されました',
+        passedNotKept: '合格したテストの録画は保存されません', unreadable: '録画を読み込めませんでした',
     },
     problem: { notSetUp: 'テストを準備できなかったため、アプリについてはまだ何もわかっていません。', testsFailed: '1件以上のテストが不合格でした。' },
     check: {

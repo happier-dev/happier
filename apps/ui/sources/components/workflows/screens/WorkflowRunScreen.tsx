@@ -2941,6 +2941,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const testFilm = React.useMemo(() => filmReading === null || accountLifetime === null || readRunFile === null ? null
         : { reading: filmReading, lifetime: accountLifetime, readFile: readRunFile, isActive: activelyViewed, address: testedAddress?.replace(/^https?:\/\/|\/$/g, '') ?? null },
     [accountLifetime, activelyViewed, filmReading, readRunFile, testedAddress]);
+    const suiteFilms = React.useMemo(() => accountLifetime === null || readRunFile === null || visibleDefinition?.purpose !== 'suite' ? null
+        : { actions: workflowRunDetailActions, lifetime: accountLifetime, readFile: readRunFile, isActive: activelyViewed && summary !== null,
+            address: testedAddress?.replace(/^https?:\/\/|\/$/g, '') ?? null, revision: `${summary?.revision ?? 0}:${invocationInvalidationToken}` },
+    [accountLifetime, activelyViewed, invocationInvalidationToken, readRunFile, summary, testedAddress, visibleDefinition?.purpose, workflowRunDetailActions]);
     // History is bodyless. Resolve the same failed step already loaded by this Run before opening its editor.
     const failedStepId = editFailedStep ? visibleFirstFailedInvocation?.id ?? null : null;
     const failedStepProgress = failedStepId === null ? null : visibleProgressByInvocationId.get(failedStepId) ?? null;
@@ -3575,6 +3579,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 attentionRecovery={attentionRecovery}
                 locatorRepair={locatorRepair}
                 testFilm={testFilm}
+                suiteFilms={suiteFilms}
                 selectedInvocationProgress={selectedProgress}
                 selectedInvocationComputerWait={selectedInvocationComputerWait}
                 selectedRelatedExecution={selectedRelatedExecution}

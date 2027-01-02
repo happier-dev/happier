@@ -6,7 +6,7 @@ import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/wor
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
-import { countWorkflowSuiteTests, describeWorkflowSuiteBasis, describeWorkflowSuiteOutcome, describeWorkflowTestOutcome, projectWorkflowRecordedStatuses, projectWorkflowSuiteTests } from './workflowSuiteResult';
+import { countWorkflowSuiteTests, describeWorkflowSuiteBasis, describeWorkflowSuiteOutcome, describeWorkflowTestOutcome, listWorkflowSuiteSizes, projectWorkflowRecordedStatuses, projectWorkflowSuiteTests } from './workflowSuiteResult';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -49,6 +49,41 @@ describe('the tests of a suite', () => {
         expect(tests).toMatchObject([
             { rowLabel: 'Phone', status: 'passed' }, { rowLabel: '900 x 700', status: 'failed' },
         ].slice(0, count));
+    });
+
+    const SIZES = [{ name: 'Phone', width: 412, height: 839 }, { name: '900 x 700', width: 900, height: 700 }, { name: 'Till', width: 1024, height: 600 }];
+    const places = (tests: ReturnType<typeof project>['tests']) => tests.map(({ blockId, rowLabel, status }) => [blockId, rowLabel, status]);
+
+    it('counts every test at every size from the start, before any of them began', () => {
+        const { counts, tests } = project({ state: 'running', sizes: SIZES, tests: [
+            { id: 'a', outcome: 'running', rows: [{ outcome: 'passed' }, { outcome: 'running' }, { outcome: 'waiting' }] }, { id: 'b', outcome: 'waiting' }] });
+        expect(places(tests)).toEqual([['a', 'Phone', 'passed'], ['a', '900 x 700', 'running'], ['a', 'Till', 'waiting'],
+            ['b', 'Phone', 'waiting'], ['b', '900 x 700', 'waiting'], ['b', 'Till', 'waiting']]);
+        expect(counts).toMatchObject({ total: 6, done: 1 });
+    });
+
+    it('says at which sizes a stopped Run never got to a test, and claims nothing before the outcomes are read', () => {
+        const input = { state: 'cancelled', sizes: SIZES, tests: [
+            { id: 'a', outcome: 'passed', rows: [{ outcome: 'passed' }, { outcome: 'stopped' }, { outcome: 'waiting' }] }] } as const;
+        expect(places(project(input).tests)).toEqual([['a', 'Phone', 'passed'], ['a', '900 x 700', 'stopped'], ['a', 'Till', 'not_run']]);
+        expect(project(input, false).tests.at(-1)?.status).toBeNull();
+    });
+
+    it('keeps the sizes a person left out of the Run apart from those it did not reach', () => {
+        const { counts, tests } = project({ state: 'running', sizes: SIZES,
+            selection: { request: { kind: 'failed_in_run', runId: 'before' }, testBlockIds: ['a', 'b', 'c'],
+                tests: [{ blockId: 'a', scope: [{ kind: 'iteration', blockId: 'browser-sizes', index: 1 }] }, { blockId: 'b' }] },
+            tests: [{ id: 'a', outcome: 'waiting' }, { id: 'b', outcome: 'waiting' }, { id: 'c', outcome: 'waiting' }] });
+        expect(tests.map(({ blockId, rowIndex, status }) => [blockId, rowIndex, status])).toEqual([
+            ['a', 0, 'not_chosen'], ['a', 1, 'waiting'], ['a', 2, 'not_chosen'], ['b', 0, 'waiting'], ['b', 1, 'waiting'], ['b', 2, 'waiting'], ['c', null, 'not_chosen']]);
+        expect(counts.total).toBe(4);
+    });
+
+    it('names each size once, with its width unless the name says it', () => {
+        const { definition } = project({ state: 'succeeded', sizes: SIZES, tests: [{ id: 'a', outcome: 'passed' }] });
+        expect(listWorkflowSuiteSizes(definition).map(({ index, name, width }) => [index, name, width])).toEqual([
+            [0, 'Phone', expect.stringContaining('412')], [1, '900 \u00d7 700', null], [2, 'Till', expect.stringContaining('1024')]]);
+        expect(listWorkflowSuiteSizes(project({ state: 'succeeded', tests: [{ id: 'a', outcome: 'passed', rows: [{ outcome: 'passed' }, { outcome: 'passed' }] }] }).definition)).toEqual([]);
     });
 
     it('keeps a test nobody asked for apart from one the Run never reached', () => {

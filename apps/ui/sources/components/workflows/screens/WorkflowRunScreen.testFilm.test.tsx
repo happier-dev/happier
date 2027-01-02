@@ -82,7 +82,7 @@ const call = (blockId: string) => ({ kind: 'workflow', id: blockId, name: blockI
 const suite = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', blocks: [call('first'),
     { kind: 'group', id: 'around', body: [call('second')], always: [click('sign-out', 'Sign out')] }] });
 
-type Row = Readonly<{ id: string; parent: string | null; block: string; inside?: string; kind: string; lifecycle: WorkflowInvocationLifecycleV1; at?: number; finishedAt?: number; indexedTimingOnly?: true; actionId?: string; failureCode?: string; film?: WorkflowInvocationFilmV1 }>;
+type Row = Readonly<{ id: string; parent: string | null; block: string; inside?: string; /** The browser size it ran at. */ size?: number; frame?: true; kind: string; lifecycle: WorkflowInvocationLifecycleV1; at?: number; finishedAt?: number; indexedTimingOnly?: true; actionId?: string; failureCode?: string; film?: WorkflowInvocationFilmV1 }>;
 const ROOT = id(1);
 const SIGN_IN = id(11);
 const OPEN = id(12);
@@ -110,7 +110,7 @@ const kept = (...starts: readonly number[]): WorkflowInvocationFilmV1 => ({ stat
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 
 /** The Home's stored Run and its file: the external system. Every parser, key and decision above it is the shipped one. */
-async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1; succeeded?: true; indexedTimingOnly?: true; savedFrom?: string }> = {}) {
+async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain' | 'e2ee'; damaged?: true; definition?: WorkflowDefinitionV1; child?: WorkflowDefinitionV1; succeeded?: true; indexedTimingOnly?: true; savedFrom?: string }> = {}) {
     const mode = options.mode ?? 'plain';
     const definition = options.definition ?? suite;
     const secret = new Uint8Array(32).fill(24);
@@ -128,7 +128,7 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
         source: { kind: 'inline', ...(options.savedFrom === undefined ? {} : { sourceArtifactId: options.savedFrom }) }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'detached_run' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
         workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
     } as never, effects: { resolveTargetAvailability: async () => true,
-        readWorkflowDefinition: async (ref) => ref.kind === 'artifact' ? { definition: test, sourceKey: ref.artifactId } : null,
+        readWorkflowDefinition: async (ref) => ref.kind === 'artifact' ? { definition: options.child ?? test, sourceKey: ref.artifactId } : null,
         readActionContract: async (actionId) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) } });
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const run = createWorkflowRunSummaryFixture({ id: RUN, ownerAccountId: OWNER, state: options.succeeded ? 'succeeded' : 'failed', workflowCustodyState: 'settled', origin: { kind: 'direct' },
@@ -140,7 +140,9 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
             sequence: String(position), memberOrdinal: String(row.parent === null ? 0 : position),
             ...(row.at === undefined ? {} : { createdAt: time(row.at), updatedAt: time(row.at + 1) }) });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: row.id, attempt: index.attempt, blockKind: row.kind,
-            invocationPath: { blockId: row.block, scope: row.inside ? [{ kind: 'workflow', blockId: row.inside }] : [] },
+            invocationPath: { blockId: row.block, scope: [
+                ...(row.size === undefined ? [] : [{ kind: 'iteration', blockId: 'sizes', index: row.size }]), ...(row.inside ? [{ kind: 'workflow', blockId: row.inside }] : [])] },
+            ...(row.frame ? { frame: { ownerBlockId: row.block, source: { kind: 'item', index: String(row.size) } } } : {}),
             ...(row.at === undefined ? {} : {
                 ...(options.indexedTimingOnly || row.indexedTimingOnly ? {} : { timing: { startedAt: time(row.at), finishedAt: time(row.finishedAt ?? row.at + 1) } }),
                 execution: { kind: 'action', actionId: row.actionId ?? 'browser.automation.click', actionRequestId: `request-${row.id}`, localInputId: `input-${row.id}`, input: {} } }),
@@ -301,6 +303,44 @@ it('seeks to steps recorded with index timestamps only', async () => {
     await opened.select(OPEN);
     await showStage(opened);
     await vi.waitFor(() => expect(video.time).toBe(12));
+});
+
+/** One test at two browser sizes; it stopped at the second. */
+const sized = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', blocks: [{ kind: 'loop', id: 'sizes',
+    repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes', items: { kind: 'literal', value: [
+        { name: 'Phone', emulation: { kind: 'custom', width: 412, height: 839 } }, { name: 'Till', emulation: { kind: 'custom', width: 1024, height: 600 } }] } },
+    body: [{ ...call('first'), input: { browser_size: { kind: 'item', field: 'value', path: ['emulation'] } } }] }] });
+const sizedTest = WorkflowDefinitionV1Schema.parse({ ...test, inputs: [{ name: 'browser_size', valueType: 'json', required: false, default: { kind: 'custom', width: 1024, height: 600 } }] });
+const sizedRows = (film: WorkflowInvocationFilmV1): Row[] => [
+    { id: ROOT, parent: null, block: '$root', kind: 'root', lifecycle: 'failed' },
+    { id: id(30), parent: ROOT, block: 'sizes', kind: 'loop', lifecycle: 'failed' },
+    ...[0, 1].flatMap((size): Row[] => {
+        const at = (index: number) => id(40 + size * 10 + index);
+        const inside = { inside: 'first', size };
+        return [{ id: at(0), parent: id(30), block: 'sizes', size, frame: true, kind: 'loop', lifecycle: size === 0 ? 'completed' : 'failed' },
+            { id: at(1), parent: at(0), block: 'first', size, kind: 'workflow', lifecycle: size === 0 ? 'completed' : 'failed', film: size === 0 ? { status: 'dropped', reason: 'passed' } : film },
+            { ...step(at(2), at(1), 'open', 12), ...inside }, { ...step(at(3), at(1), 'save', 30, size === 0 ? 'completed' : 'failed'), ...inside }];
+    }),
+];
+
+it('plays the test that stopped from the grid of sizes, reads only its film, and stands where it broke', async () => {
+    const opened = await openHome(sizedRows(kept(3, 33)), { definition: sized, child: sizedTest });
+    const { home, screen } = opened;
+    await vi.waitFor(() => expect(screen.findByTestId('workflow-run-suite-view:replay')).not.toBeNull());
+    await opened.select(id(53));
+    await vi.waitFor(() => expect(home.filmReads).toContain(id(51)));
+    await screen.pressByTestIdAsync('workflow-run-suite-view:replay');
+    await vi.waitFor(() => expect(screen.findAllByTestId('workflow-run-suite-replay').length).toBeGreaterThan(0));
+    await showStage(opened);
+    await vi.waitFor(() => expect(video.time).toBe(31));
+    expect(new Set(home.filmReads)).toEqual(new Set([id(51)]));
+    // Its steps stand beside it with their place in the film.
+    expect(screen.getTextContent(screen.findHostByTestId('workflow-run-suite-replay-tests')!)).toContain('0:33');
+
+    await screen.pressByTestIdAsync('workflow-run-suite-replay-size:0');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflowSuites.recording.passedNotKept'));
+    expect(home.filmReads.at(-1)).toBe(id(41));
+    expect(home.files.length).toBeLessThanOrEqual(2);
 });
 
 it('fetches no film while only the list of tests is shown', async () => {

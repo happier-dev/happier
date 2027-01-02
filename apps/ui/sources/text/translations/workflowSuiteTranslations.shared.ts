@@ -49,7 +49,7 @@ export type WorkflowSuiteCopy = Readonly<{
     answersGone: string;
     browserUnavailable: string;
     /** What there is to watch of a test. Where there is nothing, one line says why. */
-    recording: Readonly<{ title: string; notYet: string; notRecorded: string; noStorage: string; couldNotRecord: string; notSaved: string; cutShort: string; }>;
+    recording: Readonly<{ title: string; notYet: string; notRecorded: string; noStorage: string; couldNotRecord: string; notSaved: string; cutShort: string; passedNotKept: string; unreadable: string; }>;
     problem: Readonly<{ notSetUp: string; testsFailed: string }>;
     /** What a check expected of the page and what the page showed, in the same words for both. */
     check: Readonly<{

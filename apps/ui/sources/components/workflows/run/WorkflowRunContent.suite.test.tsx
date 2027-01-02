@@ -7,7 +7,11 @@ import { createWorkflowSuiteRunFixture, type WorkflowSuiteRunFixture } from '@/d
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { ModalProvider } from '@/modal';
 
+import { ResultMatrix, ResultMatrixCell } from '@/components/ui/lists/ResultMatrix';
+import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
+import type { WorkflowTestFilm } from './workflowTestFilm';
 import { WorkflowRunContent } from './WorkflowRunContent';
+import type { WorkflowSuiteFilmSource } from './WorkflowSuiteReplay';
 
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => { throw new Error('Unexpected vendor Markdown reveal in suite test'); },
@@ -54,6 +58,149 @@ async function renderSuite(suite: WorkflowSuiteRunFixture, overrides: Partial<Co
 }
 
 const outcomeOf = (screen: Awaited<ReturnType<typeof renderSuite>>) => screen.getTextContent(screen.findHostByTestId('workflow-run-outcome')!);
+
+const SIZES = [{ name: 'Phone', width: 412, height: 839 }, { name: 'Tablet', width: 712, height: 1138 }, { name: 'Till', width: 1024, height: 600 }];
+const at = (id: string, name: string, ...outcomes: readonly ('passed' | 'failed' | 'flaky' | 'stopped' | 'running' | 'waiting' | 'not_run' | 'not_set_up' | 'not_chosen')[]) =>
+    ({ id, name, outcome: 'passed' as const, rows: outcomes.map((outcome) => ({ outcome })) });
+type Screen = Awaited<ReturnType<typeof renderSuite>>;
+const hosts = (screen: Screen, label: string) => screen.findAll((node) => typeof node.type === 'string' && node.props['aria-label'] === label || node.props.accessibilityLabel === label);
+/** The Home's answer about one test's film: the external system. */
+const filmsOf = (answer: (invocationId: string) => WorkflowTestFilm | Error) => {
+    const asked: string[] = [];
+    const source: WorkflowSuiteFilmSource = { lifetime: { scope: { serverId: 'home', accountId: 'a' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        readFile: async () => new Uint8Array(), address: null, isActive: true, revision: '0',
+        actions: { getInvocation: async ({ invocationId }: { invocationId: string }) => {
+            asked.push(invocationId);
+            const film = answer(invocationId);
+            if (film instanceof Error) throw film;
+            return { film };
+        } } as unknown as WorkflowSuiteFilmSource['actions'] };
+    return { asked, source };
+};
+
+describe('a suite that ran at several browser sizes', () => {
+    it('lists each test once, the worst first, and opens exactly the pressed test at the pressed size', async () => {
+        const onSelectInvocation = vi.fn();
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES, tests: [
+            at('green', 'Search', 'passed', 'passed', 'flaky'), at('red', 'Checkout', 'passed', 'failed', 'passed')] }), { onSelectInvocation });
+        const matrix = screen.findAllByType(ResultMatrix)[0]!;
+        expect(matrix.props.rows.map((row: { title: string }) => row.title)).toEqual(['Checkout', 'Search']);
+        expect(matrix.props.columns.map((column: { name: string }) => column.name)).toEqual(expect.arrayContaining(['Till']));
+        await screen.pressByTestIdAsync('workflow-run-suite-test-red|browser-sizes:1');
+        await screen.pressByTestIdAsync('workflow-run-suite-test-green|browser-sizes:0');
+        // A failure opens at the step that has its reason, as its line does in a suite without sizes.
+        expect(onSelectInvocation.mock.calls.map(([id]) => id)).toEqual(['test-red-1-check', 'test-green-0']);
+    });
+
+    it('says result, test and size of every crossing, and offers nothing to press where nothing ran', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'cancelled', sizes: SIZES, tests: [at('a', 'Checkout', 'passed', 'stopped', 'not_run')] }));
+        const label = (key: number) => String(screen.findByTestId(`workflow-run-suite-test-a|browser-sizes:${key}`)?.props.accessibilityLabel);
+        expect(label(0)).toMatch(/^workflowSuites\.word\.passed, Checkout, /);
+        expect(label(1)).toMatch(/^workflowSuites\.word\.stopped, Checkout, /);
+        expect(screen.findByTestId('workflow-run-suite-test-a|browser-sizes:2')).toBeNull();
+        expect(hosts(screen, 'workflowSuites.word.notRun, Checkout, Till').length).toBeGreaterThan(0);
+    });
+
+    it('marks what broke as bad, and not what a person stopped', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'cancelled', sizes: SIZES, tests: [at('a', 'Checkout', 'failed', 'stopped', 'not_set_up')] }));
+        const bad = (key: number) => screen.findAllByType(ResultMatrixCell).find((cell) => cell.props.testID === `workflow-run-suite-test-a|browser-sizes:${key}`)?.props.bad;
+        expect([0, 1, 2].map(bad)).toEqual([true, false, true]);
+    });
+
+    it('marks a test that could not start alike in the grid, in Replay and in the lines of a single size', async () => {
+        const run = (sizes: typeof SIZES) => renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_not_set_up', sizes,
+            tests: [at('a', 'Checkout', ...sizes.map(() => 'not_set_up' as const))] }), { suiteFilms: filmsOf(() => ({ status: 'saving' })).source });
+        const tones = (screen: Screen) => [...new Set(screen.findHostByTestId('workflow-run-suite')!.findAllByType(WorkflowRunStateMark).map((mark) => mark.props.presentation.variant))];
+        expect(tones(await run(SIZES.slice(0, 1)))).toEqual(['danger']);
+        const screen = await run(SIZES);
+        expect(tones(screen)).toEqual(['danger']);
+        await screen.pressByTestIdAsync('workflow-run-suite-view:replay');
+        expect(tones(screen)).toEqual(['danger']);
+    });
+
+    it('says which result is open beside it', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'succeeded', sizes: SIZES, tests: [at('a', 'Checkout', 'passed', 'passed', 'passed')] }), { selectedInvocationId: 'test-a-1' });
+        expect([0, 1, 2].map((size) => screen.findByTestId(`workflow-run-suite-test-a|browser-sizes:${size}`)?.props['aria-pressed'])).toEqual([false, true, false]);
+    });
+
+    it('keeps the written order while it runs', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'running', sizes: SIZES, tests: [
+            at('a', 'First', 'passed', 'running', 'waiting'), at('b', 'Second', 'failed', 'waiting', 'waiting')] }));
+        expect(screen.findAllByType(ResultMatrix)[0]!.props.rows.map((row: { title: string }) => row.title)).toEqual(['First', 'Second']);
+        expect(outcomeOf(screen)).toContain('workflowSuites.headline.doneSoFar(2, 6)');
+    });
+
+    it('keeps the tests left out of the Run out of the comparison', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'succeeded', sizes: SIZES, tests: [at('a', 'Checkout', 'passed', 'passed', 'passed'), at('b', 'Search', 'not_chosen', 'not_chosen', 'not_chosen')],
+            selection: { request: { kind: 'exact', tests: [{ blockId: 'a' }] }, testBlockIds: ['a', 'b'], tests: [{ blockId: 'a' }] } }));
+        expect(screen.findAllByType(ResultMatrix)[0]!.props.rows.map((row: { title: string }) => row.title)).toEqual(['Checkout']);
+        expect(screen.findByTestId('workflow-run-suite-fold-not_chosen')).not.toBeNull();
+    });
+
+    it('keeps its lines at a single size, and offers no comparison', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES.slice(0, 1), tests: [at('a', 'Checkout', 'failed')] }),
+            { suiteFilms: filmsOf(() => ({ status: 'saving' })).source });
+        expect(screen.findAllByType(ResultMatrix)).toHaveLength(0);
+        expect(screen.findByTestId('workflow-run-suite-view:replay')).toBeNull();
+        expect(screen.findByTestId('workflow-run-suite-test-a|browser-sizes:0')).not.toBeNull();
+    });
+
+    it('plays one test at a time: the first failure, then the same test at another size, and closes the step beside it', async () => {
+        const onDeselectInvocation = vi.fn();
+        const { asked, source } = filmsOf((id) => id === 'test-red-1' ? { status: 'saving' } : { status: 'dropped', reason: 'passed' });
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES, tests: [
+            at('green', 'Search', 'passed', 'passed', 'passed'), at('red', 'Checkout', 'passed', 'failed', 'passed')] }), { suiteFilms: source, onDeselectInvocation });
+        // Comparing reads no film.
+        expect(asked).toEqual([]);
+        await screen.pressByTestIdAsync('workflow-run-suite-view:replay');
+        expect(onDeselectInvocation).toHaveBeenCalledTimes(1);
+        expect(asked).toEqual(['test-red-1']);
+        const stepText = () => screen.getTextContent(screen.findHostByTestId('workflow-run-suite-replay-step')!);
+        expect(stepText()).toContain('Check the page');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflowSuites.recording.'));
+        await screen.pressByTestIdAsync('workflow-run-suite-replay-size:2');
+        expect(asked).toEqual(['test-red-1', 'test-red-2']);
+        expect(stepText()).toContain('Checkout');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflowSuites.recording.passedNotKept'));
+        await screen.pressByTestIdAsync('workflow-run-suite-replay-test-green|browser-sizes:2');
+        expect(asked.at(-1)).toBe('test-green-2');
+        await screen.pressByTestIdAsync('workflow-run-suite-view:grid');
+        expect(screen.findAllByType(ResultMatrix)).toHaveLength(1);
+    });
+
+    it('starts at the step that is open on the page', async () => {
+        const { asked, source } = filmsOf(() => ({ status: 'dropped', reason: 'passed' }));
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES, tests: [
+            at('green', 'Search', 'passed', 'passed', 'passed'), at('red', 'Checkout', 'passed', 'failed', 'passed')] }), { suiteFilms: source, selectedInvocationId: 'test-green-2-check' });
+        await screen.pressByTestIdAsync('workflow-run-suite-view:replay');
+        expect(asked).toEqual(['test-green-2']);
+        expect(screen.findByTestId('workflow-run-suite-replay-step-test-green-2-check')?.props['aria-current']).toBe(true);
+        // What happened first stands first, also when it stands in a group of its own.
+        const outline = screen.getTextContent(screen.findHostByTestId('workflow-run-suite-replay-tests')!);
+        expect(outline.indexOf('Seed the shop')).toBeGreaterThan(-1);
+        expect(outline.indexOf('Seed the shop')).toBeLessThan(outline.indexOf('Check the page'));
+    });
+
+    it('starts at the test that broke while the Run still goes on', async () => {
+        const { asked, source } = filmsOf(() => ({ status: 'saving' }));
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'running', sizes: SIZES, tests: [
+            at('green', 'Search', 'passed', 'passed', 'running'), at('red', 'Checkout', 'passed', 'failed', 'waiting')] }), { suiteFilms: source });
+        await screen.pressByTestIdAsync('workflow-run-suite-view:replay');
+        expect(asked).toEqual(['test-red-1']);
+    });
+
+    it('offers to read a film again that could not be read', async () => {
+        let fails = true;
+        const { asked, source } = filmsOf(() => fails ? new Error('offline') : { status: 'dropped', reason: 'passed' });
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'succeeded', sizes: SIZES, tests: [at('a', 'Checkout', 'passed', 'passed', 'passed')] }), { suiteFilms: source });
+        await screen.pressByTestIdAsync('workflow-run-suite-view:replay');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflowSuites.recording.unreadable'));
+        fails = false;
+        await screen.pressByTestIdAsync('workflow-run-suite-replay-missing-action');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflowSuites.recording.passedNotKept'));
+        expect(asked).toEqual(['test-a-0', 'test-a-0']);
+    });
+});
 
 describe('a suite of tests on its Run page', () => {
     it.each([['suite', '-suite-basis'], ['workflow', '-basis']] as const)('names the pull request, the file version and the tested commit of a %s', async (purpose, testID) => {

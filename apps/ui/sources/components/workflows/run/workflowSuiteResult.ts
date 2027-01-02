@@ -14,8 +14,10 @@ import {
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
+import { describeBrowserSize } from '@/components/browser/browserSizePresentation';
+import type { IconName } from '@/components/ui/icons/Icon';
 import type { RecordFact } from '@/components/ui/lists/RecordFacts';
-import { createWorkflowSuiteSizeLabelReader } from '@/sync/domains/workflows/workflowSuiteTestGroups';
+import { createWorkflowSuiteSizeLabelReader, readSuiteTestRows } from '@/sync/domains/workflows/workflowSuiteTestGroups';
 import { t, type TranslationKeyNoParams } from '@/text';
 
 import {
@@ -60,9 +62,33 @@ function iterationKey(scope: Scope): string {
     return scope.flatMap((marker) => marker.kind === 'iteration' ? [`${marker.blockId}:${marker.index}`] : []).join('/');
 }
 
+/** A browser size the suite runs its tests at. */
+export type WorkflowSuiteSize = Readonly<{
+    /** Its place among the sizes: the `rowIndex` of the tests that ran at it. */
+    index: number;
+    icon: IconName;
+    name: string;
+    /** "412 px", unless the name already says it. */
+    width: string | null;
+}>;
+
+/** A size nobody named is stored under its two sides. */
+const SIDES = /^(\d+) [x\u00d7] (\d+)$/u;
+
+/** The browser sizes every test of the suite runs at, as its author listed them; none for a suite without them. */
+export function listWorkflowSuiteSizes(definition: WorkflowDefinitionV1): readonly WorkflowSuiteSize[] {
+    return (readSuiteTestRows(definition).sizes?.sizes ?? []).map((size, index) => {
+        const described = describeBrowserSize(size);
+        const own = size.name !== undefined && !SIDES.test(size.name) ? size.name : null;
+        return { index, icon: described.icon, name: own ?? described.name,
+            width: own === null ? described.width : t('reviewWalkthrough.detail.tryIt.width', { width: size.width }) };
+    });
+}
+
 /**
  * Every test of a suite's Run in authored order. The outcomes are the owner's (`workflow.run.summaries`); the
- * loaded invocations only say what is running now and where a test's own record is.
+ * loaded invocations only say what is running now and where a test's own record is. A suite with browser sizes has
+ * one entry for each test and size from the start, so its total never grows while it runs.
  */
 export function projectWorkflowSuiteTests(params: Readonly<{
     definition: WorkflowDefinitionV1;
@@ -100,7 +126,15 @@ export function projectWorkflowSuiteTests(params: Readonly<{
             if (!stopped.has(key)) stopped.set(key, invocation.id);
         }
     }
-    const sizeLabelOf = results.size ? createWorkflowSuiteSizeLabelReader(params.definition) : undefined;
+    const sizeLabelOf = createWorkflowSuiteSizeLabelReader(params.definition);
+    const sizes = readSuiteTestRows(params.definition).sizes;
+    const sizeKeys = sizes?.sizes.map((_, index) => `${sizes.block.id}:${index}`) ?? [];
+    /** The selection names this test at other sizes only. */
+    const leftOut = (blockId: string, rowKey: string) => {
+        const asked = params.selection?.tests.filter((test) => test.blockId === blockId) ?? [];
+        return asked.length > 0 && asked.every((test) => test.scope !== undefined && iterationKey(test.scope) !== rowKey);
+    };
+    const untouched = !params.settled ? 'waiting' : params.memberResults ? 'not_run' : null;
     return authored.flatMap((blockId): WorkflowSuiteTest[] => {
         const test = (rowKey: string, rowIndex: number | null, status: WorkflowSuiteTest['status'], invocationId: string | null,
             rowLabel?: string): WorkflowSuiteTest => ({
@@ -110,18 +144,23 @@ export function projectWorkflowSuiteTests(params: Readonly<{
         if (chosen !== null && !chosen.has(blockId)) return [test('', null, 'not_chosen', null)];
         const read = results.get(blockId);
         const live = current.get(blockId);
-        const rowKeys = [...new Set([...read?.keys() ?? [], ...live?.keys() ?? []])];
-        if (rowKeys.length === 0) return [test('', null, !params.settled ? 'waiting' : params.memberResults ? 'not_run' : null, null)];
+        // An answer for the test as a whole stands for every size it never reached.
+        const whole = sizeKeys.length > 0 ? read?.get('') : undefined;
+        const rowKeys = [...new Set([...sizeKeys, ...read?.keys() ?? [], ...live?.keys() ?? []])].filter((key) => sizeKeys.length === 0 || key !== '');
+        if (rowKeys.length === 0) return [test('', null, untouched, null)];
         return rowKeys.map((rowKey) => {
-            const result = read?.get(rowKey);
             const invocation = live?.get(rowKey);
+            const result = read?.get(rowKey) ?? (invocation === undefined ? whole : undefined);
+            const index = rowKey === '' ? null : Number(rowKey.slice(rowKey.lastIndexOf(':') + 1));
+            const rowLabel = sizeLabelOf(result?.row ?? (sizes && index !== null ? [{ blockId: sizes.block.id, index }] : undefined));
+            if (result === undefined && invocation === undefined) {
+                return test(rowKey, index, leftOut(blockId, rowKey) ? 'not_chosen' : untouched, null, rowLabel);
+            }
             const running = invocation !== undefined && !isTerminalWorkflowInvocationLifecycle(invocation.lifecycle);
             const status = running && !params.settled
                 ? invocation.lifecycle === 'pending' || invocation.lifecycle === 'waiting_for_capacity' ? 'waiting' : 'running'
                 : result?.outcome === 'skipped' && params.selection ? 'not_chosen' : result?.outcome ?? null;
             const ended = params.settled && params.memberResults !== null && invocation ? ENDED_WITHOUT_OUTCOME[invocation.lifecycle] ?? null : null;
-            const index = rowKey === '' ? null : Number(rowKey.slice(rowKey.lastIndexOf(':') + 1));
-            const rowLabel = sizeLabelOf?.(result?.row);
             return test(rowKey, index, status ?? ended, invocation?.id ?? result?.invocationId ?? null, rowLabel);
         }).sort((left, right) => (left.rowIndex ?? 0) - (right.rowIndex ?? 0));
     });
@@ -239,6 +278,17 @@ export function describeWorkflowSuiteTestStatus(status: WorkflowSuiteTestStatus)
         case 'uncertain': return { ...describeWorkflowInvocationLifecycle('outcome_uncertain'), named: true, quiet: false };
         case 'not_chosen': return { label: t('workflowSuites.word.notChosen'), variant: 'neutral', marker: shape('skipped'), named: false, quiet: true };
     }
+}
+
+/** What went wrong with a test by itself; one a person or a restart ended did not. */
+export function isBrokenWorkflowSuiteTest(status: WorkflowSuiteTestStatus | null): boolean {
+    return status === 'failed' || status === 'not_set_up';
+}
+
+/** A test among the results of its Run, where the ones to look at stand out. */
+export function describeWorkflowSuiteResult(status: WorkflowSuiteTestStatus): WorkflowSuiteTestPresentation {
+    const presentation = describeWorkflowSuiteTestStatus(status);
+    return isBrokenWorkflowSuiteTest(status) ? { ...presentation, variant: 'danger' } : presentation;
 }
 
 /** "1 failed · 1 not set up · 12 passed", in the order the list shows them. */

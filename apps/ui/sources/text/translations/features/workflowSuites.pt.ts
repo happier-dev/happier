@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: 'Gravação', notYet: 'Ainda não há gravação', notRecorded: 'Este teste não foi gravado',
         noStorage: 'Não foi gravado: não havia armazenamento suficiente', couldNotRecord: 'Não foi gravado: este computador não conseguiu gravar', notSaved: 'Não foi possível guardar a gravação', cutShort: 'A gravação foi interrompida',
+        passedNotKept: 'As gravações de testes aprovados não são guardadas', unreadable: 'Não foi possível ler a gravação',
     },
     problem: { notSetUp: 'Não foi possível preparar os testes, por isso ainda não se sabe nada sobre a app.', testsFailed: 'Pelo menos um teste falhou.' },
     check: {

@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: '录像', notYet: '还没有录像', notRecorded: '此测试没有录像',
         noStorage: '没有录像：存储空间不足', couldNotRecord: '没有录像：这台电脑无法录制', notSaved: '无法保存录像', cutShort: '录像中途中断',
+        passedNotKept: '通过的测试不会保留录像', unreadable: '无法读取录像',
     },
     problem: { notSetUp: '测试无法准备好，因此目前对应用还一无所知。', testsFailed: '至少有一个测试未通过。' },
     check: {

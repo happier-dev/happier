@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: 'Registrazione', notYet: 'Ancora nessuna registrazione', notRecorded: 'Questo test non è stato registrato',
         noStorage: 'Non registrato: lo spazio di archiviazione non bastava', couldNotRecord: 'Non registrato: questo computer non è riuscito a registrare', notSaved: 'Non è stato possibile salvare la registrazione', cutShort: 'La registrazione è stata interrotta',
+        passedNotKept: 'Le registrazioni dei test superati non vengono conservate', unreadable: 'Impossibile leggere la registrazione',
     },
     problem: { notSetUp: 'Non è stato possibile preparare i test, quindi dell’app non si sa ancora nulla.', testsFailed: 'Almeno un test non è stato superato.' },
     check: {

@@ -1,23 +1,30 @@
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { WorkflowRunStripView } from '@/components/workflows/library/WorkflowRunStripView';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RecordFacts, type RecordFact } from '@/components/ui/lists/RecordFacts';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
+import { WorkflowSuiteGrid } from './WorkflowSuiteGrid';
+import { WorkflowSuiteReplay, type WorkflowSuiteFilmSource, type WorkflowSuiteRecord } from './WorkflowSuiteReplay';
 import {
-    describeWorkflowSuiteTestStatus,
+    describeWorkflowSuiteResult,
     formatWorkflowSuiteCounts,
+    isBrokenWorkflowSuiteTest,
     orderWorkflowSuiteTests,
     type WorkflowSuiteCounts,
+    type WorkflowSuiteSize,
     type WorkflowSuiteTest,
     type WorkflowSuiteTestStatus,
 } from './workflowSuiteResult';
@@ -37,6 +44,13 @@ const FOLDED_STATUSES: readonly WorkflowSuiteTestStatus[] = ['passed', 'not_run'
 const UNFOLDED_ROWS = 6;
 /** The strip shows the shape of a long suite; a short one is read whole in its rows. */
 const STRIP_FROM_TESTS = 8;
+/** One size is no comparison: its name stands in each line. */
+const GRID_FROM_SIZES = 2;
+/** The narrowest a test's name and a size's marked word keep beside each other. */
+const GRID_TITLE_WIDTH = 200;
+const GRID_COLUMN_WIDTH = 104;
+
+const NO_SIZES: readonly WorkflowSuiteSize[] = [];
 
 type Line = Readonly<{ kind: 'test'; test: WorkflowSuiteTestRow }>
     | Readonly<{ kind: 'fold'; status: WorkflowSuiteTestStatus; tests: readonly WorkflowSuiteTestRow[] }>;
@@ -69,6 +83,12 @@ export const WorkflowSuiteResults = React.memo(function WorkflowSuiteResults(pro
     settled: boolean;
     /** What the tests ran against, as far as the Run recorded it. */
     facts: readonly RecordFact[];
+    /** The browser sizes every test runs at; two or more are compared in a grid. */
+    sizes?: readonly WorkflowSuiteSize[];
+    /** What the tests can be played from; absent where their films can't be read. */
+    replay?: Readonly<{ record: WorkflowSuiteRecord; film: WorkflowSuiteFilmSource }> | null;
+    /** The tests are played here now, so a detail beside them would show the same film twice. */
+    onReplay?: () => void;
     selectedInvocationId: string | null;
     onSelect: (invocationId: string, event?: unknown) => void;
     onRetry?: () => void;
@@ -79,8 +99,17 @@ export const WorkflowSuiteResults = React.memo(function WorkflowSuiteResults(pro
     const { theme } = useUnistyles();
     const summary = formatWorkflowSuiteCounts(props.counts);
     const chosen = props.tests.filter((test) => test.status !== 'not_chosen');
+    const sizes = props.sizes ?? NO_SIZES;
+    const isGrid = sizes.length >= GRID_FROM_SIZES;
+    const phone = useDeviceType() === 'phone';
+    const [width, setWidth] = React.useState<number | null>(null);
+    const measure = (event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width);
+    const stacked = width === null || width === 0 ? phone : width < GRID_TITLE_WIDTH + sizes.length * GRID_COLUMN_WIDTH;
+    const [replaying, setReplaying] = React.useState<Readonly<{ from: string | null }> | null>(null);
+    const isSelected = (test: WorkflowSuiteTestRow) => props.selectedInvocationId !== null
+        && (props.selectedInvocationId === test.invocationId || props.selectedInvocationId === test.stoppedInvocationId);
     const row = (test: WorkflowSuiteTestRow) => {
-        const status = test.status === null ? null : describeWorkflowSuiteTestStatus(test.status);
+        const status = test.status === null ? null : describeWorkflowSuiteResult(test.status);
         const invocationId = test.stoppedInvocationId ?? test.invocationId;
         const name = [test.name, test.rowName].filter(Boolean).join(' · ');
         // A pass is said by its mark and its time; every other outcome says its word.
@@ -99,15 +128,69 @@ export const WorkflowSuiteResults = React.memo(function WorkflowSuiteResults(pro
                     </View>
                 )}
                 detail={detail}
-                detailStyle={test.status === 'failed' ? { color: theme.colors.state.danger.textForeground } : undefined}
+                detailStyle={isBrokenWorkflowSuiteTest(test.status) ? { color: theme.colors.state.danger.textForeground } : undefined}
                 accessibilityLabel={[name, status?.label, test.elapsed, test.cause].filter(Boolean).join(' · ')}
-                selected={props.selectedInvocationId !== null
-                    && (props.selectedInvocationId === test.invocationId || props.selectedInvocationId === test.stoppedInvocationId)}
+                selected={isSelected(test)}
                 showChevron={false}
                 onPress={invocationId === null ? undefined : (event) => props.onSelect(invocationId, event)}
             />
         );
     };
+    const fold = (status: WorkflowSuiteTestStatus, tests: readonly WorkflowSuiteTestRow[]) => {
+        const presentation = describeWorkflowSuiteResult(status);
+        return (
+            <CountedDisclosureItem key={status} testID={`${prefix}-fold-${status}`}
+                title={presentation.label} count={tests.length}
+                icon={<View style={presentation.quiet ? styles.quiet : null}><WorkflowRunStateMark presentation={presentation} size={ICON_SIZE.sm} /></View>}>
+                {tests.map(row)}
+            </CountedDisclosureItem>
+        );
+    };
+    const facts = props.facts.length === 0 ? null : (
+        <ItemGroup header="none" surface="none" constrainToContentWidth={false}>
+            <RecordFacts testID={`${prefix}-basis`} facts={props.facts} />
+        </ItemGroup>
+    );
+    const unavailable = props.onRetry === undefined ? null : (
+        <ItemLoadStateRows testID={`${prefix}-unavailable`}
+            state={{ kind: 'failed', reason: t('workflowSuites.resultsUnavailable'), onRetry: props.onRetry }} />
+    );
+    if (isGrid) {
+        // A test left out at every size has no place among them.
+        const leftOut = props.tests.filter((test) => test.rowIndex === null);
+        const compared = props.tests.filter((test) => test.rowIndex !== null);
+        const { replay } = props;
+        const viewSwitch = !replay || compared.length === 0 ? null : (
+            <SegmentedTabBar role="radiogroup" compact={!stacked} segmentSizing={stacked ? 'equal' : 'content'} testIDPrefix={`${prefix}-view`}
+                accessibilityLabel={t('reviewWalkthrough.detail.tryIt.sizes.view')} activeTabId={replaying === null ? 'grid' : 'replay'}
+                onSelectTab={(id) => {
+                    if (id !== 'replay') return setReplaying(null);
+                    setReplaying({ from: props.selectedInvocationId });
+                    props.onReplay?.();
+                }}
+                tabs={[{ id: 'grid', label: t('reviewWalkthrough.detail.tryIt.sizes.grid') }, { id: 'replay', label: t('reviewWalkthrough.detail.tryIt.sizes.replay') }]} />
+        );
+        return (
+            <View testID={prefix} style={props.style} onLayout={measure}>
+                <ListPresentationProvider value="page" pageInsets="contained">
+                    <ItemGroup title={t('workflowSuites.tests')} description={summary === '' ? undefined : summary} constrainToContentWidth={false}
+                        surface="none" action={stacked ? undefined : viewSwitch ?? undefined}>
+                        {unavailable}
+                        {stacked && viewSwitch ? <BareSectionContent><View style={styles.viewSwitch}>{viewSwitch}</View></BareSectionContent> : null}
+                        {compared.length === 0 ? null : <BareSectionContent>
+                            {replaying !== null && replay
+                                ? <WorkflowSuiteReplay tests={compared} sizes={sizes} settled={props.settled} {...replay}
+                                    openedInvocationId={replaying.from} stacked={stacked} testIDPrefix={prefix} />
+                                : <WorkflowSuiteGrid tests={compared} sizes={sizes} settled={props.settled} stacked={stacked}
+                                    isSelected={isSelected} onSelect={props.onSelect} testIDPrefix={prefix} />}
+                        </BareSectionContent>}
+                    </ItemGroup>
+                    {leftOut.length === 0 ? null : <ItemGroup header="none" constrainToContentWidth={false}>{fold('not_chosen', leftOut)}</ItemGroup>}
+                    {facts}
+                </ListPresentationProvider>
+            </View>
+        );
+    }
     return (
         <View testID={prefix} style={props.style}>
             <ListPresentationProvider value="page" pageInsets="contained">
@@ -121,27 +204,10 @@ export const WorkflowSuiteResults = React.memo(function WorkflowSuiteResults(pro
                         }} />
                     )}
                 >
-                    {props.onRetry === undefined ? null : (
-                        <ItemLoadStateRows testID={`${prefix}-unavailable`}
-                            state={{ kind: 'failed', reason: t('workflowSuites.resultsUnavailable'), onRetry: props.onRetry }} />
-                    )}
-                    {projectLines(orderWorkflowSuiteTests(props.tests, props.settled), props.settled).map((line) => {
-                        if (line.kind === 'test') return row(line.test);
-                        const status = describeWorkflowSuiteTestStatus(line.status);
-                        return (
-                            <CountedDisclosureItem key={line.status} testID={`${prefix}-fold-${line.status}`}
-                                title={status.label} count={line.tests.length}
-                                icon={<View style={status.quiet ? styles.quiet : null}><WorkflowRunStateMark presentation={status} size={ICON_SIZE.sm} /></View>}>
-                                {line.tests.map(row)}
-                            </CountedDisclosureItem>
-                        );
-                    })}
+                    {unavailable}
+                    {projectLines(orderWorkflowSuiteTests(props.tests, props.settled), props.settled).map((line) => line.kind === 'test' ? row(line.test) : fold(line.status, line.tests))}
                 </ItemGroup>
-                {props.facts.length === 0 ? null : (
-                    <ItemGroup header="none" surface="none" constrainToContentWidth={false}>
-                        <RecordFacts testID={`${prefix}-basis`} facts={props.facts} />
-                    </ItemGroup>
-                )}
+                {facts}
             </ListPresentationProvider>
         </View>
     );
@@ -150,4 +216,5 @@ export const WorkflowSuiteResults = React.memo(function WorkflowSuiteResults(pro
 const styles = StyleSheet.create(() => ({
     /** What did not run stays legible and stands back. */
     quiet: { opacity: 0.5 },
+    viewSwitch: { marginBottom: 12 },
 }));

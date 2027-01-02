@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: 'Gravació', notYet: 'Encara no hi ha cap gravació', notRecorded: 'Aquesta prova no es va gravar',
         noStorage: 'No es va gravar: no hi havia prou emmagatzematge', couldNotRecord: 'No es va gravar: aquest ordinador no va poder gravar', notSaved: 'No s’ha pogut desar la gravació', cutShort: 'La gravació es va interrompre',
+        passedNotKept: 'Les gravacions de les proves superades no es conserven', unreadable: 'No s’ha pogut llegir la gravació',
     },
     problem: { notSetUp: 'Les proves no s’han pogut preparar, així que encara no se sap res de l’app.', testsFailed: 'Ha fallat almenys una prova.' },
     check: {

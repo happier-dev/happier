@@ -2,10 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { useDeviceType } from '@/utils/platform/responsive';
+import type { WorkflowSuiteFilmSource } from '@/components/workflows/run/WorkflowSuiteReplay';
+import type { WorkflowTestFilm } from '@/components/workflows/run/workflowTestFilm';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { WorkflowRunContent, type WorkflowRunDetailView } from '@/components/workflows/run/WorkflowRunContent';
 
@@ -13,7 +17,33 @@ type SuiteInput = Parameters<typeof createWorkflowSuiteRunFixture>[0];
 
 const TEN = ['Sign up', 'Sign in', 'Search', 'Product page', 'Checkout', 'Order history', 'Profile', 'Address book', 'Gift cards', 'Sign out'];
 
+const SIZES = [{ name: 'Phone', width: 412, height: 839 }, { name: 'Tablet', width: 712, height: 1138 }, { name: 'Laptop', width: 1280, height: 720 },
+    { name: '900 × 700', width: 900, height: 700 }];
+type Test = SuiteInput['tests'][number];
+const NOT_MET = { code: 'browser_check_not_met', message: 'The page did not match the browser check.' };
+/** One test at each size, by a letter for each outcome. */
+const LETTERS: Readonly<Record<string, Test['outcome']>> = { p: 'passed', f: 'failed', y: 'flaky', n: 'not_set_up', s: 'stopped', r: 'running', w: 'waiting', '-': 'not_run', x: 'not_chosen' };
+const at = (id: string, name: string, letters: string): Test => ({ id, name, outcome: 'passed', rows: [...letters].map((letter, index) => {
+    const outcome = LETTERS[letter]!;
+    return { outcome, seconds: 11 + (id.length * 7 + index * 5) % 38, ...(outcome === 'failed' ? { stop: NOT_MET }
+        : outcome === 'not_set_up' ? { stop: { code: 'command_failed', stderr: 'seed: connect ECONNREFUSED 127.0.0.1:5432' } } : {}) };
+}) });
+const LONG = 'A returning customer changes the delivery address of an order that is already being packed and sees the new date';
+
 const SCENES = {
+    grid: { state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES, tests: [at('sign-in', 'Sign in', 'pppp'), at('search', 'Search', 'ppyp'),
+        at('checkout', 'Checkout', 'fppf'), at('long', LONG, 'pfpp'), at('profile', 'Profile', 'nppp'), at('gift', 'Gift cards', 'pp--'), at('orders', 'Order history', 'pppp')] },
+    gridTwo: { state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES.slice(0, 2), tests: [at('sign-in', 'Sign in', 'pp'), at('checkout', 'Checkout', 'fp')] },
+    gridMany: { state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES.slice(0, 3),
+        tests: Array.from({ length: 20 }, (_, index) => at(`t${index}`, `${TEN[index % 10]}${index < 10 ? '' : ' in German'}`, index === 4 ? 'fpp' : index === 12 ? 'ppf' : index === 7 ? 'pyp' : 'ppp')) },
+    gridRunning: { state: 'running', sizes: SIZES.slice(0, 3), tests: [at('sign-in', 'Sign in', 'ppp'), at('search', 'Search', 'ppr'), at('checkout', 'Checkout', 'frw'), at('profile', 'Profile', 'rww'), at('gift', 'Gift cards', 'www')] },
+    gridStopped: { state: 'cancelled', sizes: SIZES.slice(0, 3), tests: [at('sign-in', 'Sign in', 'ppp'), at('search', 'Search', 'pps'), at('checkout', 'Checkout', 's--'), at('profile', 'Profile', '---')] },
+    gridChosen: { state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES.slice(0, 3),
+        selection: { request: { kind: 'failed_in_run', runId: 'run-before' }, testBlockIds: ['sign-in', 'checkout', 'search', 'gift'],
+            tests: [{ blockId: 'checkout' }, { blockId: 'search', scope: [{ kind: 'iteration', blockId: 'browser-sizes', index: 0 }] }] },
+        tests: [at('sign-in', 'Sign in', 'xxx'), at('checkout', 'Checkout', 'pfp'), at('search', 'Search', 'pxx'), at('gift', 'Gift cards', 'xxx')] },
+    gridPassed: { state: 'succeeded', sizes: SIZES.slice(0, 3), tests: TEN.slice(0, 5).map((name, index) => at(`t${index}`, name, 'ppp')) },
+    gridOne: { state: 'failed', errorCode: 'workflow_tests_failed', sizes: SIZES.slice(0, 1), tests: [at('sign-in', 'Sign in', 'p'), at('checkout', 'Checkout', 'f'), at('profile', 'Profile', 'n')] },
     mixed: { state: 'failed', errorCode: 'workflow_tests_failed', tests: [
         { id: 'search', name: 'Search', outcome: 'passed', seconds: 14 },
         { id: 'profile', name: 'Profile', outcome: 'not_set_up', stop: { code: 'command_failed', stderr: 'seed: connect ECONNREFUSED 127.0.0.1:5432' }, seconds: 3 },
@@ -78,9 +108,28 @@ const SCENES = {
 export type WorkflowSuiteRunScene = keyof typeof SCENES;
 export const isWorkflowSuiteRunScene = (scene: string | undefined): scene is WorkflowSuiteRunScene => scene !== undefined && scene in SCENES;
 
+/** The films of its tests: a failed one was kept, a passed one wasn't. A capture answers the film's address. */
+const CHAPTERS = [2_000, 12_000].map((startOffsetMs, index) => ({ v: 1 as const, chapterId: `chapter-${index}`, actionId: 'browser.automation.click' as const, actionKind: 'click' as const,
+    startOffsetMs, endOffsetMs: startOffsetMs + 700, status: index === 1 ? 'failed' as const : 'succeeded' as const, requesterClass: 'agent' as const, diagnosticsRefs: [] }));
+/** The two steps of a test are what its film shows, one after the other. */
+function withFilmedStep(id: string, progress: WorkflowProgressEnvelopeV1): WorkflowProgressEnvelopeV1 {
+    const at = id.endsWith('-seed') ? 0 : id.endsWith('-check') ? 10_000 : null;
+    if (at === null || progress.execution !== undefined || !progress.timing?.startedAt) return progress;
+    const start = Date.parse(progress.timing.startedAt) + at;
+    return { ...progress, execution: { kind: 'action', actionId: 'browser.automation.click' } as WorkflowProgressEnvelopeV1['execution'],
+        timing: { startedAt: new Date(start).toISOString(), finishedAt: new Date(start + 1_000).toISOString() } };
+}
+const KEPT: WorkflowTestFilm = { status: 'kept', chapters: CHAPTERS, download: { blobId: 'specimen-film', mime: 'video/mp4', sizeBytes: 1, sha256: '0'.repeat(64) } };
+const DROPPED: WorkflowTestFilm = { status: 'dropped', reason: 'passed' };
+const LIFETIME: ServerAccountScopeLifetime = { scope: { serverId: 'home', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+const readSpecimenFilm = async (_reference: unknown, signal: AbortSignal) => new Uint8Array(await (await fetch('/dev/specimen-film.mp4', { signal })).arrayBuffer());
+
 /** Dev-only: a suite's Run in each way it can end (QA lab "Nightly"), through the real Run owners. No RPC is issued. */
 export function WorkflowSuiteRunSpecimen(props: Readonly<{ scene: WorkflowSuiteRunScene; initialView?: WorkflowRunDetailView }>) {
-    const data = React.useMemo(() => createWorkflowSuiteRunFixture({ ...SCENES[props.scene] as SuiteInput, id: `run-suite-${props.scene}` }), [props.scene]);
+    const data = React.useMemo(() => {
+        const run = createWorkflowSuiteRunFixture({ ...SCENES[props.scene] as SuiteInput, id: `run-suite-${props.scene}` });
+        return { ...run, progressById: new Map([...run.progressById].map(([id, progress]) => [id, withFilmedStep(id, progress)] as const)) };
+    }, [props.scene]);
     const scope = useActiveServerAccountScope(null);
     React.useLayoutEffect(() => {
         getStorage().getState().applyWorkflowRunInvocationPage({ runId: data.run.id, scope,
@@ -93,6 +142,9 @@ export function WorkflowSuiteRunSpecimen(props: Readonly<{ scene: WorkflowSuiteR
     const [selected, setSelected] = React.useState<string | null>(null);
     const [view, setView] = React.useState<WorkflowRunDetailView>(props.initialView ?? 'flow');
     const phone = useDeviceType() === 'phone';
+    const suiteFilms = React.useMemo((): WorkflowSuiteFilmSource => ({ lifetime: LIFETIME, readFile: readSpecimenFilm, address: 'preview.shop.example', isActive: true, revision: '0',
+        actions: { getInvocation: async ({ invocationId }: Readonly<{ invocationId: string }>) => ({ film: data.invocations.some((row) => row.id === invocationId && row.lifecycle === 'failed') ? KEPT : DROPPED })
+            } as unknown as WorkflowSuiteFilmSource['actions'] }), [data]);
     const locked = props.scene === 'locked';
     return (
         // As in the signed-in App, whose wide window keeps the title and its actions on the page.
@@ -120,6 +172,7 @@ export function WorkflowSuiteRunSpecimen(props: Readonly<{ scene: WorkflowSuiteR
                 selectedInvocationProgress={selected === null ? null : data.progressById.get(selected) ?? null}
                 onSelectInvocation={setSelected}
                 onDeselectInvocation={() => setSelected(null)}
+                suiteFilms={suiteFilms}
                 view={view}
                 onChangeView={setView}
                 {...(props.scene.startsWith('pullRequest') ? {} : data.run.state === 'running' ? { onCancel: () => {}, onPause: () => {} } : { onRunAgain: () => {}, onRunFailedTests: () => {} })}

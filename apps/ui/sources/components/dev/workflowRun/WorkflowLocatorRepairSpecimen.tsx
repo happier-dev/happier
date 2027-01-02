@@ -122,7 +122,7 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
         const playback = createTryItPlayback();
         const steps = new Map(selected === null ? [] : [[selected, CHAPTERS.at(-1)!] as const]);
         playback.open(CHAPTERS.at(-1)!.startOffsetMs - 2_000, { play: false });
-        return { reading: { film, playback, parts: film.status === 'kept' ? readWorkflowTestFilmParts(film, steps, data.invocations) : [] },
+        return { reading: { film, playback, steps, parts: film.status === 'kept' ? readWorkflowTestFilmParts(film, steps, data.invocations) : [] },
             lifetime: LIFETIME, readFile: readSpecimenFilm, address: 'preview.shop.example', isActive: true };
     }, [data, film, selected]);
     return (

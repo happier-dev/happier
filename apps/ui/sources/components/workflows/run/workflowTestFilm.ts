@@ -136,6 +136,18 @@ export function readWorkflowTestFilmParts(film: KeptFilm, steps: ReadonlyMap<str
     }), ...inferred];
 }
 
+/** What a test carried out, in the order it happened, without the frames around it. */
+export function listWorkflowTestSteps(input: Readonly<{
+    place: WorkflowTestFilmPlace;
+    invocations: readonly WorkflowRunInvocationIndexV1[];
+    structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
+}>): readonly WorkflowRunInvocationIndexV1[] {
+    return rowsUnder(input.place.scopeId, input.invocations).filter((row) => {
+        const entry = input.structure.get(row.id);
+        return row.id !== input.place.invocationId && row.lifecycle !== 'superseded' && entry?.coverageKind === 'executable' && !entry.isFrame;
+    }).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || Number(a.sequence) - Number(b.sequence));
+}
+
 /** Why there is nothing to watch, in the words a person can use; null when nothing has to be said. */
 export function describeMissingWorkflowTestFilm(film: WorkflowTestFilm): TranslationKeyNoParams | null {
     switch (film.status) {

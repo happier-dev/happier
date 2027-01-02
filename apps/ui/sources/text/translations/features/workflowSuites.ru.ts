@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: 'Запись', notYet: 'Записи пока нет', notRecorded: 'Этот тест не был записан',
         noStorage: 'Не записано: не хватило места', couldNotRecord: 'Не записано: этот компьютер не смог вести запись', notSaved: 'Не удалось сохранить запись', cutShort: 'Запись прервалась',
+        passedNotKept: 'Записи пройденных тестов не сохраняются', unreadable: 'Не удалось прочитать запись',
     },
     problem: { notSetUp: 'Не удалось подготовить тесты, поэтому о приложении пока ничего не известно.', testsFailed: 'Не пройден хотя бы один тест.' },
     check: {

@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: '錄影', notYet: '還沒有錄影', notRecorded: '此測試沒有錄影',
         noStorage: '沒有錄影：儲存空間不足', couldNotRecord: '沒有錄影：這台電腦無法錄製', notSaved: '無法儲存錄影', cutShort: '錄影中途中斷',
+        passedNotKept: '通過的測試不會保留錄影', unreadable: '無法讀取錄影',
     },
     problem: { notSetUp: '測試無法準備好，因此目前對應用程式還一無所知。', testsFailed: '至少有一個測試未通過。' },
     check: {

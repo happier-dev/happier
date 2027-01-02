@@ -153,11 +153,13 @@ import {
     type WorkflowOccurrenceCoordinate,
     type WorkflowInvocationOpenedEvidence,
 } from './workflowInvocationStructure';
+import type { WorkflowSuiteFilmSource } from './WorkflowSuiteReplay';
 import { WorkflowSuiteResults, type WorkflowSuiteTestRow } from './WorkflowSuiteResults';
 import type { WorkflowSuiteResultsRead } from './useWorkflowSuiteResults';
 import { WorkflowTestFilmSection, type WorkflowTestFilmInput } from './WorkflowTestFilmSection';
 import {
     countWorkflowSuiteTests,
+    listWorkflowSuiteSizes,
     describeWorkflowSuiteBasis,
     describeWorkflowSuiteOutcome,
     describeWorkflowTestOutcome,
@@ -214,6 +216,7 @@ import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, format
  * than claiming the effect already applied.
  */
 
+const NO_PROGRESS: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map();
 const NO_SUITE_TESTS: readonly WorkflowSuiteTest[] = Object.freeze([]);
 
 export type WorkflowRunDetailView = 'activity' | 'flow' | 'items' | 'steps';
@@ -416,6 +419,8 @@ export type WorkflowRunContentProps = Readonly<{
     locatorRepair?: React.ReactNode;
     /** The film of the test the open step belongs to. */
     testFilm?: WorkflowTestFilmInput | null;
+    /** Where the films of a suite's tests are read, one at a time; absent where the page can't read them. */
+    suiteFilms?: WorkflowSuiteFilmSource | null;
     selectedInvocationProgress?: WorkflowProgressEnvelopeV1 | null;
     selectedInvocationComputerWait?: string | null;
     /** The exact prior execution related to a human Wait, resolved by the Run read owner. */
@@ -912,6 +917,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         : projectWorkflowSuiteTests({ definition: props.definition, settled: runEnded, memberResults: suiteResults.results,
             selection, invocations: props.invocations, structure: derivedStructure }),
     [derivedStructure, props.definition, props.invocations, runEnded, selection, suiteResults]);
+    const suiteSizes = React.useMemo(() => props.definition === null || suiteTests.length === 0 ? undefined : listWorkflowSuiteSizes(props.definition), [props.definition, suiteTests]);
     const suiteCounts = React.useMemo(() => countWorkflowSuiteTests(suiteTests), [suiteTests]);
     const showsSuiteResults = suiteTests.length > 0 || suiteResults?.retry !== undefined;
     const roomWaitMachines = useWorkflowRoomWaitMachines(listWorkflowRoomWaitMachineIds(props.invocations, structureProgressById),
@@ -2369,6 +2375,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {!showsSuiteResults ? null : <WorkflowSuiteResults
                 tests={suiteTests.map(testRow)} counts={suiteCounts} settled={runEnded}
                 facts={props.testBasis === undefined ? [] : describeWorkflowSuiteBasis(props.testBasis, suiteTests)}
+                sizes={suiteSizes}
+                replay={!props.suiteFilms || props.definition === null ? null : { film: props.suiteFilms, record: {
+                    runId: props.run.id, definition: props.definition, invocations: props.invocations, structure: derivedStructure,
+                    progressById: structureProgressById ?? NO_PROGRESS, statuses: recordedStatuses, labelOf: invocationLabel, causeOf: (id) => readStop(id)?.cause ?? null } }}
+                onReplay={props.onDeselectInvocation}
                 selectedInvocationId={props.selectedInvocationId} onSelect={selectInvocation} onRetry={suiteResults?.retry}
                 testIDPrefix={`${testIDPrefix}-suite`}
                 style={[styles.section, pageSectionStyle, titleEdge]} />}

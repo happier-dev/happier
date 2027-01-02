@@ -42,6 +42,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     recording: {
         title: 'Recording', notYet: 'No recording yet', notRecorded: 'This test wasn’t recorded',
         noStorage: 'Not recorded: there wasn’t enough storage', couldNotRecord: 'Not recorded: this computer couldn’t record it', notSaved: 'The recording couldn’t be saved', cutShort: 'The recording was cut short',
+        passedNotKept: 'Recordings of passed tests aren’t kept', unreadable: 'Couldn’t read the recording',
     },
     problem: { notSetUp: 'The tests couldn’t be set up, so nothing is known about the app yet.', testsFailed: 'One or more tests failed.' },
     check: {
