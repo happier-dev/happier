@@ -326,7 +326,9 @@ describe('first-party native Agent production dispatch', () => {
                         },
                     });
                     const sessionId = `native-dispatch-${agentId}`;
+                    const metadata = createTestMetadata({ path: happyHomeDir });
                     const session = createMutableApiSessionClientFixture({
+                        metadata,
                         overrides: {
                             sessionId,
                             rpcHandlerManager: createRpcHandlerManager({
@@ -339,7 +341,7 @@ describe('first-party native Agent production dispatch', () => {
                     });
                     const runtimeParams = {
                         directory: happyHomeDir,
-                        metadata: createTestMetadata({ path: happyHomeDir }),
+                        metadata,
                         machineId: `machine-${agentId}`,
                         agentTargetKey: `backend:${agentId}`,
                         session,
