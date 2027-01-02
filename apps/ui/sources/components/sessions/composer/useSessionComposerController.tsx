@@ -414,7 +414,7 @@ import { useSessionPeerWake } from "@/components/sessions/peerWake/useSessionPee
 import { readSessionPeerState } from '@/sync/api/session/sessionPeerWakeApi';
 import { pendingActivationLineCopy } from "@/components/sessions/pending/pendingActivationLineCopy";
 import { usePlainSessionWaitsForResume } from "@/components/sessions/pending/usePlainSessionWaitsForResume";
-import { findExchangeCheckInRoot, SessionExchangeCheckInBanner } from "@/components/sessions/pending/ExchangeCheckInBanner";
+import { SessionExchangeCheckInBanner, useSessionExchangeCheckInRoot } from "@/components/sessions/pending/ExchangeCheckInBanner";
 import type { SessionManagedWakePresentation } from "@/components/sessions/pending/useSessionManagedWakePresentation";
 import { ManagedWakePopover, describeManagedWakeLabel } from "@/components/sessions/pending/ManagedWakePopover";
 import { getMachineSentenceName, keepHyphenatedNameTogether } from "@/utils/sessions/machineDisplayNames";
@@ -6974,8 +6974,8 @@ export function useSessionComposerController({
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
         }, [canOpenSession, currentDirectoryRecovery, deliveryFailureMessage, failedFolderActivation, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingAgentSetupHref, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
-        // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
-        const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
+        // An agent exchange paused for the person (lab T1), here or in one of this Session's Runs: the held input carries its exact original root.
+        const exchangeCheckInRoot = useSessionExchangeCheckInRoot(sessionId, sessionAccountScope);
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
         const launchOutcomeShown = React.useMemo(
             () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message)

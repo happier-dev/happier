@@ -102,6 +102,7 @@ import { subscribeExecutionRunActivity, type ExecutionRunActivityNotification } 
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import { getSessionDraftSnapshot, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
+import { SessionExchangeCheckInBanner, useSessionExchangeCheckInRoot } from '@/components/sessions/pending/ExchangeCheckInBanner';
 import { SessionParticipantComposer, type ParticipantComposerPreparedSubmission } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { useSessionRecipientState } from '@/components/sessions/agentInput/routing/useSessionRecipientState';
 import { resolveExecutionRunRequestedActionLabel } from '@/components/sessions/agentInput/routing/executionRunRequestedActionOptions';
@@ -170,7 +171,7 @@ import { ProviderKeyRecovery, RunProviderKeyRecoveryContext } from '@/components
 import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
 import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
-import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { formatSessionFailureLine, presentExecutionRunCompletionNotice, presentExecutionRunFailure, readExecutionRunCompletionError, readExecutionRunIdleInputTurn, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -821,6 +822,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         runId: props.runId,
     }), [props.runId]);
     const targetPending = useSessionPendingMessages(props.sessionId ?? '', executionRunRecipient, pendingOutboxScope);
+    const exchangeCheckInRoot = useSessionExchangeCheckInRoot(props.sessionId ?? '', pendingOutboxScope, executionRunRecipient);
     const hasTargetPending = targetPending.messages.length > 0 || targetPending.discarded.length > 0;
     // The direct Run composer mounts before any transcript tool marker exists, so it composes the
     // same recipient/routing controls the tool-marker branch reaches through
@@ -1520,6 +1522,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const notifyScrolls = deviceType === 'phone' && (showsConversation || showsMarkerConversation);
     const conversationFoot = state.status !== 'loaded' ? null : (
         <View style={{ paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s10 }}>
+            {exchangeCheckInRoot && pendingScopeServerId && session && hasSessionAgentInputAccess(session) ? (
+                <SessionExchangeCheckInBanner serverId={pendingScopeServerId} root={exchangeCheckInRoot} />
+            ) : null}
             {composerShown ? (
                 <SessionParticipantComposer
                     key={JSON.stringify([

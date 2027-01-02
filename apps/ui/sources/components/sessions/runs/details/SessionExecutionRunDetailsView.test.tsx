@@ -225,7 +225,8 @@ const pendingRows: Array<Readonly<{
     localId: string; recipient: { kind: 'execution_run'; runId: string }; messageRole: 'user';
     content: ReturnType<typeof SessionStoredMessageContentSchema.parse>;
     requestedAction?: PendingMessageRequestedActionV1;
-    status: 'queued'; deliveryStatus?: Readonly<{ status: 'blocked'; reason: 'session_input_target_unavailable' | 'steering_unavailable' }>;
+    status: 'queued'; deliveryStatus?: Readonly<{ status: 'blocked'; reason: 'session_input_target_unavailable' | 'steering_unavailable' | 'autonomous_check_in' }>;
+    autonomousExchangeRoot?: Readonly<{ sessionId: string; localId: string }>;
     position: number; createdAt: number; updatedAt: number;
 }>> = [];
 const mutationMethods = [SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
@@ -549,6 +550,10 @@ beforeEach(async ({ task }) => {
                     requestedAction: input.requestedAction, status: 'queued' as const, position: pendingRows.length, createdAt: 1, updatedAt: 1 };
                 pendingRows.push(pending);
                 return Response.json({ didWrite: true, pending, requestedAction: input.requestedAction, pendingVersion: ++pendingVersion, recipient });
+            }
+            if (request.path === '/v2/sessions/s1/exchanges/run-root') {
+                return Response.json({ observedRevision: 'session-message-row-revision:v1:1',
+                    state: { v: 1, observedStarts: 5, pauseAtStarts: null, stopped: false, afterTurns: 5 } });
             }
             if (request.path.includes('/messages') || request.path.includes('/pending')) {
                 httpReads.push(request);
@@ -893,6 +898,29 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('pendingMessages.sendNow:later')?.props.accessibilityLabel).toBe(
             runBusy ? 'session.pendingMessages.actions.sendNowInterrupt' : 'session.pendingMessages.actions.sendNow',
         );
+    });
+
+    it.each(['owner', 'viewer'] as const)('asks the %s about the exchange this Run paused in, beside its other waiting messages', async person => {
+        recyclerBoundary.measured = true;
+        runState = liveRun({ intent: 'agent', turnInFlight: false });
+        if (person === 'viewer') shareWithGuest(null, 'view');
+        const recipient = { kind: 'execution_run', runId: 'run_1' } as const;
+        const row = (localId: string, position: number) => ({ localId, recipient, messageRole: 'user' as const,
+            content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: { role: 'user', content: { type: 'text', text: localId }, meta: {} } }),
+            status: 'queued' as const, position, createdAt: 1, updatedAt: 1 });
+        pendingRows.push(row('Keep going', 0), { ...row('Ask the other helper', 1),
+            deliveryStatus: { status: 'blocked', reason: 'autonomous_check_in' }, autonomousExchangeRoot: { sessionId: 's1', localId: 'run-root' } });
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(screen.findByTestId('pendingMessages.row:Ask the other helper')).not.toBeNull());
+        expect(screen.findByTestId('pendingMessages.row:Keep going')).not.toBeNull();
+        const notices = () => screen.findAllHostsByTestId('session.exchange-check-in');
+        if (person === 'owner') {
+            await vi.waitFor(() => expect(notices()).toHaveLength(1));
+            expect(screen.findByTestId('session.exchange-check-in.continue')).not.toBeNull();
+        } else {
+            await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+            expect(notices()).toHaveLength(0);
+        }
     });
 
     it('sends a promoted Side Question follow-up to the same attached Run', async () => {

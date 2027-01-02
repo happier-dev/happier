@@ -83,11 +83,12 @@ import { NO_PERMISSION_COMPOSER, PermissionComposerPlacementContext } from '@/co
 import { SessionDiscussionSourceLinksProvider } from "@/components/discussions/SessionDiscussionSourceLinks";
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
 import { fireAndForget } from "@/utils/system/fireAndForget";
-import { useSessionPendingMessagesRead } from "@/components/sessions/transcript/source/useSessionPendingMessagesRead";
+import { useSessionPendingMessagesRead, useSessionRunPendingMessagesRead } from "@/components/sessions/transcript/source/useSessionPendingMessagesRead";
 import type { BrowserContextState } from "@/sync/domains/browser/context";
 import { SessionBrowserContextRuntimeProvider, type SessionBrowserContextRuntime, useSessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { alertBrowserContextUnavailable } from "@/components/sessions/browser/alertBrowserContextUnavailable";
 import { useSessionAgentActivity, type SessionAgentActivityState } from "@/hooks/session/useSessionAgentActivity";
+import { hasSessionAgentInputAccess } from "@/sync/engine/sessions/normalizeSessionAccessProjection";
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { hasSessionSubagentLaunchCards } from "@/agents/registry/sessionSubagentUiBehavior";
 import { nowServerMs } from "@/sync/runtime/time";
@@ -409,16 +410,21 @@ const SessionContentOverrideViewedLifecycle = React.memo(function SessionContent
     return null;
 });
 
+const NO_RUN_TARGETS: SessionAgentActivityState['participantTargets'] = [];
+
 const SessionPendingMessagesRefresh = React.memo(function SessionPendingMessagesRefresh({
     sessionId,
     sessionAccepted,
     accountLifetime,
+    runTargets,
 }: Readonly<{
     sessionId: string;
     sessionAccepted: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
+    runTargets: SessionAgentActivityState['participantTargets'];
 }>) {
     useSessionPendingMessagesRead(sessionId, accountLifetime, sessionAccepted);
+    useSessionRunPendingMessagesRead(sessionId, accountLifetime, runTargets);
     return null;
 });
 
@@ -2060,6 +2066,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                     sessionId={sessionId}
                     sessionAccepted={session != null}
                     accountLifetime={sessionAccountBinding}
+                    // Only a person who can answer a Run's check-in has a reason to look for one.
+                    runTargets={session && hasSessionAgentInputAccess(session) ? participantTargets : NO_RUN_TARGETS}
                 />
             ) : null}
             {session ? (

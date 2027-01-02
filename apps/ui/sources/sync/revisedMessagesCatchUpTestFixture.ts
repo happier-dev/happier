@@ -39,6 +39,7 @@ export async function openSession(options: { rowCount?: number; initialReaction?
     let failReads: boolean | 'all' = false;
     let feedCursor: number | null = null;
     let pendingVersion: number | null = null;
+    const runPending = new Map<string, readonly object[]>();
     const sessionRecord = () => createPlainSessionCurrentProjectionRecordFixture({ id, seq: Math.max(...rows.keys()) });
     domainHttp.mockImplementation(async ({ url }) => new URL(url).pathname === `/v2/sessions/${id}`
         ? jsonResponse({ session: sessionRecord() })
@@ -59,6 +60,8 @@ export async function openSession(options: { rowCount?: number; initialReaction?
         if (pendingVersion !== null && url.pathname === `/v2/sessions/${id}/pending`) {
             return Promise.resolve(Response.json({ pending: [], pendingVersion }));
         }
+        const waitingForRun = runPending.get(new RegExp(`^/v2/sessions/${id}/execution-runs/([^/]+)/pending$`).exec(url.pathname)?.[1] ?? '');
+        if (waitingForRun) return Promise.resolve(Response.json({ pending: waitingForRun, pendingVersion: pendingVersion ?? 0 }));
         if (url.pathname !== `/v1/sessions/${id}/messages`) return undefined;
         reads.push(url.search);
         const after = url.searchParams.get('afterSeq');
@@ -114,6 +117,7 @@ export async function openSession(options: { rowCount?: number; initialReaction?
             rows.set(seq, { ...row, reactions: fact === null ? [] : [fact] });
         },
         setPendingVersion: (version: number) => { pendingVersion = version; },
+        setRunPending: (runId: string, rows: readonly object[]) => { runPending.set(runId, rows); },
         readPendingVersion: () => storage.getState().sessionPending[id]?.mainSnapshot?.version,
         hide: () => markSessionSurfaceHidden(id, serverId),
         show: () => { markSessionSurfaceVisible(id, serverId); runtime.onSessionVisible(id); },

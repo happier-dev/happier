@@ -1,24 +1,54 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useShallow } from 'zustand/react/shallow';
 import type { AutonomousExchangeRootV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { useSessionExchangeControl } from '@/hooks/session/useSessionExchangeControl';
+import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { useStorage } from '@/sync/domains/state/storage';
+import { isPendingOutboxProjectionVisible } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type CheckInControl = 'continue' | 'continue_more_10' | 'stop';
 
 /**
- * The exact exchange root a Session's held input is paused on for a check-in (lab T1), or null. The one
- * selector for every host that mounts the banner: the Session composer and a Discussion's participants.
+ * The exact exchange root a Session's held input is paused on for a check-in (lab T1), or null: the
+ * Session's own first, then its Runs' in the order their messages came. The one selector for every host
+ * that mounts the banner: the Session composer, a Run's details and a Discussion's participants.
  */
 export function findExchangeCheckInRoot(
-  pendingMessages: ReadonlyArray<Pick<PendingMessage, 'pendingDeliveryBlockedReason' | 'pendingAutonomousExchangeRoot'>> | undefined,
+  pendingMessages: ReadonlyArray<Pick<PendingMessage,
+    'pendingDeliveryBlockedReason' | 'pendingAutonomousExchangeRoot' | 'recipient' | 'createdAt'>> | undefined,
 ): AutonomousExchangeRootV1 | null {
-  return pendingMessages?.find((message) => message.pendingDeliveryBlockedReason === 'autonomous_check_in')
-    ?.pendingAutonomousExchangeRoot ?? null;
+  const held = (pendingMessages ?? []).filter((message) =>
+    message.pendingDeliveryBlockedReason === 'autonomous_check_in' && message.pendingAutonomousExchangeRoot);
+  const next = held.find((message) => !message.recipient)
+    ?? held.reduce<(typeof held)[number] | undefined>((first, message) =>
+      first && first.createdAt <= message.createdAt ? first : message, undefined);
+  return next?.pendingAutonomousExchangeRoot ?? null;
+}
+
+/**
+ * The check-in to ask for now, straight from the stored queues: of the Session and all its Runs, or of one
+ * Run alone. The host draws again only when the exchange changes, not for every waiting message.
+ */
+export function useSessionExchangeCheckInRoot(
+  sessionId: string,
+  accountScope: ServerAccountScope | null,
+  run?: PendingMessage['recipient'],
+): AutonomousExchangeRootV1 | null {
+  const id = normalizeSessionId(sessionId);
+  const subscription = React.useMemo(() => ({ sessionPending: [id] }), [id]);
+  return useStorage(useShallow((state) => findExchangeCheckInRoot(
+    state.sessionPending[id]?.messages.filter((message) =>
+      isPendingOutboxProjectionVisible(message, accountScope)
+      && (run === undefined || isPendingMessageForRecipient(message, run))),
+  )), subscription);
 }
 
 /**

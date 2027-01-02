@@ -176,6 +176,35 @@ describe('sync AccountChange catch-up projection · messages changed while the H
         } finally { consoleError.mockRestore(); session.hide(); }
     });
 
+    it('brings a message a background Run paused on while this device was away', async () => {
+        const session = await openSession();
+        const { storage } = await import('./domains/state/storage');
+        const { readRunningExecutionRunRosterSnapshot, subscribeRunningExecutionRunRoster } = await import('./runtime/executionRuns/executionRunActivityBus');
+        const address = { serverId: session.serverId, sessionId: session.id };
+        const stopRuns = subscribeRunningExecutionRunRoster(address, () => {}, async () => [{
+            runId: 'run-1', callId: 'run-1', sidechainId: 'run-1', intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+        }], () => true);
+        try {
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).runs).toHaveLength(1));
+            session.reconnectAfterOutage();
+            session.setPendingVersion(4);
+            session.setRunPending('run-1', [{
+                localId: 'held-for-run', status: 'queued', position: 0, createdAt: 5, updatedAt: 5,
+                recipient: { kind: 'execution_run', runId: 'run-1' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Shall I go on?' } } },
+                deliveryStatus: { status: 'blocked', reason: 'autonomous_check_in' },
+                autonomousExchangeRoot: { sessionId: session.id, localId: 'exchange-root' },
+            }]);
+            // The feed says that something waits, never for whom.
+            await session.catchUp(9, { pendingVersion: 4, pendingCount: 0 });
+            expect(storage.getState().sessionPending[session.id]?.messages).toMatchObject([{
+                localId: 'held-for-run', pendingAutonomousExchangeRoot: { sessionId: session.id, localId: 'exchange-root' },
+            }]);
+            expect(session.runtime.changesCursor).toBe('9');
+        } finally { stopRuns(); session.hide(); }
+    });
+
     it('reads a Session nobody looks at only when it is opened again', async () => {
         const session = await openSession();
         try {

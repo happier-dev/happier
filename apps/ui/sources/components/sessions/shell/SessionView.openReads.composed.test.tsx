@@ -1,8 +1,9 @@
-import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { invokeTestInstanceHandler } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -30,8 +31,9 @@ import { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, 
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { ExternalSessionTranscriptPageResponseSchema, ExternalSessionTranscriptReadAfterResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Socket } from 'socket.io-client';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -85,6 +87,47 @@ function cloudModelRefusalMetadata(agentId: 'cursor' | 'kilo') {
 }
 const otherPendingHomeUrl = 'https://other-pending-home.test';
 const otherPendingHome = createHomeGovernanceHarness();
+// Agents that write to each other paused: one exchange in the chat itself, two between its background Runs.
+const pausedRunsId = 'pending-open-paused-runs';
+const pausedRunIds = ['run-first', 'run-second'] as const;
+const pausedTurns: Readonly<Record<string, number>> = { 'chat-root': 5, 'first-root': 6, 'second-root': 7 };
+let heldPausedRoots: string[] = [];
+let pausedRunsSession: Session | null = null;
+/** A live Session whose Home answers with the same access the list row already had. */
+function openPausedRunsSession(overrides: Partial<Session>) {
+    pausedRunsSession = createSessionFixture({ id: pausedRunsId, serverId: runtime.serverId, active: true, activeAt: Date.now(),
+        pendingVersion: 9, metadata: { path: '/Users/tester/project', host: 'tester.local' }, ...overrides });
+    storage.getState().applySessions([pausedRunsSession]);
+}
+const pausedControls: unknown[] = [];
+/** Holds the Home's answer to a control, so the notice can change while a button is being pressed. */
+let pausedControlAnswer: Promise<void> = Promise.resolve();
+function pausedRow(root: string, createdAt: number, runId?: string) {
+    return { localId: `held-${root}`, status: 'queued', position: 0, createdAt, updatedAt: createdAt,
+        ...(runId ? { recipient: { kind: 'execution_run', runId } } : {}),
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `Held ${root}` } } },
+        deliveryStatus: { status: 'blocked', reason: 'autonomous_check_in' },
+        autonomousExchangeRoot: { sessionId: pausedRunsId, localId: root } };
+}
+function pausedRunsAnswer(url: URL, init?: RequestInit): Response | Promise<Response> | null {
+    const exchange = new RegExp(`^/v2/sessions/${pausedRunsId}/exchanges/([^/]+)$`).exec(url.pathname)?.[1];
+    if (exchange) {
+        const revision = (n: number) => `session-message-row-revision:v1:${n}`;
+        const state = { v: 1, observedStarts: pausedTurns[exchange], pauseAtStarts: null, stopped: false, afterTurns: 5 };
+        if ((init?.method ?? 'GET') === 'GET') return Response.json({ state, observedRevision: revision(1) });
+        pausedControls.push([exchange, JSON.parse(String(init?.body)).control]);
+        heldPausedRoots = heldPausedRoots.filter(root => root !== exchange);
+        return pausedControlAnswer.then(() => Response.json({ state: { ...state, pauseAtStarts: 50 }, observedRevision: revision(2) }));
+    }
+    if (url.pathname === `/v2/sessions/${pausedRunsId}` && pausedRunsSession) {
+        return Response.json(createPlainSessionByIdResponseFixture(pausedRunsSession));
+    }
+    const runId = new RegExp(`^/v2/sessions/${pausedRunsId}/execution-runs/([^/]+)/pending$`).exec(url.pathname)?.[1];
+    // The second Run's exchange was held first.
+    const rows = runId === 'run-first' ? [pausedRow('first-root', 30, runId)] : runId === 'run-second' ? [pausedRow('second-root', 20, runId)]
+        : url.pathname === `/v2/sessions/${pausedRunsId}/pending` ? [pausedRow('chat-root', 40)] : null;
+    return rows && Response.json({ pendingVersion: 9, pending: rows.filter(row => heldPausedRoots.includes(row.autonomousExchangeRoot.localId)) });
+}
 let recoveringDetails: { id: string; readable: boolean } | null = null;
 let sentPendingInput = false;
 let pendingRecoveryPhase: 'partial' | 'unavailable' | 'ready' = 'ready';
@@ -161,6 +204,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
     additionalRequestOrigins: [otherPendingHomeUrl],
     rpc: async (method, _input, targetId) => {
         machineRequests.push(method);
+        if (targetId === pausedRunsId && method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return { runs: pausedRunIds.map(runId => ({
+            runId, callId: runId, sidechainId: runId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+        })) };
         if (targetId !== 'machine-1') return null;
         if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER) return ExternalSessionTranscriptReadAfterResponseSchema.parse({
             ok: true, items: [], nextCursor: 'tail-1', truncated: false,
@@ -292,6 +339,11 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (url.pathname === `/v1/sessions/${linkedOpenId}/turns`) {
             return Response.json(buildSessionTurnsProjectionV1({ sessionId: linkedOpenId, updatedAt: 1, turns: [] }));
+        }
+        const paused = pausedRunsAnswer(url, init);
+        if (paused) {
+            if (url.pathname.endsWith('/pending')) pendingReadPaths.push(url.pathname);
+            return paused;
         }
         const pendingSessionId = /^\/v[12]\/sessions\/(pending-open-[^/]+)/.exec(url.pathname)?.[1];
         const cloudModelRefusal = cloudModelRefusals.find(refusal => refusal.id === pendingSessionId);
@@ -842,6 +894,144 @@ it('reads pending rows once when a committed send and its Pending receipt reach 
         expect(pendingReadCount(id) - before).toBe(1);
     } finally {
         sentPendingInput = false;
+        await screen.unmount();
+    }
+});
+
+function deliverPausedRunsUpdate(seq: number, runId?: string) {
+    const socket = [...physicalSockets].find(candidate => candidate.connected
+        && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
+    if (!socket) throw new Error('Expected the active Home socket');
+    const update = UpdateContainerSchema.parse({ id: `paused-runs-${seq}`, seq, createdAt: 50, body: {
+        t: 'pending-changed', sid: pausedRunsId, pendingCount: heldPausedRoots.includes('chat-root') ? 1 : 0, pendingVersion: 9 + seq,
+        ...(runId ? { recipient: { kind: 'execution_run', runId } } : {}),
+    } });
+    for (const listener of socket.listeners('update')) listener(update);
+    for (const listener of socket.listenersAny()) listener('update', update);
+}
+
+function pausedRunsNotice(screen: Awaited<ReturnType<typeof mountPendingSession>>) {
+    const notices = () => screen.findAllHostsByTestId('session.exchange-check-in');
+    return {
+        notices,
+        shows: (turns: number) => waitForHomeGovernance(() => {
+            expect(notices()).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(t('settingsCoordination.checkInBanner.title', { count: turns }));
+        }),
+        answer: async (control: 'continue' | 'continue_more' | 'stop') => {
+            await act(async () => { invokeTestInstanceHandler(screen.findByTestId(`session.exchange-check-in.${control}`), 'onPress'); });
+        },
+    };
+}
+
+it('asks about each paused exchange in turn at the composer of a chat opened after its Runs paused', async () => {
+    heldPausedRoots = ['first-root', 'second-root', 'chat-root'];
+    pausedControls.length = 0;
+    openPausedRunsSession({ pendingCount: 1 });
+    const screen = await mountPendingSession(pausedRunsId);
+    const { notices, shows, answer } = pausedRunsNotice(screen);
+    try {
+        await shows(5);
+        await waitForHomeGovernance(() => expect(pendingReadPaths.filter(path => path.startsWith(`/v2/sessions/${pausedRunsId}/`)).sort()).toEqual([
+            ...pausedRunIds.map(runId => `/v2/sessions/${pausedRunsId}/execution-runs/${runId}/pending`), `/v2/sessions/${pausedRunsId}/pending`,
+        ]));
+        await shows(5);
+        await answer('continue');
+        await waitForHomeGovernance(() => expect(pausedControls).toHaveLength(1));
+        await act(async () => { deliverPausedRunsUpdate(1); });
+        // The Run whose exchange was held first comes first, whichever queue was read first.
+        await shows(7);
+        await answer('continue_more');
+        await waitForHomeGovernance(() => expect(pausedControls).toHaveLength(2));
+        await act(async () => { deliverPausedRunsUpdate(2, 'run-second'); });
+        await shows(6);
+        await answer('stop');
+        await waitForHomeGovernance(() => expect(pausedControls).toHaveLength(3));
+        await act(async () => { deliverPausedRunsUpdate(3, 'run-first'); });
+        await waitForHomeGovernance(() => expect(storage.getState().sessionPending[pausedRunsId]?.messages).toEqual([]));
+        expect(notices()).toHaveLength(0);
+        expect(pausedControls).toEqual([['chat-root', 'continue'], ['second-root', 'continue_more_10'], ['first-root', 'stop']]);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+/** What a reload leaves: nothing of this Session in the store until the Home's rows are read again. */
+function forgetPausedRuns() {
+    storage.setState(state => {
+        const { [pausedRunsId]: _pending, ...sessionPending } = state.sessionPending;
+        const { [pausedRunsId]: _session, ...sessions } = state.sessions;
+        return { ...state, sessionPending, sessions };
+    });
+}
+
+it.each(['at once', 'after a reload'] as const)('continues the exchange that is still paused when the other one was stopped, %s', async when => {
+    heldPausedRoots = ['first-root', 'second-root'];
+    pausedControls.length = 0;
+    forgetPausedRuns();
+    openPausedRunsSession({ pendingCount: 0 });
+    let screen = await mountPendingSession(pausedRunsId);
+    try {
+        await pausedRunsNotice(screen).shows(7);
+        await pausedRunsNotice(screen).answer('stop');
+        await waitForHomeGovernance(() => expect(pausedControls).toEqual([['second-root', 'stop']]));
+        if (when === 'after a reload') {
+            await screen.unmount();
+            forgetPausedRuns();
+            openPausedRunsSession({ pendingCount: 0 });
+            screen = await mountPendingSession(pausedRunsId);
+        } else await act(async () => { deliverPausedRunsUpdate(4, 'run-second'); });
+        await pausedRunsNotice(screen).shows(6);
+        await pausedRunsNotice(screen).answer('continue');
+        await waitForHomeGovernance(() => expect(pausedControls).toEqual([['second-root', 'stop'], ['first-root', 'continue']]));
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('keeps a pressed button with the exchange it was pressed for when the next notice takes its place', async () => {
+    heldPausedRoots = ['first-root', 'second-root'];
+    pausedControls.length = 0;
+    forgetPausedRuns();
+    openPausedRunsSession({ pendingCount: 0 });
+    let answerControl = () => {};
+    pausedControlAnswer = new Promise(resolve => { answerControl = resolve; });
+    const screen = await mountPendingSession(pausedRunsId);
+    const { shows, answer } = pausedRunsNotice(screen);
+    try {
+        await shows(7);
+        await answer('stop');
+        await waitForHomeGovernance(() => expect(pausedControls).toEqual([['second-root', 'stop']]));
+        // The stopped row leaves before the Home has answered the press.
+        await act(async () => { deliverPausedRunsUpdate(5, 'run-second'); });
+        await shows(6);
+        await act(async () => { answerControl(); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session.exchange-check-in.continue')?.props.disabled).not.toBe(true));
+        // The late answer belongs to the stopped exchange: this one is still asked about.
+        await shows(6);
+        await answer('continue');
+        await waitForHomeGovernance(() => expect(pausedControls).toEqual([['second-root', 'stop'], ['first-root', 'continue']]));
+    } finally {
+        answerControl();
+        pausedControlAnswer = Promise.resolve();
+        await screen.unmount();
+    }
+});
+
+it('offers a person who may only look no check-in of a Run', async () => {
+    heldPausedRoots = ['first-root'];
+    const { access, accessLevel } = createSessionFixture({ accessLevel: 'view', canApprovePermissions: false });
+    openPausedRunsSession({ access, accessLevel });
+    const before = pendingReadPaths.length;
+    const screen = await mountPendingSession(pausedRunsId);
+    try {
+        await act(async () => { await sync.fetchPendingMessages(pausedRunsId, undefined, { kind: 'execution_run', runId: 'run-first' }); });
+        expect(storage.getState().sessionPending[pausedRunsId]?.messages.map(row => row.localId)).toContain('held-first-root');
+        await flushHookEffects();
+        expect(screen.findAllHostsByTestId('session.exchange-check-in')).toHaveLength(0);
+        // Only the read asked for above: nobody else looks for what this person can't answer.
+        expect(pendingReadPaths.slice(before).filter(path => path.includes('/execution-runs/'))).toHaveLength(1);
+    } finally {
         await screen.unmount();
     }
 });

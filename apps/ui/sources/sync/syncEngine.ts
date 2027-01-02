@@ -113,7 +113,8 @@ import {
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
 import { resolveCanonicalMachineId } from '@/sync/domains/machines/identity/resolveCanonicalMachineId';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
-import { isSessionAccessRecipient } from './engine/sessions/normalizeSessionAccessProjection';
+import { hasSessionAgentInputAccess, isSessionAccessRecipient } from './engine/sessions/normalizeSessionAccessProjection';
+import { readRunningExecutionRunRosterSnapshot } from './runtime/executionRuns/executionRunActivityBus';
 import { readSharedSessionMachineId } from './ops/sessionMachineTarget';
 import { hasUncommittedLocalOutboundProjection } from '@/sync/store/domains/pending';
 import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
@@ -8048,8 +8049,15 @@ class Sync {
                 recipients.set(pending.recipient.runId, pending.recipient);
             }
         }
-        // The Session change hint has no recipient. Refresh the main queue and any Run queues
-        // with locally visible server rows whose settlement may have been missed.
+        // A first message may have come to a running Run while this device was away.
+        const session = storage.getState().sessions[sessionId];
+        if (session && hasSessionAgentInputAccess(session)) {
+            for (const { runId } of readRunningExecutionRunRosterSnapshot({ serverId: scope.serverId, sessionId }).runs) {
+                recipients.set(runId, { kind: 'execution_run', runId });
+            }
+        }
+        // The Session change hint has no recipient. Refresh the main queue, any Run queues with locally
+        // visible server rows whose settlement may have been missed, and those of the known running Runs.
         await this.refreshPendingQueues(sessionId, [undefined, ...recipients.values()], scope);
     }
 
