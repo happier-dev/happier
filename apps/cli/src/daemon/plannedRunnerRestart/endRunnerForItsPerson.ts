@@ -24,6 +24,7 @@ export async function endRunnerForItsPerson(input: Readonly<{
   const { tracked } = input;
   let refusal: PlannedRunnerRestartNotSignaledReason | undefined;
   const result = await input.stopSession(input.sessionId, {
+    keepsAutomaticRecovery: true,
     expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
       processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
     beforeSignalExactTrackedRunner: async () => {

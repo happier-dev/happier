@@ -10,9 +10,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '@/daemon/machine/bootstrapMachineSyncRuntime';
-import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { endRunnerForItsPerson } from '@/daemon/plannedRunnerRestart/endRunnerForItsPerson';
+import type { PendingSessionActivationInput } from '@/daemon/sessions/pendingSessionActivationRecovery';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { keepScopedSessionStoppedByPerson, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
+import * as processCensus from '@/processes/census/processCensus';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
@@ -38,6 +41,12 @@ vi.mock('@/daemon/controlServer', () => ({
     startDaemonControlServer: vi.fn(async () => ({ port: 44322, stop: async () => {} })),
 }));
 
+vi.mock('@/processes/census/processCensus', async importOriginal => {
+    const actual = await importOriginal<typeof processCensus>();
+    return { ...actual, readProcessCensus: vi.fn(actual.readProcessCensus) };
+});
+const readCensus = vi.mocked(processCensus.readProcessCensus);
+
 // A living host's answer comes over its Session socket.
 vi.mock('@/session/transport/rpc/sessionRpc', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/session/transport/rpc/sessionRpc')>(),
@@ -46,8 +55,14 @@ vi.mock('@/session/transport/rpc/sessionRpc', async (importOriginal) => ({
         : { ok: true, capability: 'pending_queue_wake_v1', protocolVersion: 1, method: SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_V1 }),
 }));
 
-const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
-afterEach(() => { envScope.restore(); reloadConfiguration(); vi.restoreAllMocks(); });
+const envScope = createEnvKeyScope([
+    'HAPPIER_HOME_DIR',
+    'HAPPIER_DAEMON_SPAWN_EXISTING_SESSION_WAIT_FOR_EXIT_MS',
+    'HAPPIER_DAEMON_SPAWN_EXISTING_SESSION_WAIT_FOR_EXIT_POLL_INTERVAL_MS',
+    'HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_MS',
+    'HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_POLL_INTERVAL_MS',
+]);
+afterEach(() => { envScope.restore(); reloadConfiguration(); readCensus.mockReset(); vi.restoreAllMocks(); });
 
 const sessionId = 'session-ended-host';
 const machineId = 'machine-ended-host';
@@ -60,14 +75,15 @@ const waiting = { requestId: 'waiting-message', requestedAt: 1050 };
  * starts and its decision about each of them are real, wired as the daemon wires them.
  */
 async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult,
-    endedIsGuests = false, oldPid = 2147482911, endedIsSealed = false, sharedExit = false) {
+    endedIsGuests = false, oldPid = 2147482911, endedIsSealed = false, sharedExit = false,
+    scopedAccountId = 'guest-account') {
     const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
     const { installationId } = await readOrCreateInstallationIdentity();
     const metadata = { ...createTestMetadata({ flavor: 'codex', happyHomeDir: home }), machineId, path: home, host: 'host' };
     // An encrypted guest's Session: this computer keeps only the start their Home signed, and can't read the Session.
-    const messageAccountId = endedIsSealed ? 'guest-account' : accountId;
+    const messageAccountId = endedIsSealed ? scopedAccountId : accountId;
     const attribution = { serverId: 'home', accountId: messageAccountId, machineId, installationId };
     const scopedSessionRequester = { homeServerIdentityId: 'home', sessionKeyDigest: 'c'.repeat(64), attribution,
         start: { v: 1, token: 'signed-start', binding: { serverIdentityId: 'home', accountId: messageAccountId, machineId, installationId,
@@ -109,11 +125,15 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     const consumed: string[] = [];
     let status: 'waiting' | 'failed' | null = sharedExit ? null : 'waiting';
     let request = waiting;
+    let queued = [waiting];
+    const admittedTarget = { homeId: 'home', accountId: messageAccountId, sessionId, machineId, installationId };
     const session = () => createSessionRecordFixture({
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000, archivedAt: null,
         encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
-        pendingCount: status ? 1 : 0, pendingVersion: 1, ...(status ? { pendingActivationAuthorization: { ...request, status, ...(status === 'failed' ? { failureCode: 'runtime_start_failed' } : {}),
-            admittedTarget: { homeId: 'home', accountId: messageAccountId, sessionId, machineId, installationId } } } : {}),
+        pendingCount: queued.length, pendingVersion: 1,
+        ...(status === 'waiting' ? { pendingActivationAuthorization: { ...request, admittedTarget, status } }
+            : status === 'failed' ? { pendingActivationAuthorization: { ...request, admittedTarget, status, failureCode: 'runtime_start_failed' } }
+            : {}),
     });
     vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         const { pathname } = new URL(String(url));
@@ -151,10 +171,10 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         if (endedIsSealed && pathname === `/v2/sessions/${sessionId}` && !(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER in (options?.headers ?? {}))) return { status: 404, data: { error: 'Session not found' } };
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: session(),
             ...(endedIsSealed ? { accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } : {}) }) };
-        if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pendingVersion: 1, pending: status ? [{
-            localId: request.requestId, messageRole: 'user', status: 'queued', deliveryStatus: { status: 'queued' }, authorAccountId: accountId,
-            startAskedByOwner: true, requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 1050, updatedAt: 1050,
-            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on.' } } } }] : [] } };
+        if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pendingVersion: 1, pending: queued.map(message => ({
+            localId: message.requestId, messageRole: 'user', status: 'queued', deliveryStatus: { status: 'queued' }, authorAccountId: messageAccountId, personMessageAt: message.requestedAt,
+            startAskedByOwner: true, requestedAction: { v: 1, kind: 'enqueue' }, createdAt: message.requestedAt, updatedAt: message.requestedAt,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on.' } } } })) } };
         throw new Error(`Unexpected Home read: ${pathname}`);
     });
     const refusals: unknown[] = [];
@@ -170,6 +190,8 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: 'home', machineId });
     const starts: SpawnSessionOptions[] = [];
     const guestReads: string[] = [];
+    const resumeAttempts: SpawnSessionResult[] = [];
+    let activateMessage: ((hint: PendingSessionActivationInput) => void | Promise<void>) | undefined;
     let recoverAfterAccessReset: (() => void | Promise<void>) | undefined;
     // The daemon's machine connection; only its socket to the Home is replaced.
     const machine = await bootstrapMachineSyncRuntime({
@@ -179,7 +201,10 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         createConnectedApiMachine: () => ({ ...createApiMachineTransportFixture(), connect: () => {},
             setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }), registerLiveStreamRelayRoutes: () => {},
             listPendingRequesterSessionBootstraps: async () => [], listWaitingGuestStarts: async () => [],
-            onPendingSessionActivationHint: () => () => {},
+            onPendingSessionActivationHint: (activate: NonNullable<typeof activateMessage>) => {
+                activateMessage = activate;
+                return () => {};
+            },
             onSessionAccessReset: (recover: () => void | Promise<void>) => {
                 recoverAfterAccessReset = recover;
                 return () => {};
@@ -195,7 +220,9 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
             // While a host lives, the daemon itself answers "already running" and refreshes what it keeps about that host.
             const id = options.existingSessionId ?? options.scopedSessionReopen?.sessionId;
             if ([...tracked.values()].some(runner => runner.happySessionId === id)) {
-                return await runtime.spawnSessionForInternalResume(options, pendingActivation);
+                const result = await runtime.spawnSessionForInternalResume(options, pendingActivation);
+                resumeAttempts.push(result);
+                return result;
             }
             if (sharedExit && id) {
                 const authorization = options.spawnActionContext?.externalActionExecutionAuthorization;
@@ -231,7 +258,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
         connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
     });
-    const plannedRestarts = new Set<string>();
+    const plannedRestarts = new Set<SessionTrackingKey>();
     let shuttingDown = false;
     const checks = vi.fn((...ended: Parameters<typeof machine.recoverWaitingSessionStart>) => machine.recoverWaitingSessionStart(...ended));
     const custody = createDaemonSessionMutationCustody({ credentials });
@@ -254,18 +281,21 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     });
     connected = true;
     return {
-        runtime, tracked, oldHost, starts, checks, refusals, guestReads, consumed,
+        runtime, tracked, oldHost, starts, checks, refusals, guestReads, consumed, resumeAttempts,
+        activateMessage: async (message: typeof waiting) =>
+            await activateMessage!({ ...message, sessionId, source: 'live', pendingVersion: 1, target: admittedTarget }),
         reconnectReading: reconnectReading.promise, finishReconnectRead: () => finishReconnectRead.resolve(),
         recoverAfterReconnect: async () => { holdingReconnectRead = true; await recoverAfterAccessReset!(); },
         /** The Home names the waiting message again, as it does each time a host connects. */
         messageNamedAgain: async () => await machine.recoverWaitingSessionStart(sessionId),
-        messageTaken: () => { status = null; },
-        messageSent: (next: typeof waiting) => { request = next; status = 'waiting'; },
+        messageTaken: () => { status = null; return queued.splice(0); },
+        messageSent: (next: typeof waiting) => { request = next; status = 'waiting'; queued = [next]; },
+        queueMessage: (next: typeof waiting) => { queued.push(next); },
         planRestart: (runner: TrackedSession) => { plannedRestarts.add(runner.trackingKey); },
         shutDown: () => { shuttingDown = true; },
         /** A Session's process that ends by itself, as after a sign-in refused for good. */
-        end: async (runner: TrackedSession) => {
-            await runtime.onChildExited(runner.pid, { reason: 'process-exited', code: 0, signal: null });
+        end: async (runner: TrackedSession, code = 0) => {
+            await runtime.onChildExited(runner.pid, { reason: 'process-exited', code, signal: null });
         },
         async close() {
             await runtime.stopControlServer();
@@ -275,6 +305,102 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         },
     };
 }
+
+// The OS acknowledges the signal but keeps the old process live until its exit is reported.
+function keepRunnerAliveUntilExit(pid: number) {
+    const signaled = createDeferred<void>();
+    let alive = true;
+    const osKill = process.kill.bind(process);
+    vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+        if (target !== pid) return osKill(target, signal);
+        if (!alive) throw Object.assign(new Error('Process exited'), { code: 'ESRCH' });
+        if (signal && signal !== '0') signaled.resolve();
+        return true;
+    });
+    const nativeCensus = readCensus.getMockImplementation()!;
+    readCensus.mockImplementation(async input => {
+        const snapshot = await nativeCensus(input);
+        if (!alive || snapshot.status !== 'ok' || (input.pids && !input.pids.includes(pid))) return snapshot;
+        return { ...snapshot, rows: [...snapshot.rows, {
+            pid, ppid: process.pid, start: { startTimeMs: 1000 }, name: 'session-runner',
+            principal: snapshot.rows.find(row => row.pid === process.pid)?.principal ?? null,
+            memory: null, cpuTimeUs: null, state: 'sleeping',
+        }] };
+    });
+    return { signaled: signaled.promise, exit: () => { alive = false; } };
+}
+
+it.each([
+    { person: 'guest', owner: 'guest-account', timing: 'after both waits', exitCode: 0 },
+    { person: 'owner', owner: accountId, timing: 'after both waits', exitCode: 1 },
+    { person: 'guest', owner: 'guest-account', timing: 'while refresh waits', exitCode: 0 },
+    { person: 'owner', owner: accountId, timing: 'before the Home accepts the message', exitCode: 0 },
+])('starts one host for the $person when the old runner exits $timing (code $exitCode)', async ({ owner, timing, exitCode }) => {
+    envScope.patch({
+        HAPPIER_DAEMON_SPAWN_EXISTING_SESSION_WAIT_FOR_EXIT_MS: '30',
+        HAPPIER_DAEMON_SPAWN_EXISTING_SESSION_WAIT_FOR_EXIT_POLL_INTERVAL_MS: '10',
+        HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_MS: '150',
+        HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_POLL_INTERVAL_MS: '10',
+    });
+    const pid = 2147482911;
+    const runner = keepRunnerAliveUntilExit(pid);
+    let daemon: Awaited<ReturnType<typeof daemonWithWorkingHost>>;
+    const delivered: Array<typeof waiting> = [];
+    let replacement: TrackedSession | undefined;
+    daemon = await daemonWithWorkingHost((_options, host) => {
+        replacement = host(pid + 1);
+        // The Agent process takes the Home's queued rows before it replies.
+        delivered.push(...daemon.messageTaken());
+        return { type: 'success', sessionId };
+    }, false, pid, true, false, owner);
+    daemon.messageTaken();
+    const replacing = endRunnerForItsPerson({ sessionId, tracked: daemon.oldHost, stopSession: daemon.runtime.stopSession,
+        readLiveWork: async () => ({ session: 'settled', input: 'settled', agents: 'settled', attention: 'settled',
+            nativeRuntimeActivity: 'settled', settledAt: 1 }),
+    });
+    try {
+        await Promise.race([runner.signaled, replacing.then(() => { throw new Error('Refresh completed without signaling'); })]);
+        expect(daemon.oldHost.stopRequestedAtMs).toBeDefined();
+        const later = { requestId: 'later-message', requestedAt: 2050 };
+        const acceptMessages = () => {
+            daemon.messageSent(waiting);
+            daemon.queueMessage(later);
+        };
+        const exitsBeforeSend = timing === 'before the Home accepts the message';
+        if (!exitsBeforeSend) acceptMessages();
+        if (timing === 'after both waits') {
+            await daemon.activateMessage(waiting);
+            expect(daemon.resumeAttempts).toMatchObject([{ type: 'success', sessionId }]);
+            await expect(replacing).resolves.toMatchObject({ signaled: true, completion: { ok: false,
+                status: 'stop_failed', diagnostics: { stopStatus: 'incomplete' } } });
+        }
+        expect(daemon.starts).toEqual([]);
+        expect([...daemon.tracked.values()]).toEqual([daemon.oldHost]);
+        expect(daemon.checks).not.toHaveBeenCalled();
+        runner.exit();
+        await daemon.end(daemon.oldHost, exitCode);
+        await replacing;
+        await vi.waitFor(() => expect(daemon.checks).toHaveBeenCalledWith(sessionId, undefined));
+        await Promise.all(daemon.checks.mock.results.map(result => result.value));
+        if (exitsBeforeSend) {
+            expect(daemon.starts).toEqual([]);
+            acceptMessages();
+            await daemon.activateMessage(waiting);
+        }
+        expect(daemon.starts).toMatchObject([{
+            scopedSessionReopen: { waitingMessageId: waiting.requestId, requester: { attribution: { accountId: owner } } },
+        }]);
+        expect(delivered).toEqual([waiting, later]);
+        expect([...daemon.tracked.values()]).toEqual([replacement]);
+        await daemon.messageNamedAgain();
+        expect(daemon.starts).toHaveLength(1);
+        expect(daemon.refusals).toEqual([]);
+    } finally {
+        runner.exit();
+        await replacing;
+        await daemon.close();
+    }
+}, 20_000);
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 500));
 
