@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
@@ -88,10 +89,12 @@ describe('connected-account visibility on authenticated Turn reads', () => {
             const snapshot = await app.inject({ method: 'GET', url: `${base}/messages?afterSeq=0&projection=externalShareableV1`, headers: requestHeaders });
             expect(list.statusCode, list.body).toBe(200);
             expect(snapshot.statusCode, snapshot.body).toBe(200);
-            const turns = list.json().turns;
-            expect(turns).toMatchObject([{ turnId, status: 'failed',
+            const turns = list.json<{ turns: SessionTurnV1[] }>().turns;
+            expect(turns).toMatchObject([{ turnId, turnNumber: 1, status: 'failed',
                 lastRuntimeIssue: { code: 'answer_failed_for_now', occurredAt: issue.occurredAt } }]);
-            expect(snapshot.json().externalShareableSnapshot.turns).toEqual(turns);
+            expect(snapshot.json().externalShareableSnapshot.turns).toEqual(turns.map(({ turnNumber: _number, ...turn }) => turn));
+            expect(list.body).not.toContain(connectedService.profileId);
+            expect(list.body).not.toContain(connectedService.groupId);
             expect(snapshot.body).not.toContain(connectedService.profileId);
             expect(snapshot.body).not.toContain(connectedService.groupId);
         } finally { await app.close(); }
