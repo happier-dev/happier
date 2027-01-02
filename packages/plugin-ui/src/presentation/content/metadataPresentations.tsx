@@ -19,6 +19,7 @@ import { resolveHappierViewportClass } from '../layout/viewportClass.js';
 import { resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
+import { HAPPIER_BALANCED_TEXT_WRAP } from '../text/balancedTextWrap.js';
 
 /** One purchase, receipt or plan fact (`leaders`, `compare`) or one priced line (`prices`). */
 export type HappierMetadataFact = Readonly<{
@@ -72,6 +73,8 @@ export const HAPPIER_METADATA_LEADER_METRICS = Object.freeze({
     // A phone's columns still hold "self-host" and "unlimited" whole on the mono meta face.
     phone: Object.freeze([72, 80] as const),
   }),
+  /** The mono meta face's advance. Values longer than their column ("20 Min./Monat") widen it, for every row alike. */
+  compareCharacterEm: 0.6,
   compareHeaderGapPx: HAPPIER_SPACE_STEPS.s6,
   /** An unchanged compare row steps back so the changes lead. */
   unchangedOpacity: 0.7,
@@ -119,6 +122,7 @@ function useFactText(theme: HappierUiTheme) {
   const fontSize = typeof meta.fontSize === 'number' ? meta.fontSize : 12;
   return {
     ...meta,
+    fontSize,
     letterSpacing: fontSize * HAPPIER_METADATA_LEADER_METRICS.letterSpacingEm,
     ...(fontFamily ? { fontFamily } : {}),
   };
@@ -232,10 +236,17 @@ export function HappierMetadataCompare(
     useOptionalHappierUiPalette(props.theme) ??
     resolveHappierUiPalette(props.theme);
   const window = useWindowDimensions();
-  const [nowWidth, withWidth] =
+  const [nowMinWidth, withMinWidth] =
     resolveHappierViewportClass(window) === 'compact'
       ? HAPPIER_METADATA_LEADER_METRICS.compareColumnsPx.phone
       : HAPPIER_METADATA_LEADER_METRICS.compareColumnsPx.wide;
+  const characterPx = text.fontSize * HAPPIER_METADATA_LEADER_METRICS.compareCharacterEm;
+  const nowWidth = Math.ceil(
+    Math.max(nowMinWidth, ...props.entries.map((entry) => entry.value.length * characterPx)),
+  );
+  const withWidth = Math.ceil(
+    Math.max(withMinWidth, ...props.entries.map((entry) => (entry.nextValue ?? entry.value).length * characterPx)),
+  );
   const { colors } = props.theme;
   const [nowLabel, withLabel] = props.columns;
   const changedFill = palette.pageTabSelected ?? palette.navigationSelected;
@@ -253,15 +264,16 @@ export function HappierMetadataCompare(
           </HappierText>
         ) : null}
         {/* Only a heading stands before the first head, so it takes the rest of that room: a head longer than its
-            column reads whole, its right edge still on the column's. */}
+            column reads whole (on two lines where a phone needs them), its right edge still on the column's. */}
         <HappierText
-          numberOfLines={1}
+          numberOfLines={2}
           style={{
             ...headerText,
             color: colors.mutedText,
             flex: 1,
             minWidth: nowWidth,
             textAlign: 'right',
+            ...HAPPIER_BALANCED_TEXT_WRAP,
           }}
         >
           {nowLabel}
@@ -296,7 +308,7 @@ export function HappierMetadataCompare(
             {glyphs ? <Glyph glyph={entry.glyph} /> : null}
             <HappierText
               numberOfLines={1}
-              style={{ ...text, color: colors.mutedText, flexShrink: 0 }}
+              style={{ ...text, color: colors.mutedText, flexShrink: 1 }}
             >
               {entry.label}
             </HappierText>
@@ -308,12 +320,13 @@ export function HappierMetadataCompare(
                 ...text,
                 color: colors.mutedText,
                 width: nowWidth,
+                flexShrink: 0,
                 textAlign: 'right',
               }}
             >
               {entry.value}
             </HappierText>
-            <View style={{ width: withWidth, alignItems: 'flex-end' }}>
+            <View style={{ width: withWidth, flexShrink: 0, alignItems: 'flex-end' }}>
               {changed ? (
                 <View
                   testID={entry.testID === undefined ? undefined : `${entry.testID}:changed`}

@@ -113,6 +113,30 @@ describe('metadata presentations', () => {
     );
   });
 
+  it('widens both compare columns for a long value, the same on every row', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierMetadata
+        presentation="compare"
+        theme={theme}
+        columns={['Jetzt', 'Mit Plus']}
+        entries={[
+          { label: 'Server', value: '3', nextValue: 'extern gehostete Server', testID: 'servers' },
+          { label: 'Sprache', value: '60 Minuten pro Monat', nextValue: '20 Minuten pro Monat', testID: 'voice' },
+          { label: 'Uptime-Checks', value: '25', nextValue: '5', testID: 'checks' },
+        ]}
+      />,
+    );
+    onTestFinished(() => view.unmount());
+    const widths = (testID: string) => [...rowOf(view.container, testID).children].slice(-2)
+      .map((cell) => Number.parseFloat(getComputedStyle(cell).width));
+    const [now, next] = widths('checks');
+    // 20 and 23 characters of a 12 px mono face need more than the resting 96 and 112 px.
+    expect(now).toBeGreaterThan(130);
+    expect(next).toBeGreaterThan(150);
+    expect(widths('servers')).toEqual([now, next]);
+    expect(widths('voice')).toEqual([now, next]);
+  });
+
   it('names what a compare is about on its heads line, and tints a leader value that needs the reader', () => {
     const view = mountThroughReactNativeWeb(
       <>
