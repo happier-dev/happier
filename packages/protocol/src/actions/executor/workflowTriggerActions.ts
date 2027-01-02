@@ -3022,7 +3022,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...dispatchSettings(input), ...arming,
         }, row.enabled, false, current.storedContext, caller, fixedEnvironments(prepared, mergedContext, scope?.sessionId), undefined,
           retainedProject === undefined ? sourcePlacement ?? 'action_invocation' : undefined);
-        return writeResult(committed, triggerId, false, prepared, caller);
+        const receipt = await writeResult(committed, triggerId, false, prepared, caller);
+        return alreadySaved ? receipt : { ...receipt, createdByRequest: true as const };
       }
       if (scheduleConsent) refuse('approval_required');
       if (incompatibleScheduleSet) {
@@ -3071,7 +3072,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }),
           ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
             ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment, input.armingCustody === undefined ? fixedTargets : undefined, hostedPush ? 'hosted_deploy_on_push' : sourcePlacement);
-      return writeResult(row, triggerId, false, prepared, caller);
+      return { ...await writeResult(row, triggerId, false, prepared, caller), createdByRequest: true as const };
     },
     update: async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller, options?: Readonly<{
       scope?: AdmittedSessionWrite;

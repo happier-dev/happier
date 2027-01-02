@@ -15,7 +15,9 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionRes
 import { resolveInputOptions } from '../../inputs/inputOptions.js';
 import { ActionDefinitionSummaryV1Schema } from '../actionDefinitionV1.js';
 import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
-import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
+import { getActionSpec } from '../actionSpecs.js';
+import { projectSessionAllowedOutcome } from './sessionAllowedOutcome.js';
 import type { ActionExecutorDeps } from './types.js';
 import { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { workflowDefinitionAgentCaller } from '../../workflows/workflowDefinition.testkit.js';
@@ -1055,7 +1057,7 @@ describe('shared workflow definition create', () => {
     const store: WorkflowDefinitionArtifactOperations = {
       read: async () => artifact,
       // Home answers a repeated id with the row it already holds and writes nothing.
-      create: async ({ savedBy, ...input }) => ({ acknowledged: artifact ??= { artifactId: input.artifactId, header: input.header, body: input.body,
+      create: async ({ savedBy, ...input }) => ({ created: artifact === null, acknowledged: artifact ??= { artifactId: input.artifactId, header: input.header, body: input.body,
         ...(savedBy ? { provenance: { savedBy }, readerAccountMode: 'plain', bodyWrittenBy: savedBy.accountId } : {}),
         ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } } }),
       update: async ({ savedBy, ...input }) => {
@@ -1081,8 +1083,12 @@ describe('shared workflow definition create', () => {
     expect((await store.read(definitionId))?.provenance).toEqual({ savedBy: { kind: 'person', accountId: 'account-person' } });
     expect((await store.read(definitionId))?.header).toMatchObject({ previewSteps: ['Review'] });
     expect((await store.read(definitionId))?.header).not.toHaveProperty('savedBy');
-    await expect(actions.create(input, undefined, { ...workflowDefinitionAgentCaller(definition), runtimeAccountId: 'account-agent' }))
-      .resolves.toMatchObject({ savedBy: { kind: 'person', accountId: 'account-person' } });
+    const replay = await actions.create(input, undefined, { ...workflowDefinitionAgentCaller(definition), runtimeAccountId: 'account-agent' });
+    expect(replay).toMatchObject({ savedBy: { kind: 'person', accountId: 'account-person' } });
+    const spec = getActionSpec(WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1);
+    expect([created, replay].map(result => projectSessionAllowedOutcome(spec, {
+      ok: true, allowedInSession: true, result: spec.outputSchema!.parse(result),
+    }, input))).toEqual(['done', undefined]);
     // Another Workflow under the used id was not saved, so the answer may not claim it was.
     await expect(actions.create({ ...input, metadata: { title: 'Another Workflow' } }, undefined, person))
       .rejects.toMatchObject({ code: 'currentness_conflict' });

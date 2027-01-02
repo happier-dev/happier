@@ -108,9 +108,9 @@ export type WorkflowDefinitionArtifactOperations = Readonly<{
     coverage?: 'complete' | 'partial';
     kindCoverage?: ArtifactKindCoverageV1;
   }>>;
-  create: (input: Readonly<{ artifactId: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; includeAcknowledgedContent?: boolean }>) =>
+  create: (input: Readonly<{ artifactId: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; includeAcknowledgedContent?: boolean; includeCreationReceipt?: true }>) =>
     /** `acknowledged` is the row Home holds under this id: the new one, or the one a repeated create found. */
-    Promise<Readonly<{ acknowledged?: WorkflowDefinitionArtifactReadResult }> | void>;
+    Promise<Readonly<{ acknowledged?: WorkflowDefinitionArtifactReadResult; created?: boolean }> | void>;
   update: (input: Readonly<{ artifactId: string; expectedRevision: WorkflowArtifactRevisionV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<
     Readonly<{ ok: true; revision: WorkflowArtifactRevisionV1 }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
   delete: (artifactId: string, options?: Readonly<{ expectedRevision?: WorkflowArtifactRevisionV1; signal?: AbortSignal; onTransportIssued?: () => void }>) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
@@ -850,11 +850,14 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const conflict = () => Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
       let failure: { error: unknown } | undefined;
       let committed: WorkflowDefinitionArtifactReadResult | null | undefined;
+      let createdByRequest = false;
       try {
-        committed = (await params.artifactStore.create({ artifactId: definitionId, ...(input.owner ? { owner: input.owner } : {}),
+        const creation = await params.artifactStore.create({ artifactId: definitionId, ...(input.owner ? { owner: input.owner } : {}),
           header: header(definitionId, initialRevision, input.metadata, definition),
           body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller),
-          includeAcknowledgedContent: true }))?.acknowledged;
+          includeAcknowledgedContent: true, includeCreationReceipt: true });
+        committed = creation?.acknowledged;
+        createdByRequest = creation?.created === true;
       } catch (error) {
         if (isActionExecuteFailure(error) && error.effectAttempted === false) throw error;
         failure = { error };
@@ -873,7 +876,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const existing = parseReadArtifact(definitionId, committed);
       if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
         || !sameStrictJsonValue(existing.metadata, input.metadata)) throw conflict();
-      const accepted = receipt(existing);
+      const accepted = { ...receipt(existing), ...(createdByRequest ? { createdByRequest: true as const } : {}) };
       if (input.schedule) {
         try {
           await saveWorkflowSchedule?.({ ...input.schedule, definitionId,

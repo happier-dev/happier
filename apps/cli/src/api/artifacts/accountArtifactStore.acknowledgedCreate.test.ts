@@ -117,29 +117,33 @@ describe('acknowledged Account Artifact creation', () => {
       expect(`${target.pathname}${target.search}`).toBe(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
       return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture({ mode }), ...recipients.get(actorAccountId) } };
     });
-    const committed = new Map<string, unknown>();
+    const committed = new Map<string, Record<string, unknown>>();
     mockPost.mockImplementation(async (_url: string, wire: unknown) => {
       const write = readCarrierMutation(wire);
       const artifactId = String(write.id);
       expect(artifactIdScopeMatchesAccountV1({ artifactId, accountId: actorAccountId, idScope: write.idScope })).toBe(true);
       expect(artifactIdScopeMatchesAccountV1({ artifactId, accountId: 'foreign', idScope: write.idScope })).toBe(false);
-      if (!committed.has(artifactId)) committed.set(artifactId, {
+      const created = !committed.has(artifactId);
+      if (created) committed.set(artifactId, {
         ...write, ownerAccountId: actorAccountId, access: 'owner', encryptionMode: mode, publicAudience: 'none',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
       });
-      return { status: 200, data: committed.get(artifactId) };
+      return { status: 200, data: { ...committed.get(artifactId), created } };
     });
-    const input = { creationSource: 'request-identity', includeAcknowledgedContent: true,
+    const input = { creationSource: 'request-identity', includeAcknowledgedContent: true, includeCreationReceipt: true as const,
       header: { title: 'Notes' }, body: 'committed bytes', authorizationHeaders: async () => ({ Authorization: 'Bearer test' }) };
     const first = await store.create(input);
     const retry = await store.create({ ...input, body: 'attempted bytes' });
-    expect(retry).toMatchObject({ artifactId: first.artifactId, acknowledged: { body: 'committed bytes' } });
+    expect(first).toHaveProperty('created', true);
+    expect(retry).toMatchObject({ artifactId: first.artifactId, created: false, acknowledged: { body: 'committed bytes' } });
     expect(committed.size).toBe(1);
     if (mode === 'plain') expect(mockGet).not.toHaveBeenCalled();
 
     actorAccountId = 'another-owner';
-    const other = await storeFor(actorAccountId).create(input);
+    const { includeCreationReceipt: _includeCreationReceipt, ...ordinaryInput } = input;
+    const other = await storeFor(actorAccountId).create(ordinaryInput);
     expect(other.artifactId).not.toBe(first.artifactId);
+    expect(other).not.toHaveProperty('created');
     expect(committed.size).toBe(2);
   });
 

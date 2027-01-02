@@ -51,8 +51,7 @@ export async function prepareSessionCrewRowMetadataEditV1(input: SessionCrewRowE
 export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'create'> & Readonly<{
   create: (input: Omit<Parameters<WorkflowDefinitionArtifactOperations['create']>[0], 'artifactId'> & Readonly<{ artifactId?: string }>) => Promise<Readonly<{
     artifactId: string; revision: WorkflowArtifactRevisionV1;
-    acknowledged?: NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>>;
-  }>>;
+  }> & Exclude<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['create']>>, void>>;
 }>;
 
 export type RoleSourceInventoryV1 = Readonly<{

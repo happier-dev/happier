@@ -2983,6 +2983,14 @@ This is an unpublished 0.3 direct cut without a migration, epoch or adapter.
 The inspected `../0.2` frontier at
 `87aaa83f6b81c92a4ceee5816df2e566ed429bc7` has no Workflow command schema.
 
+## Workflow creation receipts and Session history (unreleased 0.3)
+
+Upgrade Home, the App and computers together. Older strict readers can reject
+successful Workflow definition creation, Store adoption and trigger addition
+receipts that carry `createdByRequest`. When the Home does not confirm a new
+definition or trigger, the successful Action still returns its receipt without
+a Session Allow history entry.
+
 ## Workflow trigger values in Run detail (unreleased 0.3)
 
 The existing `workflow.run.get` Action accepts optional

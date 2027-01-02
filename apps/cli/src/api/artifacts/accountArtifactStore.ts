@@ -70,7 +70,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
   isHostedDeploymentArtifactKindV1, readPlainDeploymentArtifactHeaderKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
-import { artifactReadWithoutCurrentCensusV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactCreateHttpResponseV1Schema, artifactReadWithoutCurrentCensusV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createResourceDataKey, hasResourceContentRoot, openResourceDataKey, withResourceContentRoot, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   requireSavedContentAuthorship, sealOwnResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsResponseV1Schema, ArtifactAccessErrorCodeV1Schema, canWriteArtifactRevisionProvenanceV1, ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactKeyNotHeldReadRefusalV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -665,6 +665,7 @@ type AccountArtifactUpdateResult =
 type AccountArtifactCreateResult = {
   artifactId: string;
   revision: AccountArtifactRevision;
+  created?: boolean;
   acknowledged?: AccountArtifact;
   acknowledgedUpdate?: (input: UpdateInput) => Promise<AccountArtifactUpdateResult>;
 };
@@ -2551,7 +2552,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return census;
   };
   /** One creation body; writeNotice passes the notice id it already derived, so creation never derives it twice. */
-  const create = async (input: ArtifactVersionLocationWriteV1 & Readonly<{ checks?: readonly ReturnedCheckV1[]; includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; versionEnvironmentId?: string; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string, admittedMode?: ConnectedServiceAccountEncryptionMode): Promise<AccountArtifactCreateResult> => {
+  const create = async (input: ArtifactVersionLocationWriteV1 & Readonly<{ checks?: readonly ReturnedCheckV1[]; includeAcknowledgedContent?: boolean; includeCreationReceipt?: true; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; versionEnvironmentId?: string; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string, admittedMode?: ConnectedServiceAccountEncryptionMode): Promise<AccountArtifactCreateResult> => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
       throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
@@ -2745,7 +2746,10 @@ export function createAccountArtifactStore(params: Readonly<{
       prepareRecipients: false,
     }, acknowledgedCodec, undefined, acknowledgedProvenance) : undefined;
     const acknowledgedHome = captureServerHttpBaseUrl();
-    return { artifactId, revision, ...(acknowledged ? { acknowledged } : {}),
+    const creation = input.includeCreationReceipt ? ArtifactCreateHttpResponseV1Schema.shape.created.safeParse(response.data.created) : undefined;
+    return { artifactId, revision,
+      ...(creation?.success && creation.data !== undefined ? { created: creation.data } : {}),
+      ...(acknowledged ? { acknowledged } : {}),
       ...(acknowledgedStored && acknowledgedCodec ? {
         acknowledgedUpdate: (operation: UpdateInput) => runWithServerHttpBaseUrl(acknowledgedHome(), () => update({
           ...operation, authorizationHeaders: operation.authorizationHeaders ?? input.authorizationHeaders,

@@ -1,4 +1,4 @@
-import { WorkflowDefinitionGetResultV1Schema } from './actionsV1.js';
+import { WorkflowDefinitionCreateResultV1Schema } from './actionsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
@@ -30,7 +30,7 @@ export const WorkflowStoreAdoptInputV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export const WorkflowStoreAdoptResultV1Schema = lazyZodSchema(() => z.strictObject({
   definitionId: WorkflowDefinitionIdV1Schema,
-  receipt: z.optional(WorkflowDefinitionGetResultV1Schema),
+  receipt: z.optional(WorkflowDefinitionCreateResultV1Schema),
 }));
 export const WorkflowStoreVersionInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ lineage: RegistryCopyLineageV1Schema, latestVersion: z.string() }),

@@ -314,11 +314,16 @@ const workflowSessionAllowedOutcomes: Partial<Record<WorkflowActionIdV1, PreNorm
       if (receipt.intent !== 'cancelled' || ('run' in receipt && receipt.run.state !== 'cancelled')) return;
       return 'onStop' in receipt && receipt.onStop && receipt.onStop.status !== 'confirmed' ? 'partly' : 'done';
     }),
+  [WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1], receipt => receipt.createdByRequest ? 'done' : undefined),
   [WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1], () => 'done'),
   'workflow.definition.edit': sessionAllowedReceipt(WorkflowActionOutputSchemasV1['workflow.definition.edit'], () => 'done'),
   [WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1], receipt => receipt.postWriteFailure ? 'partly' : 'done'),
+  [WORKFLOW_TRIGGER_ADD_ACTION_ID]: sessionAllowedReceipt(
+    WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_ADD_ACTION_ID], receipt =>
+      receipt.createdByRequest ? projectSavedWorkflowTrigger(receipt) : undefined),
   [WORKFLOW_TRIGGER_UPDATE_ACTION_ID]: sessionAllowedReceipt(
     WorkflowActionOutputSchemasV1[WORKFLOW_TRIGGER_UPDATE_ACTION_ID], projectSavedWorkflowTrigger),
   [WORKFLOW_TRIGGER_REMOVE_ACTION_ID]: sessionAllowedReceipt(

@@ -1207,15 +1207,16 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const createArtifactDocument = async ({ creationSource, artifactId, idScope, owner, header, body, savedBy, source, checks, filing, returned, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactCreateOperation) => {
             assertCurrent();
-            const { artifact: created } = await createArtifactWithHeaderResultViaApi({ ...await artifactParams(), creationSource, artifactId, idScope, owner, signal: operationSignal ?? signal,
+            const { artifact, created } = await createArtifactWithHeaderResultViaApi({ ...await artifactParams(), creationSource, artifactId, idScope, owner, signal: operationSignal ?? signal,
                 header, body, source, checks, filing, returned, memoryDecisionSource, reviewMetadata, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy,
                 addArtifact: (artifact) => {
                     if (canPublish()) storage.getState().addArtifact(artifact);
                 },
             });
-            if (!created?.isDecrypted || created.bodyVersion === undefined) throw artifactContentUnavailable();
-            return { artifactId: created.id, artifact: created,
-                revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
+            if (!artifact?.isDecrypted || artifact.bodyVersion === undefined) throw artifactContentUnavailable();
+            return { artifactId: artifact.id, artifact,
+                revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+                ...(created === undefined ? {} : { created }) };
         };
         const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, checks, filing, returned, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, onBinaryCommitted, signal: operationSignal }: ArtifactUpdateOperation,
             admittedArtifact?: DecryptedArtifact) => {
@@ -1431,11 +1432,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 return bodyCoveragePartial ? { ...page, coverage: 'partial' as const } : page;
             },
             create: async (input: Parameters<RoleArtifactStoreV1['create']>[0]) => {
-                const { artifactId, revision, artifact } = await createArtifactDocument(input);
+                const { artifactId, revision, artifact, created } = await createArtifactDocument(input);
                 const acknowledged = input.includeAcknowledgedContent
                     ? await projectArtifactDocument({ artifact }, { signal: input.signal })
                     : null;
-                return { artifactId, revision, ...(acknowledged ? { acknowledged } : {}) };
+                return { artifactId, revision, ...(input.includeCreationReceipt && created !== undefined ? { created } : {}),
+                    ...(acknowledged ? { acknowledged } : {}) };
             },
             update: updateArtifactDocument,
             delete: async (artifactId, options) => {

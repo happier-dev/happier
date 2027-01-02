@@ -93,20 +93,25 @@ describe('workflow definition Action client through Account Artifact storage', (
 
     it('sends a Team destination on the ordinary Workflow create Action', async () => {
         const owner = { kind: 'team', teamId: 'release-team' } as const;
+        const savedIds = new Set<unknown>();
         home.answer(serverId, 'POST /v1/artifacts', { select: input => {
             if (!input || typeof input !== 'object') throw new Error('Expected Artifact create data');
             const fields: Record<string, unknown> = { ...input };
+            const created = !savedIds.has(fields.id);
+            savedIds.add(fields.id);
             return { body: ArtifactCreateHttpResponseV1Schema.parse({
                 id: fields.id, header: fields.header, body: fields.body, dataEncryptionKey: fields.dataEncryptionKey,
                 owner: fields.owner, ownerDisplayName: 'Release Team', access: 'admin',
-                encryptionMode: 'plain', publicAudience: 'none', created: true,
+                encryptionMode: 'plain', publicAudience: 'none', created,
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
             }) };
         } });
         await expect(createWorkflowDefinition({ definitionId, definition, metadata, owner }))
-            .resolves.toMatchObject({ definitionId, access: 'admin' });
+            .resolves.toMatchObject({ definitionId, access: 'admin', createdByRequest: true });
+        await expect(createWorkflowDefinition({ definitionId, definition, metadata, owner }))
+            .resolves.not.toHaveProperty('createdByRequest');
         const creates = home.requestsFor('/v1/artifacts').filter(request => request.method === 'POST');
-        expect(creates).toHaveLength(1);
+        expect(creates).toHaveLength(2);
         expect(creates[0]?.input).toMatchObject({ id: definitionId, owner });
     });
     it('saves and arms the reviewed Claude workflow without starting a Run or a Session', async () => {

@@ -868,6 +868,7 @@ export type BrokerPermissionWithdrawal = z.output<typeof brokerPermissionWithdra
 
 export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
     set: typeof WorkflowTriggerSetV1Schema;
+    createdByRequest: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     triggerId: zMini.ZodMiniOptional<typeof AutomationTriggerIdSchema>;
     triggerRevision: z.ZodMiniOptional<typeof Revision>;
     managedGithubRepositoryHook: z.ZodMiniOptional<typeof ManagedGithubRepositoryHookSaveResultV1Schema>;
@@ -878,6 +879,7 @@ export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
     brokerPermissionWithdrawal: z.ZodMiniOptional<typeof brokerPermissionWithdrawalSchema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   set: WorkflowTriggerSetV1Schema,
+  createdByRequest: z.optional(z.literal(true)),
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   triggerRevision: z.optional(Revision),
   managedGithubRepositoryHook: z.optional(ManagedGithubRepositoryHookSaveResultV1Schema),

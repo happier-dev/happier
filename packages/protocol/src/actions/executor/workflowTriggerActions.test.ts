@@ -53,6 +53,7 @@ import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, MAX_AUTOMATION_E
 import { markSessionListQueryResultV1 } from '../../sessions/awareness/action.js';
 import { ActionIdSchema } from '../actionIds.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { projectSessionAllowedOutcome } from './sessionAllowedOutcome.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readWorkflowActionOutputSchemaV1 } from '../actionCatalog.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
@@ -8096,6 +8097,23 @@ describe('workflow trigger Automation composition', () => {
         steps: [{ actionId: 'session.status.get', input: { sessionId: 'selected-source-session' } }],
       },
     }]);
+  });
+
+  it('records a new Session trigger without recording its saved receipt again', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      newTriggerId: AutomationTriggerIdSchema.parse('51fc22ab-4c36-4dcf-aa2a-ec3115082cf3'),
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    });
+    const input = { lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'inline' as const, definition }, trigger };
+    const first = await actions.add(input);
+    const replay = await actions.add(input);
+    expect(replay.set.automationId).toBe(first.set.automationId);
+    expect(f.rows.size).toBe(1);
+    const spec = getActionSpec('workflow.trigger.add');
+    expect([first, replay].map(result => projectSessionAllowedOutcome(spec, {
+      ok: true, allowedInSession: true, result: WorkflowTriggerWriteResultV1Schema.parse(result),
+    }, input))).toEqual(['done', undefined]);
   });
 
   it('deletes an empty Session trigger set through the Account Action and strict receipt reader', async () => {

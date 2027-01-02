@@ -1457,7 +1457,9 @@ export const WorkflowDefinitionCreateRequestV1Schema = lazyZodSchema(() => z.str
     })),
   })),
 }));
-export const WorkflowDefinitionCreateResultV1Schema = WorkflowDefinitionGetResultV1Schema;
+export const WorkflowDefinitionCreateResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.extend(WorkflowDefinitionGetResultV1Schema, {
+  createdByRequest: z.optional(z.literal(true)),
+})));
 export const WorkflowDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, expectedRevision: WorkflowArtifactRevisionV1Schema, definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema,
   intendedTriggers: z.optional(z.array(WorkflowIntendedTriggerV1Schema)),
 }));
