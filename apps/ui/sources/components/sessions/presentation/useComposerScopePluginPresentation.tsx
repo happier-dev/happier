@@ -1,6 +1,12 @@
 import * as React from 'react';
 import { resolveComposerAttachmentCatalogRowDescriptor } from '@/components/sessions/composer/composerAttachmentProjection';
 import { executeWorkspaceUiAction, openWorkspaceHrefOrElse } from '@/components/appShell/workspace/workspaceActionRuntime';
+import { useWorkspaceFileNavigationCapabilities } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
+import { readSessionAcceptedWorkspaceRef } from '@/sync/domains/session/sessionAcceptedWorkspace';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { storage } from '@/sync/domains/state/storageStore';
+import { resolveWorkspaceFileResource } from '@/utils/url/openResource';
 import { useRouter } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
 import type { RenderPostedComposerAttachment } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
@@ -710,6 +716,8 @@ export function useComposerScopePluginPresentation(
         return { sizing: input.catalog.display.sizing, renderedContent };
     }, [params.composer, renderComposerSurface]);
     const router = useRouter();
+    const { open: openFile, canOpen: canOpenFile } = useWorkspaceFileOpener();
+    const { phone } = useWorkspaceFileNavigationCapabilities();
     const renderPostedAttachmentSurface = React.useCallback<RenderPostedComposerAttachment>((attachment, source) => {
         const lifetime = params.accountLifetime;
         if (!lifetime || source.serverId !== lifetime.scope.serverId || source.sessionId !== physicalTargetSessionId) return undefined;
@@ -719,6 +727,17 @@ export function useComposerScopePluginPresentation(
             : undefined;
         const resource = attachment.presentation.openFile;
         const onPress = resource && source.canOpenFiles ? () => {
+            // A file of the folder this Session works in opens beside its chat; a phone keeps the Project page.
+            const file = canOpenFile && !phone ? resolveWorkspaceFileResource(resource, lifetime.scope) : null;
+            const state = storage.getState();
+            const session = file ? selectHomeQualifiedSession(state, source.sessionId, lifetime.scope.serverId, lifetime.scope.serverId) : null;
+            if (file?.target.kind === 'project' && session
+                && readSessionAcceptedWorkspaceRef(session, lifetime.scope, state)?.id === file.target.workspaceRefId) {
+                const { target, path, ...place } = file;
+                fireAndForget(openFile({ kind: 'session', sessionId: source.sessionId, serverId: lifetime.scope.serverId, path },
+                    { ...place, rootPath: target.rootPath }), { tag: 'ComposerAttachment.openBesideChat' });
+                return;
+            }
             void executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: { resource } }, href => {
                 fireAndForget(openWorkspaceHrefOrElse(resolveHref(href), () => router.push(href)), { tag: 'ComposerAttachment.openApproval' });
             }, resource.path, lifetime);
@@ -726,7 +745,7 @@ export function useComposerScopePluginPresentation(
         // What was sent does not change, so it says nothing about the computer being away.
         const content = surface ? <PluginSurfaceCompanionContext.Provider value={true}>{surface.renderedContent}</PluginSurfaceCompanionContext.Provider> : null;
         return surface || onPress ? { content, ...(onPress ? { onPress } : {}) } : undefined;
-    }, [attachmentEntriesById, params.accountLifetime, physicalTargetSessionId, renderAttachmentSurface, router]);
+    }, [attachmentEntriesById, canOpenFile, openFile, params.accountLifetime, phone, physicalTargetSessionId, renderAttachmentSurface, router]);
     const resolveAttachmentInteraction = React.useCallback((
         input: ComposerAttachmentPresentationRequest,
     ): ComposerAttachmentRowInteractionPresentation | undefined => {

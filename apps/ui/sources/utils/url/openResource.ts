@@ -14,6 +14,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { requestOpenExternalUrl } from './requestOpenExternalUrl';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -75,7 +76,9 @@ export function resolveWorkspaceFileResource(resource: Extract<PluginUiHostOpenR
   const { id, rootPath, serverId, machineId } = checkout.ref;
   const file = WorkspaceFileOpenInputSchema.safeParse({
     target: { kind: 'project', workspaceRefId: id, serverId, machineId, rootPath },
-    path: resource.path, view: 'view', ...(resource.viewer ? { viewer: resource.viewer } : {}),
+    // A viewer names a file by its full path when its Session works further down in the checkout.
+    path: resolvePathRelativeToRoot({ path: resource.path, root: rootPath, preservePathSpelling: true }) ?? resource.path,
+    view: 'view', ...(resource.viewer ? { viewer: resource.viewer } : {}),
     ...(resource.filePosition ? { filePosition: resource.filePosition } : {}),
   });
   return file.success ? file.data : null;

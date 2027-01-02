@@ -28,7 +28,7 @@ export type WorkspaceFileOpenOrigin = Readonly<{
     focusReturnRef?: FocusReturnRef;
     transcript?: TranscriptJumpHighlightRowIdentity;
 }>;
-export type WorkspaceFileOpenOptions = Readonly<Pick<WorkspaceFileOpenInput, 'anchor' | 'anchorSource' | 'view' | 'blame' | 'changesScope' | 'rootPath'> & {
+export type WorkspaceFileOpenOptions = Readonly<Pick<WorkspaceFileOpenInput, 'anchor' | 'anchorSource' | 'view' | 'viewer' | 'blame' | 'changesScope' | 'rootPath' | 'filePosition'> & {
     intent?: 'preview' | 'pinned' | 'beside';
     present?: boolean;
     find?: z.infer<typeof WorkspaceFindSeedSchema>;
@@ -96,6 +96,8 @@ export function useWorkspaceFileOpener() {
                 ...(options?.anchor ? { anchor: options.anchor } : {}),
                 ...(options?.anchorSource ? { anchorSource: options.anchorSource } : {}),
                 ...(options?.view ? { view: options.view } : {}),
+                ...(options?.viewer ? { viewer: options.viewer } : {}),
+                ...(options?.filePosition ? { filePosition: options.filePosition } : {}),
                 ...(options?.blame === undefined ? {} : { blame: options.blame }),
                 ...(options?.changesScope ? { changesScope: options.changesScope } : {}),
             });
@@ -125,6 +127,8 @@ export function useWorkspaceFileOpener() {
                 ...(options?.anchor ? { anchor: options.anchor } : {}),
                 ...(options?.anchorSource ? { anchorSource: options.anchorSource } : {}),
                 ...(options?.view ? { view: options.view } : {}),
+                ...(options?.viewer ? { viewer: options.viewer } : {}),
+                ...(options?.filePosition ? { filePosition: options.filePosition } : {}),
                 ...(options?.blame === undefined ? {} : { blame: options.blame }),
                 ...(options?.changesScope ? { changesScope: options.changesScope } : {}),
             },

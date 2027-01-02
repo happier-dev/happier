@@ -625,7 +625,7 @@ describe('useComposerScopePluginPresentation', () => {
         function Scope({ children }: React.PropsWithChildren) {
             const [focused, updateFocus] = React.useState(true);
             setFocused = updateFocus;
-            return <FocusReturnProvider><DestinationInstanceHost tabId="composer-focus" ref={{ kind: 'settings', params: {} }} pathname="/settings" focused={focused} visible>
+            return <FocusReturnProvider><DestinationInstanceHost tabId="composer-focus" ref={{ kind: 'settings', params: {} }} pathname="/settings" focused={focused} visible navigation={{ push() {}, replace() {}, back() {} }}>
                 <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>{children}</PluginSurfaceDestinationNavigationBindingProvider>
             </DestinationInstanceHost></FocusReturnProvider>;
         }
