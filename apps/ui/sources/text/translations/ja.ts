@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.ja';
@@ -11552,6 +11553,7 @@ localTailscale: {
       },
 
     planOutput: {
+      sharedSteps: planSharedStepsTranslations['ja'],
       thisChat: 'このチャット',
       chosenAtStart: '開始時に選択',
       chosenAtStartDetail: ({ name }: { name: string }) => `${name}が開始時に選びます`,

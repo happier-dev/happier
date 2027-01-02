@@ -1,6 +1,7 @@
 import type { BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { BoardTaskItems } from '@/components/boards/model/boardTaskItems';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { PlanSharedWorkflowModel } from './planSharedWorkflow';
 import type * as React from 'react';
 import type { PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
 import type { SavedJobTrackerRefusal, TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
@@ -130,6 +131,7 @@ export type PlanCardModel = Readonly<{
     version?: number;
     lead: Readonly<{ mark: React.ReactNode; name: string; helpers?: number }> | null;
     content: PlanCardContent;
+    sharedWorkflow?: PlanSharedWorkflowModel;
     /** The outside tracker address already associated with this Session. */
     outsideEntry?: TriageEntryRefV1;
     tracker?: PlanTrackerCopy;

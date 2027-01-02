@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hans';
@@ -10926,6 +10927,7 @@ export const zhHans: TranslationStructure = {
     },
 
     planOutput: {
+      sharedSteps: planSharedStepsTranslations['zh-Hans'],
       thisChat: '此对话',
       chosenAtStart: '开始时选择',
       chosenAtStartDetail: ({ name }: { name: string }) => `${name} 会在开始时选择一个`,

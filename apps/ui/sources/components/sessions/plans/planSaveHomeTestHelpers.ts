@@ -256,6 +256,7 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
     };
     return {
         offer,
+        switchAccount: (accountId: string) => served.switchAccount('home', accountId),
         taskStore: {
             read: async (key: string) => {
                 const row = rows.get(key);

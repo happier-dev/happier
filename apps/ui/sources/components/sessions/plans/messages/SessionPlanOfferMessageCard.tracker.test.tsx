@@ -2,6 +2,11 @@ import * as React from 'react';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { act } from 'react-test-renderer';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { SessionPlanOfferInputV1Schema, type SessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { setWorkflowBlockName } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
@@ -10,8 +15,17 @@ import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk
 import { buildTriageEntryRouteSegmentV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 as copyAction, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
-import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createTestSessionTranscriptSource, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { PlanCard } from '@/components/sessions/plans/PlanCard';
+import { WorkflowEditorBody } from '@/components/workflows/screens/WorkflowEditorBody';
+import { WorkflowEditorHostScreen } from '@/components/workflows/screens/WorkflowEditorHostScreen';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { PresentedSessionTaskItemsContext, type PresentedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -23,7 +37,8 @@ import { createTestkitCorpusCollections } from '../../../../../../../packages/pl
 import { createExternalTaskSource, externalTaskSourceFixture } from '../../../../../../../packages/plugins/triage/src/corpus/testkit/externalTaskSource.test-support';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../../../../../../../packages/plugins/triage/src/manifest';
 
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module);
 vi.mock('@/components/ui/popover/Popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
@@ -219,26 +234,34 @@ it.each([
 ])('shows a person-facing sentence when the source refuses Start ($error)', async ({ errorCode, error, expected }) => {
     replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, () => ({ errorCode, error }));
     const home = await mountPlanSaveHome({ versioned: true });
-    const screen = await renderWaitingOffer(home);
+    const screen = await renderOffer(home);
     await screen.pressByTestIdAsync('plan-card-start');
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(expected));
     expect(screen.getTextContent()).not.toContain(errorCode);
 });
 
-async function renderWaitingOffer(home: Awaited<ReturnType<typeof mountPlanSaveHome>>) {
+async function renderOffer(
+    home: Awaited<ReturnType<typeof mountPlanSaveHome>>,
+    plan: ReturnType<typeof SessionPlanOfferInputV1Schema.parse>['plan'] = {
+        summary: 'Open the shop', sections: [], tasks: [{ id: 'build', title: 'Build the shop page' }],
+    },
+    answer: Pick<SessionPlanOfferV1, 'status' | 'responseId'> = { status: 'waiting' },
+    access = createSessionAccessFixture(),
+    { waitForStart = true } = {},
+) {
+    const canSendMessages = access.capabilities.submitAgentInput;
     const serverId = home.offer.serverId!;
-    const plan = { summary: 'Open the shop', sections: [], tasks: [{ id: 'build', title: 'Build the shop page' }] };
-    const offer = { offerId: 'shop-work', mode: 'wait', held: true, status: 'waiting', plan } as const;
+    const offer: SessionPlanOfferV1 = { offerId: 'shop-work', mode: 'wait', held: true, plan, ...answer };
     const agentState = AgentStateSchema.parse({ controlledByUser: false, waitingSessionPlanOfferV1: { createdAt: 2, offer } });
-    const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
+    const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState, access });
     storage.getState().applySessions([session]);
     const transcript = createTestSessionTranscriptSource({
         serverId, sessionId: 'lead', agentState, navigate: vi.fn(), interaction: deriveTranscriptInteractionFromSession(session),
     });
     const screen = await renderWithSessionTranscriptSource(<ModalProvider>
-        <SessionPlanOfferMessageCard offer={offer} sessionId="lead" serverId={serverId} canSendMessages />
+        <SessionPlanOfferMessageCard offer={offer} sessionId="lead" serverId={serverId} canSendMessages={canSendMessages} />
     </ModalProvider>, { ...transcript, kind: 'app' });
-    await vi.waitFor(() => expect(screen.findByTestId('plan-card-start')).toBeTruthy());
+    if (waitForStart && answer.status === 'waiting' && canSendMessages && (!plan.sharedWorkflow || access.level === 'owner')) await vi.waitFor(() => expect(screen.findByTestId('plan-card-start')).toBeTruthy());
     return screen;
 }
 
@@ -246,7 +269,7 @@ it('explains an unconfirmed save once when Start cannot save the Tasks', async (
     replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, () => ({ ok: true }));
     const home = await mountPlanSaveHome({ versioned: true });
     home.onNextWrite(() => { throw new TypeError('Connection lost before the save receipt'); });
-    const screen = await renderWaitingOffer(home);
+    const screen = await renderOffer(home);
     await screen.pressByTestIdAsync('plan-card-start');
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.saveUnsureDetail')));
     const heading = t('session.planOutput.saveUnsure');
@@ -262,7 +285,7 @@ it('says the Tasks are saved when Start cannot confirm the lead Take', async () 
     });
     const home = await mountPlanSaveHome({ versioned: true });
     home.loseNextTakeReply();
-    const screen = await renderWaitingOffer(home);
+    const screen = await renderOffer(home);
     await screen.pressByTestIdAsync('plan-card-start');
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.tasksSavedSentence', { count: 1 })));
     expect(screen.getTextContent()).toContain(t('session.planOutput.tasksUnavailable'));
@@ -279,4 +302,318 @@ it('says the Tasks are saved when Start cannot confirm the lead Take', async () 
     await vi.waitFor(() => expect(screen.findByTestId('plan-task-save-check')).toBeNull());
     expect(home.writes).toBe(1);
     expect(responses).toEqual([expect.objectContaining({ decision: 'check_start' })]);
+});
+
+it('starts the card and full-editor edits with the offered conditions, plugin options and saved Tasks', async () => {
+    const starts: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>[] = [];
+    let removed = false;
+    let admittedRun: ReturnType<typeof createWorkflowRunSummaryFixture> | undefined;
+    const runReads: { accountId: string | null; runId: unknown }[] = [];
+    const execution = await createExternalActionAccountHttpBoundary({
+        serverUrl: 'https://plan-save.test', serverIdentityId: 'srv_plan_save', accountId: 'owner',
+        machineId: 'origin-computer', sessionId: 'lead', actionId: 'workflow.run.start', tokenEpoch: 0,
+        execute: (input, { target }) => {
+            expect(target).toMatchObject({ machineId: 'origin-computer',
+                project: { machineId: 'origin-computer', directory: '/origin/project' } });
+            const start = WorkflowRunStartRequestV1Schema.parse(input);
+            starts.push(start);
+            admittedRun = createWorkflowRunSummaryFixture({
+                id: start.runId, ownerAccountId: 'owner', origin: { kind: 'direct', originSessionId: 'lead' },
+            });
+            return { admission: 'created', run: admittedRun };
+        },
+    });
+    const origin = createSessionFixture({ id: 'lead' });
+    const home = await mountPlanSaveHome({ versioned: true, readSession: async () => Response.json(createPlainSessionByIdResponseFixture({
+        ...origin, metadata: { ...origin.metadata!, machineId: 'origin-computer', path: '/origin/project' },
+    })), route: async ({ url, method, headers, body, accountId }) => {
+        if (url.pathname === '/v1/features') {
+            return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+        }
+        if (url.pathname === '/v1/machines/read-batch') {
+            return createMachineReadBatchResponseFixture(body,
+                id => id === execution.machine.id ? execution.projectMachineRow({ headers }) : null);
+        }
+        if (url.pathname === '/v3/automations/runs/workflow-storage'
+            && body && typeof body === 'object' && 'operation' in body && body.operation === 'get' && 'runId' in body) {
+            runReads.push({ accountId, runId: body.runId });
+            if (accountId === 'owner' && !removed && admittedRun && admittedRun.id === body.runId) {
+                const run = admittedRun;
+                const fixture = await createWorkflowRunListStorageFixture({
+                    runs: [run],
+                    definition: createWorkflowDefinitionFixture({
+                        blocks: [{ kind: 'wait', id: 'open', document: { text: 'Open the shop', references: [], attachments: [] } }],
+                    }),
+                });
+                return Response.json({ run, acceptedEnvelope: fixture.acceptedEnvelopesByRunId[run.id],
+                    keyCensus: fixture.keyCensusByRunId[run.id], checkpointEnvelope: null, resultEnvelope: null });
+            }
+            return Response.json({ error: 'run_not_found' }, { status: 404 });
+        }
+        return await execution.handle(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }) ?? undefined;
+    } });
+    const machine = execution.machineProjection;
+    storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [home.offer.serverId!]: [machine] } });
+    const answers: unknown[] = [];
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => {
+        answers.push(params);
+        return { ok: true };
+    });
+
+    const pieces = Array.from({ length: 8 }, (_, index) => ({ id: `part-${index + 1}`, title: `Part ${index + 1}` }));
+    const plugin = { kind: 'action', id: 'plugin', actionId: 'plugin:example/check', input: {
+        options: { kind: 'literal', value: { checks: { strict: true, exclude: ['fixtures'] } } },
+    } };
+    const plan = SessionPlanOfferInputV1Schema.parse({ mode: 'wait', plan: {
+        summary: 'Repair the parts', sections: [], tasks: pieces, sharedWorkflow: {
+            version: 1, inputs: [{ name: 'pieces', valueType: 'json', required: false, default: pieces }], defaults: {},
+            blocks: [{ kind: 'loop', id: 'pieces', repetition: {
+                kind: 'items', items: { kind: 'input', name: 'pieces' }, execution: 'sequential', failurePolicy: 'fail_stop',
+            }, body: [
+                { kind: 'group', id: 'test', name: 'Test', body: [plugin] },
+                { kind: 'step', id: 'review', name: 'Second look', document: { text: 'Review the patch', references: [], attachments: [] },
+                    input: [], result: { kind: 'text' }, onlyWhen: { kind: 'any', conditions: ['part-2', 'part-7'].map(value => ({
+                        kind: 'compare', operator: 'eq', left: { kind: 'item', field: 'value', path: ['id'] }, right: { kind: 'literal', value },
+                    })) } },
+            ] }, { kind: 'group', id: 'publish', name: 'Publish', body: [{ ...plugin, id: 'publish-action' }] }],
+        },
+    } }).plan;
+    const screen = await renderOffer(home, plan);
+    const card = () => (screen.findByType(PlanCard).props as React.ComponentProps<typeof PlanCard>).model.sharedWorkflow!;
+    expect.soft((screen.findByType(PlanCard).props as React.ComponentProps<typeof PlanCard>).model.renderStepAgentPicker).toBeUndefined();
+    expect(card().rows[1]?.when).toEqual({ kind: 'pieces', pieces: [pieces[1], pieces[6]] });
+    await act(async () => card().onEdit?.({ kind: 'rename', blockId: 'test', name: 'Test fixtures' }));
+    push.mockClear();
+    await act(async () => card().onOpenAsWorkflow?.());
+    const route = push.mock.lastCall?.[0];
+    const definitionDraftSeedId: string = route.params.definitionDraftSeedId;
+    const editor = await renderScreen(<AppPaneProvider><ModalProvider>
+        <WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} />
+    </ModalProvider></AppPaneProvider>);
+    const body = () => editor.findByType(WorkflowEditorBody).props as React.ComponentProps<typeof WorkflowEditorBody>;
+    await vi.waitFor(() => expect(body().draftStore.get().blocks[0]).toMatchObject({ body: [{ name: 'Test fixtures' }, { name: 'Second look' }] }));
+    await act(async () => body().onChange(setWorkflowBlockName(body().draftStore.get(), 'review', 'Check again')));
+    await act(async () => body().onChange(setWorkflowBlockName(body().draftStore.get(), 'publish', 'Publish the result')));
+    expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current ?? false).toBe(false);
+    await editor.unmount();
+    expect(card().rows.map(({ name }) => name)).toEqual(['Test fixtures', 'Check again']);
+    expect(card().after.map(({ name }) => name)).toEqual(['Publish the result']);
+    expect(starts).toHaveLength(0);
+
+    await screen.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    expect(starts[0]?.onComplete).toEqual({ kind: 'originating_session' });
+    expect(starts[0]?.source).toMatchObject({ kind: 'inline', definition: { blocks: [{ body: [
+        { name: 'Test fixtures', body: [plugin] },
+        { name: 'Check again', onlyWhen: { kind: 'any', conditions: [
+            { right: { value: 'part-2' } }, { right: { value: 'part-7' } },
+        ] } },
+    ] }, { id: 'publish', name: 'Publish the result' }] } });
+    const runPieces = starts[0]?.inputs?.pieces;
+    expect(runPieces).toEqual(pieces.map(piece => ({ ...piece, task: { taskId: expect.any(String) } })));
+    if (!Array.isArray(runPieces)) throw new Error('Expected the offered pieces as Run inputs');
+    for (const piece of runPieces) {
+        if (!isJsonObject(piece) || !isJsonObject(piece.task) || typeof piece.task.taskId !== 'string') {
+            throw new Error('Expected a saved Task link for each piece');
+        }
+        expect(home.task(piece.task.taskId).title).toEqual(piece.title);
+    }
+
+    const run = admittedRun;
+    if (!run) throw new Error('Expected the Home to create the Run');
+    expect(run.ownerAccountId).toBe('owner');
+    expect(answers).toContainEqual(expect.objectContaining({ decision: 'start', responseId: run.id }));
+    const settled = { status: 'started', responseId: run.id } as const;
+    await screen.unmount();
+    const ownerCard = await renderOffer(home, plan, settled);
+    await vi.waitFor(() => expect(ownerCard.findByTestId('plan-card-shared-open-run')).toBeTruthy());
+    await ownerCard.unmount();
+
+    await home.switchAccount('another-account');
+    const guestWaiting = await renderOffer(home, plan, { status: 'waiting' }, createSessionAccessFixture('edit'));
+    await vi.waitFor(() => expect(guestWaiting.findByTestId('plan-card-shared-open-workflow')).toBeTruthy());
+    expect.soft(Boolean(guestWaiting.findByTestId('plan-card-start'))).toBe(false);
+    await guestWaiting.unmount();
+    for (const [index, access] of (['edit', 'view'] as const).entries()) {
+        const recipient = await renderOffer(home, plan, settled, createSessionAccessFixture(access));
+        await vi.waitFor(() => expect(runReads.filter(read => read.accountId === 'another-account')).toEqual(
+            Array.from({ length: index + 1 }, () => ({ accountId: 'another-account', runId: run.id })),
+        ));
+        await expectMissingRun(recipient, access === 'edit');
+        await recipient.unmount();
+    }
+
+    removed = true;
+    await home.switchAccount('owner');
+    const afterRemoval = await renderOffer(home, plan, settled);
+    await expectMissingRun(afterRemoval, true);
+    expect(starts).toHaveLength(1);
+    expect(answers).toHaveLength(2);
+});
+
+const missingRunMessage = "Its Run can't be found here. It may have been deleted, or it never started.";
+
+async function expectMissingRun(screen: Awaited<ReturnType<typeof renderOffer>>, canUseAgain: boolean) {
+    await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain(missingRunMessage);
+        expect(screen.findByTestId('plan-card-retry')).toBeNull();
+        expect(screen.findByTestId('plan-card-shared-open-run')).toBeNull();
+        expect(Boolean(screen.findByTestId('plan-card-shared-use-again'))).toBe(canUseAgain);
+    });
+}
+
+const responseId = '874dd532-c185-4832-87a2-184988343ca2';
+const answeredWorkflow = SessionPlanOfferInputV1Schema.parse({ mode: 'wait', plan: {
+    summary: 'Open the shop', sections: [], sharedWorkflow: { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'step', id: 'open', name: 'Open up', document: { text: 'Open the shop', references: [], attachments: [] },
+            input: [], result: { kind: 'text' } },
+    ] },
+} }).plan;
+
+it.each([
+    { answer: 'found', status: 200, canSend: false, state: 'started', open: true },
+    { answer: 'run_access_denied', status: 403, canSend: false, state: 'started', open: false },
+    { answer: 'history_not_readable', status: 503, canSend: false, state: 'started', open: false },
+    { answer: 'encryption_setup_required', status: 503, canSend: false, state: 'started', open: false },
+    { answer: 'storage_unavailable', status: 503, canSend: true, state: 'notSent', open: false, words: 'session.askRecord.unsure' },
+] as const)('reads $answer for an already answered Workflow offer on a fresh card', async ({ answer, status, canSend, state, open, ...expected }) => {
+    const run = createWorkflowRunSummaryFixture({ id: responseId, ownerAccountId: 'owner', machineId: 'machine-1',
+        origin: { kind: 'direct', originSessionId: 'lead' } });
+    const fixture = answer === 'found' ? await createWorkflowRunListStorageFixture({
+        runs: [run],
+        definition: createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'open', document: { text: 'Open the shop', references: [], attachments: [] } }],
+        }),
+    }) : undefined;
+    const runReads: unknown[] = [];
+    const home = await mountPlanSaveHome({ route: async ({ url, body }) => {
+        if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+        if (url.pathname !== '/v3/automations/runs/workflow-storage' || !body || typeof body !== 'object' || !('operation' in body) || body.operation !== 'get' || !('runId' in body)) return;
+        runReads.push(body.runId);
+        return fixture ? Response.json({ run, acceptedEnvelope: fixture.acceptedEnvelopesByRunId[responseId],
+            keyCensus: fixture.keyCensusByRunId[responseId], checkpointEnvelope: null, resultEnvelope: null })
+            : Response.json({ error: answer }, { status });
+    } });
+    const screen = await renderOffer(home, answeredWorkflow, {
+        status: 'started', responseId,
+    }, createSessionAccessFixture(canSend ? 'owner' : 'view'));
+    await vi.waitFor(() => expect(runReads).toEqual([responseId]));
+    const card = () => (screen.findByType(PlanCard).props as React.ComponentProps<typeof PlanCard>).model;
+    await vi.waitFor(() => expect(card().state.kind).toBe(state));
+    if (expected.words !== undefined) expect(screen.getTextContent()).toContain(t(expected.words));
+    expect(Boolean(screen.findByTestId('plan-card-shared-open-run'))).toBe(open);
+    if (open) {
+        push.mockClear();
+        await screen.pressByTestIdAsync('plan-card-shared-open-run');
+        expect(push).toHaveBeenLastCalledWith(`/workflows/runs/${responseId}?serverId=${home.offer.serverId}`);
+    }
+});
+
+it('retries an unconfirmed Workflow answer with the same response after reopening the waiting offer', async () => {
+    const home = await mountPlanSaveHome({ route: async ({ url }) => {
+        if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+    } });
+    const answers: unknown[] = [];
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => {
+        answers.push(params);
+        if (answers.length === 1) throw new Error('Connection closed');
+        return { ok: true };
+    });
+
+    const original = await renderOffer(home, answeredWorkflow);
+    await original.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => {
+        expect(answers).toEqual([{ offerId: 'shop-work', decision: 'start', responseId: expect.any(String) }]);
+        expect(original.getTextContent()).toContain(t('errors.permissionAnswerUnconfirmed'));
+    });
+    const firstAnswer = answers[0];
+    await original.unmount();
+
+    const reopened = await renderOffer(home, answeredWorkflow, { status: 'waiting' }, undefined, { waitForStart: false });
+    expect(reopened.getTextContent()).toContain(t('errors.permissionAnswerUnconfirmed'));
+    expect(reopened.findByTestId('plan-card-retry')).toBeTruthy();
+    await reopened.pressByTestIdAsync('plan-card-retry');
+
+    await vi.waitFor(() => expect(answers).toEqual([firstAnswer, firstAnswer]));
+});
+
+it('retries a refused Workflow on the open card with its original response and saved Tasks', async () => {
+    const attempts: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>[] = [];
+    const refused = Symbol('refused start');
+    const actions = await createExternalActionAccountHttpBoundary({
+        serverUrl: 'https://plan-save.test', serverIdentityId: 'srv_plan_save', accountId: 'owner',
+        machineId: 'machine-1', sessionId: 'lead', actionId: 'workflow.run.start', tokenEpoch: 0,
+        failure: result => result === refused
+            ? { errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } : null,
+        execute: input => {
+            const start = WorkflowRunStartRequestV1Schema.parse(input);
+            attempts.push(start);
+            return attempts.length === 1 ? refused : { admission: 'created', run: createWorkflowRunSummaryFixture({
+                id: start.runId, ownerAccountId: 'owner', origin: { kind: 'direct', originSessionId: 'lead' },
+            }) };
+        },
+    });
+    const home = await mountPlanSaveHome({ versioned: true, route: async ({ url, method, headers, body }) => {
+        if (url.pathname === '/v1/features') {
+            return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+        }
+        if (url.pathname === '/v1/machines/read-batch') {
+            return createMachineReadBatchResponseFixture(body,
+                id => id === actions.machine.id ? actions.projectMachineRow({ headers }) : null);
+        }
+        if (url.pathname === '/v3/automations/runs/workflow-storage') {
+            return Response.json({ error: 'run_not_found' }, { status: 404 });
+        }
+        return await actions.handle(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }) ?? undefined;
+    } });
+    const machine = actions.machineProjection;
+    storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [home.offer.serverId!]: [machine] } });
+    const answers: unknown[] = [];
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => {
+        answers.push(params);
+        return { ok: true };
+    });
+    const plan = SessionPlanOfferInputV1Schema.parse({ mode: 'wait', plan: {
+        ...answeredWorkflow, tasks: [{ id: 'open', title: 'Open' }],
+        sharedWorkflow: { ...answeredWorkflow.sharedWorkflow,
+            inputs: [{ name: 'pieces', valueType: 'json', required: false, default: [{ id: 'open', title: 'Open' }] }],
+        },
+    } }).plan;
+    const original = await renderOffer(home, plan);
+    await original.pressByTestIdAsync('plan-card-start');
+    await vi.waitFor(() => {
+        expect(attempts).toHaveLength(1);
+        expect(original.findByTestId('plan-card-retry')).toBeTruthy();
+    });
+    const first = attempts[0]!;
+    expect(answers).toEqual([expect.objectContaining({ decision: 'check_start' }),
+        expect.objectContaining({ decision: 'start', responseId: first.runId })]);
+    expect(first.inputs?.pieces).toEqual([{ id: 'open', title: 'Open', task: { taskId: expect.any(String) } }]);
+    const fresh = await renderOffer(home, plan, { status: 'started', responseId: first.runId });
+    await expectMissingRun(fresh, true);
+    await fresh.unmount();
+
+    const taskWrites = home.writes;
+    await original.pressByTestIdAsync('plan-card-retry');
+    await vi.waitFor(() => expect(attempts).toEqual([first, first]));
+    await vi.waitFor(() => expect(original.getTextContent()).toContain(t('session.planOutput.youStarted')));
+    expect(home.writes).toBe(taskWrites);
+    expect(answers).toHaveLength(2);
+});
+
+it('shows the same missing Run after reopening a refused Start', async () => {
+    const runReads: unknown[] = [];
+    const home = await mountPlanSaveHome({ route: async ({ url, body }) => {
+        if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }));
+        if (url.pathname === '/v3/automations/runs/workflow-storage' && body && typeof body === 'object'
+            && 'operation' in body && body.operation === 'get' && 'runId' in body) {
+            runReads.push(body.runId);
+            return Response.json({ error: 'run_not_found' }, { status: 404 });
+        }
+    } });
+    const fresh = await renderOffer(home, answeredWorkflow, {
+        status: 'started', responseId,
+    });
+    await expectMissingRun(fresh, true);
+    expect(runReads).toEqual([responseId]);
 });

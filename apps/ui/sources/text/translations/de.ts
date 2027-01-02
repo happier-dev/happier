@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.de';
@@ -11296,6 +11297,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
 
         planOutput: {
+            sharedSteps: planSharedStepsTranslations['de'],
             thisChat: 'Dieser Chat',
             chosenAtStart: 'Wird beim Start gewählt',
             chosenAtStartDetail: ({ name }: { name: string }) => `${name} wählt einen aus, wenn es losgeht`,

@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.pt';
@@ -11336,6 +11337,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
 
     planOutput: {
+      sharedSteps: planSharedStepsTranslations['pt'],
       thisChat: 'Esta conversa',
       chosenAtStart: 'Escolhido ao começar',
       chosenAtStartDetail: ({ name }: { name: string }) => `${name} escolhe um ao começar`,

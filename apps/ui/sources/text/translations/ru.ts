@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.ru';
@@ -11791,6 +11792,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
 
     planOutput: {
+      sharedSteps: planSharedStepsTranslations['ru'],
       thisChat: 'Этот чат',
       chosenAtStart: 'Выберется при запуске',
       chosenAtStartDetail: ({ name }: { name: string }) => `${name} выбирает при запуске`,

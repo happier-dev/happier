@@ -1,4 +1,6 @@
 import type { SessionPlanOfferV1 } from '@happier-dev/protocol';
+import { workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
@@ -25,8 +27,11 @@ export function formatSessionPlanOfferText(offer: SessionPlanOfferV1): string {
     replaced: 'This plan was replaced.',
     declined: 'This plan was declined.',
   };
+  const workflowSteps = plan.sharedWorkflow && walkWorkflowBlocks(plan.sharedWorkflow.blocks, 'execution')
+    .map(block => workflowBlockReferenceLabel(block).replace(/\s+/gu, ' '));
   return [
     plan.summary,
+    ...(workflowSteps?.length ? [`Workflow steps: ${workflowSteps.join(' → ')}`] : []),
     ...plan.sections.map(section => [
       `## ${section.title}`, ...section.items.map(item => `- ${item}`),
     ].join('\n')),

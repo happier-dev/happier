@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.pl';
@@ -11076,6 +11077,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
 
     planOutput: {
+      sharedSteps: planSharedStepsTranslations['pl'],
       thisChat: 'Ten czat',
       chosenAtStart: 'Wybór przy rozpoczęciu',
       chosenAtStartDetail: ({ name }: { name: string }) => `${name} wybiera przy rozpoczęciu`,

@@ -25,6 +25,7 @@ import { createSwapAwareRpcHandlerRegistrar } from '@/agent/runtime/session/loop
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { buildAcpTranscriptAgentEnvelope } from '@happier-dev/agent-session-host/transcriptPort';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
@@ -86,7 +87,7 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness', 'proposal only'] 
       },
     });
     const asks = binding === 'bound' || binding === 'guest' || proposal !== undefined;
-    const runtime = createHappierMcpServer({ ...session, sessionId,
+    const runtime = createHappierMcpServer({ ...session, sessionId, getServerBinding: () => session.getServerBinding(),
       ...(binding === 'guest' ? { hasOwnerMetadataAuthority: () => false } : {}),
       getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
       ...(proposal ? { getActiveTurnAdmissionWitness: () => ({
@@ -197,6 +198,7 @@ it('returns MCP questions to the Run occurrence that asked, alongside the leadâ€
     execute: async () => { throw new Error('Own questions use the Session request store'); } });
   const ask = async (turnId: string, mode: 'wait' | 'continue', run?: { runId: string; occurrenceId: string }) => {
     const runtime = createHappierMcpServer({ ...session,
+      getServerBinding: () => session.getServerBinding(),
       getWorkDepth: () => run ? 1 : 0, getHostTurnWorkDepth: () => 0,
       getActiveTurnPermissionWitness: () => ({ turnId, inputId: `input-${turnId}`,
         causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } }),
@@ -281,13 +283,15 @@ it.each([
     { flavor: 'codex', supported: true, held: true, encrypted: true },
     { flavor: 'codex', supported: true, held: true, personalDecision: 'decline' as const },
     { flavor: 'codex', supported: true, held: true, personalDecision: 'editorStart' as const },
+    { flavor: 'codex', supported: true, held: true, personalDecision: 'sharedEditorStart' as const },
+    { flavor: 'codex', supported: true, held: true, personalDecision: 'sharedApproverStart' as const },
     { flavor: 'codex', supported: true, held: true, personalDecision: 'ownerStart' as const },
     { flavor: 'codex', supported: true, held: true, personalDecision: 'approverStart' as const },
     { flavor: 'codex', supported: true, held: true, continuing: true, planIsLive: true, exitEarly: true },
     { flavor: 'claude', supported: false, held: true, continuing: true, planIsLive: true },
     { flavor: 'codex', supported: true, held: true, continuing: true, planIsLive: false },
     { flavor: 'pi', supported: true, held: false, continuing: true, planIsLive: false },
-])('offers a $flavor plan through the Session tool (Home waiting support $supported, continuing $continuing)', async ({ flavor, supported, held, encrypted, continuing, planIsLive, personalDecision, exitEarly, tracker }) => {
+])('offers a $flavor plan through the Session tool (Home waiting support $supported, continuing $continuing, answer $personalDecision)', async ({ flavor, supported, held, encrypted, continuing, planIsLive, personalDecision, exitEarly, tracker }) => {
     const sessionId = 'plan-offer-session';
     let turn = 'offer-turn';
     const waitSettlements: { turnId: string; action: unknown }[] = [];
@@ -404,12 +408,19 @@ it.each([
         await runtime.mcp.connect(serverTransport);
         await client.connect(clientTransport);
         expect((await client.listTools()).tools.map(tool => tool.name)).toContain('session_plan_offer');
+        const sharedWorkflow = personalDecision === 'editorStart' || personalDecision === 'approverStart' ? undefined : {
+            version: 1, inputs: [], defaults: {},
+            blocks: [{ kind: 'step', id: 'check', name: 'Check the repair',
+                document: { text: 'Check the keyboard changes', references: [], attachments: [] },
+                input: [], result: { kind: 'text' } }],
+        };
         const argumentsForOffer = {
             mode: continuing ? 'continue' : 'wait',
             ...(continuing ? { begunParts: [{ title: 'Handle keyboard events', taskId: 'events' }] } : {}),
             plan: {
                 summary: 'Improve keyboard navigation',
                 ...(trackerDestination && { trackerDestination }),
+                ...(!continuing && !tracker && sharedWorkflow && { sharedWorkflow }),
                 sections: [{ title: 'Changes', items: ['Support the Escape key'] }],
                 tasks: [
                     { id: 'events', title: 'Handle keyboard events' },
@@ -523,7 +534,7 @@ it.each([
             message: expect.stringContaining('Improve keyboard navigation') }),
             meta: expect.objectContaining({ happier: expect.objectContaining({ kind: 'session_plan_offer.v1', payload: expect.objectContaining({
                 offerId: waiting?.offer.offerId, mode: 'wait', held,
-                plan: expect.objectContaining({ tasks: expect.arrayContaining([expect.objectContaining({
+                plan: expect.objectContaining({ ...(sharedWorkflow && { sharedWorkflow }), tasks: expect.arrayContaining([expect.objectContaining({
                     id: 'focus', blockedBy: ['events'], baseFromTaskId: 'events',
                 })]) }),
             }) }) }),
@@ -532,19 +543,35 @@ it.each([
         if (!held) return;
         if (personalDecision) {
             const owner = personalDecision === 'ownerStart' || personalDecision === 'decline';
-            const approver = personalDecision === 'approverStart';
+            const approver = personalDecision === 'approverStart' || personalDecision === 'sharedApproverStart';
             const original = { modeId: 'plan', updatedAt: 1 };
             const afterPublish = readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {});
             const decision = personalDecision === 'decline' ? 'decline' : 'start';
-            expect(await offerRpc.handleRequest({
+            const responseId = '874dd532-c185-4832-87a2-184988343ca2';
+            const respond = (answer: typeof decision | 'check_start') => offerRpc.handleRequest({
                 method: `${sessionId}:session.planOffer.respond.v1`,
-                params: { offerId: waiting?.offer.offerId, decision },
+                params: { offerId: waiting?.offer.offerId, decision: answer, ...(answer !== 'decline' ? { responseId } : {}) },
                 actingAccountId: owner ? 'session-owner' : 'writing-colleague',
                 authorization: { kind: 'session.write', sessionId,
                     ...(owner ? { authority: 'sessionOwner' as const } : {}),
                     ...(approver ? { approveRuntimePermissions: true as const } : {}) },
                 callerAuthority: 'present_user',
-            }, undefined, 'authenticated_home_socket')).toEqual({ ok: true });
+            }, undefined, 'authenticated_home_socket');
+            if (personalDecision === 'sharedEditorStart' || personalDecision === 'sharedApproverStart') {
+                const refusal = { ok: false, errorCode: 'plan_offer_response_forbidden' };
+                expect.soft(await respond('check_start')).toEqual(refusal);
+                expect.soft(await respond('start')).toEqual(refusal);
+                expect.soft(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
+                expect.soft(waitSettlements).toEqual([]);
+                const row = waiting && retained.get(waiting.offer.offerId);
+                if (!row) throw new Error('Expected the waiting plan in the transcript');
+                expect(openSessionMessageContent({ ...crypto, content: row.content })).toMatchObject({
+                    meta: { happier: { payload: { status: 'waiting' } } },
+                });
+                return;
+            }
+            if (decision === 'start') expect(await respond('check_start')).toEqual({ ok: true });
+            expect(await respond(decision)).toEqual({ ok: true });
             expect(waitSettlements).toEqual([{ turnId: 'offer-turn', action: 'complete' }]);
             expect(afterPublish).toMatchObject(original);
             const afterAnswer = readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {});
@@ -557,10 +584,11 @@ it.each([
         expect(readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {})?.modeId).toBe('plan');
 
         const method = `${sessionId}:session.planOffer.respond.v1`;
-        const respond = (offerId: string | undefined, decision: 'start' | 'change' | 'decline', admitted = true) => offerRpc.handleRequest({
+        const respond = (offerId: string | undefined, decision: 'start' | 'change' | 'decline', admitted = true, owner = false) => offerRpc.handleRequest({
             method, params: { offerId, decision },
-            ...(admitted ? { actingAccountId: 'writing-colleague',
-                authorization: { kind: 'session.write' as const, sessionId }, callerAuthority: 'present_user' as const } : {}),
+            ...(admitted ? { actingAccountId: owner ? 'session-owner' : 'writing-colleague',
+                authorization: { kind: 'session.write' as const, sessionId, ...(owner ? { authority: 'sessionOwner' as const } : {}) },
+                callerAuthority: 'present_user' as const } : {}),
         }, undefined, 'authenticated_home_socket');
         expect(await respond(waiting?.offer.offerId, 'start', false)).toMatchObject({ ok: false, errorCode: 'plan_offer_response_forbidden' });
         expect(await respond(waiting?.offer.offerId, 'change')).toEqual({ ok: true });
@@ -582,7 +610,7 @@ it.each([
         expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.offerId).toBe(current?.offer.offerId);
         if (encrypted && current) {
             rejectNextTranscriptWrite = true;
-            expect(await respond(current.offer.offerId, 'start')).not.toMatchObject({ ok: true });
+            expect(await respond(current.offer.offerId, 'start', true, true)).not.toMatchObject({ ok: true });
             const saved = retained.get(current.offer.offerId);
             if (!saved) throw new Error('Expected the waiting plan in the retained transcript');
             expect(openSessionMessageContent({ ...crypto, content: saved.content })).toMatchObject({
@@ -591,8 +619,8 @@ it.each([
             expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
             expect(readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {})?.modeId).toBe('plan');
         }
-        expect(await respond(current?.offer.offerId, 'start')).toEqual({ ok: true });
-        expect(await respond(current?.offer.offerId, 'start')).toMatchObject({ ok: false, errorCode: 'plan_offer_stale', details: { status: 'started' } });
+        expect(await respond(current?.offer.offerId, 'start', true, true)).toEqual({ ok: true });
+        expect(await respond(current?.offer.offerId, 'start', true, true)).toMatchObject({ ok: false, errorCode: 'plan_offer_stale', details: { status: 'started' } });
         const reopened = retained.get(current!.offer.offerId);
         if (!reopened) throw new Error('Expected the current plan in the reopened transcript');
         expect(reopened.content.t).toBe(encrypted ? 'encrypted' : 'plain');
@@ -652,7 +680,7 @@ it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny', 'dialog_open', 
   const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
     execute: async () => { throw new Error('Session Actions run in the Session, not the daemon'); } });
   const runtime = createHappierMcpServer({ sessionId, rpcHandlerManager: currentRpc.registrar, updateMetadata() {},
-    getMetadataSnapshot: () => ({}),
+    getMetadataSnapshot: () => createTestMetadata(),
     getServerBinding: () => ({ serverId: 'actionwait-home', serverUrl: 'https://actionwait.test' }),
     getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
     getActiveTurnPermissionWitness: () => witness,

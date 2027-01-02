@@ -2058,6 +2058,11 @@ export abstract class BasePermissionHandler {
                     details: { status: answer.status, ...(answer.responseId ? { responseId: answer.responseId } : {}) },
                 }) } as const;
             }
+            const authorization = context.authorization;
+            if (current.offer.plan.sharedWorkflow && (decision === 'start' || decision === 'check_start')
+                && (authorization?.kind !== 'session.write' || authorization.authority !== 'sessionOwner')) {
+                return { ok: false, errorCode: 'plan_offer_response_forbidden' } as const;
+            }
             if (decision === 'check_start') return { ok: true } as const;
             if (decision === 'wait') {
                 if (currentStatus === 'waiting') return { ok: true } as const;
@@ -2070,14 +2075,17 @@ export abstract class BasePermissionHandler {
                 return { ok: true } as const;
             }
             const status = decision === 'start' ? 'started' : decision === 'change' ? 'changed' : 'declined';
-            const authorization = context.authorization;
             const canReleasePersonMode = status === 'started' && authorization?.kind === 'session.write'
                 && (authorization.authority === 'sessionOwner' || authorization.approveRuntimePermissions === true);
             const { hold, responseTarget, ...retained } = current;
             const next: WaitingSessionPlanOfferV1 = {
                 ...retained,
                 ...(status === 'changed' && hold ? { hold } : {}),
-                offer: { ...current.offer, status, responseId },
+                offer: {
+                    ...current.offer,
+                    status,
+                    responseId,
+                },
             };
             if (!await this.requestStore.updateSessionPlanOffer(current, next)) {
                 return { ok: false, errorCode: 'plan_offer_stale' } as const;

@@ -70,6 +70,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<WorkflowCaptureMetadata & {
     /** A Store listing that names no Agent opens unsaved, so the person chooses one first. */
     storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
     onStoreCopySaved?: () => void;
+    /** The offer owns this draft and receives edits from its retained editor. */
+    onPlanDraftChange?: (draft: WorkflowEditorDraft) => void;
     /** A Store bundle allocates its private members at the editor's first Save. */
     storeBundle?: WorkflowEditorDraft['storeBundle'];
 }>;

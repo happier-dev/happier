@@ -23,6 +23,34 @@ export function useOpenedWorkflowRunDetail(
     return detail;
 }
 
+type WorkflowRunDetailReadFailure = Readonly<{
+    runId: string | null;
+    lifetime: ServerAccountScopeLifetime | null;
+    error: unknown;
+}>;
+
+/** Use the exact read's failure until an authorized Run arrives or the reader retries. */
+export function useWorkflowRunDetailRead(
+    runId: string | null,
+    lifetime: ServerAccountScopeLifetime | null,
+    enabled = true,
+): Readonly<{
+    detail: WorkflowRunGetResultV1 | undefined;
+    failure: WorkflowRunDetailReadFailure | undefined;
+    retry: () => void;
+}> {
+    const [attempt, setAttempt] = React.useState<{
+        count: number;
+        failure?: WorkflowRunDetailReadFailure;
+    }>({ count: 0 });
+    const reportFailure = React.useCallback((error: unknown) =>
+        setAttempt(current => ({ ...current, failure: { runId, lifetime, error } })), [runId, lifetime]);
+    const detail = useOpenedWorkflowRunDetail(runId, lifetime, { attempt: attempt.count, reportFailure, enabled });
+    const failure = detail === undefined && attempt.failure?.runId === runId && attempt.failure.lifetime === lifetime
+        ? attempt.failure : undefined;
+    return { detail, failure, retry: React.useCallback(() => setAttempt(current => ({ count: current.count + 1 })), []) };
+}
+
 export function useRetainedWorkflowRunDetail(runId: string | null, lifetime: ServerAccountScopeLifetime | null): WorkflowRunGetResultV1 | undefined {
     const runStoreKey = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
     const runScope = React.useMemo(

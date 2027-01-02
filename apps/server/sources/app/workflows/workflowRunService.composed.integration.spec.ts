@@ -84,6 +84,7 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { createFakeSocket } from "@/app/api/testkit/socketHarness";
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
 import { materializeNextPendingMessage } from "@/app/session/pending/materializeNextPendingMessage";
@@ -548,13 +549,13 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
-    async function seed() {
-        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" }, select: { id: true } });
+    async function seed(identity?: { accountId: string; sessionId?: string }) {
+        const account = await db.account.create({ data: { id: identity?.accountId, publicKey: randomUUID(), encryptionMode: "plain" }, select: { id: true } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             installationId: randomUUID(), metadata: encodePlainMachineStoredContent({ host: "workflow-test", platform: "linux",
                 happyCliVersion: "0.3.0", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)) }, select: { id: true } });
-        const session = await db.session.create({ data: { id: randomUUID(), tag: randomUUID(), accountId: account.id, metadata: "{}", encryptionMode: "plain" }, select: { id: true } });
+        const session = await db.session.create({ data: { id: identity?.sessionId ?? randomUUID(), tag: randomUUID(), accountId: account.id, metadata: "{}", encryptionMode: "plain" }, select: { id: true } });
         return { accountId: account.id, machineId: machine.id, sessionId: session.id };
     }
 
@@ -1441,6 +1442,31 @@ describe("workflowRunService (integration)", () => {
         expect(result.run).toBeNull();
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { state: true } }))
             .toEqual({ state: 'queued' });
+    });
+
+    it("refuses a writing guest's Workflow Run with the plan offer's origin Session", async () => {
+        const owner = await seed({ accountId: "session-owner", sessionId: "plan-offer-session" });
+        const guest = await seed({ accountId: "writing-colleague" });
+        await makeShareEligibleForTest(owner.accountId, guest.accountId);
+        await db.sessionGrant.create({ data: { principalKind: "account", sessionId: owner.sessionId,
+            createdByAccountId: owner.accountId, accountId: guest.accountId, accessLevel: "edit" } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        await expect(inTx(tx => resolveEffectiveSessionAccess(tx, {
+            accountId: guest.accountId, sessionId: owner.sessionId, authentication,
+        }))).resolves.toMatchObject({ level: "edit", capabilities: { submitAgentInput: true } });
+
+        const runId = "874dd532-c185-4832-87a2-184988343ca2";
+        const originSessionId = owner.sessionId;
+        const start = async (viewer: typeof owner) => admitWorkflowRun({
+            ...viewer, artifactAuthentication: authentication, runId, origin: { kind: "direct", originSessionId },
+            acceptedEnvelope: await acceptedEnvelope({ ...viewer, runId, originSessionId }),
+            resultDelivery: { kind: "originating_session" },
+        });
+        await expect(start(guest)).rejects.toMatchObject({ code: "invalid_input" });
+        expect(await db.automationRun.count({ where: { id: runId } })).toBe(0);
+        await start(owner);
+        expect(await db.automationRun.findUnique({ where: { id: runId }, select: { accountId: true } }))
+            .toEqual({ accountId: owner.accountId });
     });
 
     it("pulls current origin delivery above a monotonic owner ack without keeping terminal custody", async () => {

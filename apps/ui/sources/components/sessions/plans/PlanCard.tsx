@@ -27,6 +27,7 @@ import { PlanPartsList, PlanPartsToggle } from './PlanStepParts';
 import { PlanCardEdge, PlanCardRule } from './PlanCardRule';
 import { PlanTrackerLine, PlanTrackerNotice, planTrackerSentence } from './PlanTrackerCopy';
 import { PlanSavedJobCard } from './PlanSavedJobCard';
+import { PlanSharedSteps } from './PlanSharedSteps';
 import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep, PlanSavedJob } from './planCardModel';
 
 /** Below this window width the footer states where the plan stands and Edit moves into the head. */
@@ -145,6 +146,8 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                     <Text style={styles.quiet}>{t('tools.fullView.show')}</Text>
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
+                {model.sharedWorkflow?.onOpenRun ? <RoundButton testID={`${testID}-shared-open-run`} size="small"
+                    display="secondary" title={t('runs.openRun')} onPress={model.sharedWorkflow.onOpenRun} /> : null}
                 {outstanding.length ? <View accessibilityRole="list" style={styles.outstanding}>{outstanding.map(step => (
                     <View key={step.id} style={styles.markRow}>
                         <View style={styles.mark}>{readPlanStepAgent(step).mark}</View>
@@ -265,6 +268,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                         <PlanTrackerNotice key={`${news.kind}:${index}`} copy={model.tracker!} news={news} testID={`${testID}-tracker-${news.kind}`} />
                     )) : null}
                     {content.text && content.steps.length > 0 && !flowShown ? <PlanCardRule>{steps}</PlanCardRule> : steps}
+                    {model.sharedWorkflow ? <PlanSharedSteps model={model.sharedWorkflow} testID={`${testID}-shared`} phone={phone} viewerStarts={open && model.onStart !== undefined} /> : null}
                     {content.groups.map(group => (
                         <View key={group.id} style={styles.section}>
                             {field(group.id, group.title, { accessibilityRole: 'header', style: styles.sectionTitle })}

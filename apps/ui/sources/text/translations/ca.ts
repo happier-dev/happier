@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.ca';
@@ -10621,6 +10622,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           },
 
         planOutput: {
+            sharedSteps: planSharedStepsTranslations['ca'],
             thisChat: 'Aquest xat',
             chosenAtStart: 'Es tria en començar',
             chosenAtStartDetail: ({ name }: { name: string }) => `${name} en tria un quan comença`,

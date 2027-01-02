@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.en';
@@ -11978,6 +11979,7 @@ const enSession = {
   },
 
   planOutput: {
+    sharedSteps: planSharedStepsTranslations['en'],
     thisChat: 'This chat',
     chosenAtStart: 'Chosen at start',
     chosenAtStartDetail: ({ name }: { name: string }) => `${name} picks one when it starts`,

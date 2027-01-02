@@ -3,6 +3,7 @@ import { isInternalTaskReferenceV1, TriageEntryRefV1Schema, TriageTaskCreationDe
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { PersistedBackendTargetRefV2Schema } from '../../backends/targets/backendTargetRefV2.js';
+import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { ExecutionRunStructuredRunRefSchema } from './executionRunStructuredRunRef.js';
 
 /**
@@ -103,7 +104,13 @@ const authoredPlanShape = () => ({
   recommendedBackendId: z.optional(z.string().check(z.minLength(1), z.maxLength(200))),
 });
 
-export const AuthoredPlanV1Schema = lazyZodSchema(() => z.strictObject({ ...authoredPlanShape(), trackerDestination: z.optional(asProtocolZod(TriageTaskCreationDestinationV1Schema)) }).check(z.refine(validPlanMilestoneReferences)));
+export const PLAN_SHARED_WORKFLOW_PIECES_INPUT_V1 = 'pieces';
+
+export const AuthoredPlanV1Schema = lazyZodSchema(() => z.strictObject({
+  ...authoredPlanShape(),
+  trackerDestination: z.optional(asProtocolZod(TriageTaskCreationDestinationV1Schema)),
+  sharedWorkflow: z.optional(WorkflowDefinitionV1Schema),
+}).check(z.refine(validPlanMilestoneReferences)));
 export type AuthoredPlanV1 = z.infer<typeof AuthoredPlanV1Schema>;
 
 export const PlanOutputV1Schema = lazyZodSchema(() => z.looseObject({

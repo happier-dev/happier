@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hant';
@@ -9892,6 +9893,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 },
             },
           planOutput: {
+            sharedSteps: planSharedStepsTranslations['zh-Hant'],
             thisChat: '此對話',
             chosenAtStart: '開始時選擇',
             chosenAtStartDetail: ({ name }: { name: string }) => `${name} 會在開始時選擇一個`,

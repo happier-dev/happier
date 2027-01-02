@@ -762,10 +762,10 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     const prepareStart = React.useCallback(async (
         pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>,
-        assignments?: PlanStepAssignments, startKind: 'run' | 'native' | 'offer' = 'run',
+        assignments?: PlanStepAssignments, startKind: 'run' | 'native' | 'offer' | 'workflow' = 'run',
         shownDestination?: TriageTaskCreationDestinationV1,
     ) => {
-        const accepted = startKind === 'offer';
+        const accepted = startKind === 'offer' || startKind === 'workflow';
         const unavailable = () => {
             const { state, saved } = offer.presented;
             if (!accepted || state.kind === 'choosing') return null;
@@ -790,6 +790,21 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             if (!saved) return unavailable();
             const picks = offer.pressedAssignments ??= assignments;
             const offered = pressedTasks ?? tasks;
+            const releaseTracker = async () => {
+                if (sendTrackerCopy) {
+                    sendTrackerCopy();
+                } else if (alreadySaved && shownDestination && shownDestination === trackerDestination && account.isCurrent()) {
+                    // A prior Save or a Task choice may have completed before this press.
+                    const savedPlan = offer.lastWrite ?? { ...makePlan(), tasks: [...offered] };
+                    const reply = await ask({ ...savedPlan, trackerCopy: true }, true, account);
+                    if (reply?.status === 'plan_applied' && reply.jobTaskId && reply.trackerCopyTasks?.length) {
+                        trackerPress.send(account, reply.jobTaskId, shownDestination, { automatic: reply.trackerCopyTasks });
+                    }
+                }
+            };
+            if (startKind === 'workflow') {
+                return { forAgent: saved, account, included: undefined, release: undefined, afterRelease: releaseTracker };
+            }
             const owned = admitsBegun ?? await resolveSessionOwnedByViewer(sessionId, account);
             if (owned === null) throw taskFailure('task_scope_mismatch');
             if (offer.pending) return unavailable();
@@ -833,16 +848,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 const { startBots, ...claims } = taken;
                 const afterRelease = accepted ? async () => {
                     await startBots?.();
-                    if (sendTrackerCopy) {
-                        sendTrackerCopy();
-                    } else if (alreadySaved && shownDestination && shownDestination === trackerDestination && account.isCurrent()) {
-                        // A prior Save or a Task choice may have completed before this press.
-                        const savedPlan = offer.lastWrite ?? { ...makePlan(), tasks: [...offered] };
-                        const reply = await ask({ ...savedPlan, trackerCopy: true }, true, account);
-                        if (reply?.status === 'plan_applied' && reply.jobTaskId && reply.trackerCopyTasks?.length) {
-                            trackerPress.send(account, reply.jobTaskId, shownDestination, { automatic: reply.trackerCopyTasks });
-                        }
-                    }
+                    await releaseTracker();
                 } : undefined;
                 return { ...claims, forAgent: owned ? forAgent() : null, included, account, afterRelease };
             } finally {

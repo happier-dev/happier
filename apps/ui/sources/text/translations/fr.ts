@@ -1,3 +1,4 @@
+import { planSharedStepsTranslations } from './planSharedStepsTranslations';
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.fr';
@@ -11081,6 +11082,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       },
 
     planOutput: {
+      sharedSteps: planSharedStepsTranslations['fr'],
       thisChat: 'Cette discussion',
       chosenAtStart: 'Choisi au démarrage',
       chosenAtStartDetail: ({ name }: { name: string }) => `${name} en choisit un au démarrage`,

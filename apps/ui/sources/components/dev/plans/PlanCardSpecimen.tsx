@@ -2,17 +2,21 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { editPlanSharedWorkflow, projectPlanSharedWorkflow } from '@/components/sessions/plans/planSharedWorkflow';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { PlanSavedJobCard } from '@/components/sessions/plans/PlanSavedJobCard';
 import { PlanTaskSave } from '@/components/sessions/plans/PlanTaskSave';
 import type { PlanCardContent, PlanCardModel, PlanCardState, PlanCardStep, PlanTrackerCopy, PlanTrackerIssue } from '@/components/sessions/plans/planCardModel';
 
-export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused', 'whoOpen', 'trackerPlan', 'trackerMaking', 'trackerMade', 'trackerRefused', 'trackerRetry', 'trackerUnknown', 'trackerUnsent', 'trackerUnsentOne', 'trackerMany', 'trackerElsewhere', 'trackerWaiting', 'trackerLongGerman', 'tasksMaking', 'tasksMade', 'tasksRefused', 'tasksRetry', 'tasksUnknown', 'tasksWaiting', 'tasksPlain'] as const;
+export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused', 'whoOpen', 'trackerPlan', 'trackerMaking', 'trackerMade', 'trackerRefused', 'trackerRetry', 'trackerUnknown', 'trackerUnsent', 'trackerUnsentOne', 'trackerMany', 'trackerElsewhere', 'trackerWaiting', 'trackerLongGerman', 'tasksMaking', 'tasksMade', 'tasksRefused', 'tasksRetry', 'tasksUnknown', 'tasksWaiting', 'tasksPlain', 'steps', 'stepsMany', 'stepsStarted', 'stepsOneAfter', 'stepsEnds', 'stepsEndsMany', 'stepsEndsDown', 'stepsEndsLong', 'stepsEndsStarted', 'stepsOnceOnly'] as const;
 export type PlanCardScene = typeof PLAN_CARD_SCENES[number];
 
 const SALE: PlanCardContent = {
@@ -125,13 +129,65 @@ function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: 
     };
 }
 
+const sharedStep = (id: string, name: string, agentId: string | null, pieceIds?: readonly string[]): WorkflowBlock => ({
+    kind: 'step', id, name, document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' },
+    ...(agentId ? { execution: { agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } } } } : {}),
+    ...(pieceIds ? { onlyWhen: { kind: 'any', conditions: pieceIds.map(value => ({
+        kind: 'compare' as const, operator: 'eq' as const, left: { kind: 'item' as const, field: 'value' as const, path: ['id'] }, right: { kind: 'literal' as const, value },
+    })) } } : {}),
+});
+/** What each of the four parts goes through. */
+const sharedSteps = (many: boolean): WorkflowDefinitionV1 => ({
+    version: 1, defaults: {}, inputs: [{ name: 'pieces', valueType: 'json', required: false, default: SALE.steps.map(({ id, title }) => ({ id, title })) }],
+    blocks: [{
+        kind: 'loop', id: 'each', repetition: { kind: 'items', items: { kind: 'input', name: 'pieces' }, execution: 'sequential', failurePolicy: 'fail_stop' },
+        body: [sharedStep('write', 'Write', 'claude'), sharedStep('pictures', 'Make pictures', 'claude', ['page']), sharedStep('check', 'Check the price', 'codex'), sharedStep('look', 'Second look', 'codex', ['page', 'email']),
+            ...(many ? [sharedStep('links', 'Open every link', 'claude'), sharedStep('phone', 'Look at it on a phone', 'claude', ['page', 'email']), sharedStep('words', 'Read it out loud once', 'claude')] : [])],
+    }],
+});
+
+const decide = (name: string): WorkflowBlock => ({ kind: 'wait', id: 'you', name, document: { text: name, references: [], attachments: [] } });
+/** The same with what runs once, before the parts and after them. */
+function stepsWithEnds(scene: PlanCardScene): WorkflowDefinitionV1 {
+    const shared = sharedSteps(scene === 'stepsMany' || scene === 'stepsEndsDown');
+    const read = sharedStep('read', 'Read the brief', 'claude');
+    const publish: WorkflowBlock = { kind: 'group', id: 'publish', name: 'Put it online', body: [sharedStep('upload', 'Upload the page', null)] };
+    const [each] = shared.blocks;
+    if (each?.kind !== 'loop') return shared;
+    const short = { ...each, body: each.body.slice(0, 2) };
+    switch (scene) {
+        case 'stepsOneAfter': return { ...shared, blocks: [each, decide('You decide')] };
+        case 'stepsEnds': case 'stepsEndsStarted': return { ...shared, blocks: [read, short, publish, decide('You decide')] };
+        case 'stepsEndsMany': case 'stepsEndsDown': return { ...shared, blocks: [read, each, publish, decide('You decide')] };
+        case 'stepsEndsLong': return { ...shared, blocks: [sharedStep('read', 'Read every review from the last two sales', 'claude'), short,
+            sharedStep('compare', 'Compare all four parts with the brand guidelines', 'codex'), decide('You decide whether the whole sale goes online')] };
+        case 'stepsOnceOnly': return { ...shared, blocks: [read, { ...each, body: [] }, publish, decide('You decide')] };
+        default: return shared;
+    }
+}
+
+/** The steps every part goes through, which a press really changes. */
+function SharedStepsSample({ scene }: Readonly<{ scene: PlanCardScene }>) {
+    const [offered] = React.useState(() => stepsWithEnds(scene));
+    const [definition, setDefinition] = React.useState(offered);
+    const started = scene === 'stepsStarted' || scene === 'stepsEndsStarted';
+    const scope = useActiveServerAccountScope();
+    const shared = projectPlanSharedWorkflow(definition, offered);
+    return <PlanCard testID={`plan-${scene}`} model={{ ...modelFor(started ? 'started' : 'waiting', null, noop), sharedWorkflow: {
+        ...shared, rows: shared.rows.map(row => row.id === 'check' ? { ...row, required: { reason: 'The project’s rules ask for it, so nobody can leave it out.' } } : row),
+        ...(scope ? { home: { scope, sessionId: 'plan-card-specimen' } } : {}),
+        onOpenAsWorkflow: noop,
+        ...(started ? { onUseAgain: noop } : { onEdit: command => setDefinition(current => editPlanSharedWorkflow(current, command)) }),
+    } }} />;
+}
+
 /** The real plan card at fixed values, one state at a time or all of them. */
 export function PlanCardSpecimen(props: Readonly<{ scene: PlanCardScene | null }>) {
     const [edited, setEdited] = React.useState<PlanCardContent | null>(null);
     return (
         <ScrollView contentContainerStyle={styles.page}>
             {(props.scene ? [props.scene] : PLAN_CARD_SCENES).map(scene => (
-                scene.startsWith('tasks') ? <View key={scene} style={styles.column}><SavedJobSample scene={scene} /></View> : <View key={scene} style={styles.column}><PlanCard model={modelFor(scene, edited, setEdited)} testID={`plan-${scene}`}
+                scene.startsWith('steps') ? <View key={scene} style={styles.column}><SharedStepsSample scene={scene} /></View> : scene.startsWith('tasks') ? <View key={scene} style={styles.column}><SavedJobSample scene={scene} /></View> : <View key={scene} style={styles.column}><PlanCard model={modelFor(scene, edited, setEdited)} testID={`plan-${scene}`}
                     tasks={scene === 'overtaken' ? <PlanTaskSave state={{ kind: 'saved', count: 4, fromEarlierPlan: true }} count={4} onOpen={noop} />
                         : scene === 'whoOpen' ? <PlanTaskSave state={{ kind: 'saved', count: 5 }} count={5} onOpen={noop} />
                         : scene === 'saveUnsure' ? <PlanTaskSave state={{ kind: 'unsure' }} count={4} onCheck={noop} /> : null}

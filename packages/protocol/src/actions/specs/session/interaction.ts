@@ -3,6 +3,7 @@ import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
+import { PLAN_SHARED_WORKFLOW_PIECES_INPUT_V1 } from '../../../messages/structured/planOutputV1.js';
 import { SessionPlanOfferInputV1Schema, SessionPlanOfferOutputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
 import { SessionAnswerConsentOutcomeV1Schema, type SessionAnswerConsentOutcomeV1, SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
@@ -589,7 +590,8 @@ function createSessionInteractionActionSpecs() {
   {
     id: SESSION_PLAN_OFFER_ACTION_ID_V1, approval: { result: 'none' },
     title: 'Offer a plan',
-    description: 'Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. For a step with smaller planned parts, list their names in plan.tasks[].parts. List parts already begun separately, with their titles and the plan Task IDs where applicable. Set plan.trackerDestination to the configured tracker address only if the person asked to track the job there. Publishing creates no Tasks.',
+    description: 'Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. For a step with smaller planned parts, list their names in plan.tasks[].parts. List parts already begun separately, with their titles and the plan Task IDs where applicable. Set plan.trackerDestination to the configured tracker address only if the person asked to track the job there. Publishing creates no Tasks.' +
+      ` If pieces share steps, include one complete unsaved Workflow in plan.sharedWorkflow. Leave it out otherwise. For steps shared by the remaining pieces, put those steps in a top-level items loop over the ${PLAN_SHARED_WORKFLOW_PIECES_INPUT_V1} JSON input. Default it to objects with each piece's plan Task id and title, for example { "id": "repair", "title": "Repair" }. Use onlyWhen on the shared block to compare the current item's id for a subset. When the plan saves Tasks, the run's pieces can also carry task.taskId for the saved Task. Start on the card runs this Workflow, so describe the remaining work it performs there.`,
     sideEffectClass: 'write', changesAccount: false,
     executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe', placements: [],
