@@ -659,8 +659,8 @@ describe("preview native HTTP transport", () => {
             expect(loader.statusCode).toBe(200);
             expect(loader.headers['content-type']).toContain('javascript');
             expect(requests).toBe(1);
-            const button = Object.assign(new EventTarget(), { getAttribute: () => null, innerText: 'Click',
-                getClientRects: () => [{ width: 80, height: 24 }] });
+            const button = Object.assign(new EventTarget(), { tagName: 'BUTTON', getAttribute: () => null, innerText: 'Click',
+                matches: () => false, closest: () => null, getClientRects: () => [{ width: 80, height: 24 }] });
             let clicks = 0;
             button.addEventListener('click', () => { clicks += 1; });
             const parent = { postMessage: (data: string) => messages.push(JSON.parse(data)) };
