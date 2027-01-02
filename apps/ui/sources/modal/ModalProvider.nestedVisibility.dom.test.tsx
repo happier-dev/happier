@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { installModalComponentCommonModuleMocks } from './components/modalComponentTestHelpers';
 import type { CustomModalInjectedProps } from './types';
+import { PageDialogInFrontContext } from './context/ModalContentIdContext';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 installModalComponentCommonModuleMocks({ reactNative: async () => {
@@ -71,12 +72,12 @@ it('reports a dialog shown through a nested route-scoped host to readers above i
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    const seen: Array<Readonly<{ kind: string | null; id: string | null }>> = [];
+    const seen: Array<Readonly<{ kind: string | null; id: string | null; inPage: boolean }>> = [];
     let contentId: string | null = null;
     function Reader() {
         const kind = useVisibleModalKind();
         const id = useVisibleModalId();
-        seen.push({ kind, id });
+        seen.push({ kind, id, inPage: React.useContext(PageDialogInFrontContext) });
         return null;
     }
     function Dialog() {
@@ -92,16 +93,20 @@ it('reports a dialog shown through a nested route-scoped host to readers above i
             {route ? <ModalProvider active><div data-testid="route" /></ModalProvider> : null}
         </ModalProvider>;
         await act(async () => root.render(app(false)));
+        await act(async () => { modalId = Modal.show({ component: Dialog }); });
+        expect(seen.at(-1)).toEqual({ kind: 'custom', id: modalId, inPage: false });
+        await act(async () => { Modal.hide(modalId); });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
         await act(async () => root.render(app(true)));
-        expect(seen.at(-1)).toEqual({ kind: null, id: null });
+        expect(seen.at(-1)).toEqual({ kind: null, id: null, inPage: false });
         await act(async () => { modalId = Modal.show({ component: Dialog }); });
         expect(document.querySelector('[data-testid="nested-dialog"]')).not.toBeNull();
         // The dialog is hosted by the route's provider, not the root.
         expect(contentId).toBe(modalId);
-        expect(seen.at(-1)).toEqual({ kind: 'custom', id: modalId });
+        expect(seen.at(-1)).toEqual({ kind: 'custom', id: modalId, inPage: true });
         await act(async () => { Modal.hide(modalId); });
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
-        expect(seen.at(-1)).toEqual({ kind: null, id: null });
+        expect(seen.at(-1)).toEqual({ kind: null, id: null, inPage: false });
     } finally {
         await act(async () => root.unmount());
         container.remove();

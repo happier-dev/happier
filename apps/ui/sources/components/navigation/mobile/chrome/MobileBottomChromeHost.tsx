@@ -33,6 +33,7 @@ import { PhoneMainAppTabBar } from '@/components/appShell/destinations/PhoneDest
 import { useCockpitTabBarHeight } from './bars/CockpitTabBar';
 import { keepsPhoneMainTabBar, resolveCurrentAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { useCompactAppDestinations, usePhoneLauncherDestinationPinned } from '@/components/appShell/destinations/useCompactAppDestinations';
+import { PageDialogInFrontContext } from '@/modal/context/ModalContentIdContext';
 import { PHONE_HOME_ROUTE } from '@/components/navigation/shell/PhoneHomeLogoButton';
 import { useMainAppTabState } from './MainAppTabStateProvider';
 import { isWorkflowsTabRoutePathname, resolveMainTabPressRoute, resolveMobileBottomChromeModel } from './resolveMobileBottomChromeModel';
@@ -517,17 +518,20 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
         }
     }, [contentHidden, renderedChromeKey, setBottomChromeHeight]);
 
+    // On a device, a page such as Settings draws its dialogs inside itself, where the bar would stand on a sheet's buttons.
+    const pageDialogInFront = React.useContext(PageDialogInFrontContext) && Platform.OS !== 'web';
+
     // The launch curtain and Welcome hide portal content, not its route-owned geometry publisher.
     if (contentHidden) return null;
 
     // The chrome portal sits above the stack for touch delivery. Yield its visual layer
     // to the full-screen Search route while retaining the bar's reservation underneath.
-    const searchCoversChrome = pathname === UNIVERSAL_SEARCH_ROUTE
-        && resolveUniversalSearchRoutePresentation({ platformOs: Platform.OS }) !== undefined;
+    const chromeYields = pageDialogInFront || (pathname === UNIVERSAL_SEARCH_ROUTE
+        && resolveUniversalSearchRoutePresentation({ platformOs: Platform.OS }) !== undefined);
     if (presenter === 'system') {
-        return systemChrome ? <SystemMobileBottomChrome model={systemChrome.systemModel} hidden={searchCoversChrome || resolvedChrome === null} /> : null;
+        return systemChrome ? <SystemMobileBottomChrome model={systemChrome.systemModel} hidden={chromeYields || resolvedChrome === null} /> : null;
     }
-    if (searchCoversChrome) return null;
+    if (chromeYields) return null;
 
     // `previous` outlives `current` while the bar dissolves on its way out, so the host keeps
     // rendering until BOTH are gone. The published chrome height already dropped to 0 above, so the

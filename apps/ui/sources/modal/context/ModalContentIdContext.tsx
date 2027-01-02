@@ -2,6 +2,8 @@ import * as React from 'react';
 
 const ModalContentIdContext = React.createContext<string | null>(null);
 export const VisibleModalIdContext = React.createContext<string | null>(null);
+/** The dialog in front belongs to a page that draws its own dialogs (Settings), so on a device it stands below what the App draws over its pages. */
+export const PageDialogInFrontContext = React.createContext(false);
 
 /** The dialog a subtree belongs to; set by the modal host around each hosted dialog. */
 export function ModalContentIdProvider(props: Readonly<{ id: string | null; children: React.ReactNode }>) {

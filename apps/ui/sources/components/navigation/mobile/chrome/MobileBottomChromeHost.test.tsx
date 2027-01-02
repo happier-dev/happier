@@ -671,6 +671,19 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         expect(screen.findHostByTestId('mobile-bottom-chrome-bar')).not.toBeNull();
         expect(screen.findHostByTestId('chrome-height')?.props.children).toBe(height);
     });
+    it.each([['android', false], ['web', true]] as const)('on %s, keeps the bar over the open dialog of a page: %s', async (os, keeps) => {
+        native.os = os;
+        const { PageDialogInFrontContext } = await import('@/modal/context/ModalContentIdContext');
+        const app = (dialog: boolean) => <PageDialogInFrontContext.Provider value={dialog}><Harness portal /></PageDialogInFrontContext.Provider>;
+        const screen = await renderScreen(app(false));
+        const height = screen.findHostByTestId('chrome-height')?.props.children;
+        expect(height).toBeGreaterThan(0);
+        await screen.update(app(true));
+        expect(screen.findHostByTestId('mobile-bottom-chrome-bar') !== null).toBe(keeps);
+        expect(screen.findHostByTestId('chrome-height')?.props.children).toBe(height);
+        await screen.update(app(false));
+        expect(screen.findHostByTestId('mobile-bottom-chrome-bar')).not.toBeNull();
+    });
     it.each(['ios', 'android', 'web'] as const)('paints Home when directly linked to the composer on %s', async os => {
         native.os = os; route.pathname = '/new';
         const screen = await renderScreen(<Harness />);

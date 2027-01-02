@@ -10,7 +10,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 import { readDocumentFocusReturnRef } from '@/keyboard/focusReturn';
 import { MODAL_Z_INDEX, MODAL_Z_INDEX_STEP, SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
-import { ModalContentIdProvider, useModalContentId, VisibleModalIdContext } from './context/ModalContentIdContext';
+import { ModalContentIdProvider, PageDialogInFrontContext, useModalContentId, VisibleModalIdContext } from './context/ModalContentIdContext';
 import { ModalCoveredProvider } from './context/ModalCoveredContext';
 import { ModalRoutePresentationContext } from './context/ModalRoutePresentationContext';
 import { readAdmittedWorkspaceEntryHref, subscribeAdmittedWorkspaceEntryHref } from '@/components/appShell/workspace/workspaceBrowserHistory';
@@ -476,6 +476,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         <OverlayPortalProvider>
             <VisibleModalKindContext.Provider value={visibleModalKind}>
             <VisibleModalIdContext.Provider value={visibleModalId}>
+            <PageDialogInFrontContext.Provider value={ownVisible === null && nestedVisible !== null}>
             <NestedVisibleModalReportContext.Provider value={reportNested}>
                 <ModalKeyboardLiftStoreContext.Provider value={keyboardLiftStore}>
                 <ModalContext.Provider value={contextValue}>
@@ -502,6 +503,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
                 </ModalContext.Provider>
                 </ModalKeyboardLiftStoreContext.Provider>
             </NestedVisibleModalReportContext.Provider>
+            </PageDialogInFrontContext.Provider>
             </VisibleModalIdContext.Provider>
             </VisibleModalKindContext.Provider>
         </OverlayPortalProvider>
