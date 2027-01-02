@@ -313,7 +313,7 @@ export function useMountedTargetedContributions(params: Readonly<{
     const mountedOccurrenceId = normalizeKeyPart(params.mountedOccurrenceId);
     const accountOrigin = useStableJsonReference(params.accountExecutionOrigin);
     const machineTarget = useStableJsonReference(params.machineTarget);
-    const emptyTargetedContributions = params.emptyTargetedContributions;
+    const emptyTargetedContributions = useStableJsonReference(params.emptyTargetedContributions);
     const declaredActions = params.pluginUiProjection?.actionsById;
     // Supplier/presentation updates do not change this target's acquisition.
     // Its occurrence and registry invalidation own re-admission; borrow the

@@ -6,7 +6,8 @@ import { DaemonPluginUiTargetedSurfaceMountV1Schema, PluginProjectionV2Schema } 
 import { PluginUiTargetedContributionsV1Schema } from '@happier-dev/protocol/plugins/ui';
 
 import { storage } from '@/sync/domains/state/storage';
-import { createDeferred, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { createDeferred, createMachineFixture, createPlainMachineRowFixture, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createPluginUiProjectionUnionPublication } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -943,6 +944,57 @@ describe('useMountedTargetedContributions', () => {
         expect(rendered.getCurrent()).toMatchObject({ phase: 'ready', failure: null });
         expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(readyProjection);
         expect(describeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the mounted target waiting for one answer when its computer reconnects with the same empty point list', async () => {
+        const machineId = 'machine-rebuilding-empty-target';
+        const machine = createMachineFixture({ id: machineId, presenceProtocolVersion: 1, activeAt: Date.now() });
+        const row = createPlainMachineRowFixture({ id: machineId, accountId: 'account-a', machine });
+        const source = { sourceServerId: focusedHomeId, sourceAccountId: 'account-a' };
+        storage.getState().applyMachines([{ ...machine, storageMode: 'plain', access: row.access }], true, source);
+        const scope = { machineId, serverId: focusedHomeId };
+        const initial = PluginUiTargetedContributionsV1Schema.parse(snapshot('occurrence-a'));
+        const returned = PluginProjectionV2Schema.parse({ v: 2, generation: 3 });
+        const pending = createDeferred<{ supported: true; projection: typeof returned }>();
+        onTestFinished(() => pending.resolve({ supported: true, projection: returned }));
+        let reconnecting = false;
+        let reconnectRenders = 0;
+        const rendered = await renderHook(() => {
+            const presence = useMachinePresenceSummary(focusedHomeId, machineId);
+            // Fail a reconnect loop without letting the test renderer continue indefinitely.
+            if (reconnecting && ++reconnectRenders > 12) throw new Error('The kept target could not wait for its pending daemon answer');
+            const emptyTargetedContributions = reconnecting
+                ? PluginUiTargetedContributionsV1Schema.parse(initial)
+                : initial;
+            const target = useMountedTargetedContributions({ ...scope, enabled: true,
+                pluginId: initial.target.pluginId, mountedOccurrenceId: initial.target.occurrenceId,
+                machineReachable: presence.reachability === 'reachable', emptyTargetedContributions });
+            return { target, reachability: presence.reachability };
+        });
+        try {
+            await vi.waitFor(() => expect(rendered.getCurrent()).toMatchObject({ reachability: 'reachable', target: { phase: 'ready' } }));
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id: machineId, active: false, activeAt: machine.activeAt }], source);
+            });
+            expect(rendered.getCurrent().reachability).toBe('unreachable');
+            describeMock.mockClear();
+            describeMock.mockReturnValue(pending.promise);
+            reconnecting = true;
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id: machineId, active: true, activeAt: machine.activeAt + 1 }], source);
+                publishMachineContributionRegistryProjectionInvalidation(scope, 'authority');
+            });
+            expect(rendered.getCurrent()).toMatchObject({ reachability: 'reachable', target: { phase: 'loading' } });
+            await vi.waitFor(() => expect(describeMock).toHaveBeenCalledTimes(1));
+            const signal = describeMock.mock.lastCall?.[1].signal as AbortSignal;
+            expect(signal.aborted).toBe(false);
+            await act(async () => pending.resolve({ supported: true, projection: returned }));
+            await vi.waitFor(() => expect(rendered.getCurrent().target.phase).toBe('ready'));
+            expect(rendered.getCurrent().target.projectionInputs?.pluginProjectionV2).toBe(returned);
+            expect(describeMock).toHaveBeenCalledTimes(1);
+        } finally {
+            await rendered.unmount();
+        }
     });
 
     it('keeps the classified failure reason and the last snapshot through a failed refresh', async () => {
