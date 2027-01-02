@@ -3162,20 +3162,22 @@ describe("S1: publicShareReviewPanel lifecycle listener & detached DOM cleanup",
   });
 });
 
-it("sends the photos a guest ticked with one answer and clears the ticks", async () => {
+it.each(["confirmed", "lost reply"] as const)("sends the photos a guest ticked with one answer after a %s", async outcome => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
   const posts: unknown[] = [];
-  const comments: unknown[] = [];
+  const saved = new Map<string, unknown>();
   const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body));
       posts.push(body);
-      const comment = { id: "guest-photo-comment", mine: true, createdAt: 1, content: body.content };
-      comments.push(comment);
-      return Response.json({ comment });
+      if (!saved.has(body.localId)) saved.set(body.localId, {
+        id: `guest-photo-comment-${saved.size + 1}`, mine: true, createdAt: saved.size + 1, content: body.content,
+      });
+      if (outcome === "lost reply" && posts.length === 1) throw new TypeError("Response lost after Home saved the answer");
+      return Response.json({ comment: saved.get(body.localId) });
     }
-    return Response.json({ ...openReview, nextBeforeSeq: null, comments });
+    return Response.json({ ...openReview, nextBeforeSeq: null, comments: [...saved.values()] });
   });
   const photos = ["first", "second", "third", "fourth"].map(frameId => ({
     frameId, nodeId: "image", title: frameId, mount: () => undefined,
@@ -3196,8 +3198,16 @@ it("sends the photos a guest ticked with one answer and clears the ticks", async
     panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')!.value = "All three";
     expect(panel.querySelector("button[data-primary]")!.textContent).toBe("Send");
     panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    if (outcome === "lost reply") {
+      await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
+      tile("fourth").click();
+      tile("fourth").click();
+      panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+      await vi.waitFor(() => expect(posts).toHaveLength(2));
+      expect(posts[1]).toEqual(posts[0]);
+    }
     await vi.waitFor(() => {
-      expect(posts).toHaveLength(1);
+      expect(saved.size).toBe(1);
       expect(ticked()).toEqual([]);
       expect(panel.querySelector('[data-comment-where]')?.textContent).toBe('first, second, third');
       expect([...panel.querySelectorAll('[data-album-answers="1"]')]).toHaveLength(3);

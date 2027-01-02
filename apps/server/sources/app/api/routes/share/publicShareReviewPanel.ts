@@ -947,7 +947,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!canPost() || !album?.some(photo => photo.frameId === frameId)) return;
         const selectedFrames = new Set(picked.map(entry => entry.pin.frameId));
         if (!selectedFrames.delete(frameId)) selectedFrames.add(frameId);
-        client.discardPostDraft();
         setPicked(album.filter(photo => selectedFrames.has(photo.frameId)).map(photo => ({
             pin: { frameId: photo.frameId, nodeId: photo.nodeId, x: 0.5, y: 0.5 }, label: photo.title,
         })));
