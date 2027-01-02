@@ -45,6 +45,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readPreparedDesignBuildAudience } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
+import { readAnsweredPluginStepApproval } from './answeredPluginStep';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import {
@@ -109,7 +110,9 @@ export function createDaemonExternalActionContributedInvoker(input: Readonly<{
 
   const bind = (requestCurrentIntent: typeof input.requestCurrentIntent,
     executeAdmittedSessionCollectorRead?: NonNullable<Parameters<typeof createCommittedContributedActionInvoker>[0]>['executeAdmittedSessionCollectorRead'],
+    callerApprovedBy?: Awaited<ReturnType<typeof readAnsweredPluginStepApproval>>,
   ) => createCommittedContributedActionInvoker({
+    ...(callerApprovedBy ? { inheritedInvocation: { callerApprovedBy } } : {}),
     ...(executeAdmittedSessionCollectorRead ? { executeAdmittedSessionCollectorRead } : {}),
     managedProviderOperationAuthority: input.managedProviderOperationAuthority,
     daemonHoldsApprovalWaiter: true,
@@ -122,8 +125,9 @@ export function createDaemonExternalActionContributedInvoker(input: Readonly<{
     ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
   });
   const uncredentialed = bind(input.requestCurrentIntent);
-  return (request, credentials, executeAdmittedSessionCollectorRead) => credentials
-    ? bind(createCredentialedTargetActionCurrentIntent(credentials), executeAdmittedSessionCollectorRead)(request)
+  return async (request, credentials, executeAdmittedSessionCollectorRead) => credentials
+    ? await bind(createCredentialedTargetActionCurrentIntent(credentials), executeAdmittedSessionCollectorRead,
+      await readAnsweredPluginStepApproval(request, credentials))(request)
     : uncredentialed(request);
 }
 

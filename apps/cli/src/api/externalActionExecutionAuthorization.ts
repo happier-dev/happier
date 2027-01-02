@@ -4845,6 +4845,12 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
   return Object.freeze(authorization);
 }
 
+type ClientPluginInvocation = Extract<NonNullable<ExternalActionRequestEnvelope['pluginInvocation']>, { kind: 'clientPluginAction' }>;
+const withoutAnsweredAsk = (invocation: ClientPluginInvocation): ClientPluginInvocation => {
+  const { answeredAskId: _answeredAskId, ...clientActionBinding } = invocation.clientActionBinding;
+  return { ...invocation, clientActionBinding };
+};
+
 /** Prepare an original Account invocation; only Home's minted binding admits it. */
 export async function prepareExternalActionRequesterAccountAuthorizationResult(input: Readonly<{
   actionId: string;
@@ -4865,7 +4871,7 @@ export async function prepareExternalActionRequesterAccountAuthorizationResult(i
   /** Background work with neither a Session nor a Workflow origin states that no person asked. */
   authorityCeiling?: 'account_automation';
   /** A Session child's immediate Account plugin caller; Home binds it into the Session proof. */
-  pluginInvocation?: Extract<NonNullable<ExternalActionRequestEnvelope['pluginInvocation']>, { kind: 'clientPluginAction' }>;
+  pluginInvocation?: ClientPluginInvocation;
   workflowActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['workflowActionOrigin'];
   /** The exact launch this Workflow step reserved for a Discussion participant; it travels only inside the encrypted request. */
   reservedDiscussionParticipantLaunch?: DiscussionParticipantLaunchReservationV1;
@@ -5031,7 +5037,9 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
     }
     if (input.pluginInvocation) {
       if (!sessionActionOrigin || telemetryRead || actionId !== ACTION_INVOKE_ACTION_ID_V1) return refused('preparation', 'session_plugin_child');
-      envelope = ExternalActionRequestEnvelopeSchema.parse({ ...envelope, pluginInvocation: input.pluginInvocation });
+      // Another computer may run an older build, which refuses a field it doesn't know.
+      envelope = ExternalActionRequestEnvelopeSchema.parse({ ...envelope, pluginInvocation: input.sourceMachineId === input.machineId
+        ? input.pluginInvocation : withoutAnsweredAsk(input.pluginInvocation) });
     }
   } catch (error) { refuseExternalActionPhase('original_request_projection', input.machineId, error); return refused('preparation', 'original_request_envelope'); }
   if (!await isCurrent()) return refused('preparation', 'active_session_action');
@@ -5053,6 +5061,12 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       }, signCliMachineInstallationMessage) } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
   });
+  // A Home from before this field refuses the request before anything runs. Without the field the step asks the person.
+  if (!minted.ok && minted.code === 'invalid_envelope' && envelope.pluginInvocation?.kind === 'clientPluginAction'
+    && envelope.pluginInvocation.clientActionBinding.answeredAskId !== undefined) {
+    return await prepareExternalActionRequesterAccountAuthorizationResult({ ...input,
+      pluginInvocation: withoutAnsweredAsk(envelope.pluginInvocation) });
+  }
   if (!minted.ok) {
     input.onRefused?.(minted.code);
     if (!input.signal?.aborted && minted.retryable) {

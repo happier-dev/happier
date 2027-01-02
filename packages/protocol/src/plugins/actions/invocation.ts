@@ -633,7 +633,7 @@ export function fingerprintPluginAccountActionConfirmation(params: Readonly<{
 }
 
 export function fingerprintPluginActionCurrentIntent(params: Readonly<{
-  policy: PluginActionPresentUserGatePolicy;
+  policy: Pick<PluginActionPresentUserGatePolicy, 'qualifiedId' | 'environmentApprovalScope'>;
   input: unknown;
   surface: string;
   invocationSurface: string;

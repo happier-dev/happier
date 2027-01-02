@@ -469,6 +469,8 @@ export async function executeContributedAction(params: Readonly<{
   accountKeyMissing?: true;
   /** Host-stamped: the present person's own UI press reached this plugin-to-plugin call. */
   presentUserIntent?: 'confirmed';
+  /** Host-read: who approved the calling Action of this internal step. Covers the step's own host effects, no further Action. */
+  callerApprovedBy?: Readonly<{ accountId: string }>;
   context: Readonly<{
     defaultSessionId?: string;
     /** Declared target capability surface. */
@@ -1348,6 +1350,7 @@ export async function executeContributedAction(params: Readonly<{
       ...(params.approvedInputEdit ? { approvedInputEdit: params.approvedInputEdit } : {}),
       ...(params.approvedActionPreparation ? { approvedActionPreparation: params.approvedActionPreparation } : {}),
       ...(params.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
+      ...(params.callerApprovedBy ? { callerApprovedBy: params.callerApprovedBy } : {}),
       ...(params.resourceSessionId ? { resourceSessionId: params.resourceSessionId } : {}),
       ...(params.readObservation ? { readObservation: params.readObservation } : {}),
       surface: actionSurface,

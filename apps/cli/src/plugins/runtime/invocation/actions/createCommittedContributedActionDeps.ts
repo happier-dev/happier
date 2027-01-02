@@ -161,7 +161,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
   daemonHoldsApprovalWaiter?: true;
   /** Constraints already admitted by a containing SDK call, across execution realms. */
   inheritedInvocation?: Pick<Parameters<typeof import('./executeContributedAction').executeContributedAction>[0],
-    'requiredDangerLevel' | 'requiredReadOnly' | 'resourceSessionId' | 'readObservation' | 'inheritedTargetedOperation' | 'presentUserIntent'> & Readonly<{
+    'requiredDangerLevel' | 'requiredReadOnly' | 'resourceSessionId' | 'readObservation' | 'inheritedTargetedOperation' | 'presentUserIntent' | 'callerApprovedBy'> & Readonly<{
       /** Existing originating request identity, diagnostic only. */
       operationRequestId?: string;
       /** Immediate host-stamped caller retained across an Account execution hop. */

@@ -1,8 +1,10 @@
 import { expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '../sessionEncryption/requesterAccountActionContext';
 import { canUseLocalRuntimeAccount, canUseLocalRuntimeReviewAccount, canSaveOwnTokenReview, isRequesterLaunchAdmissionCurrent,
   readAdmittedActionRequesterAccountId } from './requesterWorkAttribution';
 
@@ -204,6 +206,54 @@ it('lets a token’s own admitted Review start save only the Review that this st
     ['a withdrawn Machine admission', save({ callerInputAuthorization: root(), verifyMachineAdmissionCurrent: async () => false,
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
         role: 'manage', encryptionMode: 'plain' } })],
+  ];
+  for (const [name, decision] of refused) expect(await decision, name).toBe(false);
+});
+
+it('lets only the owner’s own Session step publish comments with the local Account', async () => {
+  const binding = { accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
+    serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', actionId: 'action.invoke',
+    contributedActionId: formatQualifiedPluginActionId({ pluginId: 'example.forge', localId: 'reply-native' }), requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+    target: { kind: 'machine', machineId: 'machine' }, accountEncryptionMode: 'plain', admittedMachineRole: 'manage',
+    sessionActionSource: { machineId: 'machine', installationId: 'installation' },
+    sessionPluginChild: { pluginId: 'example.forge', contributionLocalId: 'reply', occurrenceId: 'occurrence' } } as const;
+  const turnOf = (accountId: string | null) => ({ v: 1, sourceTurnId: 'turn', requestId: 'request', callerPermissionMode: 'default',
+    caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+    actionRequestAttributionV1: { requestRef: 'input', requester: accountId === null ? null : { serverId: 'home', accountId },
+      persona: { serverId: 'home', sessionId: 'session' }, origin: null } });
+  const step = (changes: Readonly<Record<string, unknown>> = {}) => ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'signed-step', binding: { ...binding, sessionActionOrigin: turnOf('owner'), ...changes } });
+  const admittedAs = (authorization: ReturnType<typeof step>, admitted = authorization) => {
+    const projection = { accountId: 'owner', serverId: 'home', accountEncryptionMode: 'plain' as const, isCurrent: async () => true };
+    Object.defineProperty(projection, requesterActionContext, { value: { authorization: admitted } as RequesterAccountActionTransportContext });
+    // The Home request view of a step is a copy that keeps the admitted carrier.
+    return Object.defineProperty({ ...authorization }, 'requesterAccountProjection', { value: projection });
+  };
+  const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
+    role: 'manage' as const, encryptionMode: 'plain' as const };
+  const contextOf = (authorization: ReturnType<typeof step>) => ({ externalActionExecutionAuthorization: authorization,
+    runtimeAccountId: 'owner', machineAdmission, verifyMachineAdmissionCurrent: async () => true });
+  const claim = (context: Parameters<typeof canUseLocalRuntimeReviewAccount>[0], id = 'reviews.comments.claimPublicationDispatch') =>
+    canUseLocalRuntimeReviewAccount(context, 'owner', 'home', { id, input: {} });
+  const own = contextOf(admittedAs(step()));
+  expect(await claim(own)).toBe(true);
+
+  const { sessionPluginChild: _child, ...withoutStep } = binding;
+  const foreign = { ...machineAdmission, custodianAccountId: 'custodian' };
+  const refused: ReadonlyArray<readonly [string, Promise<boolean>]> = [
+    ['another comment Action', claim(own, 'reviews.comments.transition')],
+    ['a guest’s turn', claim(contextOf(admittedAs(step({ sessionActionOrigin: turnOf('guest') }))))],
+    ['a turn nobody sent', claim(contextOf(admittedAs(step({ sessionActionOrigin: turnOf(null) }))))],
+    ['an API token', claim({ ...own, externalActionCredential: { accountId: 'owner', principalId: 'owner',
+      credentialId: '00000000-0000-4000-8000-000000000001', grant: API_TOKEN_FULL_GRANT_V1 } })],
+    ['another person’s computer', claim({ ...contextOf(admittedAs(step({ custodianAccountId: 'custodian' }))), machineAdmission: foreign })],
+    ['a guest’s own step on this computer', claim({ ...contextOf(admittedAs(step({ accountId: 'guest' }))),
+      machineAdmission: { ...machineAdmission, actorAccountId: 'guest' } })],
+    ['a withdrawn Machine admission', claim({ ...own, verifyMachineAdmissionCurrent: async () => false })],
+    ['a Session request that is no plugin step', claim(contextOf(admittedAs(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
+      token: 'signed-step', binding: { ...withoutStep, sessionActionOrigin: turnOf('owner') } }))))],
+    ['a step without its admission', claim(contextOf(step()))],
+    ['the admission of another step', claim(contextOf(admittedAs(step(), step({ requestEnvelopeDigest: 'b'.repeat(43) }))))],
   ];
   for (const [name, decision] of refused) expect(await decision, name).toBe(false);
 });

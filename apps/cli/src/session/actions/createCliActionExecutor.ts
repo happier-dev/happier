@@ -76,6 +76,8 @@ import { readAdmittedLimitedTokenReviewWorkflowV1 } from '@happier-dev/protocol/
 import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { ReviewCommentClaimPublicationDispatchRequestV1Schema, ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, isReviewTryItComparisonActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -326,6 +328,26 @@ export function createCliActionHost(params: CliActionExecutorParams):
   const unreadSettingsFailure = (actionId: ActionId, context: ActionExecutorContext) =>
     actionSettingsProvider.areAccountSettingsUnread?.() && !readExternalActionRequesterPolicy(actionId, context)
       && needsKnownAccountSettings(actionId, context) ? UNREAD_ACCOUNT_SETTINGS_FAILURE : null;
+  /** A plugin step of a Session posts only that Session's own comments. Home compares the Account alone for a plugin. */
+  const sessionPublicationFailure = async (input: unknown, context: RpcActionExecutorContext | undefined) => {
+    const binding = context?.externalActionExecutionAuthorization?.binding;
+    if (!binding || !('sessionPluginChild' in binding) || !binding.sessionPluginChild) return null;
+    const caller = binding.sessionActionOrigin?.caller;
+    const claim = ReviewCommentClaimPublicationDispatchRequestV1Schema.safeParse(input);
+    // The Action reports invalid input itself. A settlement reports what an admitted claim already posted.
+    if (!claim.success || claim.data.settlement) return null;
+    const read = harness.deps.reviewCommentAction;
+    if (!read) return null;
+    try {
+      const sessions = await Promise.all(claim.data.entries.map(async ({ happierCommentId: commentId }) =>
+        ReviewCommentGetResponseV1Schema.parse(await read({ actionId: 'reviews.comments.get',
+          input: { commentId, includeHistory: false }, ...(context?.signal ? { signal: context.signal } : {}) })).comment.sessionId));
+      return caller?.kind === 'session' && sessions.every(id => id === caller.sessionId) ? null : { ok: false as const,
+        errorCode: 'review_comment_permission_denied', error: 'This comment belongs to another Session.' };
+    } catch (error) {
+      return { ok: false as const, ...normalizeActionExecutorThrownError(error) };
+    }
+  };
   const requesterPrivateEffectAuthorityFailure = async (actionId: ActionId, input: unknown, context: RpcActionExecutorContext | undefined) => {
     const runActionId = readRecord(input)?.actionId;
     // Refused before any question: a token's publication of a verdict can't finish, whoever says yes.
@@ -362,6 +384,10 @@ export function createCliActionHost(params: CliActionExecutorParams):
         error: context?.externalActionCredential
           ? 'A token or connected assistant can’t do this with a Review here. Use the Happier app, or the Happier CLI while signed in.'
           : 'This action cannot use the installed Account’s Review access from this context.' };
+    }
+    if (isPublicationClaim && !signedReviewComment) {
+      const failure = await sessionPublicationFailure(input, context);
+      if (failure) return failure;
     }
     const authorization = context?.externalActionExecutionAuthorization;
     const binding = authorization?.binding;

@@ -186,6 +186,23 @@ export function readWorkflowReviewVerifierRequester(
   return bootstrap;
 }
 
+/**
+ * The internal step a plugin Action hands its work to, in the person's own Session on their own computer. Home signed
+ * the step together with its plugin and its turn. A turn another person sent, or nobody, keeps its narrower access.
+ */
+export function isOwnSessionPluginStep(context: NonNullable<Parameters<typeof canUseLocalRuntimeReviewAccount>[0]>, localAccountId: string): boolean {
+  const { externalActionExecutionAuthorization: authorization, ...independentAuthority } = context;
+  if (!authorization || carriesNonLocalRequesterAuthority(independentAuthority)) return false;
+  const { binding } = authorization;
+  // Rebinding the Home request for the step copies the authorization, so its token and binding identify the admitted root.
+  const admitted = readRequesterAccountActionTransportContext(authorization)?.authorization;
+  return binding.sessionPluginChild !== undefined
+    && binding.sessionActionOrigin?.actionRequestAttributionV1?.requester?.accountId === localAccountId
+    && binding.accountId === localAccountId
+    && context.machineAdmission?.actorAccountId === localAccountId
+    && admitted?.token === authorization.token && sameStrictJsonValue(admitted.binding, binding);
+}
+
 /** Review ports consume own-Account custody from the admitted Session or Workflow. */
 export async function canUseLocalRuntimeReviewAccount(
   context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization' | 'requesterSessionBootstrap' | 'sessionActionOrigin'>) | undefined,
@@ -202,6 +219,10 @@ export async function canUseLocalRuntimeReviewAccount(
         && await canUseAttributedRuntimeAccount(ownerContext, localAccountId, serverId, 'accountOwner');
     }
     return await canUseLocalRuntimeAccount(ownerContext, localAccountId, serverId);
+  }
+  if (context && localAccountId !== null && action?.id === 'reviews.comments.claimPublicationDispatch'
+    && isOwnSessionPluginStep(context, localAccountId)) {
+    return await canUseAttributedRuntimeAccount(context, localAccountId, serverId);
   }
   if (!context?.sessionActionOrigin) {
     const bootstrap = context?.requesterSessionBootstrap;

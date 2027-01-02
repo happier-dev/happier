@@ -279,6 +279,8 @@ export type InvokeTargetActionParams = Readonly<{
     /** Current daemon identity from the already matched approval replay placement. */
     approvalReplayMachine?: PluginInvocationContext['chosenMachine'];
     isApprovalReplay?: true;
+    /** Host-read: who approved the calling Action of this internal step; their yes covers the step's own host effects. */
+    callerApprovedBy?: Readonly<{ accountId: string }>;
     approvedActionPreparation?: TargetActionCurrentIntentRequest['approvalPreparation'];
     /** Account custody retained by the admitted containing Session. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
@@ -770,7 +772,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         lifetime: PluginInvocationLifetime,
         assertSharedSaveCurrent: () => void,
         sharedSaveAdmission?: PluginSharedSaveAdmission,
-        currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }>; scopedArtifactId?: string }>,
+        currentIntentAdmitted?: Readonly<{ artifactId?: string; approvedBy?: Readonly<{ accountId: string }>; scopedArtifactId?: string }>,
         approvedCollections?: PluginInvocationServicesSeed['approvedCollections'],
         approvedResult?: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['approvedResult'],
         reviewedCreate?: TargetActionFormAdmission,
@@ -1970,7 +1972,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         sharedSaveAdmission ?? (args.reviewedChild
                             ? readReviewedSharedSaveAdmission(preparedInput.input, assertSharedSaveCurrent) : undefined),
                         // A saved Allow is the same yes as an answered question.
-                        args.currentIntentAdmitted ?? (action.answeredBySavedAllow
+                        args.currentIntentAdmitted ?? (invocation.callerApprovedBy
+                            ? { approvedBy: invocation.callerApprovedBy } : action.answeredBySavedAllow
                             ? { scopedArtifactId: artifactApprovalScope?.artifactId } : undefined),
                         approvedCollections,
                         approvedResult,

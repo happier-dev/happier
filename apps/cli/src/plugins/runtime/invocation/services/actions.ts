@@ -119,6 +119,7 @@ export type PluginActionsServiceSeed = Readonly<{
     reviewedParentByPress?: PluginInvocationServicesSeed['reviewedParentByPress'];
     actionInput?: PluginInvocationServicesSeed['actionInput'];
     currentIntentParent?: PluginInvocationServicesSeed['currentIntentParent'];
+    artifactId?: PluginInvocationServicesSeed['artifactId'];
     scopedArtifactId?: PluginInvocationServicesSeed['scopedArtifactId'];
     approvedBy?: PluginInvocationServicesSeed['approvedBy'];
     presentUserIntent?: PluginInvocationServicesSeed['presentUserIntent'];
@@ -528,6 +529,14 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}),
             via: 'action' as const }
         : undefined;
+    /** Names the Ask in which a person confirmed this Action on its signed steps. Only the receiving daemon judges that Ask. */
+    const nameAnsweredAsk = (sendStep: NonNullable<ActionExecutorContext['executeOrdinaryChildAction']>): typeof sendStep => {
+        const answeredAskId = params.seed.currentIntentParent ? params.seed.artifactId : undefined;
+        if (answeredAskId === undefined) return sendStep;
+        return (actionId, input, options) => sendStep(actionId, input, options?.pluginInvocation ? { ...options,
+            pluginInvocation: { ...options.pluginInvocation,
+                clientActionBinding: { answeredAskId, ...options.pluginInvocation.clientActionBinding } } } : options);
+    };
     let actionInvocationSequence = 0;
     // This is invocation-local transit state, not a registry or durable
     // receipt. A fresh outer Action invocation receives a fresh service seed.
@@ -1087,7 +1096,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             // The requester's own Session executor admits a contributed child it
             // cannot run here (the executor selects it by custody).
             ...(actionId === ACTION_INVOKE_ACTION_ID_V1 && source?.executeOrdinaryChildAction
-                ? { executeOrdinaryChildAction: source.executeOrdinaryChildAction } : {}),
+                ? { executeOrdinaryChildAction: nameAnsweredAsk(source.executeOrdinaryChildAction) } : {}),
         } satisfies RpcActionExecutorContext & Readonly<{ actionCaller: ActionPluginCaller; signal: AbortSignal }>;
         // A bare press admits the pressed Action's own host effects (owner-approved
         // Save-defaults precedent). Deployment setup owns one exact repository read.

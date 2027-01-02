@@ -34,6 +34,8 @@ export const DaemonPluginStructuredMessageActionMountedBindingSchema = lazyZodSc
   occurrenceId: PluginRuntimeOccurrenceIdSchema,
   sourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
   materializationRef: zMini.optional(PluginMachineMaterializationRefV1Schema),
+  /** Where the calling Action's answered Ask lies. The receiving daemon reads that Ask; this id proves nothing. */
+  answeredAskId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type DaemonPluginStructuredMessageActionMountedBinding = z.infer<
   typeof DaemonPluginStructuredMessageActionMountedBindingSchema
