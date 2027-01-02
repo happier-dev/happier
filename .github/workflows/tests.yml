@@ -588,7 +588,6 @@ jobs:
             apps/ui/public/happier-password-kdf-worker.js apps/ui/public/happier-crypto-worker.js \
             apps/ui/public/happier-atmosphere-worker.js apps/ui/public/happier-shiki-worker.js \
             apps/ui/sources/components/atmosphere/backdropWorkletCore.generated.js \
-            apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js \
             packages/protocol/package.json \
             packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts \
             packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts \
@@ -602,6 +601,26 @@ jobs:
           for output in apps/cli/tools/archives/happier-cliproxyapi-managed-* apps/cli/tools/archives/checksums.runtime-assets.sha256 apps/ui/public/pierre-diff-worker*.js; do
             [ ! -f "$output" ] || printf '%s\0' "$output" >> "$archive_paths"
           done
+          # Metro consumes the inventory and the assets referenced by it.
+          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module >> "$archive_paths" <<'NODE'
+          import { existsSync } from 'node:fs';
+          import { isAbsolute, relative, sep } from 'node:path';
+          import { resolveBundledPluginUiArtifactsInputPaths, resolveBundledPluginUiArtifactsOutputPath } from './apps/ui/scripts/generateBundledPluginUiArtifacts.mjs';
+
+          const root = process.cwd();
+          const inventory = resolveBundledPluginUiArtifactsOutputPath(root);
+          if (existsSync(inventory)) {
+            const inputs = resolveBundledPluginUiArtifactsInputPaths(inventory);
+            if (!inputs) throw new Error('Cannot archive an incomplete App Plugin UI inventory');
+            for (const input of inputs) {
+              const path = relative(root, input);
+              if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) {
+                throw new Error('App Plugin UI inventory refers to an asset outside the prepared workspace');
+              }
+              process.stdout.write(path + '\0');
+            }
+          }
+          NODE
           # Nested dependencies are already inside the explicit prepared roots.
           find node_modules apps packages "${archive_prunes[@]}" -type d -name node_modules -prune -print0 >> "$archive_paths"
           # The CLI closure's readiness exists only after a successful package build.
