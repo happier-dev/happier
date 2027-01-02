@@ -8,7 +8,7 @@ import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyD
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
-import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, resolveResourceBirthEnvelopeV1, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -2329,8 +2329,14 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
         const purpose = resolveArtifactDataKeyPurposeV1(rawHeader.kind);
         let ownerEnvelope: string | undefined;
-        if (needsOwnCopy || (accountRecipient?.kind === 'other' && shouldSealArtifactOwnDataKeyCopyV1(rawHeader)
-            && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId)))) {
+        const useOwnerCustody = needsOwnCopy || (accountRecipient?.kind === 'other' && shouldSealArtifactOwnDataKeyCopyV1(rawHeader)
+            && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId)));
+        const format = resolveResourceBirthEnvelopeV1({
+            mode: accountMode,
+            accountRecipient: 'current',
+            custody: useOwnerCustody ? 'local-root' : 'public-recipient',
+        });
+        if (format.kind === 'self') {
             try {
                 ownerEnvelope = encodeBase64(await requireArtifactEncryption(encryption).sealOwnResourceDataKey(
                     dataEncryptionKey, { custody: 'content-root', ...(libraryPurpose ? { purpose: libraryPurpose, artifactId } : { purpose }) },

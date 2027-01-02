@@ -176,6 +176,12 @@ it('publishes and reads a compressed App-pinned archive after the paired device 
     let credentials = pairedCredentials;
     let stored: ReturnType<typeof PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse> | undefined;
     const encryption = await Encryption.create(recoverySecret);
+    const keyOpens = vi.spyOn(encryption, 'decryptEncryptionKey');
+    const recipientReads = vi.fn<ActivePluginAccountHostedArtifactReaderDependencies['readAccountCurrentness']>(async () => ({
+        mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: null, signedXWingRecipient,
+        recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(content.contentPublicKeyFingerprint),
+    }));
     const dependencies: Partial<ActivePluginAccountHostedArtifactReaderDependencies> = {
         captureLifetime: () => lifetime,
         getServerSnapshot: () => ({ serverId: accountScope.serverId, serverUrl, generation: 1 }),
@@ -197,9 +203,7 @@ it('publishes and reads a compressed App-pinned archive after the paired device 
                 return Response.json({ outcome: 'created', link });
             },
         }),
-        readAccountCurrentness: async () => ({ mode: 'e2ee', version: 1, updatedAt: 1,
-            signingKeyFingerprint: null, signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
-            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(content.contentPublicKeyFingerprint) }),
+        readAccountCurrentness: recipientReads,
         readAccountIdentity: async () => ({ mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: null,
             contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(content.contentPublicKeyFingerprint),
             recipientEnvelopeReadiness: { status: 'available' } }),
@@ -219,7 +223,10 @@ it('publishes and reads a compressed App-pinned archive after the paired device 
         ...pairedCredentials,
         encryption: { ...pairedCredentials.encryption, contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret), 'base64') },
     };
+    const beforePublish = recipientReads.mock.calls.length;
     const published = await publisher.publish(publication);
+    expect(recipientReads.mock.calls.length - beforePublish).toBe(1);
+    expect(keyOpens).not.toHaveBeenCalled();
     expect(published.kind).toBe('published');
     if (published.kind !== 'published') throw new Error('Expected the relinked device to publish');
     const written = PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse(stored);
@@ -230,6 +237,10 @@ it('publishes and reads a compressed App-pinned archive after the paired device 
         decryptDataEncryptionKey: (value, dataKeyPurpose) => encryption.decryptEncryptionKey(value, { dataKeyPurpose }),
     });
     expect(JSON.parse(String(storedArchive?.body.body)).v).toBe(2);
+    expect(keyOpens).toHaveBeenCalledTimes(1);
+    expect(keyOpens.mock.calls[0]?.[0] === written.artifact.dataEncryptionKey).toBe(true);
+    expect(keyOpens.mock.calls[0]?.[1]?.dataKeyPurpose).toBe('plugin-archive');
+    keyOpens.mockClear();
     const candidate = createActivePluginAccountHostedArtifactSourceCandidate({ accountLifetime: lifetime, reader });
     const fetched = await candidate.fetch({
         artifact: { ...slot, pluginId: release.pluginId, digest: artifactDigest,
@@ -237,6 +248,9 @@ it('publishes and reads a compressed App-pinned archive after the paired device 
         accountHostedArtifactId: published.value.link.accountArtifactId,
     });
     expect(openedFile(fetched, entryPath)).toEqual(entryBytes);
+    expect(keyOpens).toHaveBeenCalledTimes(1);
+    expect(keyOpens.mock.calls[0]?.[0] === written.artifact.dataEncryptionKey).toBe(true);
+    expect(recipientReads.mock.calls.length - beforePublish).toBe(1);
 });
 
 function createReader(params: Readonly<{

@@ -1,3 +1,4 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -15,6 +16,7 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { decryptArtifactListItems } = await import('@/sync/engine/artifacts/syncArtifacts');
 const { storage } = await import('@/sync/domains/state/storage');
 const originalState = storage.getState();
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
@@ -35,13 +37,16 @@ describe('private notice dismissal through the Account Action front door', () =>
                     writeFromAnotherClient = undefined;
                     await write();
                 }
+                return null;
             },
         });
         const home = account;
         const owner = await captureLazyActionAccountContext(home.scope.serverId);
         try {
             const fixture = createUsageNoticeArtifactFixture({ id: '11111111-1111-4111-8111-111111111111' });
-            await owner.createArtifactDocument({ artifactId: fixture.id, header: fixture.rawHeader ?? fixture.header, body: fixture.body ?? '' });
+            const usageNoticeHeader = fixture.rawHeader ?? fixture.header;
+            if (!usageNoticeHeader) throw new Error('Missing fixture Usage Notice header');
+            await owner.createArtifactDocument({ artifactId: fixture.id, header: usageNoticeHeader, body: fixture.body ?? '' });
             const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
             const context = { surface: 'ui', authority: 'present_user', serverId: home.scope.serverId,
                 runtimeAccountId: home.scope.accountId, expectedAccountId: home.scope.accountId } as const;
@@ -73,13 +78,46 @@ describe('private notice dismissal through the Account Action front door', () =>
             expect(settled && readAccountNoticeArtifactHeader(settled, home.scope.accountId))
                 .toMatchObject({ status: 'dismissed', healthPhase: 'recovered', resolved: true });
             const notice = createAccountNoticeArtifactFixture({ id: noticeId });
-            await owner.createArtifactDocument({ artifactId: notice.id, header: notice.header, body: notice.body ?? '' });
+            if (typeof notice.body !== 'string') throw new Error('Expected a text Notice fixture');
+            const noticeBody = notice.body;
+            const readCalls = () => home.request.mock.calls.filter(([input]) => {
+                const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, 'https://home.test');
+                return `${url.pathname}${url.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
+            }).length;
+            const keyOpens = home.encryption && vi.spyOn(home.encryption, 'decryptEncryptionKeys');
+            const beforeCreateReads = readCalls();
+            await owner.createArtifactDocument({ artifactId: notice.id, header: notice.header, body: noticeBody });
+            expect(readCalls() - beforeCreateReads).toBe(mode === 'e2ee' ? 1 : 0);
+            expect(keyOpens?.mock.calls.length ?? 0).toBe(0);
+            const pageEnvelopes = (rows: ReturnType<typeof home.artifacts.list>) => rows.flatMap(row =>
+                row.provenanceDataEncryptionKey ? [row.dataEncryptionKey, row.provenanceDataEncryptionKey] : [row.dataEncryptionKey]);
+            const beforeDismissalKeys = pageEnvelopes(home.artifacts.list());
+            const checkPage = async (status: 'open' | 'dismissed') => {
+                const beforePageReads = readCalls();
+                const beforePageOpens = keyOpens?.mock.calls.length ?? 0;
+                const rows = home.artifacts.list();
+                const page = await decryptArtifactListItems({ artifacts: rows, encryption: home.encryption,
+                    artifactDataKeys: new Map(), includeBody: true, accountMode: mode });
+                expect(rows.length).toBe(3);
+                const envelopes = pageEnvelopes(rows);
+                expect(envelopes.length === beforeDismissalKeys.length
+                    && envelopes.every((envelope, i) => envelope === beforeDismissalKeys[i])).toBe(true);
+                expect(page.find(row => row.id === notice.id)).toMatchObject({ rawHeader: { status }, body: notice.body });
+                expect(readCalls() - beforePageReads).toBe(0);
+                const opened = keyOpens?.mock.calls.slice(beforePageOpens).flatMap(([envelopes]) => [...envelopes]) ?? [];
+                const distinct = [...new Set(envelopes)];
+                expect(distinct.map(envelope => opened.filter(key => key === envelope).length))
+                    .toEqual(distinct.map(() => mode === 'e2ee' ? 1 : 0));
+                expect(opened.length).toBe(mode === 'e2ee' ? distinct.length : 0);
+            };
+            await checkPage('open');
             const beforeDismiss = await owner.fetchArtifact(notice.id, { fresh: true });
             if (!beforeDismiss) throw new Error('Missing created private notice');
             const dismiss = await execute('inbox.notice.dismiss', {
                 artifactId: notice.id, operation: 'dismiss',
                 expectedRevision: { headerVersion: beforeDismiss.headerVersion, bodyVersion: beforeDismiss.bodyVersion },
             }, context);
+            await checkPage('dismissed');
             const dismissed = await owner.fetchArtifact(notice.id, { fresh: true });
             expect(dismiss).toMatchObject({ ok: true, result: { status: 'dismissed',
                 revision: { headerVersion: dismissed?.headerVersion, bodyVersion: dismissed?.bodyVersion } } });
@@ -98,7 +136,7 @@ describe('private notice dismissal through the Account Action front door', () =>
             if (!displayedDismissal) throw new Error('Missing displayed dismissal');
             writeFromAnotherClient = async () => {
                 await owner.updateArtifact(notice.id,
-                    { ...notice.header, status: 'dismissed', title: 'Updated evidence' }, notice.body ?? '', displayedDismissal);
+                    { ...notice.header, status: 'dismissed', title: 'Updated evidence' }, noticeBody, displayedDismissal);
             };
             expect(await execute('inbox.notice.dismiss', {
                 artifactId: notice.id, operation: 'undo',

@@ -369,25 +369,46 @@ describe('createArtifactWithHeaderViaApi', () => {
     expect(added[0]?.title).toBe('Flow');
     expect(added[0]?.rawHeader).toMatchObject({ metadata: { title: 'Flow' } });
   });
-  it('seals a new Review and prompt as their Account, and leaves a Design without that mark', async () => {
+  it('writes and reopens Review, Document and Design keys from a cold Artifact page', async () => {
     const keyholder = await createArtifactOwnerFixture('personal-review');
-    const artifactId = '11111111-1111-4111-8111-111111111111';
-    const sealed: Record<string, unknown> = {};
-    const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
-    for (const header of [{ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Review' },
-      { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Doc' }, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }]) {
+    const { createArtifactWithHeaderViaApi, decryptArtifactListItems } = await import('./syncArtifacts');
+    const rows: Artifact[] = [];
+    const recipientReads: number[] = [];
+    const headers = [{ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, title: 'Review' },
+      { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Doc' }, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }];
+    const writeOpens = vi.spyOn(keyholder.encryption, 'decryptEncryptionKeys');
+    for (const [index, titleHeader] of headers.entries()) {
+      const artifactId = `11111111-1111-4111-8111-11111111111${index}`;
+      const header = index === 0 ? { ...titleHeader, reviewId: artifactId } : titleHeader;
+      let reads = 0;
       await createArtifactWithHeaderViaApi({ ...keyholder, artifactId, accountMode: 'e2ee', header, body: '{}', artifactDataKeys: new Map(), addArtifact: () => {},
         request: async (path: string, init?: RequestInit) => {
           if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 0 });
-          if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(keyholder.currentness);
+          if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+            reads++;
+            return Response.json(keyholder.currentness);
+          }
           const input = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
-          sealed[header.kind] = readEncryptedDataKeyEnvelopeV1Base64Tag(input.dataEncryptionKey);
-          return Response.json({ ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
-            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0 });
+          const row: Artifact = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access: 'owner',
+            encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+          rows.push(row);
+          return Response.json(row);
         } });
+      recipientReads.push(reads);
     }
-    expect(sealed).toEqual({ [REVIEW_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_SELF_TAG,
-      [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_SELF_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
+    expect(recipientReads).toEqual([1, 1, 1]);
+    expect(writeOpens).not.toHaveBeenCalled();
+    expect(rows.map(row => readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey)))
+      .toEqual([ENCRYPTED_DATA_KEY_SELF_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG]);
+    const reader = await Encryption.create(new Uint8Array(32).fill(9));
+    const opens = vi.spyOn(reader, 'decryptEncryptionKeys');
+    const opened = await decryptArtifactListItems({ artifacts: rows, encryption: reader,
+      artifactDataKeys: new Map(), includeBody: true });
+    expect(opened.map(({ title, body }) => [title, body])).toEqual([['Review', '{}'], ['Doc', '{}'], ['Design', '{}']]);
+    const calls = opens.mock.calls;
+    expect(rows.map(row => calls.flatMap(([envelopes]) => [...envelopes])
+      .filter(envelope => envelope === row.dataEncryptionKey).length)).toEqual([1, 1, 1]);
+    expect(calls.map(([, options]) => options?.dataKeyPurpose).sort()).toEqual(['artifact', 'library-item', 'review']);
   });
 
   it.each(['plain', 'e2ee'] as const)('refuses a reference-only create in %s before any request can persist missing file bytes', async (mode) => {

@@ -23,6 +23,13 @@ import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protoco
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey, getRandomBytes } from '@/api/encryption';
+import * as resourceKeys from '@/api/encryption/resourceDataKey';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createCliInboxReadAction } from '@/session/actions/inboxActions';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { editItemShares } from '@/api/client/readShareRecord';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -91,6 +98,56 @@ async function fixture() {
 describe('Artifacts and the owner\'s own record of whom they shared with', () => {
   beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }))); });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('reopens a Document and a public-recipient notice on the same page before and after dismissal', async () => {
+    const f = await fixture();
+    const opens = vi.spyOn(resourceKeys, 'openResourceDataKey');
+    const recipientReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) =>
+      new URL(String(url)).pathname === '/v1/account/encryption/currentness').length;
+    const beforeNotice = recipientReads();
+    const notice = await f.store.writeNotice({ accountId: 'owner', source: { kind: 'plugin',
+      pluginId: 'happier.triage', itemId: 'review-to-dismiss' }, type: 'update',
+      title: 'Review', body: 'Notice body', resolved: false });
+    expect(recipientReads() - beforeNotice).toBe(1);
+    expect(opens.mock.calls.length).toBe(0);
+    // The Home projects the indexed Notice kind from the writer's encoded kind.
+    const noticeRow = f.home.rows.get(notice.artifactId);
+    if (!noticeRow) throw new Error('Missing stored Notice');
+    noticeRow.kindHint = decodeArtifactKindV1(noticeRow.kind).kindHint;
+    const beforeDocument = recipientReads();
+    const document = await f.store.create({ header, body: 'Document body' });
+    expect(recipientReads() - beforeDocument).toBe(1);
+    expect(opens.mock.calls.length).toBe(0);
+    const envelope = (id: string) => String(f.home.rows.get(id)?.dataEncryptionKey);
+    const documentKey = envelope(document.artifactId);
+    const noticeKey = envelope(notice.artifactId);
+    expect(readEncryptedDataKeyEnvelopeV1Base64Tag(documentKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+    expect(readEncryptedDataKeyEnvelopeV1Base64Tag(noticeKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    const assertPage = async (status: 'open' | 'dismissed') => {
+      opens.mockClear();
+      const before = recipientReads();
+      const page = await f.storeOf(credentials).list({ ownerAccountId: 'owner', includeBody: true });
+      expect(page.items).toHaveLength(2);
+      expect(page.items.find(row => row.artifactId === document.artifactId)).toMatchObject({ header, body: 'Document body' });
+      expect(page.items.find(row => row.artifactId === notice.artifactId)?.header).toMatchObject({ status });
+      expect(recipientReads() - before).toBe(0);
+      expect([documentKey, noticeKey].map(key => opens.mock.calls.filter(([call]) => call.dataEncryptionKey === key).length))
+        .toEqual([1, 1]);
+      expect(opens).toHaveBeenCalledTimes(2);
+    };
+    await assertPage('open');
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      appShellAction: createCliInboxReadAction({ store: f.store, accountId: 'owner', serverId: homeId }) });
+    expect(await executor.execute(INBOX_NOTICE_DISMISS_ACTION_ID_V1, {
+      artifactId: notice.artifactId, operation: 'dismiss', expectedRevision: notice.revision,
+    }, { surface: 'cli', authority: 'account_automation', serverId: homeId,
+      runtimeAccountId: 'owner', expectedAccountId: 'owner' }))
+      .toMatchObject({ ok: true, result: { status: 'dismissed' } });
+    expect(envelope(notice.artifactId) === noticeKey).toBe(true);
+    await assertPage('dismissed');
+    expect((await f.store.read(document.artifactId))?.authoredBy).toBe('account');
+    expect((await f.store.read(notice.artifactId))?.authoredBy).toBeUndefined();
+  });
 
   it('says inside every header it writes which item it belongs to, and never shows that to a reader', async () => {
     const f = await fixture();

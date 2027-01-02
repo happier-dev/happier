@@ -2,7 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1, refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, resolveResourceSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1, refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, resolveResourceBirthEnvelopeV1, resolveResourceSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { configuration } from '@/configuration';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -470,10 +470,15 @@ async function createCodec(params: Readonly<{
   // A request from another person's computer names its Account's public key only. That is enough to seal new content to it.
   const { encryption } = params.credentials.accountXWingPublicKey || params.dataKey ? params.credentials : requireCredentials(params.credentials);
   const accountRecipient = await params.readAccountRecipient();
-  const useSelf = params.sealAsOwner && hasResourceContentRoot(encryption);
+  const format = resolveResourceBirthEnvelopeV1({
+    mode: params.mode,
+    accountRecipient: 'current',
+    custody: params.sealAsOwner && hasResourceContentRoot(encryption) ? 'local-root' : 'public-recipient',
+  });
+  const useSelf = format.kind === 'self';
   const selfBinding = params.ownKeyBinding ?? { purpose: params.purpose };
   const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee',
-    ...(useSelf ? { ...selfBinding, suite: 'self' } : { purpose: params.purpose, accountRecipient, dataKey: params.dataKey }) });
+    ...(useSelf ? { ...selfBinding, suite: format.kind } : { purpose: params.purpose, accountRecipient, dataKey: params.dataKey }) });
   if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
   const key = resource.dataKey;
   return {

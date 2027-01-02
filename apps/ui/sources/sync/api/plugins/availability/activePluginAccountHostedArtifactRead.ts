@@ -1,6 +1,6 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { readBundledHostedWebArtifactPolicy } from '@/sync/domains/plugins/availability/bundledAppExactArtifactSource';
-import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { requireOwnAccountSealRecipientV1, resolveResourceBirthEnvelopeV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -8,7 +8,6 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { needsPairingContentRelink, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -324,8 +323,10 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
         input.signal.throwIfAborted();
         // Both archive kinds are sealed for the same purpose.
         const purpose = resolveArtifactDataKeyPurposeV1(PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1);
+        const format = resolveResourceBirthEnvelopeV1({ mode: input.currentness.mode, accountRecipient: 'current',
+            custody: input.sealAsOwner ? 'local-root' : 'public-recipient' });
         return {
-            encryptDataEncryptionKey: input.sealAsOwner
+            encryptDataEncryptionKey: format.kind === 'self'
                 ? dataKey => encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose })
                 : async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose,
                     randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64'),

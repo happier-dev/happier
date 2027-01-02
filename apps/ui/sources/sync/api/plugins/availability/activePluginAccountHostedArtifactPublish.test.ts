@@ -127,10 +127,11 @@ describe('active Account package Asset publisher', () => {
                 release, artifactId: body.artifactId, descriptor: archive.descriptor,
             } }), { status: 200 });
         });
-        const { publisher } = createPublisher({ lifetime, request, ...(mode === 'e2ee' ? {
+        const { publisher, readAccountCurrentness } = createPublisher({ lifetime, request, ...(mode === 'e2ee' ? {
             credentials: e2eeCredentials, currentness: { mode, contentKeyFingerprint: e2eeContentKeyFingerprint, ...projection },
         } : {}) });
         await expect(publisher.publishPackageAssets({ accountLifetime: lifetime, release, archive })).resolves.toMatchObject({ kind: 'published' });
+        expect(readAccountCurrentness).toHaveBeenCalledTimes(1);
         const [path, init] = request.mock.calls[0]!;
         expect(path).toBe(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.packageAsset.publish']);
         const body = JSON.parse(String(init?.body));
@@ -139,10 +140,16 @@ describe('active Account package Asset publisher', () => {
                 .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         }
         const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials(e2eeCredentials) : null;
+        const keyOpens = encryption && vi.spyOn(encryption, 'decryptEncryptionKey');
         const envelope = await openAccountArtifactStoredEnvelope({ mode, envelope: body.artifact,
             ...(encryption ? { decryptDataEncryptionKey: (key, dataKeyPurpose) => encryption.decryptEncryptionKey(key, { dataKeyPurpose }) } : {}),
         });
         expect(envelope).not.toBeNull();
+        expect(keyOpens?.mock.calls.length ?? 0).toBe(mode === 'e2ee' ? 1 : 0);
+        if (keyOpens) {
+            expect(keyOpens.mock.calls[0]?.[0] === body.artifact.dataEncryptionKey).toBe(true);
+            expect(keyOpens.mock.calls[0]?.[1]?.dataKeyPurpose).toBe('plugin-archive');
+        }
         expect(await openAccountArtifactStoredEnvelope({ mode: mode === 'plain' ? 'e2ee' : 'plain', envelope: body.artifact })).toBeNull();
         if (typeof envelope?.body.body !== 'string') throw new Error('Expected text Package Asset archive');
         const opened = openPackageAssetArchiveV1({ expectedDescriptor: archive.descriptor,

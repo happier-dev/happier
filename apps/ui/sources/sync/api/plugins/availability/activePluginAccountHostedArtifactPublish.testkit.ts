@@ -44,6 +44,14 @@ export function createPublisher(params: Readonly<{
         request: params.request,
         ...(params.credentials ? { credentials: params.credentials } : {}),
     }));
+    const readAccountCurrentness = vi.fn(async () => Object.freeze({
+        mode: params.currentness?.mode ?? 'plain',
+        version: 1,
+        signingKeyFingerprint: null,
+        updatedAt: 0,
+        contentKeyFingerprint: params.currentness?.contentKeyFingerprint ?? null,
+        ...params.currentness,
+    }));
     return Object.freeze({
         publisher: createActivePluginAccountHostedArtifactPublisher({
             captureLifetime: () => params.lifetime,
@@ -53,14 +61,7 @@ export function createPublisher(params: Readonly<{
                 generation: 7,
             }),
             captureRequestAuthority,
-            readAccountCurrentness: async () => Object.freeze({
-                mode: params.currentness?.mode ?? 'plain',
-                version: 1,
-                signingKeyFingerprint: null,
-                updatedAt: 0,
-                contentKeyFingerprint: params.currentness?.contentKeyFingerprint ?? null,
-                ...params.currentness,
-            }),
+            readAccountCurrentness,
             resolveStoredContentCompatibility: () => Object.freeze({
                 status: 'available' as const,
                 declaration: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -71,5 +72,6 @@ export function createPublisher(params: Readonly<{
             }),
         }),
         captureRequestAuthority,
+        readAccountCurrentness,
     });
 }
