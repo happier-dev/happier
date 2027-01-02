@@ -52,7 +52,7 @@ import {
     type AppShellPluginUiProjectionValue,
 } from './AppShellPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION, createPluginUiProjectedActionResolver, normalizePluginInstalledUiDeclarations, normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
-import { getCurrentAppShellVoiceProviderActivation, publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection,
+import { getCurrentAppShellVoiceProviderActivation, prepareCurrentAppShellWidgetDeclarations, publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection,
     subscribeCommittedAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiProjection } from './committedPluginUiProjection';
 import { createAppShellPluginUiProjectionPublication } from './appShellPluginUiProjectionPublication';
 import * as appShellProjectionPublication from './appShellPluginUiProjectionPublication';
@@ -471,7 +471,7 @@ const storageState = {
 const projectionRefreshState = { publish: publishMachineContributionRegistryProjectionRefresh };
 
 
-import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { clearPluginMachineExecutionOriginPreferenceFixture, machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 // Only the network boundary is replaced. Revision publication and every
@@ -1276,6 +1276,220 @@ function pluginUiProjectionWithClientAction(input: Readonly<{
 }
 
 describe('AppShellPluginUiProjectionProvider', () => {
+    it.each(['newer partial', 'unchanged', 'newer full'] as const)(
+        'recovers widget choice declarations after a Machine returns with a %s answer',
+        async answer => {
+            const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+            const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+            const { WidgetSetupStep } = await import('@/components/widgets/add/WidgetSetupStep');
+            const { WidgetSetupFieldRow } = await import('@/components/widgets/add/WidgetSetupFieldRow');
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const { buildWidgetCandidateSetup } = await import('@/components/widgets/surface/widgetSurfaceSetup');
+            const { selectWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
+            const { widgetProjectionEntry } = await import('@/dev/testkit/fixtures/pluginWidgetProjectionFixtures');
+            const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+            const { createPlainAccountActionAdmissionHttpResponse } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+            const { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } =
+                await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+            const serverUrl = storageState.activeServer.serverUrl;
+            const token = createAccountTokenForTests(APP_SCOPE_FIXTURE.accountId, { currentAccount: true });
+            vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue({ token });
+            onTestFinished(installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary, { serverUrl, token }).dispose);
+            await admitActiveAccount(APP_SCOPE_FIXTURE.accountId);
+            const { dispose } = await loadSyncSingletonForTests();
+            onTestFinished(dispose);
+            const { PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+            const { readInputTypeOptionsProducer } = await import('@/sync/domains/plugins/ui/inputTypeOptionsProducer');
+            const pluginId = 'acme.review-status';
+            const machineId = 'machine-review-status';
+            let availability!: PluginAccountAvailabilitySnapshot;
+            installSelectedAppScopePluginFixture({
+                machineId, pluginId, releaseMetadataPending: true,
+                observeSnapshot: snapshot => { availability = snapshot; },
+            });
+            const lifetime = captureActiveServerAccountScopeLifetime()!;
+            const { scope } = lifetime;
+            persistentStorage.setState({ settingsScope: scope });
+            await publishMachineInventoryForTest(scope, storageState.machines);
+            const installed = availability.materializations[0]!;
+            const occurrenceId = installed.materializationId;
+            const sourceCustody = { kind: 'development' as const, registeredRootId: 'review-status-root' };
+            const origin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: installed.serverIdentityId,
+                sourceRef: { machineId, pluginId, sourceCustody } });
+            const { archiveDigestSha256: _portableArchive, ...localInstallation } = installed;
+            const materializations = [{ ...localInstallation, sourceClass: 'localPath' as const, portableRelease: false }];
+            const localAvailability = { ...availability, materializations, snapshots: [{ serverIdentityId: origin.serverIdentityId,
+                machineId, materializations }] };
+            replacePluginAccountAvailabilityProjection({ scope, snapshot: localAvailability });
+            onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                    return Response.json({ availabilityCursor: localAvailability.availabilityCursor, snapshots: localAvailability.snapshots });
+                }
+                if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                    return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+                        availabilityCursor: localAvailability.availabilityCursor, pluginIds: [pluginId],
+                        failedPluginIds: [], intentReads: localAvailability.intentReads,
+                    }));
+                }
+                return next(input, init);
+            }));
+            const target = { machineId, serverId: scope.serverId, accountLifetime: lifetime };
+            const inputTypeId = pluginId + '/repository';
+            const widget = widgetProjectionEntry({ pluginId, localId: 'status', title: 'Review status',
+                target: 'app', homeDefault: 'available', occurrenceId, executionOrigin: origin,
+                inputs: { fields: [{ path: 'repository', title: 'Repository', widget: 'select', required: true,
+                    inputType: { pluginId, localId: 'repository' } }] },
+                inputSchema: { type: 'object', properties: { repository: { type: 'string' } } },
+            });
+            const makeFrame = (generation: number) => {
+                const tab = pluginUiProjectionWithAppTab({ pluginId, generation, origin, container: 'appPage' });
+                return buildDeferredDaemonProjectionSections({
+                    protocolVersion: 1,
+                    projectionDigest: String(generation).repeat(64),
+                    projection: PluginProjectionV2Schema.parse({
+                        ...tab,
+                        installedPackagesById: { [pluginId]: {
+                            id: pluginId, displayName: 'Review status', version: '1.0.0', enabled: true,
+                            source: { kind: 'localPath', locator: sourceCustody.registeredRootId }, sourceCustody,
+                            occurrenceId, executionOrigin: origin,
+                        } },
+                        familiesById: { ...tab.familiesById, pluginUi: { family: 'pluginUi', entriesById: {
+                            ...tab.familiesById.pluginUi?.entriesById, [widget.id]: widget,
+                        } }, ...(generation === 2 ? {
+                            inputTypes: { family: 'inputTypes', entriesById: { [inputTypeId]: {
+                                id: inputTypeId, pluginId, pluginVersion: '1.0.0',
+                                occurrenceId, executionOrigin: origin,
+                                definition: { id: 'repository', title: 'Repository', semantic: 'repository',
+                                    valueSchema: { type: 'string' }, options: { resource: { pluginId, localId: 'repositories' } } },
+                            } } },
+                        } : {}) },
+                    }),
+                });
+            };
+            let frame = makeFrame(1);
+            deferredProjectionDescribe.mockImplementation(params => {
+                expect(params.machineId).toBe(machineId);
+                const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+                return 'sectionRead' in request && request.sectionRead
+                    ? frame.read(request.sectionRead.digest, request.sectionRead.offset, request.sectionRead.includeDigests)
+                    : frame.describe('sectionDemand' in request ? request.sectionDemand : undefined);
+            });
+            onTestFinished(() => forgetPluginUiProjectionAdmissionSnapshots(scope));
+            const publications = vi.spyOn(appShellProjectionPublication, 'createAppShellPluginUiProjectionPublication');
+            onTestFinished(() => publications.mockRestore());
+            const view = (setup?: ReturnType<typeof buildWidgetCandidateSetup>) => <AppShellPluginUiProjectionProvider>
+                {setup && <><PresentedFixturePluginOrigin pluginId={pluginId} />
+                    <WidgetSetupStep setup={setup} phone={false} serverId={scope.serverId} onDone={() => {}} testID="review-status" />
+                </>}
+                <ProjectionProbe />
+            </AppShellPluginUiProjectionProvider>;
+            const screen = await renderScreen(view());
+            onTestFinished(() => screen.unmount());
+            const snapshot = () => publications.mock.results.at(-1)?.value.getSnapshot();
+            const report = () => snapshot()?.currentnessForActiveAccountByMachineId.get(machineId);
+            const readValue = (): AppShellPluginUiProjectionValue => screen.tree.findByType('ProjectionProbe' as never).props.value;
+            const producer = () => readInputTypeOptionsProducer(readValue().pluginUiProjection?.inputTypesById[inputTypeId], scope.serverId);
+            const pageVisible = () => selectPluginPagePlacements(readValue().pluginUiProjection, { container: 'appPage', targetKind: 'app' })
+                .some(placement => placement.pluginId === pluginId);
+            const read = async (sections: readonly string[], generation: number) => {
+                await act(async () => {
+                    const reply = await loadDaemonMergedProjectionCacheEntry({ ...target, sections, reuseFreshReady: false });
+                    expect(reply?.kind === 'ready' && reply.inputs.pluginProjectionV2?.generation).toBe(generation);
+                    if (generation === 2) {
+                        expect(reply?.kind === 'ready' && reply.inputs.pluginUiProjection.inputTypesById[inputTypeId]).toBeDefined();
+                    }
+                });
+            };
+            const updatePresence = async (active: boolean, activeAt: number) => {
+                await act(async () => { persistentStorage.getState().applyMachineActivityUpdates([{ id: machineId, active, activeAt }]); });
+            };
+            await read(PLUGIN_UI_SECTIONS, 1);
+            expect(pageVisible()).toBe(true);
+            expect(readValue().phase).toBe('current');
+            expect(readValue().pluginUiProjection?.inputTypesById[inputTypeId]).toBeUndefined();
+
+            const choice = { value: 'workshop', label: 'Workshop' };
+            const resolveOptions = vi.fn((_input: unknown) => ({ actionId: 'widgets.item.add',
+                fieldPath: 'repository', optionsSourceId: null, options: [choice] }));
+            if (answer !== 'unchanged') {
+                const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+                const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+                onTestFinished(await installRealActionExecutorModuleLoader());
+                const carrier = await createExternalActionAccountHttpBoundary({ serverUrl: storageState.activeServer.serverUrl,
+                    serverIdentityId: origin.serverIdentityId, accountId: scope.accountId, machineId,
+                    actionId: 'action.options.resolve', tokenEpoch: 0, execute: resolveOptions,
+                    failure: () => answer === 'newer full' && resolveOptions.mock.calls.length === 1
+                        ? { errorCode: 'action_failed', error: 'Reader failed' } : null,
+                });
+                onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
+                    const url = new URL(String(input));
+                    return await carrier.handle(url, init) ?? createPlainAccountActionAdmissionHttpResponse(url.pathname) ?? next(input, init);
+                }));
+                const candidate = selectWidgetCandidates(readValue().pluginUiProjection).find(candidate =>
+                    candidate.surface?.pluginId === pluginId && candidate.surface.localId === 'status');
+                if (!candidate) throw new Error('Review status was missing from the widget catalog');
+                await screen.update(view(buildWidgetCandidateSetup({ candidate, scope: { ...scope, owner: { kind: 'home' } },
+                    audience: 'personal', context: {}, mode: { kind: 'add', submitLabel: 'Add' }, submit: async () => ({ ok: true }),
+                })));
+            }
+
+            const disconnectedAt = Date.now();
+            await updatePresence(false, disconnectedAt);
+            expect(report()?.phase).toBe('retainedOffline');
+            expect(pageVisible()).toBe(true);
+            expect(producer()).toEqual({ unavailableReasonCode: 'input_type_options_unavailable' });
+            expect(resolveOptions).not.toHaveBeenCalled();
+
+            if (answer !== 'unchanged') frame = makeFrame(2);
+            await updatePresence(true, disconnectedAt + 1);
+            await read(answer === 'newer full' ? PLUGIN_UI_SECTIONS : ['familiesById.inputTypes'], answer === 'unchanged' ? 1 : 2);
+            expect(pageVisible()).toBe(true);
+
+            const phaseBeforeDemand = report()?.phase;
+            expect(snapshot()?.projectionTargets).toContainEqual({ machineId, serverId: scope.serverId });
+            const beforeDemand = deferredProjectionDescribe.mock.calls.length;
+            let prepared: boolean | undefined;
+            await act(async () => {
+                void prepareCurrentAppShellWidgetDeclarations({ scope })?.then(value => { prepared = value; });
+            });
+            await vi.waitFor(async () => {
+                await flushHookEffects({ cycles: 2 });
+                expect(prepared).toBe(true);
+            });
+            expect(readPluginAccountAvailability(scope).readInstalledPlugins()).toMatchObject({
+                kind: 'available', plugins: expect.arrayContaining([expect.objectContaining({
+                    pluginId, installations: [expect.objectContaining({ uiDeclarationState: 'unavailable' })],
+                })]),
+            });
+            expect(snapshot()?.accountCensusPending).toBe(false);
+            if (answer === 'newer partial') {
+                expect(deferredProjectionDescribe.mock.calls.length).toBeGreaterThan(beforeDemand);
+                expect(phaseBeforeDemand).toBe('establishing');
+            } else {
+                expect(deferredProjectionDescribe).toHaveBeenCalledTimes(beforeDemand);
+                expect(phaseBeforeDemand).toBe('current');
+            }
+            if (answer !== 'unchanged') {
+                expect(readValue().pluginUiProjection?.inputTypesById[inputTypeId]).toBeDefined();
+                await vi.waitFor(() => expect(producer(), JSON.stringify(snapshot()?.executionOriginReportsByPluginId.get(pluginId)))
+                    .toEqual({ machineId, occurrenceId }));
+                const notice = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'review-status.optionsFailed');
+                await vi.waitFor(() => expect(notice()?.props.action).toBeDefined());
+                const callsBeforeRetry = answer === 'newer partial' ? 0 : 1;
+                expect(resolveOptions).toHaveBeenCalledTimes(callsBeforeRetry);
+                await act(async () => { notice()!.props.action!.onPress(); });
+                await vi.waitFor(() => expect(screen.findAllByType(WidgetSetupFieldRow)[0]?.props.options).toContainEqual(choice));
+                expect(resolveOptions).toHaveBeenCalledTimes(callsBeforeRetry + 1);
+                expect(resolveOptions).toHaveBeenLastCalledWith(expect.objectContaining({ fieldPath: 'repository',
+                    consumer: { kind: 'widget', surface: { ...scope, owner: { kind: 'home' } },
+                        definition: { kind: 'installed', surface: { pluginId, localId: 'status' } } },
+                }), expect.objectContaining({ target: { kind: 'machine', machineId } }));
+            }
+            expect(pageVisible()).toBe(true);
+        },
+    );
+
     it.each([
         { name: 'OpenAI-compatible Hear', pluginId: 'happier.voice.openai-compat', hear: 'happier.voice.openai-compat/stt', speak: 'device', dictation: 'device' },
         { name: 'Google Speak and Read aloud', pluginId: 'happier.voice.google', hear: 'device', speak: 'happier.voice.google/google-cloud-tts', dictation: 'device' },

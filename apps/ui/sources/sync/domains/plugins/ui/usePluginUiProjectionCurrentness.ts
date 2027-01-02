@@ -95,6 +95,8 @@ type LoadedProjectionState = Readonly<{
     failureReason?: MachineContributionRegistryProjectionFailureReason;
     /** The projection authority revision this snapshot was confirmed under. */
     authorityRevision?: number;
+    /** Wire generation of the last complete presentation, even when its normalized model was reused. */
+    presentationGeneration?: number;
     /**
      * A failed refresh never proves absence. When a re-read under the same
      * projection authority failed over a snapshot this process confirmed, that
@@ -119,7 +121,7 @@ type LoadedProjectionState = Readonly<{
      * The answer for this authority covered only the always-loaded installed-package sections.
      * Presentation sections are unread, not empty: `phase` stays establishing for them.
      */
-    installedPackages?: Readonly<{ authorityKey: string; projection: PluginUiProjectionModel;
+    installedPackages?: Readonly<{ authorityKey: string; generation: number; projection: PluginUiProjectionModel;
         /** Plugins whose UI slices this answer holds: their entries in `projection` are current. */
         presentedPluginIds?: ReadonlySet<string>;
         mountedPresentationPluginIds?: ReadonlySet<string>;
@@ -312,6 +314,10 @@ function resolvePluginUiProjectionPhase(
     }
     if (awaitingFocusedEndpoint) return 'establishing';
     if (!hasAuthority) return loadedPhase === 'current' ? 'retainedOffline' : 'unavailable';
+    const installedPackages = loadedProjection?.installedPackages;
+    // Keep the complete presentation visible while a newer answer only proves its own sections.
+    if (installedPackages && installedPackages.authorityKey === authorityKey && loadedProjection?.presentationGeneration !== undefined
+        && installedPackages.generation > loadedProjection.presentationGeneration) return 'establishing';
     // Bytes remembered from an earlier visit were read under no authority: they stay establishing until this one answers.
     return loadedPhase === 'current' && authorityKey != null
         && (loadedProjection?.authorityKey === authorityKey || loadedProjection?.failedRefreshAuthorityKey === authorityKey)
@@ -769,6 +775,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                         && [...mounted].every(id => held.mountedPresentationPluginIds!.has(id))
                         ? held.mountedPresentationPluginIds : mounted?.size ? mounted : undefined;
                     const installedPackages = held?.authorityKey === authorityKey
+                        && held.generation === projection.generation
                         && held.projection === entry.inputs.pluginUiProjection && held.presentedPluginIds === presentedPluginIds
                         && held.mountedPresentationPluginIds === mountedPresentationPluginIds
                         && held.currentPresentationSections === currentPresentationSections
@@ -776,7 +783,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                         && (held.skillsRead ?? false) === skillsRead
                         && (held.themesRead ?? false) === themesRead
                         && (held.listExtensionsRead ?? false) === listExtensionsRead
-                        ? held : { authorityKey, projection: entry.inputs.pluginUiProjection, presentedPluginIds, mountedPresentationPluginIds,
+                        ? held : { authorityKey, generation: projection.generation, projection: entry.inputs.pluginUiProjection, presentedPluginIds, mountedPresentationPluginIds,
                             currentPresentationSections, registrySourcesRead, skillsRead, themesRead, listExtensionsRead };
                     // A valid slice settles the failed read even while the rest of the catalog is pending.
                     const phase = previous.phase === 'unavailable' ? 'establishing' : previous.phase;
@@ -790,12 +797,14 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                 // A completed request and the shared subscription can deliver
                 // the same answer. Admit that model and authority only once.
                 if (previous.authorityKey === authorityKey && previous.phase === 'current'
+                    && previous.presentationGeneration === projection.generation
                     && previous.pluginUiProjection === entry.inputs.pluginUiProjection
                     && previous.voiceProviderProjection === voiceProviderProjection
                     && previous.connectedAccountProjection === connectedAccountProjection
                     && previous.connectedAccountPurposeProjection === connectedAccountPurposeProjection) return previous;
                 return {
                     targetKey, accountLifetime, authorityKey, authorityRevision: projectionAuthorityRevision, phase: 'current',
+                    presentationGeneration: projection.generation,
                     connectedAccountProjection,
                     connectedAccountPurposeProjection,
                     pluginUiProjection: entry.inputs.pluginUiProjection,
