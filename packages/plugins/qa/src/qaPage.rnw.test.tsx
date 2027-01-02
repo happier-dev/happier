@@ -89,6 +89,29 @@ describe('QA overview page', () => {
         expect(byId('qa.test.saved:signin')?.textContent).toContain('Passed');
     });
 
+    it('shows an empty result only once history is complete', async () => {
+        const requestedHistory = Promise.withResolvers<void>();
+        const releaseHistory = Promise.withResolvers<void>();
+        const history = Array.from({ length: 9 }, (_, index) => run(`page-${index}`, 'succeeded', index));
+        await mount({
+            saved: [savedRow('other', 'Other', 'test'), savedRow('never-run', 'Never run', 'test')],
+            runs: { other: history },
+            results: Object.fromEntries(history.map(({ runId }) => [runId, { outcome: 'passed' }])),
+        }, {}, undefined, (action, input) => {
+            if (action !== 'workflow.run.list' || !(input as { cursor?: string }).cursor) return;
+            requestedHistory.resolve();
+            return releaseHistory.promise;
+        });
+        try {
+            await requestedHistory.promise;
+            await vi.waitFor(() => expect(byId('qa.test.saved:never-run')).not.toBeNull());
+            expect(byId('qa.test.saved:never-run')?.textContent).not.toContain('No result here yet');
+        } finally {
+            await act(async () => releaseHistory.resolve());
+        }
+        await vi.waitFor(() => expect(byId('qa.test.saved:never-run')?.textContent).toContain('No result here yet'));
+    });
+
     it('groups every test by Project and opens its Workflow or its Run', async () => {
         const { opened } = await mount(LEDGER_AND_STORE);
         await vi.waitFor(() => expect(text()).toContain('add-to-cart'));

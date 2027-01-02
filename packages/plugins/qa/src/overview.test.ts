@@ -1,7 +1,8 @@
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '../../../protocol/src/workflows/actionsV1.js';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { describe, expect, it, vi } from 'vitest';
 
-import { EMPTY_QA_OVERVIEW, readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
+import { EMPTY_QA_OVERVIEW, checkoutTestKey, readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
 import { listQaNeedsYou, listQaTests, qaRunHref, qaTestHref } from './qaTests.js';
 import { answerQaRead, fileRow, member, projectRow, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
 
@@ -208,28 +209,82 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
         expect(reader.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(2);
     });
 
-    it.each([2, 20])('stops the cold history read once a suite provides all %i test verdicts', async size => {
+    it.each([[2, 2], [2, 200], [2, 500], [20, 500], [2, 2000]])('stops the cold history read once a suite provides all %i test verdicts across %i Runs', async (size, count) => {
         const tests = Array.from({ length: size }, (_, i) => `check-${i}`);
-        const older = Array.from({ length: 499 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
+        const older = Array.from({ length: count - 1 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
         const suite = run('last-suite', 'failed', 1);
         const suiteHistory = [suite, ...older];
         const results = { 'last-suite': { purpose: 'suite', outcome: 'failed', at: suite.startedAt,
             memberResults: tests.map(name => member(source === 'saved' ? name : fileRow(name).workflow, 'failed', 1)) } };
-        const reader = historyReader(source === 'saved'
+        const history = source === 'saved'
             ? { saved: [savedRow('release', 'release', 'suite'), ...tests.map(name => savedRow(name, name, 'test'))], runs: { release: suiteHistory }, results }
             : { projects: [projectRow('ledger', checkout)], branches: { [checkout]: 'main' },
                 files: { [checkout]: [suiteFile, ...tests.map(name => fileRow(name, 'test'))] },
-                fileRuns: { [checkout]: { [suiteFile.workflow]: suiteHistory } }, results });
-        const verdicts = listQaNeedsYou(await reader.read());
+                fileRuns: { [checkout]: { [suiteFile.workflow]: suiteHistory } }, results };
+        const cold = historyReader(history);
+        const first = await cold.read();
+        const warm = historyReader(history);
+        const refreshed = await warm.read(undefined, first);
+        console.info(`QA history cost ${source} ${count} Runs, cold ${cold.pages().length} list / ${cold.opened().length} opened, warm ${warm.pages().length} list / ${warm.opened().length} opened`);
+
+        const verdicts = listQaNeedsYou(first);
         expect(verdicts.complete).toBe(true);
         expect(verdicts.rows.flatMap(row => row.tests.map(test => test.title)).sort()).toEqual([...tests].sort());
-        const operations = reader.executeAction.mock.calls.map(([id, input]) => ({ id, input }));
-        expect(operations.filter(({ id }) => id === 'workflow.run.list')).toMatchObject([
-            { input: { projection: 'membership', states: goingStates } },
-            { input: { projection: 'membership', limit: 8, states: ['succeeded', 'failed'] } },
+        expect(listQaNeedsYou(refreshed)).toEqual(verdicts);
+        expect(listQaTests(refreshed)).toEqual(listQaTests(first));
+        expect.soft(cold.pages()).toMatchObject([
+            { projection: 'membership', states: goingStates },
+            { projection: 'membership', limit: 8, states: ['succeeded', 'failed'] },
+            ...(count > 8 ? [{ projection: 'membership', states: ['succeeded', 'failed'], cursor: '8' }] : []),
         ]);
-        expect(operations.filter(({ id, input }) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(1);
-        expect(reader.opened()).toHaveLength(8);
+        expect.soft(cold.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(1);
+        expect.soft(cold.opened()).toHaveLength(Math.min(8, count));
+        expect(warm.pages()).toEqual(cold.pages());
+        expect(warm.opened()).toEqual([]);
+    });
+
+    it.each([2, 20])('keeps scanning after all %i members have verdicts for a Run that finished later', async size => {
+        const tests = Array.from({ length: size }, (_, i) => `check-${i}`);
+        const older = Array.from({ length: 7 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
+        const late = run('older-created-later-finished', 'failed', 20, { finishedAt: run('finish-time', 'failed', 0).finishedAt });
+        const suite = run('last-suite', 'failed', 1);
+        const tail = Array.from({ length: 128 }, (_, i) => run(`tail-${i}`, 'succeeded', 21 + i));
+        const going = run(late.runId, 'running', 20);
+        const memberRef = (name: string) => source === 'saved' ? name : fileRow(name).workflow;
+        const results = {
+            'last-suite': { purpose: 'suite', outcome: 'passed',
+                memberResults: tests.map(name => member(memberRef(name), 'passed', 1)) },
+            [late.runId]: { purpose: 'suite', outcome: 'failed',
+                memberResults: [member(memberRef(tests[0]), 'failed', 0)] },
+        };
+        const history = (suiteHistory: readonly ReturnType<typeof run>[]) => source === 'saved'
+            ? { saved: [savedRow('release', 'release', 'suite'), ...tests.map(name => savedRow(name, name, 'test'))], runs: { release: suiteHistory }, results }
+            : { projects: [projectRow('ledger', checkout)], branches: { [checkout]: 'main' },
+                files: { [checkout]: [suiteFile, ...tests.map(name => fileRow(name, 'test'))] },
+                fileRuns: { [checkout]: { [suiteFile.workflow]: suiteHistory } }, results };
+        const beforeSettlement = historyReader(history([suite, ...older, going, ...tail]));
+        const previous = await beforeSettlement.read();
+        expect(listQaNeedsYou(previous)).toEqual({ complete: true, rows: [] });
+        expect(beforeSettlement.pages()).toHaveLength(3);
+
+        const settledHistory = history([suite, ...older, late, ...tail]);
+        const cold = historyReader(settledHistory);
+        const first = await cold.read();
+        expect(needsYou(first)).toEqual([{ tests: [tests[0]], runs: [late.runId] }]);
+        expect(listQaNeedsYou(first).complete).toBe(true);
+        expect(cold.pages()).toHaveLength(4);
+        expect(cold.opened()).toEqual([suite.runId, ...older.map(({ runId }) => runId), late.runId]);
+
+        const warm = historyReader(settledHistory);
+        const refreshed = await warm.read(undefined, previous);
+        expect(listQaNeedsYou(refreshed)).toEqual(listQaNeedsYou(first));
+        expect(listQaTests(refreshed)).toEqual(listQaTests(first));
+        expect(warm.pages()).toEqual(cold.pages());
+        expect(warm.opened()).toEqual([late.runId]);
+
+        const unchanged = historyReader(settledHistory);
+        expect(listQaTests(await unchanged.read(undefined, refreshed))).toEqual(listQaTests(first));
+        expect(unchanged.opened()).toEqual([]);
     });
 
     it('rechecks all membership pages and opens no addressed results on refresh after 500 settled Runs', async () => {
@@ -914,4 +969,97 @@ describe.each(['saved', 'repository'] as const)('R1 %s suite result history', so
             '/workflows/runs/older?invocationId=payment-stop&serverId=home',
         ]]);
     });
+});
+
+it.each([false, true])('keeps an off-catalog member eligible on the next page when finish time is missing: %s', async missingFinish => {
+    const memberRef = fileRow('only-in-checkout').workflow;
+    const head = run('latest-suite', 'succeeded', 1);
+    const earlierMember = run('earlier-member', 'failed', 7);
+    const finish = run('clock', 'failed', missingFinish ? 0 : 4).startedAt;
+    const laterFinish = run('later-finish', 'failed', 20, { finishedAt: missingFinish ? null : finish });
+    const filler = Array.from({ length: 6 }, (_, index) => run(`fill-${index}`, 'succeeded', 2 + index));
+    const history = {
+        saved: [savedRow('release', 'Release', 'suite')],
+        runs: { release: [head, ...filler, earlierMember, laterFinish] },
+        results: {
+            [head.runId]: { purpose: 'suite', outcome: 'passed' },
+            [earlierMember.runId]: { purpose: 'suite', outcome: 'failed', workspaceRefId: 'ledger-workspace',
+                memberResults: [member(memberRef, 'failed', 7)] },
+            [laterFinish.runId]: { purpose: 'suite', outcome: 'failed', at: finish,
+                workspaceRefId: 'ledger-workspace', memberResults: [member(memberRef, 'failed', 4)] },
+        },
+    };
+    const reader = historyReader(history);
+    const verdicts = (await reader.read()).library?.value?.verdicts;
+    expect(verdicts?.complete).toBe(true);
+    expect(verdicts?.byKey.get(checkoutTestKey('ledger-workspace', memberRef))?.run.runId).toBe(laterFinish.runId);
+    expect(reader.opened()).toHaveLength(9);
+});
+
+it('keeps both repository failures visible when settled membership is interrupted on refresh', async () => {
+    const open = fileRow('open', 'test', { title: 'Open' });
+    const paid = fileRow('paid', 'test', { title: 'Paid' });
+    const full = run('full', 'failed', 20);
+    const chosen = run('paid-only', 'failed', 1);
+    const missingControl = { locator: { kind: 'role', role: 'button', name: 'Save filter' }, ambiguous: false };
+    const catalog = {
+        projects: [projectRow('ledger', checkout)], branches: { [checkout]: 'main' },
+        projectKeys: { [checkout]: 'ledger' }, files: { [checkout]: [suiteFile, open, paid] },
+    };
+    const fullResult = { purpose: 'suite', outcome: 'failed', missingControl, memberResults: [
+        { ...member(open.workflow, 'failed', 20), blockId: 'open', failedStepInvocationId: 'full-open', missingControl },
+        { ...member(paid.workflow, 'failed', 20), blockId: 'paid', failedStepInvocationId: 'full-paid', missingControl },
+    ] };
+    const refused = new PluginError({ code: 'plugin_ui_action_read_failed', retryable: true });
+    const read = async (runs: readonly typeof full[], interrupted = false, previous?: QaOverview) => {
+        const fixture = { ...catalog, fileRuns: { ledger: { [suiteFile.workflow]: runs } }, results: {
+            full: fullResult,
+            'paid-only': { purpose: 'suite', outcome: 'failed', missingControl, memberResults: [
+                { ...member(open.workflow, 'skipped', 1), blockId: 'open' },
+                { ...member(paid.workflow, 'failed', 1), blockId: 'paid', failedStepInvocationId: 'chosen-paid', missingControl },
+            ] },
+        } };
+        const executeAction = async (id: string, input: { states?: string[]; repositoryWorkflows?: unknown },
+            options?: { externalActionTarget?: { project?: { directory?: string } } }) => {
+            if (id === 'workflow.run.list' || id === 'workflow.run.summaries') {
+                const request = WorkflowActionInputSchemasV1[id].parse(input);
+                if (interrupted && id === 'workflow.run.list' && input.repositoryWorkflows && input.states?.includes('failed')) throw refused;
+                const answer = answerQaRead(fixture, id, request);
+                // Repository summary cards carry only their addressed Run and state.
+                if (id === 'workflow.run.summaries' && input.repositoryWorkflows) {
+                    const page = answer as { repositoryWorkflowSummaries: readonly {
+                        lastRun: { runId: string; state: string; errorCode: string | null } | null;
+                    }[] };
+                    return WorkflowActionOutputSchemasV1[id].parse({ repositoryWorkflowSummaries: page.repositoryWorkflowSummaries.map(row => {
+                        const { lastRun } = row;
+                        return { ...row, lastRun: lastRun && { runId: lastRun.runId, state: lastRun.state, errorCode: lastRun.errorCode } };
+                    }) });
+                }
+                return WorkflowActionOutputSchemasV1[id].parse(answer);
+            }
+            return answerQaRead(fixture, id, input, options?.externalActionTarget?.project?.directory);
+        };
+        let latest = EMPTY_QA_OVERVIEW;
+        await readQaOverview({ hostApi: { executeAction } as unknown as QaHostApi, serverId: 'home', active: true,
+            signal: new AbortController().signal, previous, onChange: next => { latest = next; } });
+        return latest;
+    };
+    const links = (overview: QaOverview) => listQaTests(overview).filter(test => test.purpose === 'test')
+        .map(({ title, status, lastRun }) => [title, status, lastRun?.runId, lastRun?.failedStepInvocationId]);
+    const initial = await read([full]);
+    expect(links(initial)).toEqual([
+        ['Open', 'failed', 'full', 'full-open'], ['Paid', 'failed', 'full', 'full-paid'],
+    ]);
+    const refreshed = await read([chosen, full], true, initial);
+    expect(listQaNeedsYou(refreshed).complete).toBe(false);
+    expect.soft(links(refreshed)).toEqual([
+        ['Open', 'failed', 'full', 'full-open'], ['Paid', 'failed', 'paid-only', 'chosen-paid'],
+    ]);
+    expect.soft(needsYou(refreshed)).toEqual([{ tests: ['Open', 'Paid'], runs: ['paid-only', 'full'] }]);
+    // The following complete scan is authoritative even if history was removed meanwhile.
+    const reloaded = await read([chosen], false, refreshed);
+    expect(listQaNeedsYou(reloaded).complete).toBe(true);
+    expect(links(reloaded)).toEqual([
+        ['Paid', 'failed', 'paid-only', 'chosen-paid'], ['Open', undefined, undefined, undefined],
+    ]);
 });

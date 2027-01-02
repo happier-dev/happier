@@ -333,12 +333,12 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
 
     const anatomy = useMemo<CollectionAnatomy<QaTest>>(() => {
         const note = (test: QaTest) => consentWords(t, test);
-        const word = (test: QaTest) => test.status === undefined ? note(test) ?? t('plugins.qa.status.unknown', 'No result here yet') : resultWords(t, test)!;
-        const toned = (test: QaTest) => <Text variant="meta" numberOfLines={1} value={word(test)}
+        const unknownResult = red.complete ? t('plugins.qa.status.unknown', 'No result here yet') : null;
+        const word = (test: QaTest) => test.status === undefined ? note(test) ?? unknownResult : resultWords(t, test);
+        const toned = (test: QaTest, value: string | null) => value === null ? null : <Text variant="meta" numberOfLines={1} value={value}
             tone={test.status === undefined || test.status === 'not_run' ? 'muted' : TONE[test.status] ?? 'secondary'} />;
         // A wide row has the note under the name, so its column says only what is known about the result.
-        const result = (test: QaTest) => <Text variant="meta" numberOfLines={1} value={test.status === undefined ? t('plugins.qa.status.unknown', 'No result here yet') : statusWord(t, test.status)}
-            tone={test.status === undefined || test.status === 'not_run' ? 'muted' : TONE[test.status] ?? 'secondary'} />;
+        const result = (test: QaTest) => toned(test, test.status === undefined ? unknownResult : statusWord(t, test.status));
         const age = (test: QaTest) => test.lastRun ? ageWords(t, test.lastRun.at, now, locale) : null;
         const under = (test: QaTest) => [byProject ? null : whereLabel(t, test), note(test)].filter(Boolean).join(' · ') || null;
         return {
@@ -348,8 +348,8 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
             titleSuffixOnTitleLine: () => true,
             // On a phone the state leads the second line; the table says it in its own column. What went wrong is a
             // sentence, not a word that stays whole, so it is the line itself and ends in an ellipsis.
-            bylineLead: test => failureWords(t, test) === null ? toned(test) : null,
-            byline: test => failureWords(t, test) !== null ? toned(test) : [byProject ? null : whereLabel(t, test), test.status !== undefined ? note(test) : null].filter(Boolean).join(' · ') || null,
+            bylineLead: test => failureWords(t, test) === null ? toned(test, word(test)) : null,
+            byline: test => failureWords(t, test) !== null ? toned(test, word(test)) : [byProject ? null : whereLabel(t, test), test.status !== undefined ? note(test) : null].filter(Boolean).join(' · ') || null,
             fields: [
                 { key: 'runBy', title: t('plugins.qa.column.runBy', 'Run by'), minWidth: 200, priority: 1,
                     render: test => test.runBy.length === 0 ? null
@@ -365,7 +365,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                         <Text variant="label" numberOfLines={1} value={nameOf(t, test)} />
                         {test.purpose === 'suite' ? <Badge>{t('plugins.qa.kind.suite', 'Suite')}</Badge> : null}
                     </Row>
-                    {failureWords(t, test) !== null ? toned(test)
+                    {failureWords(t, test) !== null ? toned(test, word(test))
                         : under(test) === null ? null : <Text variant="meta" tone="secondary" numberOfLines={1} value={under(test)!} />}
                 </View>
             ) },
@@ -379,7 +379,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                 titleMeta: t('plugins.qa.column.lastRun', 'Last run'),
             },
         };
-    }, [byProject, locale, now, t]);
+    }, [byProject, locale, now, red.complete, t]);
 
     const groupingOptions = [
         { value: 'project', label: t('plugins.qa.group.byProject', 'By project') },
