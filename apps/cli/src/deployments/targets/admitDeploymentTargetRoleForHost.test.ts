@@ -821,10 +821,10 @@ describe('deployment role host admission', () => {
             http: { async request({ url }) { return { status, finalUrl: url, headers: {}, body: new TextEncoder().encode('private-provider-body') }; } } },
             'account', '/pages/projects/project/deployments', 'send', ['write', 'POST'], {})
             .then(() => null, error => {
-                expect(error).toMatchObject({ code: 'deployment_access_denied' });
+                expect(error).toMatchObject({ code: 'deployment_platform_key_refused' });
                 return normalizeActionExecutorThrownError(error);
             });
-        expect(failure).toMatchObject({ errorCode: 'deployment_access_denied', failureCause: {
+        expect(failure).toMatchObject({ errorCode: 'deployment_platform_key_refused', failureCause: {
             phase: 'deployment.provider.send', httpStatus: status } });
         expect(JSON.stringify(failure)).not.toContain('private-provider-body');
     });
