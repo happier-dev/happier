@@ -1258,6 +1258,15 @@ describe('useWorkflowActionCatalog', () => {
             expect(screen.getTextContent()).toContain('Ship it');
             expect(screen.getTextContent()).not.toMatch(/raw ?stored ?key/i);
             expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
+
+            // Turned on for the Account; the computer still answers with what it knew before.
+            await act(async () => replacePluginAccountAvailabilityProjection({ scope: captureActiveServerAccountScopeLifetime()!.scope,
+                snapshot: { availabilityCursor: 2, materializations: [], snapshots: [], intentReads: intentReads.map(read => ({ ...read,
+                    response: { ...read.response, availabilityCursor: 2, intent: { ...read.response.intent, enabled: true, revision: 'enabled-2' } } })) } }));
+            await settled(() => expect(screen.getTextContent()).toContain('common.loading'));
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionPluginOff');
+            expect(screen.getTextContent()).not.toMatch(/raw ?stored ?key/i);
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
         });
     });
 });

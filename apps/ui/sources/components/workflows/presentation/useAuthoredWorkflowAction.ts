@@ -59,7 +59,7 @@ function showsWholeInput(spec: WorkflowActionSpec | null, input: Readonly<Record
  * Action nobody offers here keeps the words the App carries for it and says what is missing.
  */
 export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }: Readonly<{
-    catalog: Pick<ReturnType<typeof useWorkflowActionCatalog>, 'phase' | 'computerUnreachable' | 'machineId' | 'sessionId' | 'serverId'>;
+    catalog: Pick<ReturnType<typeof useWorkflowActionCatalog>, 'specs' | 'phase' | 'computerUnreachable' | 'machineId' | 'sessionId' | 'serverId'>;
     actionId: string | null;
     input: Readonly<Record<string, unknown>>;
     offered: WorkflowActionSpec | null;
@@ -85,6 +85,15 @@ export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }:
     const noComputer = !catalog.machineId || catalog.computerUnreachable;
     const settled = catalog.phase === 'ready' || noComputer;
     const off = useDisabledAccountPluginIds(scope, pluginIds, missing && settled).length > 0;
+    // A plugin turned on while its step is open: until the computer's list changes, it still names what the plugin offered while off.
+    const [turnedOn, setTurnedOn] = React.useState<Readonly<{ pluginId: string; since: readonly WorkflowActionSpec[] }> | null>(null);
+    const offPluginId = React.useRef<string | null>(null);
+    React.useLayoutEffect(() => {
+        if (!missing || !settled) return;
+        if (!off && offPluginId.current === pluginId) setTurnedOn({ pluginId, since: catalog.specs });
+        offPluginId.current = off ? pluginId : null;
+    }, [catalog.specs, missing, off, pluginId, settled]);
+    const catchingUp = turnedOn !== null && turnedOn.pluginId === pluginId && turnedOn.since === catalog.specs;
     return React.useMemo((): AuthoredWorkflowAction => {
         if (offered !== null || actionId === null || identity === null) {
             return { spec: offered, title: offered?.title ?? null, plugin: null, serverId, state: offered !== null ? 'known'
@@ -101,6 +110,6 @@ export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }:
         if (catalog.phase === 'error') return { ...shared, spec: null, state: 'failed' };
         if (catalog.phase === 'loading') return { ...shared, spec: null, state: 'loading' };
         if (catalog.phase !== 'ready' || (!catalog.machineId && catalog.sessionId)) return { ...shared, spec: null, state: 'unavailable' };
-        return { ...shared, spec: null, state: catalog.machineId ? 'notInCatalog' : 'needsComputer' };
-    }, [actionId, catalog.computerUnreachable, catalog.machineId, catalog.phase, catalog.sessionId, identity, input, localize, noComputer, off, offered, projection, serverId]);
+        return { ...shared, spec: null, state: !catalog.machineId ? 'needsComputer' : catchingUp ? 'loading' : 'notInCatalog' };
+    }, [actionId, catchingUp, catalog.computerUnreachable, catalog.machineId, catalog.phase, catalog.sessionId, identity, input, localize, noComputer, off, offered, projection, serverId]);
 }

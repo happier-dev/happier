@@ -299,7 +299,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const openSettings = React.useContext(WorkflowSettingsOpenerContext);
     const missesItsPlace = actionState === 'needsComputer' || actionState === 'computerUnreachable' || actionState === 'pluginOff';
     // Its fields have no names yet, so the card says what it needs instead of the raw keys the step keeps.
-    const namesNoFields = missesItsPlace || (spec === null && isPluginAction && !catalog.machineId);
+    const namesNoFields = missesItsPlace || (spec === null && isPluginAction && (!catalog.machineId || actionState === 'loading'));
     // An optional group is open for its fields before any has a value, and stays open while its last one is retyped.
     const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(NO_OPEN_GROUPS);
     const shownInput = React.useMemo<WorkflowActionLeafV1['input']>(() => !props.selected || openGroups.size === 0 ? block.input
