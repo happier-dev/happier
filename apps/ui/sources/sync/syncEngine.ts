@@ -4088,7 +4088,10 @@ class Sync {
         }
     }
 
-    private resetServerScopedRuntimeState = (targetToReset?: SyncServerTarget | null) => {
+    private resetServerScopedRuntimeState = (
+        targetToReset?: SyncServerTarget | null,
+        preserveSocketHistory = false,
+    ) => {
         this.settingsLifetime.abort();
         this.settingsLifetime = new AbortController();
         this.settingsUpgradeOpening = { state: 'pending' };
@@ -4361,6 +4364,7 @@ class Sync {
             isDataReady: false,
             isSessionDraftsReady: false,
             socketStatus: 'disconnected',
+            ...(preserveSocketHistory ? {} : { socketLastConnectedAt: null, socketLastDisconnectedAt: null }),
             socketLastError: null,
             socketLastErrorAt: null,
             syncError: null,
@@ -4479,11 +4483,13 @@ class Sync {
         const encryptionTarget = target ?? getActiveServerSnapshot();
         assertSyncServerTargetCurrent(target);
         const outgoingServerId = this.getAppliedTransportTarget()?.serverId;
-        if (outgoingServerId && !(areServerProfileIdentifiersEquivalent(outgoingServerId, encryptionTarget.serverId)
-            && this.parseAccountIdForSettingsScope(credentials, 'switch') === this.serverID)) this.forgetPrivacyChoices();
+        const sameHomeAccount = outgoingServerId !== undefined
+            && areServerProfileIdentifiersEquivalent(outgoingServerId, encryptionTarget.serverId)
+            && this.parseAccountIdForSettingsScope(credentials, 'switch') === this.serverID;
+        if (outgoingServerId && !sameHomeAccount) this.forgetPrivacyChoices();
         // Retire the outgoing Home before acquiring its replacement material:
         // a same-Home switch must not retire the owner it just acquired.
-        this.resetServerScopedRuntimeState();
+        this.resetServerScopedRuntimeState(undefined, sameHomeAccount);
         const preparedCredentials = target?.readPreparedCredentials?.() ?? credentials;
         const cancelCursorPrefetch = this.prefetchInitialChangesCursor(preparedCredentials, target);
         try {

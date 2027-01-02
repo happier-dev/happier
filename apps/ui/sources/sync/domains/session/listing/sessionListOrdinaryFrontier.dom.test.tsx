@@ -30,6 +30,8 @@ import { TokenStorage, type HomeCredentialWriteRollback } from '@/auth/storage/t
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { setActiveServer } from '@/sync/domains/server/serverRuntime';
+import { disconnectActiveServerConnection, switchConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import {
     readConcurrentOrdinarySessionListLifecycle,
@@ -68,6 +70,8 @@ const requests: Array<Readonly<{ origin: string; cursor: string | null }>> = [];
 const personalQueryRequests: Array<string | null> = [];
 let filteredListingEnabled = false;
 let ordinaryFailure: 'http' | 'invalid' | 'network' | null = null;
+let ordinaryFailureOrigin = HOME_A_URL;
+let heldSocketOrigin: string | null = null;
 let secondaryHeadRevision = 1;
 const socketsByOrigin = new Map<string, Socket>();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
@@ -132,7 +136,7 @@ async function respond(url: Parameters<typeof fetch>[0], init?: RequestInit) {
     if (target.pathname !== '/v2/sessions') return new Response('{}', { status: 404 });
     const cursor = target.searchParams.get('cursor');
     requests.push({ origin: target.origin, cursor });
-    if (target.origin === HOME_A_URL) {
+    if (target.origin === ordinaryFailureOrigin) {
         if (ordinaryFailure === 'http') return Response.json({ error: 'list_failed' }, { status: 500 });
         if (ordinaryFailure === 'invalid') return Response.json({ sessions: [{ id: 'broken', metadataLayoutVersion: 1 }], nextCursor: null, hasNext: false });
         if (ordinaryFailure === 'network') throw new TypeError('Failed to fetch');
@@ -196,6 +200,8 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
         personalQueryRequests.length = 0;
         filteredListingEnabled = false;
         ordinaryFailure = null;
+        ordinaryFailureOrigin = HOME_A_URL;
+        heldSocketOrigin = null;
         secondaryHeadRevision = 1;
         socketsByOrigin.clear();
         secondaryPageThreeGate = null;
@@ -207,6 +213,7 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
                 // Replace only the remote connection event. ApiSocket and Sync
                 // must publish readiness through the real SDK listeners.
                 vi.spyOn(socket, 'connect').mockImplementation(() => {
+                    if (serverUrl && new URL(serverUrl).origin === heldSocketOrigin) return socket;
                     socket.connected = true;
                     for (const listener of socket.listeners('connect')) listener();
                     resolve();
@@ -307,6 +314,69 @@ describe('ordinary Session-list frontier on the Home Sync owns', () => {
                 coverageComplete: false, retainedRowCount: 1,
             })).toEqual({ kind: 'error', retainedRows: true });
         } finally { await harness.dispose(); }
+    });
+
+    it('does not read the filtered page again when an already connected Home redials', async () => {
+        const serverId = homes[0]!.id;
+        filteredListingEnabled = true;
+        await getServerFeaturesSnapshot({ serverId, force: true });
+        const harness = await renderSource([{
+            serverId, query: { ...QUERY, scope: 'all_accessible', includeAttention: false },
+        }]);
+        try {
+            const readPhase = () => harness.read()?.statesByServerId[serverId]?.phase;
+            await vi.waitFor(() => expect(readPhase()).toBe('ready'));
+            expect(personalQueryRequests).toEqual([null]);
+
+            // Publish each socket transition separately so React observes the dialing step.
+            await act(async () => { storage.getState().setSocketStatus('disconnected'); });
+            expect(readPhase()).toBe('offline');
+            await act(async () => { storage.getState().setSocketStatus('connecting'); });
+            await act(async () => { storage.getState().setSocketStatus('connected'); });
+            await vi.waitFor(() => expect(readPhase()).toBe('ready'));
+            expect(personalQueryRequests).toEqual([null]);
+        } finally { await harness.dispose(); }
+    });
+
+    it.each(['loading', 'refusal'] as const)('shows %s during a newly applied Home’s first dial', async (scenario) => {
+        const home = homes[1]!;
+        const serverId = home.id;
+        heldSocketOrigin = HOME_B_URL;
+        ordinaryFailureOrigin = HOME_B_URL;
+        ordinaryFailure = scenario === 'refusal' ? 'http' : null;
+        expect(storage.getState().socketLastConnectedAt).not.toBeNull();
+        let harness: Awaited<ReturnType<typeof renderSource>> | undefined;
+        try {
+            await setActiveServer({ serverId });
+            await switchConnectionToActiveServer();
+            await vi.waitFor(() => expect(storage.getState().socketStatus).toBe('connecting'));
+            expect(storage.getState().endpointStatus).toBe('online');
+            if (scenario === 'refusal') {
+                await expect(sync.refreshSessions({ awaitSessionListHydration: true })).rejects.toBeDefined();
+            } else {
+                await sync.refreshSessions({ awaitSessionListHydration: true });
+            }
+            harness = await renderSource([{ serverId, query: QUERY, ordinaryAdapter: ORDINARY_ADAPTER }]);
+            await harness.settle(serverId);
+            const state = harness.read()?.statesByServerId[serverId];
+            if (scenario === 'refusal') {
+                expect(state).toMatchObject({ phase: 'error', failureReason: 'response' });
+            } else {
+                expect(resolveSessionListQueryPresentation({
+                    selectedServerIds: [serverId], statesByServerId: { [serverId]: state },
+                    coverageComplete: false, retainedRowCount: 1,
+                })).toEqual({ kind: 'refreshing', retainedRows: true });
+                const socket = socketsByOrigin.get(HOME_B_URL)!;
+                await act(async () => {
+                    for (const listener of socket.listeners('connect_error')) listener(new Error('Socket dial failed'));
+                });
+                await vi.waitFor(() => expect(harness?.read()?.statesByServerId[serverId]?.phase).toBe('offline'));
+            }
+            expect(storage.getState().socketLastConnectedAt).toBeNull();
+        } finally {
+            await harness?.dispose();
+            await disconnectActiveServerConnection();
+        }
     });
 
     it('keeps background Activity membership partial without draining unseen personal-list pages', async () => {

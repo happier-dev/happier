@@ -6,6 +6,12 @@ import {
     retrySessionListQueryHome,
 } from './sessionListQueryRuntime';
 
+const connectivity = vi.hoisted(() => ({
+    socketStatus: 'connected' as 'connected' | 'connecting' | 'disconnected' | 'paused',
+    socketLastConnectedAt: 1 as number | null,
+    socketLastDisconnectedAt: null as number | null,
+    endpointStatus: 'online' as 'online' | 'offline' | 'idle' | 'connecting',
+}));
 const getActiveServerSnapshotSpy = vi.hoisted(() => vi.fn());
 const getAppliedActiveServerSnapshotSpy = vi.hoisted(() => vi.fn());
 const isAppliedActiveServerRuntimeAvailableSpy = vi.hoisted(() => vi.fn());
@@ -37,9 +43,9 @@ vi.mock('@/sync/runtime/orchestration/connectionManager', () => ({
 }));
 
 vi.mock('@/sync/domains/state/storageStore', async () => {
-    const { createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+    const { createLiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
     return {
-        storage: createStorageStoreMock({ socketStatus: 'connected' }),
+        storage: createLiveStorageStoreMock(() => connectivity),
     };
 });
 
@@ -61,11 +67,39 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+    Object.assign(connectivity, {
+        socketStatus: 'connected', socketLastConnectedAt: 1, socketLastDisconnectedAt: null, endpointStatus: 'online',
+    });
     isAppliedActiveServerRuntimeAvailableSpy.mockReturnValue(true);
     getConcurrentHomeAvailabilitySpy.mockReturnValue('offline');
 });
 
 describe('sessionListQueryRuntime', () => {
+    it('waits for the initial dial and reports its failure even when HTTP still answers', () => {
+        const home = { serverId: 'home-a', serverUrl: 'https://home-a.example.test', generation: 1 };
+        getActiveServerSnapshotSpy.mockReturnValue(home);
+        getAppliedActiveServerSnapshotSpy.mockReturnValue(home);
+        Object.assign(connectivity, { socketStatus: 'disconnected', socketLastConnectedAt: null, endpointStatus: 'idle' });
+        expect(getSessionListQueryHomeAvailability(home.serverId)).toBe('pending');
+
+        Object.assign(connectivity, { socketStatus: 'connecting', endpointStatus: 'online' });
+        expect(getSessionListQueryHomeAvailability(home.serverId)).toBe('pending');
+
+        Object.assign(connectivity, { socketStatus: 'disconnected', socketLastDisconnectedAt: 2 });
+        expect(getSessionListQueryHomeAvailability(home.serverId)).toBe('offline');
+    });
+
+    it('keeps using the socket verdict after this Home has connected', () => {
+        const home = { serverId: 'home-a', serverUrl: 'https://home-a.example.test', generation: 1 };
+        getActiveServerSnapshotSpy.mockReturnValue(home);
+        getAppliedActiveServerSnapshotSpy.mockReturnValue(home);
+        Object.assign(connectivity, { socketStatus: 'connecting', endpointStatus: 'online' });
+        expect(getSessionListQueryHomeAvailability(home.serverId)).toBe('offline');
+
+        Object.assign(connectivity, { socketStatus: 'paused', endpointStatus: 'offline' });
+        expect(getSessionListQueryHomeAvailability(home.serverId)).toBe('online');
+    });
+
     it('keeps the applied Home on the active runtime while another Home is only staged', async () => {
         getActiveServerSnapshotSpy.mockReturnValue({
             serverId: 'home-b',

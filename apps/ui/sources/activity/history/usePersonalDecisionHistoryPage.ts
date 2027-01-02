@@ -8,7 +8,7 @@ import { useSessionListFeatureHomeAvailabilityByServerId } from '@/sync/domains/
 import { useSessionListMountedHomeIds, useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getSessionListQueryHomeAvailability, loadNextOrdinarySessionListPage, readOrdinarySessionListHomeState } from '@/sync/domains/session/listing/sessionListQueryRuntime';
+import { getSessionListQueryHomeAvailability, loadNextOrdinarySessionListPage, readOrdinarySessionListHomeState, useAppliedSessionListQueryAvailability } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -53,6 +53,7 @@ export function usePersonalDecisionHistoryPage(enabled = true, subject?: Decisio
         if (homes.includes(serverId)) availabilityChanged();
     }) : undefined, [homes]);
 
+    const appliedAvailability = useAppliedSessionListQueryAvailability();
     const { markers, rowsByHome, projects } = useStoragePathsSelector(homes.length ? [
         ['state', 'socketStatus'], ['state', 'profileScope'], ['state', 'projectAccountRows'],
         ...homes.flatMap(home => [
@@ -134,7 +135,7 @@ export function usePersonalDecisionHistoryPage(enabled = true, subject?: Decisio
             || a.source.scope.serverId.localeCompare(b.source.scope.serverId)
             || a.source.sessionId.localeCompare(b.source.sessionId));
         return { sources, unavailable, continuations, onlineHomes, pending };
-    }, [availabilityRevision, bindings, findProjectLookup, homes, markers, onlyProject, onlySession, rowsByHome]);
+    }, [appliedAvailability, availabilityRevision, bindings, findProjectLookup, homes, markers, onlyProject, onlySession, rowsByHome]);
     const workflow = useMemo(() => {
         const reviews: DecisionHistoryWorkflowReview[] = [];
         const unavailable: DecisionHistoryUnavailable[] = [];

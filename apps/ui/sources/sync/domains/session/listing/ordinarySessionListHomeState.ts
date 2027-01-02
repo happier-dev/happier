@@ -47,8 +47,9 @@ export function buildOrdinarySessionListHomeState(input: Readonly<{
     sessionIds: readonly string[];
     observation: SessionListHomeObservation | null | undefined;
     lifecycle: OrdinarySessionListLifecycle;
-    /** `null` while this Home's transport ownership is being transferred. */
+    /** `null` during transfer or the applied Home's first dial. */
     online: boolean | null;
+    showRefusalWhilePending?: boolean;
 }>): SessionListQueryHomeState {
     const addresses = buildAddresses(input.serverId, input.sessionIds);
     const observedPhase = input.observation?.phase;
@@ -57,8 +58,8 @@ export function buildOrdinarySessionListHomeState(input: Readonly<{
     const failure = observedPhase === 'error' ? input.observation?.failure : undefined;
     const phase: SessionListQueryHomeState['phase'] =
         // An admitted refusal has settled even if its promise is still cleaning
-        // up or the realtime socket is reconnecting. Account transfer remains pending.
-        input.online !== null && observedPhase === 'error' && failure?.reason !== 'network'
+        // up or the realtime socket is dialing. Account transfer remains pending.
+        (input.online !== null || input.showRefusalWhilePending) && observedPhase === 'error' && failure?.reason !== 'network'
             ? 'error'
             : input.online === false
                 ? 'offline'

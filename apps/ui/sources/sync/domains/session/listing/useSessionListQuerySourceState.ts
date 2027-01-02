@@ -54,7 +54,7 @@ import {
     getSessionListQueryHomeAvailability,
     loadNextOrdinarySessionListPage,
     openCompleteSessionListQueryCoverage,
-    useAppliedSessionListQuerySocketOnline,
+    useAppliedSessionListQueryAvailability,
     readOrdinarySessionListHomeState,
     readSessionListQueryCorpusRevision,
     refreshOrdinarySessionList,
@@ -518,7 +518,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
     const ordinaryObservationsByServerId = useSessionListHomeObservations();
     const queryMembershipByKey = useSessionListQueryMembershipByKey();
     const machineStatusesByServerId = useMachineListStatusByServerId();
-    const appliedSocketOnline = useAppliedSessionListQuerySocketOnline();
+    const appliedAvailability = useAppliedSessionListQueryAvailability();
     const accountScopesByServerId = useServerCredentialAccountScopes(homeServerIds);
     // Homes whose corpus an incumbent runtime already owns — Sync for the applied Home, the concurrent cache for every other managed Home. Their
     // bootstrap/reconnect replace, append continuation and cursors are the only
@@ -715,7 +715,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             controllerInputsRef.current.set(home.serverId, { home, input: update });
             void controller.update(update);
         }
-    }, [accountScopesByServerId, followingSupportByServerId, homes, input.enabled, machineStatusesByServerId, appliedSocketOnline, queryAvailability, supportByServerId]);
+    }, [accountScopesByServerId, followingSupportByServerId, homes, input.enabled, machineStatusesByServerId, appliedAvailability, queryAvailability, supportByServerId]);
 
     React.useLayoutEffect(() => () => {
         for (const [serverId, controller] of [...controllersRef.current]) {
@@ -902,7 +902,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         refresh,
         retry,
         supportByServerId,
-        appliedSocketOnline,
+        appliedAvailability,
         unmountedStates,
     ]);
     // Remember only what was committed; an abandoned render must not become the reference point.

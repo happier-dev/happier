@@ -2,6 +2,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
 import { socketPresentsHomeOnline } from '@/sync/api/session/socketStatusPresentation';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -35,6 +36,15 @@ import {
 
 export type SessionListQueryHomeAvailability = 'online' | 'pending' | 'offline';
 
+function readAppliedSessionListQueryAvailability({
+    socketStatus, socketLastConnectedAt, socketLastDisconnectedAt, endpointStatus,
+}: Pick<StorageState, 'socketStatus' | 'socketLastConnectedAt' | 'socketLastDisconnectedAt' | 'endpointStatus'>): SessionListQueryHomeAvailability {
+    if (socketPresentsHomeOnline(socketStatus)) return 'online';
+    if (socketLastConnectedAt != null || socketStatus === 'error'
+        || endpointStatus === 'offline' || endpointStatus === 'auth_failed') return 'offline';
+    return socketStatus === 'connecting' || socketLastDisconnectedAt == null ? 'pending' : 'offline';
+}
+
 export function getSessionListQueryHomeAvailability(
     serverIdRaw: string,
 ): SessionListQueryHomeAvailability {
@@ -57,16 +67,17 @@ export function getSessionListQueryHomeAvailability(
         return 'pending';
     }
     if (runtimeAvailable && isApplied) {
-        return socketPresentsHomeOnline(storage.getState().socketStatus) ? 'online' : 'offline';
+        return readAppliedSessionListQueryAvailability(storage.getState());
     }
     const concurrentAvailability = getConcurrentSessionListQueryHomeAvailability(serverId);
     if (concurrentAvailability !== 'offline') return concurrentAvailability;
     return 'offline';
 }
 
-/** The applied Home's socket fact that availability reads; a pause and its resume leave it unchanged. */
-export function useAppliedSessionListQuerySocketOnline(): boolean {
-    return useStorage((state) => socketPresentsHomeOnline(state.socketStatus));
+export function useAppliedSessionListQueryAvailability(): SessionListQueryHomeAvailability {
+    return useStorage(readAppliedSessionListQueryAvailability, {
+        socketStatus: true, socketLastConnectedAt: true, socketLastDisconnectedAt: true, endpointStatus: true,
+    });
 }
 
 export function isSessionListQueryHomeOnline(serverIdRaw: string): boolean {
@@ -147,6 +158,7 @@ export function readOrdinarySessionListHomeState(input: Readonly<{
         observation: state.concurrentSessionListCacheByServerId?.[input.serverId]?.listObservation ?? null,
         lifecycle: readOrdinarySessionListLifecycle(input.serverId),
         online: input.online,
+        showRefusalWhilePending: input.online === null && isSyncOwnedOrdinarySessionListHome(input.serverId),
     });
 }
 
