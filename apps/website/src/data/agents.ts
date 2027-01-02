@@ -351,15 +351,15 @@ export const UNLISTED_AGENTS: Record<string, string> = {
     customAcp:
         'Custom ACP is not a vendor integration, it is the door for the ones we have not built: any CLI that speaks the Agent Client Protocol can be added as a backend of your own. There is no page because what it can do is whatever your CLI implements, and a page about that would be a page about your code. The Happier docs cover the configuration.',
     agy:
-        'Antigravity is available experimentally through happier agy. The Happier docs explain its separate ACP-server login and the interactive CLI; this site does not have a dedicated marketing page for it yet.',
+        'Antigravity runs through happier agy. The Happier docs explain its separate ACP-server login and the interactive CLI; this site does not have a dedicated marketing page for it yet.',
     fx:
-        'FX CLI is available experimentally through happier fx. Its Happier docs guide covers installation, authentication, ACP sessions, and current limits; this site does not have a dedicated marketing page for it yet.',
+        'FX CLI runs through happier fx. Its Happier docs guide covers installation, authentication, ACP sessions, and current limits; this site does not have a dedicated marketing page for it yet.',
     droid:
         'The Happier docs cover Factory Droid ACP and Factory Cloud Sessions. A Factory Cloud Session can run through your Home without a computer of your own.',
     codebuddy:
-        'CodeBuddy Code is available experimentally through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site does not have a dedicated marketing page for it yet.',
+        'CodeBuddy Code runs through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site does not have a dedicated marketing page for it yet.',
     goose:
-        'goose runs in Happier 0.2 as an experimental agent through happier goose. In v0.3 you add it from the ACP Registry, and the permission level you choose in Happier sets the approval mode goose itself uses.',
+        'You add goose from the ACP Registry, and the permission level you choose in Happier sets the approval mode goose itself uses.',
 };
 
 /**
@@ -402,7 +402,7 @@ export const UPCOMING_AGENTS: ReadonlyArray<UpcomingAgent> = [
         // The trailing clause here used to read "and we would rather say that
         // than let a search result imply otherwise" — our editorial reasoning,
         // addressed to the reader. The fact stands on its own.
-        note: 'Happier 0.2 already has experimental Antigravity support under the agy command. The separate v0.3 integration adds support for Google Cloud Application Default Credentials and Gemini service accounts. See the Happier docs for setup by version.',
+        note: 'Antigravity runs under the agy command, and also with Google Cloud Application Default Credentials and Gemini service accounts. See the Happier docs for setup.',
     },
     {
         availability: 'upcoming',
@@ -1119,8 +1119,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         ],
         faq: [
             {
-                q: 'What does "experimental" mean here?',
-                a: 'It is the word the app puts beside Grok Build: what Happier can do with it follows the version of Grok Build you have installed, and an older one may offer less. The Happier docs page for Grok Build lists the limits explicitly rather than leaving you to discover them.',
+                q: 'Does it depend on my version of Grok Build?',
+                a: 'Yes. What Happier can do with it follows the version of Grok Build you have installed, and an older one may offer less. The Happier docs page for Grok Build lists the limits explicitly rather than leaving you to discover them.',
             },
             {
                 q: 'Can Happier fork or rewind a Grok conversation?',

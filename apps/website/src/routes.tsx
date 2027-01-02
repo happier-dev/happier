@@ -761,7 +761,7 @@ const STORE: Route = {
 const CHANGELOG: Route = {
     path: '/changelog',
     locales: ['en'],
-    title: 'Changelog — Happier 0.3 preview & release history',
+    title: 'Changelog — Happier 0.3 & release history',
     description:
         'Follow every Happier release: 0.3 preview Bots, Software Factory, bundled plugins, remote worker pools, and 0.2 multi-agent E2EE milestones.',
     ogTitle: 'Happier Changelog — What shipped and what is in 0.3 preview',

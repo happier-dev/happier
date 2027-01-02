@@ -208,7 +208,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'Which agents does Happier support?',
         a: [
             `${NAMED_AGENTS.length} named coding agents ship as built-ins, including Claude Code, Codex, OpenCode, Cursor and Pi. Beyond those, the Custom ACP backend takes any CLI that speaks the Agent Client Protocol, and once you have defined it, it appears in the agent picker next to the built-ins.`,
-            'Happier does not bundle the agent CLIs. It detects what is installed on the computer you selected and shows you the rest — each agent’s settings page reports detection status and can run a best-effort installer on that computer if you want it to. Not every agent supports every Happier feature, either; session handoff, for one, is Claude and OpenCode today and experimental on Codex.',
+            'Happier does not bundle the agent CLIs. It detects what is installed on the computer you selected and shows you the rest — each agent’s settings page reports detection status and can run a best-effort installer on that computer if you want it to. Not every agent supports every Happier feature, either; session handoff, for one, works for Claude, OpenCode and supported Codex sessions.',
         ],
     },
     {

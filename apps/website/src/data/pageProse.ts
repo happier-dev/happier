@@ -78,7 +78,7 @@ export const PAGE_PROSE = {
         p2: "Open source. Yours forever.",
     },
     codexRemotePage: {
-        p0: "OpenAI’s Remote Control connects to a computer you already use. Codex Cloud runs tasks on OpenAI’s infrastructure, and Happier 0.3 can start Codex Cloud sessions from your paired machine.",
+        p0: "OpenAI’s Remote Control connects to a computer you already use. Codex Cloud runs tasks on OpenAI’s infrastructure, and Happier can start Codex Cloud sessions from your paired machine.",
         p1: "These are not limitations we found by testing. Each one is a requirement OpenAI publishes, and one of them applies to Happier in exactly the same way — which is said below rather than quietly left out.",
         p2: "This is filed on its own rather than as a sixth entry in the list above, because it is a different kind of statement. The five conditions are requirements: meet them and the thing works. This one is the shape of the product, and no amount of meeting requirements changes it.",
         p3: "The eight facts that decide whether either thing works where you work. Three of them go to OpenAI. Those three are why the other five are worth reading.",

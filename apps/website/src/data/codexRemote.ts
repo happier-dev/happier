@@ -88,7 +88,7 @@ export const CODEX_SECTION = {
         {
             id: 'cloud',
             title: 'Codex cloud runs tasks in parallel, in isolated environments',
-            body: 'Codex Cloud runs tasks in parallel in isolated environments with per-repository setup steps, dependencies and variables. Happier 0.2 starts Codex sessions on your own machines. In Happier 0.3, you can also start a Codex Cloud session from a GitHub.com checkout or a saved Codex environment. OpenAI runs the work and your paired machine relays messages and live output using your eligible Codex sign-in.',
+            body: 'Codex Cloud runs tasks in parallel in isolated environments with per-repository setup steps, dependencies and variables. Happier starts Codex sessions on your own machines, or in Codex Cloud from a GitHub.com checkout or a saved Codex environment. In Codex Cloud, OpenAI runs the work, and your paired machine relays messages and live output using your eligible Codex sign-in.',
         },
         {
             id: 'plan',
@@ -162,7 +162,7 @@ export const CODEX_SECTION = {
             // 'supported' for claude (:55) and opencode (:195), 'experimental'
             // for codex (:139).
             happier:
-                'Happier 0.3 starts new Codex Cloud sessions. A running session stays in its current environment. Between computers you own, Happier can move live Claude Code and OpenCode sessions while keeping their session IDs. This is experimental for Codex.',
+                'Happier starts new Codex Cloud sessions. A running session stays in its current environment. Between computers you own, Happier can move live Claude Code, OpenCode and supported Codex sessions while keeping their session IDs.',
         },
     ],
 
@@ -225,7 +225,7 @@ export const CODEX_SECTION = {
             // Was "Across your computers, not just one of them." The clause
             // after the comma described what the card was not about.
             title: 'Start a session on any computer you own.',
-            body: 'Sessions are created against a machine, so a Codex session can start on the VPS while you are on the laptop, and a session on the laptop can message it and wait for it to finish. A live session can also move between computers under the same session id, carrying its provider state and project directory — supported for Claude Code and OpenCode, experimental for Codex.',
+            body: 'Sessions are created against a machine, so a Codex session can start on the VPS while you are on the laptop, and a session on the laptop can message it and wait for it to finish. A live session can also move between computers under the same session id, carrying its provider state and project directory — for Claude Code, OpenCode and supported Codex sessions.',
         },
         {
             id: 'reviewComments',
@@ -313,7 +313,7 @@ export const CODEX_COMPARISON_ROWS: ReadonlyArray<CodexComparisonRow> = [
         id: 'cloud',
         capability: 'Running work in a hosted environment',
         codex: 'Codex cloud: isolated cloud environments (per OpenAI docs)',
-        happier: 'Happier 0.3 starts sessions in Codex Cloud using your eligible Codex sign-in. Happier 0.2 starts Codex sessions on your own machines.',
+        happier: 'Happier starts Codex sessions on your own machines, or in Codex Cloud using your eligible Codex sign-in.',
     },
     {
         id: 'workspace',

@@ -193,7 +193,7 @@ export const RC_SECTION = {
             // 'experimental' for codex (:139). The caveat itself is not
             // optional; only the citation moved.
             title: 'Start a session on any computer you own.',
-            body: 'Sessions are created against a machine, so a Codex session can start on the VPS while you are on the laptop, and a Claude session on the laptop can message it and wait for it to finish. A live session can also move between machines — same session id, different computer — carrying its provider state and project directory with it, which works for Claude Code and OpenCode, and is experimental on Codex.',
+            body: 'Sessions are created against a machine, so a Codex session can start on the VPS while you are on the laptop, and a Claude session on the laptop can message it and wait for it to finish. A live session can also move between machines — same session id, different computer — carrying its provider state and project directory with it, which works for Claude Code, OpenCode and supported Codex sessions.',
         },
         {
             id: 'reviewComments',
