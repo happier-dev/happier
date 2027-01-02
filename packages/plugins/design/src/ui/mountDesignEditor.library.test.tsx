@@ -399,7 +399,9 @@ it.each(['text', 'choice', 'toggle', 'picture', 'Reset'].flatMap(field => [false
     const release = Promise.withResolvers<void>();
     onTestFinished(release.resolve);
     let writes = 0;
-    const { host, statuses } = await mount(initial.work, async (id, value) => {
+    const status = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+    const statuses = () => status.mock.calls.map(([message]) => message).filter(Boolean);
+    const { host } = await mount(initial.work, async (id, value) => {
       if (id === 'discussion.list') return emptyDiscussions;
       if (id === DESIGN_BLOCK_ACTION_IDS.list) return { blocks: [], revision: { headerVersion: 1, bodyVersion: 1 } };
       const held = id === DESIGN_ACTION_IDS.edit && ++writes === 1;
@@ -409,7 +411,7 @@ it.each(['text', 'choice', 'toggle', 'picture', 'Reset'].flatMap(field => [false
         await release.promise;
       }
       return result;
-    }, { opened: initial, reopen, editorOptions: { initialSelection: { frameId: 'frame', layerId: selectedId } } });
+    }, { opened: initial, reopen, onStatus: status, editorOptions: { initialSelection: { frameId: 'frame', layerId: selectedId } } });
 
     const key = designPlacementScopedKey(field === 'choice' || field === 'toggle' ? field : field === 'picture' ? 'photo' : 'title', rootId);
     const valueOf = (work: DesignWorkV1) => {
@@ -445,10 +447,14 @@ it.each(['text', 'choice', 'toggle', 'picture', 'Reset'].flatMap(field => [false
         input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
       }
     };
+    const canvasPicture = () => host.querySelector('[data-dce-placement^="frame:"]')
+      ?.shadowRoot?.querySelector('img')?.getAttribute('src');
+    const pictureUrl = (asset: DesignPackageAssetV1) => 'data:image/png;base64,' + btoa(String.fromCharCode(...asset.bytes));
     await act(() => press('A'));
     await firstSaved.promise;
     const savedA = await reopen();
     expect(valueOf(savedA.work)).toEqual(a);
+    if (field === 'picture') expect.soft(canvasPicture(), 'the first pending Library picture').toBe(pictureUrl(first));
 
     if (peer) {
       const { operations, asset } = planDesignPlacementParameterEdit(savedA.work, 'frame', rootId, key,
@@ -462,20 +468,32 @@ it.each(['text', 'choice', 'toggle', 'picture', 'Reset'].flatMap(field => [false
       expect(valueOf((await reopen()).work)).toEqual(peerValue);
     }
     await act(() => press('B'));
+    if (field === 'picture') expect.soft(canvasPicture(), 'the second pending Library picture').toBe(pictureUrl(second));
     expect(writes).toBe(1);
     await act(async () => release.resolve());
 
     if (peer) {
-      await vi.waitFor(() => expect(host.querySelector('.dce-libparams [role=alert]') ?? statuses.find(Boolean)).toBeTruthy());
+      await vi.waitFor(() => expect(host.querySelector('.dce-libparams [role=alert]') ?? statuses()[0]).toBeTruthy());
       const saved = await reopen();
       expect(valueOf(saved.work)).toEqual(peerValue);
       expect(saved.revision.bodyVersion).toBe(savedA.revision.bodyVersion + 1);
+      if (field === 'picture') {
+        expect(canvasPicture()).toBe(pictureUrl(original));
+        expect(saved.media?.assets.get(original.assetId)?.bytes).toEqual(original.bytes);
+        const retry = status.mock.lastCall?.[1];
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        const retried = await reopen();
+        expect(valueOf(retried.work)).toBe(second.assetId);
+        expect(retried.media?.assets.get(second.assetId)?.bytes).toEqual(second.bytes);
+        expect(canvasPicture()).toBe(pictureUrl(second));
+      }
       return;
     }
     await vi.waitFor(async () => expect(valueOf((await reopen()).work)).toEqual(b));
     expect((await reopen()).revision.bodyVersion).toBe(savedA.revision.bodyVersion + 1);
     expect(host.querySelector('.dce-libparams [role=alert]')).toBeNull();
-    expect(statuses.filter(Boolean)).toEqual([]);
+    expect(statuses()).toEqual([]);
     for (const previous of [a, originalValue]) {
       await act(async () => {
         const undo = button(host, 'Undo')!;

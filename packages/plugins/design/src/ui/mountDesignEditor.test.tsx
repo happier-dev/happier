@@ -6607,6 +6607,89 @@ describe('Studio tools on a brand-new Work', () => {
         }
     });
 
+    it('recovers the chosen checkout picture after a refused Replace behind New page', async () => {
+        const original = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const peer = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        const local = createDesignPackageAssetV1('image/png', Uint8Array.from(
+            atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'), char => char.charCodeAt(0)));
+        const { open, invoke, editFrameFile, frameId, copies } = await checkoutStudioFixture(original, undefined, peer);
+        const opened = await open();
+        const nodeId = opened.work.frames[frameId]!.layerTree.roots[0]!;
+        const withPeer = structuredClone(opened.work.frames[frameId]!.layerTree);
+        const layer = withPeer.nodes[nodeId];
+        if (layer?.kind !== 'element') throw new Error('Expected the original picture.');
+        layer.assetId = peer.assetId;
+
+        const pageSaved = Promise.withResolvers<void>();
+        const releasePage = Promise.withResolvers<void>();
+        onTestFinished(releasePage.resolve);
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        let replaceCalls = 0;
+        const studio = await mountBlank({ opened, onStatus: status, editorOptions: { initialSelection: { frameId, layerId: nodeId } },
+            executeAction: async (id, value) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_ACTION_IDS.edit) replaceCalls++;
+                const result = await invoke(id, value);
+                if (id === DESIGN_ACTION_IDS.pages) {
+                    pageSaved.resolve();
+                    await releasePage.promise;
+                }
+                return result;
+            },
+        });
+        const press = (label: string) => act(async () => studio.button(label).click());
+        const source = () => checkoutLayer(studio.host, frameId, 'img')?.getAttribute('src');
+        const url = (asset: ReturnType<typeof createDesignPackageAssetV1>) => 'data:image/png;base64,' + btoa(String.fromCharCode(...asset.bytes));
+        const storedPicture = async () => {
+            const saved = await open();
+            const image = saved.work.frames[frameId]!.layerTree.nodes[nodeId];
+            return image?.kind === 'element' && image.assetId ? saved.media?.assets.get(image.assetId)?.bytes : undefined;
+        };
+        expect(source()).toBe(url(original));
+        await editFrameFile(frameId, withPeer);
+        await press('New page');
+        await pageSaved.promise;
+        expect(await storedPicture()).toEqual(peer.bytes);
+        await act(async () => [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        await press('Replace image');
+        const picker = studio.host.querySelector<HTMLInputElement>('.dci input[aria-label="Replace image file"]')!;
+        const file = new File([local.bytes.slice()], 'chosen.png', { type: 'image/png' });
+        Object.defineProperty(file, 'arrayBuffer', { value: async () => local.bytes.slice().buffer });
+        Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+        await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+        expect(replaceCalls).toBe(0);
+        expect.soft(source(), 'the waiting Replace preview').toBe(url(local));
+
+        await act(async () => releasePage.resolve());
+        await vi.waitFor(async () => {
+            if (studio.button('Refresh')?.disabled === false) return;
+            expect(replaceCalls).toBeGreaterThan(0);
+            expect(await storedPicture()).toEqual(local.bytes);
+        });
+        expect(await storedPicture(), 'the peer picture after the queue settles').toEqual(peer.bytes);
+        expect(studio.host.querySelector('.dce-repo-notice [role=alert]')?.textContent)
+            .toContain('The checkout changed before this edit was saved.');
+        expect.soft(source(), 'the refused draft').toBe(url(local));
+
+        await press('Save copy to Happier Home');
+        expect.soft([...copies.values()][0]?.media?.assets.get(local.assetId)?.bytes, 'the copied draft').toEqual(local.bytes);
+        await press('Refresh');
+        const pricing = [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-pg')]
+            .find(tab => tab.querySelector('.t')?.textContent === opened.work.nodes.pricing!.title);
+        if (!source() && pricing) await act(async () => pricing.click());
+        await vi.waitFor(() => expect(source()).toBe(url(peer)));
+        expect(status.mock.lastCall?.[0]).toContain('Undo can restore your draft.');
+        await press('Undo');
+        expect.soft(source(), 'the restored draft').toBe(url(local));
+        expect(await storedPicture()).toEqual(peer.bytes);
+        const saveDraft = status.mock.lastCall?.[1];
+        expect(saveDraft?.label).toBe('Save draft');
+        await act(async () => saveDraft!.run());
+        expect.soft(await storedPicture(), 'the saved draft in the current manifest').toEqual(local.bytes);
+        expect.soft(source(), 'the saved draft on canvas').toBe(url(local));
+    });
+
     it.each(['queued', 'slow choice', 'sibling'] as const)('preserves a checkout picture during Replace (%s)', async change => {
         vi.stubGlobal('URL', Object.assign(class extends URL {}, {
             createObjectURL: () => 'blob:design-replacement', revokeObjectURL() {},
@@ -6615,7 +6698,7 @@ describe('Studio tools on a brand-new Work', () => {
         const old = createDesignPackageAssetV1('image/png', bytes!);
         const peer = createDesignPackageAssetV1('image/png', replacement!);
         const local = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'), char => char.charCodeAt(0));
-        const { ref, open, read, invoke, editFrameFile, frameId } = await checkoutStudioFixture(old);
+        const { ref, open, read, invoke, editFrameFile, frameId, copies } = await checkoutStudioFixture(old);
         const tree = importDesignHtml('<img data-node-id="photo" alt="Photo">');
         const layer = tree.nodes[tree.roots[0]!]!;
         if (layer.kind !== 'element') throw new Error('Expected a picture.');
@@ -6631,7 +6714,8 @@ describe('Studio tools on a brand-new Work', () => {
         onTestFinished(release.resolve);
         let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
         let edit: Promise<unknown> | undefined;
-        const studio = await mountBlank({ opened,
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        const studio = await mountBlank({ opened, onStatus: status,
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, executeAction: async (id, value) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.read) {
@@ -6686,7 +6770,22 @@ describe('Studio tools on a brand-new Work', () => {
             expect(saved.work.frames.checkout!.layerTree.nodes[siblingTitle]).toMatchObject({ attributes: { title: 'Peer' } });
         } else {
             expect(edit).toBeUndefined();
-            expect(studio.button('Save copy to Happier Home')).toBeDefined();
+            const src = () => checkoutLayer(studio.host, frameId, 'img')?.getAttribute('src');
+            const localUrl = 'data:image/png;base64,' + btoa(String.fromCharCode(...added.bytes));
+            expect.soft(src(), 'the refused picture').toBe(localUrl);
+            await act(async () => studio.button('Save copy to Happier Home').click());
+            expect([...copies.values()][0]?.media?.assets.get(added.assetId)?.bytes).toEqual(added.bytes);
+            await act(async () => studio.button('Refresh').click());
+            await vi.waitFor(() => expect(src()).toBe('data:image/png;base64,' + btoa(String.fromCharCode(...peer.bytes))));
+            await act(async () => studio.button('Undo').click());
+            expect(src()).toBe(localUrl);
+            expect((await open()).work.frames[frameId]!.layerTree.nodes[nodeId]).toMatchObject({ assetId: peer.assetId });
+            const saveDraft = status.mock.lastCall?.[1];
+            expect(saveDraft?.label).toBe('Save draft');
+            await act(async () => saveDraft!.run());
+            const restored = await open();
+            expect(restored.work.frames[frameId]!.layerTree.nodes[nodeId]).toMatchObject({ assetId: added.assetId });
+            expect(restored.media?.assets.get(added.assetId)?.bytes).toEqual(added.bytes);
         }
     });
 
@@ -6699,7 +6798,7 @@ describe('Studio tools on a brand-new Work', () => {
         const first = createDesignPackageAssetV1('image/png', firstBytes!);
         const second = createDesignPackageAssetV1('image/png', Uint8Array.from(
             atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'), char => char.charCodeAt(0)));
-        const { ref, open, read, invoke, editFrameFile, frameId } = await checkoutStudioFixture(before, undefined, change === 'unplaced picture' ? second : undefined);
+        const { ref, open, read, invoke, editFrameFile, frameId, copies } = await checkoutStudioFixture(before, undefined, change === 'unplaced picture' ? second : undefined);
         const tree = importDesignHtml('<img data-node-id="photo" alt="Photo">');
         const layer = tree.nodes[tree.roots[0]!]!;
         if (layer.kind !== 'element') throw new Error('Expected a picture.');
@@ -6711,7 +6810,8 @@ describe('Studio tools on a brand-new Work', () => {
         const release = Promise.withResolvers<void>();
         onTestFinished(release.resolve);
         let writes = 0;
-        const studio = await mountBlank({ opened, editorOptions: { initialSelection: { frameId, layerId: nodeId } },
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        const studio = await mountBlank({ opened, onStatus: status, editorOptions: { initialSelection: { frameId, layerId: nodeId } },
             executeAction: async (id, value) => {
                 if (id === 'discussion.list') return emptyDiscussions;
                 const held = id === DESIGN_ACTION_IDS.edit && ++writes === 1;
@@ -6758,11 +6858,28 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('Cancel')!.click());
         await replace();
         await pick(second);
+        const src = () => checkoutLayer(studio.host, frameId, 'img')?.getAttribute('src');
+        const secondUrl = 'data:image/png;base64,' + btoa(String.fromCharCode(...second.bytes));
+        expect(src()).toBe(secondUrl);
         expect(writes).toBe(1);
         await act(async () => release.resolve());
         if (change === 'peer') {
             await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).not.toBeNull());
             expect(await savedLayer()).toMatchObject({ assetId: before.assetId });
+            expect.soft(src(), 'the refused second picture').toBe(secondUrl);
+            await act(async () => studio.button('Save copy to Happier Home').click());
+            expect.soft([...copies.values()][0]?.media?.assets.get(second.assetId)?.bytes).toEqual(second.bytes);
+            await act(async () => studio.button('Refresh').click());
+            await vi.waitFor(() => expect(src()).toBe('data:image/png;base64,' + btoa(String.fromCharCode(...before.bytes))));
+            await act(async () => studio.button('Undo').click());
+            expect.soft(src(), 'the restored second picture').toBe(secondUrl);
+            expect(await savedLayer()).toMatchObject({ assetId: before.assetId });
+            const saveDraft = status.mock.lastCall?.[1];
+            expect(saveDraft?.label).toBe('Save draft');
+            await act(async () => saveDraft!.run());
+            const restored = await open();
+            expect(restored.work.frames[frameId]!.layerTree.nodes[nodeId]).toMatchObject({ assetId: second.assetId });
+            expect(restored.media?.assets.get(second.assetId)?.bytes).toEqual(second.bytes);
             return;
         }
         await vi.waitFor(async () => expect(await savedLayer()).toMatchObject({ assetId: second.assetId }));

@@ -33,6 +33,16 @@ describe('mergeCheckoutDraft', () => {
     expect(() => mergeCheckoutDraft(previous, draft, refreshed)).toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
   });
 
+  it('keeps the pictures both copies added', () => {
+    const work = createPricingWork();
+    const previous = { ...work, assets: ['asset-before'] };
+    const draft = { ...work, assets: ['asset-mine'] };
+    const refreshed = { ...work, assets: ['asset-theirs'] };
+    expect(mergeCheckoutDraft(previous, draft, refreshed).assets).toEqual(['asset-theirs', 'asset-mine']);
+    expect(mergeCheckoutDraft(previous, previous, refreshed).assets).toEqual(refreshed.assets);
+    expect(mergeCheckoutDraft(previous, draft, previous).assets).toEqual(draft.assets);
+  });
+
   it('refuses to delete a group whose text a colleague changed, and keeps their change beside it', () => {
     const work = createPricingWork();
     const [frameId, frame] = Object.entries(work.frames)[0]!;

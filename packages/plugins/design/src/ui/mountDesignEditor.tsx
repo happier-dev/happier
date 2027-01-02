@@ -4225,6 +4225,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           return incoming.assetFiles?.[id] === file && hash !== undefined ? [[file, hash]] : [];
         }));
     const basis = { ...incoming, files: { ...retained, ...incoming.files } };
+    let nextMedia = current.media;
+    if (writes && media && work !== committed) {
+      // A receipt's reread can omit pictures that still belong to the visible draft.
+      const draftMedia = media;
+      const draftAssets = [...collectEditableDesignSceneAssetIds(work)].flatMap(id => {
+        const asset = draftMedia.assets.get(id);
+        return asset && !current.media?.assets.has(id) ? [asset] : [];
+      });
+      if (draftAssets.length) nextMedia = mergeDesignPackageMedia(nextMedia, { assets: draftAssets, faces: [] });
+    }
     // Refresh records one step for the whole draft. The saves beneath its local inverses still have their own history.
     layerHistory.invalidate((entry, direction) => {
       if ('checkoutRefresh' in entry) return direction === 'redo';
@@ -4244,7 +4254,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!hasLocalDraftEdits) repo.failure = undefined;
     canEdit = current.canEdit;
     title = current.title;
-    if (refresh || !repo.draft || (!overlaps && !hasLocalDraftEdits && !restoredCheckoutDraft())) installMedia(current.media);
+    if (refresh || !repo.draft || (!overlaps && !hasLocalDraftEdits && !restoredCheckoutDraft())) installMedia(nextMedia);
     repoTokenModes = current.repoTokenModes;
     breakpointProjection = current.breakpointProjection;
     displayBasis = undefined;

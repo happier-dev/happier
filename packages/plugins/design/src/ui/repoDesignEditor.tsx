@@ -125,6 +125,11 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
       : pluginJsonValuesEqual(previous, refreshed);
     if (!unchanged) checkoutDraftOverlap();
   }
+  // The pictures and fonts in use are a set: both sides can add theirs, and one the checkout may still use stays.
+  if (path.length === 1 && path[0] === 'assets' && Array.isArray(previous) && Array.isArray(draft) && Array.isArray(refreshed)
+    && !pluginJsonValuesEqual(previous, refreshed)) {
+    return [...new Set([...refreshed, ...draft.filter(id => !previous.includes(id))])];
+  }
   if ((Array.isArray(previous) || Array.isArray(draft) || Array.isArray(refreshed))
     && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
   return draft;
