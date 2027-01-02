@@ -54,6 +54,7 @@ const working: SessionInputLiveWork = {
  * and the ordinary Stop owner run as in the daemon.
  */
 function fixture() {
+  let terminalUnavailable = false;
   const home = mkdtempSync(join(tmpdir(), 'happier-access-loss-sessions-'));
   const attribution = (accountId: string) => ({ serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' });
   const lifetime = new AbortController();
@@ -194,6 +195,7 @@ function fixture() {
     happyHomeDir: home,
     readHomeServerIdentityId: async () => homeIdentity,
     readLiveWorkInventory: async () => producer.read(),
+    cleanupRequesterMachineTerminals: async () => ({ kind: terminalUnavailable ? 'incomplete' : 'settled' }),
     cleanupRequesterMachineResources: async () => ({ kind: 'settled' }),
     endRequesterSessions: endSessions,
   });
@@ -259,6 +261,7 @@ function fixture() {
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
   return {
+    setTerminalUnavailable: (value: boolean) => { terminalUnavailable = value; },
     host,
     hostScoped,
     messageWaits,
@@ -311,6 +314,43 @@ afterEach(() => {
   vi.restoreAllMocks();
   current?.dispose();
   current = null;
+});
+
+describe('a guest whose share is withdrawn during a terminal cleanup failure', () => {
+  it.each(['plain', 'e2ee'] as const)('ends the guest Sessions and clears sign-ins before a later cleanup retry (%s)', async (mode) => {
+    const f = (current = fixture());
+    f.host('resting', 'guest');
+    const busy = f.host('busy', 'guest');
+    f.hostScoped('restricted', 'guest');
+    f.host('other', 'other');
+    const restingSignIn = await f.storeSignIn('resting', 'guest', mode);
+    const busySignIn = await f.storeSignIn('busy', 'guest', mode);
+    const otherSignIn = await f.storeSignIn('other', 'other', mode);
+    const agent = await f.storeAgentSignIn('guest');
+    f.startTurn('busy');
+    f.setTerminalUnavailable(true);
+
+    const withdrawn = f.withdraw('guest');
+    await expect.poll(() => f.running().sort()).toEqual(['busy', 'other']);
+    expect(await busySignIn()).toBe(true);
+    f.pushLiveWork(busy, idle);
+
+    await expect(withdrawn).resolves.toEqual({ kind: 'incomplete' });
+    expect(f.running()).toEqual(['other']);
+    expect(await restingSignIn()).toBe(false);
+    expect(await busySignIn()).toBe(false);
+    expect(await agent.kept()).toBe(false);
+    expect(await otherSignIn()).toBe(true);
+    expect([...f.recorded]).toEqual(expect.arrayContaining([
+      ['resting', 'machine_access_withdrawn'],
+      ['busy', 'machine_access_withdrawn'],
+      ['restricted', 'machine_access_withdrawn'],
+    ]));
+
+    f.setTerminalUnavailable(false);
+    await expect(f.withdraw('guest')).resolves.toEqual({ kind: 'settled' });
+    expect(f.events.filter((event) => event.startsWith('end:')).sort()).toEqual(['end:busy', 'end:resting', 'end:restricted']);
+  });
 });
 
 describe('a guest whose access becomes Restricted', () => {

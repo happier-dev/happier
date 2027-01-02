@@ -135,18 +135,29 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       // with its incumbent owner and is awaited by the same member operation.
       const settled = { kind: 'settled' as const };
       const keepsManage = restricted && request.data.remainingRole !== 'use';
-      const [terminalOutcome, selectionOutcome] = keepsManage ? [settled, settled] : await Promise.all([
-        options.cleanupRequesterMachineTerminals ? options.cleanupRequesterMachineTerminals(input) : settled,
-        options.releaseRequesterComputerSelections ? options.releaseRequesterComputerSelections(input) : settled,
+      const closeInteractive = async (
+        close: CleanupRequesterMachineTerminals | undefined,
+        phase: 'terminals' | 'selections',
+      ): Promise<MachineAccessLossCustodyResponseV1> => {
+        if (!close || keepsManage) return settled;
+        try {
+          const result = MachineAccessLossCustodyResponseV1Schema.safeParse(await close(input));
+          return result.success && result.data.kind === 'settled' ? settled : incomplete(phase);
+        } catch (error) {
+          recordFailureCause(error, `machine_access_loss.${phase}`);
+          return incomplete(phase);
+        }
+      };
+      const [terminal, selections] = await Promise.all([
+        closeInteractive(options.cleanupRequesterMachineTerminals, 'terminals'),
+        closeInteractive(options.releaseRequesterComputerSelections, 'selections'),
       ]);
-      const terminal = MachineAccessLossCustodyResponseV1Schema.safeParse(terminalOutcome);
-      const selections = MachineAccessLossCustodyResponseV1Schema.safeParse(selectionOutcome);
-      if (!terminal.success || terminal.data.kind !== 'settled') return incomplete('terminals');
-      if (!selections.success || selections.data.kind !== 'settled') return incomplete('selections');
+      const interactiveIncomplete = terminal.kind !== 'settled' || selections.kind !== 'settled';
       if (!stillCurrent()) return incomplete('currentness');
-      // Use retains Project/Session execution and its member identity. Only the
-      // Machine terminal owner consumes this narrower withdrawal.
-      if (request.data.remainingRole === 'use' && !restricted) return terminal.data;
+      // Use retains Project/Session execution and its member identity.
+      if (request.data.remainingRole === 'use' && !restricted) {
+        return interactiveIncomplete ? { kind: 'incomplete' } : settled;
+      }
       const cleanupOwnedWork = async (): Promise<MachineAccessLossCustodyResponseV1> => {
         if (!options.cleanupRequesterMachineResources || !stillCurrent()) return { kind: 'incomplete' };
         const result = MachineAccessLossCustodyResponseV1Schema.safeParse(await options.cleanupRequesterMachineResources(input));
@@ -168,11 +179,12 @@ export function registerMachineAccessLossReceiver(rpc: RpcHandlerRegistrar, opti
       const outcome = restricted ? settled : options.memberOperations
         ? await options.memberOperations.retire({ accountId: input.requesterAccountId,
           rpcContext: context, isCurrentInstallation, cleanupOwnedWork: async () => resources })
-        : options.cleanupRequesterMachineResources ? resources : terminal.data;
+        : options.cleanupRequesterMachineResources ? resources : settled;
       const parsed = MachineAccessLossCustodyResponseV1Schema.safeParse(outcome);
       if (!parsed.success || parsed.data.kind !== 'settled') return incomplete(options.memberOperations ? 'members' : 'resources');
       if (!await runsEnded) return incomplete('triggers');
-      return stillCurrent() ? { kind: 'settled' as const } : incomplete('currentness');
+      if (!stillCurrent()) return incomplete('currentness');
+      return interactiveIncomplete ? { kind: 'incomplete' } : settled;
     } catch (error) { return recordFailureCause(error, 'machine_access_loss.cleanup', { kind: 'incomplete' as const }); }
   });
 }
