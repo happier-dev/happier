@@ -67,6 +67,12 @@ const at = '2026-12-01T10:00:00Z';
 const variantRef = (artifactId: string, revision: number): DesignPanelVariantRef => ({
     serverId: session.serverId, artifactId, revision: { headerVersion: revision, bodyVersion: revision },
 });
+function pinnedDesignSystemResponse(input: unknown, system: { ref: { artifactId: string }; revision: DesignPanelVariantRef['revision'] }) {
+    expect(input).toEqual({ artifactId: system.ref.artifactId, revision: system.revision });
+    const kind = 'design_system.v1';
+    return { artifact: { artifactId: system.ref.artifactId, revision: system.revision, header: { kind, title: 'Brand system' },
+        body: JSON.stringify({ v: 1, kind, designMarkdown: 'Use the brand typography.', tokenModes: [], provenance: [], specimens: [], assets: [] }) } };
+}
 const centered = variantRef('centered', 2);
 const split = variantRef('split', 4);
 const missing = variantRef('missing', 6);
@@ -335,6 +341,7 @@ it('starts a new round from the accepted preceding request and uses explicit cou
         if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
             return get({ finished: true, inputs: accepted, output: { variants: [candidate(0, centered)] } });
         }
+        if (id === 'artifact.get') return pinnedDesignSystemResponse(value, system);
         if (id === 'session.status.get') return { ok: true, session: { id: session.sessionId }, ...sessionEngine };
         if (id === 'session.board.get') return { layout: null };
         expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
@@ -344,7 +351,7 @@ it('starts a new round from the accepted preceding request and uses explicit cou
     const context = {
         plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' },
         signal: new AbortController().signal,
-        sessionTargetsV1: { targets: [session] },
+        sessionTargetsV1: { targets: [session] }, accountScope: { serverId: session.serverId, accountId: 'account-a' },
         services: { actions: { execute: actions } },
     } as unknown as PluginAccountActionContext;
 
@@ -507,8 +514,15 @@ it.each([1, 6])('drops earlier parts for an empty new round while Try again carr
                 const observed = get({ finished: true, inputs: runs.get(value.runId!) ?? original, output: outcome });
                 return { ...observed, run: { ...observed.run, id: value.runId ?? runId } };
             }
-            if (id === 'artifact.get') return { artifact: { artifactId: ref.artifactId, revision,
-                header: { kind: seed.kind, title: 'Pinned variant' }, body: JSON.stringify(seed) } };
+            if (id === 'artifact.get') {
+                const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+                if (artifactId === evidence[0]!.ref.artifactId) {
+                    expect(value).toEqual({ artifactId, revision });
+                    return { artifact: { artifactId, revision, header: { kind: 'text', title: 'Evidence' }, body: 'Plans are reviewed on Mondays.' } };
+                }
+                return { artifact: { artifactId: ref.artifactId, revision,
+                    header: { kind: seed.kind, title: 'Pinned variant' }, body: JSON.stringify(seed) } };
+            }
             if (id === 'session.board.get') return { layout: null };
             expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
             admitted = value.inputs;
@@ -541,7 +555,7 @@ it.each([1, 6])('drops earlier parts for an empty new round while Try again carr
     const keptWhilePriorPending = reads.filter(id => id === 'artifact.get').length;
     await act(async () => prior.resolve());
     expect.soft(keptWhilePriorPending).toBe(1);
-    expect(reads).toHaveLength(4);
+    expect(reads.filter(id => id === 'artifact.get')).toHaveLength(2);
     expect(reads).toContain('session.board.get');
     expect(reads).toContain(WORKFLOW_RUN_GET_ACTION_ID_V1);
     expect(reads).toContain(WORKFLOW_RUN_START_ACTION_ID_V1);
@@ -4817,8 +4831,9 @@ describe('Design Panel journeys from the mounted card', () => {
         let accepted: unknown;
         const context = {
             plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
-            sessionTargetsV1: { targets: [targetSession] },
+            sessionTargetsV1: { targets: [targetSession] }, accountScope: scoped,
             services: { actions: { async execute(id: string, value: { runId?: string; inputs?: unknown }) {
+                if (id === 'artifact.get') return pinnedDesignSystemResponse(value, system);
                 if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
                     const loaded = get({ finished: true, sessionId: targetSession.sessionId, inputs: value.runId === runId ? failed : original });
                     return { ...loaded, run: { ...loaded.run, id: value.runId } };
@@ -6161,6 +6176,9 @@ describe('Design Panel journeys from the mounted card', () => {
                 return { kind: 'started' };
             }
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'artifact.get' && ArtifactActionInputSchemasV1['artifact.get'].parse(value).artifactId === system.ref.artifactId) {
+                return pinnedDesignSystemResponse(value, system);
+            }
             return native.executeNative(id, value);
         };
         const start = (input: unknown) => designPanelStartAction.run(input, {

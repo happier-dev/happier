@@ -166,12 +166,18 @@ it.each([
     { judge: 'improve_save_failed', allFailed: false },
     { judge: 'seven_approaches', allFailed: false },
     { judge: 'seven_styles', allFailed: false },
+    { judge: 'pinned_context', allFailed: false },
     { judge: 'improve_concurrent_edit_after_rejection', allFailed: false },
     { judge: 'improve_capture_denied', allFailed: false },
     { judge: 'improve_note_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
     const seven = judge === 'seven_approaches' || judge === 'seven_styles';
     const candidateDirections = new Map<number, string>();
+    const pinnedContext = judge === 'pinned_context';
+    const system = { ref: { serverId: 'home', artifactId: 'selected-brand' }, revision: { headerVersion: 1, bodyVersion: 5 } };
+    const evidence = { ref: { serverId: 'home', artifactId: 'research-document' }, revision: { headerVersion: 1, bodyVersion: 2 } };
+    const systemText = 'Put the copper triangle beside the primary action.';
+    const evidenceText = 'Returning visitors scan plans from the bottom up.';
     const runId = randomUUID();
     let boardRunId = runId;
     const changingWidths = judge === 'setup_widths_changed';
@@ -684,6 +690,7 @@ it.each([
                 modelId, teamId: 'design-team', resourceId: 'muse-share', expectedResourceRevision: 7, deliveryMode: 'brokered' },
         } }));
     const launches: unknown[] = [];
+    const childTexts: string[] = [];
     const critiques: unknown[] = [];
     let judgeLocalInputId: string | undefined;
     const judgeProviderImages: unknown[] = [];
@@ -1039,6 +1046,7 @@ it.each([
                     ?? params.input.text.match(new RegExp(`^${label} ${index}\\. (.+)$`, 'm'))?.[1];
                 if (assigned) candidateDirections.set(index, assigned);
             }
+            if (pinnedContext) childTexts.push(params.input.text);
             if (launches.length === engines.length || oversizedParts) bothStarted();
             await parallel;
             if (arriving && params.item!.index > 0) await remaining;
@@ -1087,6 +1095,17 @@ it.each([
         services: { actions: { async execute(id: string, value: unknown, options: { sessionAddress: typeof session }) {
             if (id === 'artifact.get') {
                 const read = ArtifactActionInputSchemasV1[id].parse(value);
+                if (pinnedContext && read.artifactId === system.ref.artifactId) {
+                    expect(read.revision).toEqual(system.revision);
+                    return { artifact: { artifactId: read.artifactId, revision: system.revision,
+                        header: { kind: 'design_system.v1' }, body: JSON.stringify({ v: 1, kind: 'design_system.v1',
+                            designMarkdown: systemText, tokenModes: [], provenance: [], specimens: [], assets: [] }) } };
+                }
+                if (pinnedContext && read.artifactId === evidence.ref.artifactId) {
+                    expect(read.revision).toEqual(evidence.revision);
+                    return { artifact: { artifactId: read.artifactId, revision: evidence.revision,
+                        header: { kind: 'document' }, body: evidenceText } };
+                }
                 keepReads.push(read);
                 expect(read).toEqual({ artifactId: keptFrame.ref.artifactId, revision: keptFrame.revision });
                 return { artifact: { artifactId: read.artifactId, revision: keptFrame.revision,
@@ -1847,7 +1866,8 @@ ${disclosure}` : text;
     } } }, context)).rejects.toMatchObject({ code: 'session_target_unavailable' });
     expect(store.list()).toEqual([]);
     const request = { ...start,
-        ...(seven ? { mode: judge === 'seven_styles' ? 'styles' as const : 'approaches' as const, judgeEngine: null } : keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : largeSeed || changingWidths ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
+        ...(pinnedContext ? { system, evidence: [evidence], judgeEngine: null }
+            : seven ? { mode: judge === 'seven_styles' ? 'styles' as const : 'approaches' as const, judgeEngine: null } : keepParts ? { keep: [{ ...keptFrame, nodeIds: ['card', 'copy'] }] } : largeSeed || changingWidths ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
     };
     const result = designPanelStartAction.run(request, context);
     await expect(result).resolves.toBeDefined();
@@ -1856,6 +1876,15 @@ ${disclosure}` : text;
         expect(launches).toHaveLength(7);
         expect(candidateDirections.get(6)).toBeDefined();
         expect(new Set(candidateDirections.values()).size).toBe(7);
+        return;
+    }
+    if (pinnedContext) {
+        expect(childTexts).toHaveLength(engines.length);
+        for (const launch of launches) expect(launch).toMatchObject({ tools: [], unlisted: 'deny' });
+        for (const text of childTexts) {
+            expect(text).toContain(systemText);
+            expect(text).toContain(evidenceText);
+        }
         return;
     }
     if (publicationStopped) {

@@ -8,6 +8,7 @@ import { parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/a
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignPanelImproveInputSchema } from '../workflows/designPanelResults.js';
 import { designPanelExploreDirections, designPanelInitialDirections, designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW } from '../workflows/designPanel.js';
 import { createDesignWork, defineDesignAccountAction, openDesignArtifactRef, openWork } from './designActions.js';
+import { projectDesignPromptText } from '../artifacts/projectDesignPrompt.js';
 import { starterWork } from '../artifacts/designWorkCreation.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { readDesignPanelSentBrief } from '../artifacts/designExplore.js';
@@ -182,6 +183,14 @@ export const designPanelStartAction = {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
                     message: 'Select Design references on this Home.' });
             }
+            const [systemGuidance, evidenceText] = await Promise.all([
+                system ? openDesignArtifactRef(context, { kind: 'artifact', ...system.ref }, system.revision)
+                    .then(({ artifact, bytes }) => projectDesignPromptText(artifact.body, bytes)) : undefined,
+                Promise.all((evidence ?? []).map(async pin => {
+                    const { artifact } = await openDesignArtifactRef(context, { kind: 'artifact', ...pin.ref }, pin.revision);
+                    return typeof artifact.body === 'string' ? artifact.body : undefined;
+                })).then(rows => rows.filter((body): body is string => body !== undefined)),
+            ]);
             const priorEngineCount = previousInputs?.mode === mode && Array.isArray(previousInputs.engines)
                 ? previousInputs.engines.length : undefined;
             const priorGeneration = priorEngineCount === undefined ? undefined : readDesignPanelGeneration(previousInputs);
@@ -204,6 +213,7 @@ export const designPanelStartAction = {
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
                 inputs: { request: { brief, mode, ...(roundNote?.trim() ? { note: roundNote } : {}),
                     ...roundGeneration,
+                    ...(systemGuidance ? { systemGuidance } : {}), ...(evidenceText.length ? { evidenceText } : {}),
                     references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
                     judgeSelection: judging, ...(visitorTest ? { visitorTest } : {}),
                     ...(roundNote === undefined ? {} : { note: roundNote }),
