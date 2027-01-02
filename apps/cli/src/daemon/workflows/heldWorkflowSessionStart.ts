@@ -257,6 +257,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   runId: string;
   creationKey: string;
   workDepth: number;
+  managerSessionId?: string;
   admission: StepAdmission;
   pressed?: PressedWorkflowRunAdmission;
   serverId: string;
@@ -336,7 +337,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], homeReadConnection: input.homeReadConnection, ...(signal ? { signal } : {}),
       ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel } : {}) },
         signRequest: signAsThisComputer(token) }
-        : { pat: token, authorityCeiling: 'account_automation' as const }) });
+        : { pat: token, authorityCeiling: 'account_automation' as const,
+          ...(input.managerSessionId ? { requesterSessionBirthLead: { sessionId: input.managerSessionId, workDepth: input.workDepth } } : {}) }) });
     // The Home names no reason to somebody who may no longer use this computer. It can't be offline: it is the one asking.
     if (!minted.ok && !enrolled && minted.code === 'target_unavailable' && !minted.diagnostic && !minted.failureCause) {
       throw new WorkflowSessionCompositionError('machine_access_withdrawn' satisfies SessionLifecycleStateReason);

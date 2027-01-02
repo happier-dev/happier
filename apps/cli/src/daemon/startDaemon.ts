@@ -5482,6 +5482,7 @@ export async function startDaemon(
                       ? await (await import('./workflows/heldWorkflowSessionStart')).prepareHeldWorkflowSessionStart({
                         credentials: selectedCredentials, runId: scopedRunId, creationKey: request.creationKey,
                         ...(pressed ? { pressed } : {}),
+                        ...(request.request.manager ? { managerSessionId: request.request.manager.sessionId } : {}),
                         workDepth: request.request.workDepth ?? 0, admission: request.actionAdmission, serverId: stamp.serverId,
                         serverIdentityId: resolveBoundHomeServerIdentityId() ?? '', serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
                         machineId: input.machineId, installation, isCurrent: input.enrolledRunAdmission?.verifyMachineAdmissionCurrent ?? current,

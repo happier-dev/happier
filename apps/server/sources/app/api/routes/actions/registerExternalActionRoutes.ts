@@ -1,4 +1,6 @@
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { workflowRunHeldByMachineWhere } from '@/app/workflows/workflowRunHeldByMachine';
+import { workflowRunIdentityWhere } from '@/app/workflows/workflowRunService';
 import type { output } from 'zod/mini';
 import { BROKER_JOBS_PATH_V1, BrokerApiKeyPressDetailsV1Schema, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -1483,15 +1485,22 @@ export function registerExternalActionRoutes(
             const freshPresentAccountSessionStart = actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && freshPersonStart
                 && signIn === 'account' && principal.authority === 'present_user'
                 && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request);
+            const requestId = body.data.envelope.requestId;
             const requestedBirthLead = body.data.requesterSessionBirthLead;
-            if (requestedBirthLead && (!freshPresentAccountSessionStart || isMachineCliSignIn(request)
+            const [, stepRunId, stepInvocationId] = requestedBirthLead && freshPersonStart
+                && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && requestPrincipal === principal
+                && request.authOtherComputer?.machineId === receivingMachineId && principal.authority === 'account_automation'
+                && body.data.envelope.v === 2 && requesterMode?.mode === 'e2ee' && !body.data.startsWithoutSignIn
+                ? requestId?.split(':', 3) ?? [] : [];
+            const guestWorkflowLeadRunId = stepRunId && stepInvocationId
+                && requestId?.startsWith(readWorkflowStepSessionCreationKey(stepRunId, '')) ? stepRunId : undefined;
+            if (requestedBirthLead && ((!guestWorkflowLeadRunId && (!freshPresentAccountSessionStart || isMachineCliSignIn(request)))
                 || body.data.sessionActionSource || body.data.envelope.pluginInvocation
                 || (body.data.envelope.v === 1 ? requesterMode?.mode !== 'plain' : requesterMode?.mode !== 'e2ee'))) {
-                return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+                return sendExternalActionHttpError(reply, 'credential_scope_denied', requestId);
             }
             const workflowConfirmation = body.data.workflowRequesterConfirmation;
             const workflowDisclosure = workflowConfirmation?.requesterDisclosure;
-            const requestId = body.data.envelope.requestId;
             const startsConfirmedWorkflow = actionId.data !== REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
                 && workflowConfirmation && requestId && readWorkflowStartRunIdV1({
                 actionId: actionId.data, accountId: principal.accountId, serverIdentityId: homeId, requestId,
@@ -1799,17 +1808,24 @@ export function registerExternalActionRoutes(
                 }
                 const plainScopedStart = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
                     && admission.requesterStart?.placement === 'scoped';
-                let personSessionBirthLead: ExternalActionExecutionAuthorizationBindingV1['sessionBirthLead'];
+                let requesterSessionBirthLead: ExternalActionExecutionAuthorizationBindingV1['sessionBirthLead'];
                 if (requestedBirthLead) {
                     const lead = (restrictedSessionSpawnCodec || plainScopedStart) && principal.accountId !== admission.custodianAccountId
+                        && (!guestWorkflowLeadRunId || !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass))
                         && await db.session.findFirst({
-                            where: { id: requestedBirthLead.sessionId, accountId: principal.accountId },
+                            where: { id: requestedBirthLead.sessionId, accountId: principal.accountId,
+                                ...(guestWorkflowLeadRunId ? { originatedWorkflowRuns: { some: {
+                                    ...workflowRunIdentityWhere({ accountId: principal.accountId, runId: guestWorkflowLeadRunId }),
+                                    ...workflowRunHeldByMachineWhere(receivingMachineId),
+                                } } } : {}) },
                             select: { id: true, workDepth: true },
                         });
                     if (!lead) {
-                        return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+                        return sendExternalActionHttpError(reply, 'credential_scope_denied', requestId);
                     }
-                    personSessionBirthLead = { sessionId: lead.id, workDepth: Math.max(lead.workDepth, requestedBirthLead.workDepth ?? lead.workDepth) };
+                    const workDepth = requestedBirthLead.workDepth ?? lead.workDepth;
+                    requesterSessionBirthLead = { sessionId: lead.id,
+                        workDepth: guestWorkflowLeadRunId ? workDepth : Math.max(lead.workDepth, workDepth) };
                 }
                 const movedSession = body.data.movesSessionId === undefined ? undefined
                     : freshPresentAccountSessionStart && installationRecipient && (restrictedSessionSpawnCodec || plainScopedStart)
@@ -1872,7 +1888,7 @@ export function registerExternalActionRoutes(
                         sessionActionOrigin: undefined,
                         sessionBirthLead: admittedSource && 'sessionActionOrigin' in principal && principal.sessionActionOrigin
                             ? projectAdmittedSessionBirthLead(admittedSource, principal.sessionActionOrigin) : undefined,
-                    } : personSessionBirthLead ? { sessionBirthLead: personSessionBirthLead } : {}),
+                    } : requesterSessionBirthLead ? { sessionBirthLead: requesterSessionBirthLead } : {}),
                     machineId: receivingMachineId,
                     ...(requesterOperationRead ? { requesterOperationRead }
                         : 'role' in admission ? { admittedMachineRole: admission.role } : {}),
