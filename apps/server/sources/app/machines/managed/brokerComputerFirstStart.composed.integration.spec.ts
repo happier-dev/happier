@@ -787,7 +787,7 @@ describe('a Broker-made computer\'s first start', () => {
                         vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone' }));
                         vi.stubEnv('HAPPIER_COMPUTE_PROVIDER_KEYS', '{}');
                     }
-                    if (signerChangePending) {
+                    const leaveSignerChangePending = async () => {
                         const { signerChange } = await signBrokerSignerChange({ brokerId, homeId, accountId,
                             signingPublicKey: operatorSigningPublicKey, nextSigningPublicKey: accountSigningPublicKey, issuedAt: Date.now(),
                         }, async bytes => base64(await signAccountMlDsa65(bytes, operatorSeed, randomBytes)));
@@ -800,8 +800,8 @@ describe('a Broker-made computer\'s first start', () => {
                             response: { status: 409, body: { ok: false, errorCode: 'broker_operation_outcome_uncertain' } },
                         });
                         expect(brokerRequests.splice(0)).toEqual([BROKER_ENTRIES_PATH_V1]);
-                    }
-                    return { key, origin, receiptPublicKey, enrolledEntries, operatorId: operator.id, store, editTerms, webhookAnswers,
+                    };
+                    return { key, origin, receiptPublicKey, enrolledEntries, operatorId: operator.id, store, editTerms, webhookAnswers, leaveSignerChangePending,
                         setBeforeWebhookAnswer: (update?: () => Promise<void>) => { beforeWebhookAnswer = update; },
                         providerResourceIds: () => [...web.sandboxes.keys()],
                         loseProviderComputer: (managedId: string) => {
@@ -831,7 +831,7 @@ describe('a Broker-made computer\'s first start', () => {
                 };
                 async function proveManualAppStart() {
                     const { key, origin, receiptPublicKey, enrolledEntries, store, providerResourceIds, editTerms, operatorId,
-                        loseProviderComputer, loseProviderConnection, readProviderCalls, readProviderPauses, readProviderWakes } = await prepareBrokerProviders();
+                        loseProviderComputer, loseProviderConnection, readProviderCalls, readProviderPauses, readProviderWakes, leaveSignerChangePending } = await prepareBrokerProviders();
                     const homeHost = 'home.example.test';
                     const homeOrigin = docker ? await (async () => {
                         const tls = await createEphemeralTlsServerFixture({ additionalDnsNames: [homeHost] });
@@ -881,8 +881,14 @@ describe('a Broker-made computer\'s first start', () => {
                     let wakeAdmissionCut = false;
                     let cutWakeAdmission = false;
                     const interruptedEnrollments: string[] = [];
+                    let beforeRentalAdmission: (() => Promise<void>) | undefined;
                     const restore = async () => await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId,
                         credentials: await appCredentials(), request: async (url, init) => {
+                            if (beforeRentalAdmission && String(url).endsWith('/v1/machines/managed/controller/admit')) {
+                                const stageSignerChange = beforeRentalAdmission;
+                                beforeRentalAdmission = undefined;
+                                await stageSignerChange();
+                            }
                             const response = await fetch(url, init);
                             if (cutWakeAdmission && response.ok && String(url).endsWith('/admit-control')) {
                                 cutWakeAdmission = false;
@@ -1213,9 +1219,13 @@ describe('a Broker-made computer\'s first start', () => {
                             const readPendingChange = async () => (await db.account.findUniqueOrThrow({
                                 where: { id: accountId }, select: { brokerSignerChange: true },
                             })).brokerSignerChange;
-                            expect(await readPendingChange()).toMatchObject([{ statement: { nextSigningPublicKey: accountSigningPublicKey } }]);
-
-                            cutSignerChange = mode === 'manual-signer-cut';
+                            // The App's encrypted rental preflight reads Account currentness and can redeliver the change.
+                            // Leave it pending at the admission boundary to exercise the Home's first-press delivery.
+                            beforeRentalAdmission = async () => {
+                                await leaveSignerChangePending();
+                                expect(await readPendingChange()).toMatchObject([{ statement: { nextSigningPublicKey: accountSigningPublicKey } }]);
+                                cutSignerChange = mode === 'manual-signer-cut';
+                            };
                             const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
                             const result = await executeManagedMachineNativeAction({
                                 account: firstAccount, actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input,
