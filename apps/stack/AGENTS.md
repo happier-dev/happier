@@ -49,9 +49,13 @@ hstack wt status
 
 A stack READY lists each participating daemon's loaded source; stale participants are refreshed or reported, never silently included.
 
-In 0.3 development, QA source stacks run one committed revision plus only the
-paths the Stack declares as its own uncommitted overlay (owner, 2026-11-14;
-supersedes "QA runs on the current live source"). Other lanes' uncommitted edits
+`main-live` runs the shared checkout from source, open edits included, and reloads
+by itself. App seats run one landed commit directly from their own checkout, without a
+build (see "A seat runs one commit" below). The rest of this section is only about
+**bundled** stacks.
+
+In 0.3 development, a bundled QA source stack runs one committed revision plus only the
+paths the Stack declares as its own uncommitted overlay (owner, 2026-11-14). Other lanes' uncommitted edits
 never enter a QA capture. They adopt the repository producer's completed server,
 daemon, SDK and Plugin UI products on their actual execution host and never
 compile a replacement in the consumer stack. `buildSourceRuntimeBundle` owns
