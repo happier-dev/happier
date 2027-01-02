@@ -989,15 +989,13 @@ export const accountDirectoryAuthClient = {
                 onCredentialCommitStarted: input.onCredentialCommitStarted,
             });
             committed = result.kind === 'authenticated' || ('accountCredentialCommitted' in result && result.accountCredentialCommitted);
-            if (result.kind !== 'authenticated') return result;
-            provisionedKey?.fill(0);
-            provisionedKey = undefined;
             return result;
         } catch (error) {
             if (input.signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: committed };
             return failed('token-exchange-failed', !provisioningUnconfirmed && isExplicitlyRetryableError(error), error);
         } finally {
             await closeTransport().catch(() => {});
+            // The Account exists now, and no Home may hold this key: show it also after a successful sign-in.
             if (provisionedKey) {
                 try {
                     const { discloseProvisionedRecoveryKey } = await import('@/components/account/auth/completeHomeCredentialAuthentication');

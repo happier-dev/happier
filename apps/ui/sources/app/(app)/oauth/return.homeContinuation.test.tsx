@@ -20,6 +20,8 @@ import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import { consumeAccountServiceOAuthReturn } from '@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn';
 import { router } from 'expo-router';
 import { Modal } from '@/modal';
+import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
+import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
 import { t } from '@/text';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -183,6 +185,21 @@ it('goes back to Welcome with the opened link after canceling at the sign-in ser
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(linkedWelcome));
 });
 
+/** The person saves every recovery key the page shows. */
+function saveShownRecoveryKeys(): Uint8Array[] {
+    onTestFinished(() => { vi.mocked(Modal.show).mockReset(); });
+    const shownKeys: Uint8Array[] = [];
+    vi.mocked(Modal.show).mockImplementation(({ component, props }) => {
+        if (component !== SecretKeyBackupModal) return 'other-modal';
+        const { secret, onSaved } = props as React.ComponentProps<typeof SecretKeyBackupModal>;
+        if (!(secret instanceof Uint8Array)) throw new Error('Expected the recovery key bytes');
+        shownKeys.push(secret.slice());
+        queueMicrotask(() => { void onSaved?.(); });
+        return 'recovery-key';
+    });
+    return shownKeys;
+}
+
 it.each(['enrolled_home', 'welcome_home', 'encryption_setup'] as const)(
     'follows a successful Account Service provider callback through account entry (%s)',
     async (journey) => {
@@ -223,7 +240,9 @@ it.each(['enrolled_home', 'welcome_home', 'encryption_setup'] as const)(
             endpointUrl, endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
         };
         Object.assign(boundary.params, returnParams);
+        const enrollment = createDirectoryEnrollmentFixture(serverIdentityId, fixture.state.me.accountId, fixture.directoryToken);
         boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (creatingAccount && path === '/v1/account/encryption' && init?.method === 'PATCH') return enrollment.request(init);
             if (creatingAccount && endpoint === endpointUrl && path === '/v1/auth/challenge') {
                 return Response.json({
                     challengeId: 'account-service-oauth-proof', nonce: 'cHJvb2Y', issuedAt: new Date().toISOString(),
@@ -233,6 +252,7 @@ it.each(['enrolled_home', 'welcome_home', 'encryption_setup'] as const)(
             }
             if (creatingAccount && endpoint === endpointUrl && path === '/v1/auth/external/github/finalize') {
                 const accepted = await fixture.request(endpoint, path, init);
+                enrollment.created(JSON.parse(String(init?.body)).publicKey);
                 return Response.json({ ...await accepted.json(), accountCreated: true });
             }
             if (path === '/v1/account/encryption/currentness' && journey === 'encryption_setup') {
@@ -247,9 +267,11 @@ it.each(['enrolled_home', 'welcome_home', 'encryption_setup'] as const)(
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             return fixture.request(endpoint, path, init);
         });
+        const shownKeys = saveShownRecoveryKeys();
         screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(
             expect.objectContaining({ pathname: '/homes/sign-in', params: expect.objectContaining({ accountServiceReturn: '1' }) })));
+        expect(shownKeys).toEqual(directoryRecoverySecret ? [directoryRecoverySecret] : []);
         const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
         if (!destination || typeof destination === 'string' || !destination.params) throw new Error('Expected the provider return destination');
         await screen.unmount();
@@ -324,7 +346,9 @@ it.each([
     const finalized = vi.fn();
     let contentPublicKey: string | undefined;
     let signingPublicKey: string | undefined;
+    const enrollment = createDirectoryEnrollmentFixture(serverIdentityId, fixture.state.me.accountId, fixture.directoryToken);
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/account/encryption' && init?.method === 'PATCH') return enrollment.request(init);
         if (path === '/v1/auth/challenge') {
             return Response.json({
                 challengeId: 'oauth-proof', nonce: 'cHJvb2Y', issuedAt: new Date().toISOString(),
@@ -355,6 +379,7 @@ it.each([
                 expect(body).toMatchObject({ contentPublicKey: expect.any(String), contentPublicKeySig: expect.any(String) });
                 signingPublicKey = body.publicKey;
                 contentPublicKey = body.contentPublicKey;
+                enrollment.created(body.publicKey);
                 fixture = createDirectoryHttpFixture({
                     sameServiceHome: true, freshDirectoryBinding: {
                         signingPublicKey: decodeBase64(body.publicKey), contentPublicKey: decodeBase64(body.contentPublicKey),
@@ -371,6 +396,7 @@ it.each([
         return fixture.request(endpoint, path, init);
     });
 
+    const shownKeys = saveShownRecoveryKeys();
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     if (storagePolicy === 'optional') {
         await vi.waitFor(() => {
@@ -394,6 +420,7 @@ it.each([
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(expect.objectContaining({
         pathname: returnTo, params: expect.objectContaining({ accountServiceReturn: '1' }),
     })));
+    expect(shownKeys.map(key => encodeBase64(deriveAccountSigningPublicKey(key)))).toEqual(mode === 'e2ee' ? [signingPublicKey] : []);
     const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
     if (!destination || typeof destination === 'string' || !destination.params) throw new Error('Expected the provider return destination');
     await screen.unmount();

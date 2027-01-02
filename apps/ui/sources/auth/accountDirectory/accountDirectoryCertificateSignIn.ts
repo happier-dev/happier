@@ -351,7 +351,7 @@ async function redeemCertificate(
             recoverySecret = result.recoverySecret;
             return complete(token);
         };
-        const result = browserCode
+        return browserCode
             ? await withApprovedAccountServiceClaim(pending, signal, run, waitForRetry)
             : await withApprovedHomeCertificateDispatch({
                 target: { status: 'ready', applicationUrl: endpoint },
@@ -359,18 +359,14 @@ async function redeemCertificate(
                 expectedHome: { serverIdentityId, verification: { kind: 'enrollment' } },
                 certificateScope: 'accountService', credentials: null, signal,
             }, run);
-        if (result.kind === 'authenticated') {
-            recoverySecret?.fill(0);
-            recoverySecret = undefined;
-        }
-        return result;
     } finally {
+        // The Account exists now, and no Home may hold this key: show it also after a successful sign-in.
         if (recoverySecret) {
             try {
                 const { discloseProvisionedRecoveryKey } = await import('@/components/account/auth/completeHomeCredentialAuthentication');
                 await discloseProvisionedRecoveryKey(recoverySecret, { kind: 'account_service', serverIdentityId }, true);
             } catch {
-                // Recovery-key disclosure cannot replace an authentication failure.
+                // Recovery-key disclosure cannot replace the sign-in result.
             } finally {
                 recoverySecret.fill(0);
             }

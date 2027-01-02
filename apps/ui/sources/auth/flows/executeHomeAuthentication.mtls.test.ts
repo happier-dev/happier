@@ -1,11 +1,12 @@
 import { createDirectoryEnrollmentFixture } from '@/dev/testkit/fixtures/directoryEnrollment';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Platform } from 'react-native';
-import { createElement } from 'react';
+import { createElement, type ComponentProps } from 'react';
 import { act } from 'react-test-renderer';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Modal, ModalProvider } from '@/modal';
+import { SecretKeyBackupModal } from '@/components/account/SecretKeyBackupModal';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { MtlsDirectSignInInputV1Schema } from '@happier-dev/protocol/auth/accountAdmission';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -16,6 +17,7 @@ import type { ExecuteHomeAuthenticationOptions } from './executeHomeAuthenticati
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 
 import { beginAccountDirectoryCertificateSignIn, completeAccountDirectoryCertificateReturn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
 import type { VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
@@ -389,9 +391,22 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(requests.at(-1)).toBe('challenge');
             expect(body.challengeId).toBe('directory-challenge');
             requests.push('final claim');
+            createdPublicKey = body.publicKey;
             enrollment.created(body.publicKey);
             return Response.json({ success: true, token });
         });
+        let createdPublicKey = '';
+        const shownKeys: Uint8Array[] = [];
+        vi.mocked(Modal.show).mockImplementation(({ component, props }) => {
+            if (component !== SecretKeyBackupModal) return 'other-modal';
+            const { secret, onSaved, onDefer } = props as ComponentProps<typeof SecretKeyBackupModal>;
+            if (!(secret instanceof Uint8Array)) throw new Error('Expected the recovery key bytes');
+            shownKeys.push(secret.slice());
+            queueMicrotask(() => { void (entry === 'direct' ? onSaved?.() : onDefer?.()); });
+            return 'recovery-key';
+        });
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        onTestFinished(() => { vi.mocked(Modal.show).mockReset(); vi.mocked(Modal.confirm).mockReset(); });
         const started = await beginAccountDirectoryCertificateSignIn({ ...input, provisioningMode: 'e2ee' });
         if (entry === 'browser') {
             if (started.kind !== 'browser') throw new Error('Expected browser handoff');
@@ -405,6 +420,9 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(started.kind).toBe('authenticated');
         }
         expect(requests).toEqual([entry === 'direct' ? 'direct start' : 'browser claim', 'challenge', 'final claim']);
+        // The new key is shown once; choosing Later keeps the reminder.
+        expect(shownKeys.map(key => encodeBase64(deriveAccountSigningPublicKey(key)))).toEqual([createdPublicKey]);
+        expect(await TokenStorage.getRecoveryKeyReminderPending({ kind: 'account_service', serverIdentityId })).toBe(entry === 'browser');
         expect(enrollment.read()).toMatchObject({ binding: { mlDsa65Pk: expect.any(String), xWingDraft11Pk: expect.any(String) } });
         expect(Boolean(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: serviceEndpoint, serverIdentityId }))).toBe(true);
     });

@@ -433,6 +433,14 @@ describe('Account Directory OAuth exchange custody', () => {
         const secret = new Uint8Array(32).fill(23);
         const record = { ...input.pending!, mode: 'keyed' as const, proof: undefined, secret: encodeBase64(secret, 'base64url') };
         expect(await TokenStorage.setPendingAccountDirectoryAuth(record)).toBe(true);
+        const shownKeys: Uint8Array[] = [];
+        vi.mocked(Modal.show).mockImplementation(({ props }) => {
+            const { secret, onSaved } = props as ComponentProps<typeof SecretKeyBackupModal>;
+            if (!(secret instanceof Uint8Array)) throw new Error('Expected the recovery key bytes');
+            shownKeys.push(secret.slice());
+            queueMicrotask(() => { void onSaved?.(); });
+            return 'recovery-key';
+        });
         const operation = createExternalOAuthFinalizeContinuationV1({ providerId: input.providerId, pending: input.pendingKey });
         const challenge = {
             challengeId: 'directory-oauth-proof',
@@ -472,6 +480,7 @@ describe('Account Directory OAuth exchange custody', () => {
         });
         const exchanged = await accountDirectoryAuthClient.exchangeOAuth({ ...input, mode: 'keyed', pending: await TokenStorage.getPendingAccountDirectoryAuth(record) });
         expect(enrollment.read() !== null).toBe(accountCreated);
+        expect(shownKeys).toEqual(accountCreated ? [secret] : []);
         if (exchanged.kind !== 'authenticated') throw new Error('Exchange failed');
         expect(JSON.stringify(exchanged)).not.toContain(record.secret);
         const { consumeAccountServiceOAuthReturn } = await import('@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn');
@@ -485,20 +494,21 @@ describe('Account Directory OAuth exchange custody', () => {
     });
 
     it.each([
-        { scenario: 'lost reply with an Account', answer: 'lost', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
+        { scenario: 'lost reply with an Account', answer: 'lost', accountExists: true, probes: 1, disclosed: true, kind: 'authenticated' },
         { scenario: 'lost reply without an Account', answer: 'lost', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'token-exchange-failed' },
         { scenario: 'lost reply and unreachable probe', answer: 'lost', accountExists: true, probes: 1, disclosed: true, kind: 'failed', code: 'token-exchange-failed', probeUnavailable: true },
-        { scenario: 'the browser sent the request twice and the Account exists', answer: 'invalid-pending', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
-        { scenario: 'the proof counts as used and the Account exists', answer: 'invalid-signature', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
+        { scenario: 'the browser sent the request twice and the Account exists', answer: 'invalid-pending', accountExists: true, probes: 1, disclosed: true, kind: 'authenticated' },
+        { scenario: 'the proof counts as used and the Account exists', answer: 'invalid-signature', accountExists: true, probes: 1, disclosed: true, kind: 'authenticated' },
         { scenario: 'the sign-in ran out before an Account was made', answer: 'invalid-pending', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'invalid-pending' },
         { scenario: 'credential saving fails', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'credential-storage-failed', failSave: true },
         { scenario: 'page leaves after submission', answer: 'created', probes: 0, disclosed: true, kind: 'cancelled', leavePage: true },
         { scenario: 'created with an unusable answer', answer: 'invalid', probes: 0, disclosed: true, kind: 'failed', code: 'invalid-response' },
         { scenario: 'typed refusal', answer: 'refused', probes: 0, disclosed: false, kind: 'failed', code: 'not-eligible' },
-        { scenario: 'ordinary success', answer: 'created', probes: 0, disclosed: false, kind: 'authenticated' },
+        { scenario: 'ordinary success', answer: 'created', probes: 0, disclosed: true, kind: 'authenticated' },
+        { scenario: 'the person saves the key later', answer: 'created', probes: 0, disclosed: true, kind: 'authenticated', later: true },
         { scenario: 'enrollment is unavailable', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'token-exchange-failed', refuseEnrollment: true },
     ])('protects the generated key when $scenario', async ({
-        answer, accountExists, probes, disclosed, kind, code, probeUnavailable, failSave, leavePage, refuseEnrollment,
+        answer, accountExists, probes, disclosed, kind, code, probeUnavailable, failSave, leavePage, refuseEnrollment, later,
     }) => {
         fixture = createDirectoryHttpFixture({ sameServiceHome: true });
         const input = await storedInput();
@@ -511,12 +521,13 @@ describe('Account Directory OAuth exchange custody', () => {
         let homeSilent = probeUnavailable;
         const shownKeys: Uint8Array[] = [];
         vi.mocked(Modal.show).mockImplementation((modal) => {
-            const { secret, onSaved } = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
-            if (!(secret instanceof Uint8Array) || !onSaved) throw new Error('Expected the generated key bytes and a save step');
+            const { secret, onSaved, onDefer } = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
+            if (!(secret instanceof Uint8Array) || !onSaved || !onDefer) throw new Error('Expected the generated key bytes and a save step');
             shownKeys.push(secret.slice());
-            queueMicrotask(() => { void onSaved(); });
+            queueMicrotask(() => { void (later ? onDefer() : onSaved()); });
             return 'recovery-key';
         });
+        if (later) vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         if (failSave) {
             storage.setItemMock.mockImplementation((key, value) => {
                 if (key.includes(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY)) throw new Error('credential storage unavailable');
@@ -574,7 +585,9 @@ describe('Account Directory OAuth exchange custody', () => {
         expect(finalizations).toBe(1);
         expect(existingAccountProbes).toBe(probes);
         expect(shownKeys).toHaveLength(disclosed ? 1 : 0);
-        expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(Modal.confirm).toHaveBeenCalledTimes(later ? 1 : 0);
+        const reminder = { kind: 'account_service' as const, serverIdentityId: input.serverIdentityId };
+        expect(await TokenStorage.getRecoveryKeyReminderPending(reminder)).toBe(later === true);
         if (disclosed) {
             expect(encodeBase64(deriveAccountSigningPublicKey(shownKeys[0]!))).toBe(signingPublicKey);
             expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ secret: new Uint8Array(32) });
