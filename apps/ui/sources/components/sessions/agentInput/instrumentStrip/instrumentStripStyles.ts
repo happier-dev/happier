@@ -49,11 +49,6 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     rootCollapsed: {
         minHeight: 0,
     },
-    /** While an answer runs, its line changes words under the person's eyes: a second line grows upward, and nothing moves. */
-    rootHoldingLine: {
-        height: INSTRUMENT_STRIP_LINE_HEIGHT_PX,
-        alignContent: 'flex-end',
-    },
     // The status line takes the room the instruments leave and gives way first (owner 2026-11-10): from a zero
     // basis it can never push the trailing gauge onto a row of its own, so the strip stays one line on a phone.
     connectionGroup: {
@@ -72,6 +67,21 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     /** A phone's strip, `wrapAction`: the sentence keeps a readable width, and an action without room beside it goes below. */
     connectionGroupWrapping: {
         flexWrap: 'wrap',
+    },
+    /** The row under a sentence that needs the first one whole: its action and the work items, under its first letter. */
+    connectionNextRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexGrow: 1,
+        flexShrink: 1,
+        minWidth: 0,
+        minHeight: INSTRUMENT_STRIP_LINE_HEIGHT_PX,
+        gap: theme.space.s12,
+        paddingLeft: theme.space.s12,
+    },
+    /** The turning ring is that much wider than the dot. */
+    connectionNextRowWorking: {
+        paddingLeft: theme.space.s12 + theme.space.s6,
     },
     connectionTextWrapping: {
         flexGrow: 1,
@@ -168,6 +178,10 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         // Only shrinks when it is alone on a line narrower than itself; a long badge then wraps its words.
         flexShrink: 1,
         minWidth: 0,
+    },
+    /** Under the status the instruments keep the strip's own line, so they stand as far from the message box as on it. */
+    clusterOnOwnRow: {
+        minHeight: INSTRUMENT_STRIP_LINE_HEIGHT_PX,
     },
     /**
      * The cluster's rhythm, carried by each instrument that has content rather than by a container gap: a plugin

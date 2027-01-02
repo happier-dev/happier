@@ -221,11 +221,13 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     const action = layout.rect('agent-input-connection-recovery');
     expect(status.clipped).not.toBe(true);
     expect(action.clipped).not.toBe(true);
-    expect(action.left).toBeGreaterThanOrEqual(status.right - 0.5);
+    // Beside the sentence while that keeps to two lines, else under it: the letters' width on this computer decides.
+    expect(status.height).toBeLessThanOrEqual(36);
+    expect(action.left >= status.right - 0.5 || action.top >= status.bottom - 0.5).toBe(true);
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
-  it('takes no more room when the line of a running answer needs a second row', async () => {
+  it('grows by the second row of a running answer\'s line, so the transcript makes room for it', async () => {
     const measure = async (word: string) => {
       host = document.createElement('div');
       document.body.appendChild(host);
@@ -244,13 +246,82 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
       await act(async () => root?.unmount());
       root = null;
       host.remove();
-      return { strip: frame.bottom - frame.top, line: sentence.bottom - sentence.top, gap: frame.bottom - sentence.bottom };
+      return { strip: frame.bottom - frame.top, line: sentence.bottom - sentence.top, above: sentence.top - frame.top, gap: frame.bottom - sentence.bottom };
     };
     const one = await measure('Working');
     const two = await measure('Codex finishes this answer with the earlier rights.');
     expect(two.line).toBeGreaterThan(one.line);
-    expect(two.strip).toBe(one.strip);
+    expect(two.strip).toBeGreaterThanOrEqual(one.strip + two.line - one.line - 1);
+    expect(two.above).toBeGreaterThanOrEqual(one.above - 1);
     expect(two.gap).toBeGreaterThanOrEqual(one.gap - 1);
+  });
+
+  describe.each(['en', 'de', 'fr', 'ru'] as const)('a long sentence beside the other status entries (%s)', (language) => {
+    afterEach(async () => { await setPreferredLanguageFromSettings('en'); });
+
+    it.each([
+      [358, 'stands there from the first frame', [358]],
+      [358, 'stands there when the window gets narrow', [850, 358]],
+      [358, 'follows the ordinary word', ['Working', 358]],
+      [288, 'stands there from the first frame', [288]],
+      [288, 'stands there when the window gets narrow', [850, 288]],
+      [412, 'stands there from the first frame', [412]],
+      [850, 'stands there from the first frame', [850]],
+      [288, 'asks to pair the computer again', [288], 'pair'],
+      [288, 'asks to resume the Session', [288], 'resume'],
+    ] as const)('reads in two lines with its action in reach on %i px when it %s', async (width, _order, steps, says: 'rights' | 'pair' | 'resume' = 'rights') => {
+      await preloadTranslations(language);
+      await setPreferredLanguageFromSettings(language);
+      const [sentence, action] = says === 'pair' ? [t('machineDetailPage.pairAgain.signedOut'), t('machineDetailPage.pairAgain.action')]
+        : says === 'resume' ? [t('session.pendingActivation.messageWaitingForResume'), t('session.pendingActivation.actions.resume')]
+          : [t('agentInput.permissionMode.earlierRights', { agent: 'Codex' }), t('agentInput.permissionMode.earlierRightsStop')];
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      let layout: WebLayoutMeasurement | undefined;
+      for (const step of steps) {
+        const stepWidth = typeof step === 'number' ? step : width;
+        const word = typeof step === 'number' ? sentence : step;
+        await act(async () => {
+          root!.render(
+            <View testID="frame" style={{ width: stepWidth }}>
+              <SessionInstrumentStrip
+                contentInsetX={12}
+                connectionStatus={{ text: word, color: '#888', dotColor: '#888', wrapText: true,
+                  ...(says === 'rights' ? { working: { word, sinceMs: null } } : {}),
+                  action: { label: action, onPress: () => {} } }}
+                statusBadges={[{ key: 'goal', placement: 'withStatus', label: 'Goal active', testID: 'goal',
+                  icon: () => <View style={{ width: 14, height: 14 }} /> }]}
+                statusRegions={[{ node: <View testID="region" style={{ width: 152, height: 16 }} /> }]}
+              />
+            </View>,
+          );
+        });
+        layout = await measureWebLayout(host, {
+          viewport: { width: stepWidth === 850 ? 1440 : stepWidth + 32, height: 844 },
+          settle: (replay) => act(replay),
+        });
+      }
+      const frame = layout!.rect('frame');
+      const words = layout!.rect('agent-input-connection-status-text');
+      const stop = layout!.rect('agent-input-connection-recovery');
+      const goal = layout!.rect('goal');
+      expect(words.clipped).toBe(false);
+      expect(words.height).toBeLessThanOrEqual(36);
+      expect(words.top).toBeGreaterThanOrEqual(frame.top);
+      expect(stop.receivesPointer).toBe(true);
+      expect(stop.height).toBeLessThanOrEqual(20);
+      const others = [stop, goal, ...(layout!.rects.get('region') ?? [])];
+      for (const [index, entry] of others.entries()) {
+        expect(entry.right).toBeLessThanOrEqual(frame.right + 0.5);
+        // A badge keeps the distance to the message box it has in the middle of the strip's ordinary line.
+        expect(entry.bottom).toBeLessThanOrEqual(frame.bottom - 1.5);
+        for (const other of [words, ...others.slice(index + 1)]) {
+          expect(entry.right <= other.left + 0.5 || other.right <= entry.left + 0.5
+            || entry.bottom <= other.top + 0.5 || other.bottom <= entry.top + 0.5).toBe(true);
+        }
+      }
+    });
   });
 
   it('keeps a wrapping sentence as far from the message box as a sentence of one line', async () => {
