@@ -408,6 +408,8 @@ const styles = StyleSheet.create((theme) => ({
         zIndex: 1,
     },
     // A phone's map starts at its top edge: there the reason stands above it.
+    childReason: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s12,
+        paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
     canvasReasonAbove: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
     action: {
         paddingHorizontal: theme.space.s4,
@@ -1127,11 +1129,11 @@ const WorkflowEditorFlowMap = React.memo(function WorkflowEditorFlowMap(props: W
                 </View>
             ) : null}
             {childProblem === null ? null : (
-                <View>
+                <View style={styles.childReason}>
                     <Text accessibilityRole="alert" style={styles.reason} testID={`${testIDPrefix}-flow-child-error`}>
                         {childProblem.message}
                     </Text>
-                    <RoundButton size="small" onPress={flowChildren.retry} title={t('common.retry')} testID={`${testIDPrefix}-flow-child-retry`} />
+                    <RoundButton size="small" display="secondary" onPress={flowChildren.retry} title={t('common.retry')} testID={`${testIDPrefix}-flow-child-retry`} />
                 </View>
             )}
             <WorkflowEditorCanvas {...props.canvas} draftStore={props.draftStore} projection={flowProjection}

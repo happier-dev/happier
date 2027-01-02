@@ -513,7 +513,7 @@ async function renderChangedRun(edited: WorkflowDefinitionV1, overrides: Paramet
     })) }]);
     return renderRunScreen({ definition: CHANGED_RUN_FIRST_STEPS, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
         rootRecordId: '33333333-3333-4333-8333-333333333333', nextSequence: '2', definitionRevision: 1, frontier: { nextBlockOrdinal: 1, paused: false } },
-        acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { seed: 7 } },
+        acceptedContext: { ...ACCEPTED_CONTEXT, metadata: { title: 'Monthly report' }, inputs: { seed: 7 } },
         ...overrides });
 }
 
@@ -5829,6 +5829,7 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
         expect(request.inputs).toEqual({ seed: 42 });
+        expect(request.metadata).toEqual({ title: 'Monthly report' });
         if (request.source.kind !== 'inline') throw new Error('Expected the chosen steps');
         expect(request.source.replay).toEqual({ runId: routeState.runId, steps });
         expect(WorkflowDefinitionV1Schema.parse(request.source.definition).blocks.map(block => block.id)).toEqual(sent);
@@ -6159,7 +6160,7 @@ describe('WorkflowRunScreen', () => {
                 },
             }],
         };
-        const acceptedContext = { ...ACCEPTED_CONTEXT, inputs: { fileEdition: { bodyVersion: 4 } } };
+        const acceptedContext = { ...ACCEPTED_CONTEXT, metadata: { title: 'Monthly report' }, inputs: { fileEdition: { bodyVersion: 4 } } };
         const screen = await renderRunScreen({
             run,
             definition,
@@ -6219,6 +6220,7 @@ describe('WorkflowRunScreen', () => {
             artifactId: { kind: 'literal', value: 'monthly-report' }, revision: { kind: 'literal', value: { headerVersion: 1, bodyVersion: 5 } } } }));
         expect(request.source).not.toHaveProperty('replay');
         expect(request.source).not.toHaveProperty('sourceArtifactId');
+        expect(request.metadata).toEqual({ title: 'Monthly report' });
         expect(request.source).not.toHaveProperty('visibleTeamId');
         expect(request.origin).toBeUndefined();
         expect(request.onComplete).toBeUndefined();

@@ -2730,6 +2730,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             isInvocationCurrent: () => isContentIdentityCurrent(requestIdentity),
             source,
             reviewedDefinition,
+            metadata: retained ? retained.input.metadata : visibleAcceptedContext?.metadata,
             inputs,
             roleOverrides: roleOverrides === undefined ? undefined : [...roleOverrides],
             testSelection,
@@ -2739,7 +2740,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         if (admitted === null || !isContentIdentityCurrent(requestIdentity)) return;
         setRunAgainInputOpen(false);
         router.push(createWorkflowRunRoute(admitted.run.id, activeAccountScope?.serverId) as never);
-    }, [activeAccountScope?.serverId, contentIdentity, isContentIdentityCurrent, privateReview, privateStart, privateTarget, router]);
+    }, [activeAccountScope?.serverId, contentIdentity, isContentIdentityCurrent, privateReview, privateStart, privateTarget, router, visibleAcceptedContext]);
 
     const runAgainRetained = runNow.retainedRequest;
     // While Run again is unsettled its review is the request it re-sends, including any Agent swap.
@@ -2753,6 +2754,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             refusal: 'inline',
             isInvocationCurrent: () => isContentIdentityCurrent(requestIdentity),
             ...prepareWorkflowRunStartV1({ definition: chosenDefinition, inputs, replay: { runId: summary.id, steps: chosenSteps } }),
+            metadata: visibleAcceptedContext.metadata,
             roleOverrides: roleOverrides === undefined ? undefined : [...roleOverrides],
             project: runAgainOnNew ?? projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
             workflowStartFormDisclosure,
