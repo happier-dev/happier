@@ -653,7 +653,7 @@ describe('a watch started by speaking', () => {
             finish(outcome);
             await settled();
             // Then it hears the Run ended, answers that and finishes too: the same thing, told by the watch.
-            await sessionHears(SESSION_ID, { kind: 'agent-event', id: 'run-report', createdAt: Date.now(), event: { type: 'worker-update',
+            await sessionHears(SESSION_ID, { kind: 'agent-event', id: 'run-report', localId: null, createdAt: Date.now(), event: { type: 'worker-update',
                 update: composeExecutionRunWorkerUpdateV1({ runId: run.runId, sessionId: SESSION_ID, status: outcome, canInspect: false }) } });
             await sessionAnswers(SESSION_ID, 'The Run ended.');
             call.endReply('confirmed');
@@ -820,10 +820,11 @@ describe('a Session watched by speaking', () => {
                 expect(getVoiceSessionSnapshot().status).toBe('connected');
                 const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
                 const feature = await getRegisteredVoiceVisualFeature();
-                expect(feature?.runWatch.read()?.status).toBe('watching');
+                if (!feature?.available) throw new Error('Expected the registered visual feature');
+                expect(feature.runWatch.read()?.status).toBe('watching');
                 await vi.waitFor(() => {
                     endTurn('completed');
-                    expect(feature?.runWatch.read()?.status).toBe('finished');
+                    expect(feature.runWatch.read()?.status).toBe('finished');
                 }, { timeout: 5_000 });
             } finally { await call.close(); }
         },
@@ -851,9 +852,10 @@ describe('a Session watched by speaking', () => {
             call.beginReply(id);
             call.endReply(id, endFirst ? [end, watch] : [watch, end]);
 
-            if ('unavailable' in test) {
+            if ('unavailable' in test && test.unavailable) {
+                const unavailable = t(test.unavailable);
                 await vi.waitFor(() => expect(call.forcedWords()).toEqual([
-                    [t(test.unavailable), t('voiceSurface.followInCall')].join(' '),
+                    [unavailable, t('voiceSurface.followInCall')].join(' '),
                 ]));
                 await call.playForcedWords();
                 await vi.waitFor(() => {
@@ -1001,11 +1003,12 @@ describe('a Session watched by speaking', () => {
 
                 const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
                 const feature = await getRegisteredVoiceVisualFeature();
-                expect(feature?.runWatch.read()?.status).toBe('watching');
+                if (!feature?.available) throw new Error('Expected the registered visual feature');
+                expect(feature.runWatch.read()?.status).toBe('watching');
                 const report = t('voicePresence.sessionWatch.finished', { name: 'Blue notes' });
                 await vi.waitFor(() => {
                     endTurn('completed');
-                    expect(feature?.runWatch.read()?.status).toBe('finished');
+                    expect(feature.runWatch.read()?.status).toBe('finished');
                     expect(call.spokenTexts().filter(text => text?.includes(report))).toHaveLength(1);
                 });
                 call.beginReply('watch-finished');
@@ -1525,6 +1528,7 @@ describe('a Session watched by speaking', () => {
                 expect(message).toMatchObject({ sessionId, message: 'What failed?', reply });
                 if (!('message' in message)) throw new Error('Expected the authored question');
                 const localId = message.localId ?? requestId;
+                if (!localId) throw new Error('Expected an id for the sent question');
                 sentMessageIds.push(localId);
                 accepted.resolve({ localId, message: message.message });
                 const admission = { status: 'accepted', localId };
