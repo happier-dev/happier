@@ -1,3 +1,4 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { InternalTaskTransitionOutputAnswerSchema, type InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ListReorderOutputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
@@ -16,6 +17,8 @@ type RefusalReason = Readonly<{ details?: unknown; failureCause?: unknown }>;
 /** Why a Task was not changed, in the words every change from Work uses. */
 export function describeTaskRefusal(code: string, message?: string, reason?: RefusalReason): string {
     return code === 'task_lead_changed' || code === 'task_version_conflict' ? t('session.planOutput.saveConflict')
+        // The Home failed while it answered for this Task. A send that reads a Task words the same code by what it was reading.
+        : code === 'task_storage_unavailable' ? t('errors.serverError')
         : resolveActionExecutionErrorMessage({ code, message, details: reason?.details, failureCause: reason?.failureCause }, t('errors.operationFailed'));
 }
 
@@ -40,7 +43,15 @@ export async function editOwnTask(scope: ServerAccountScope, address: TaskResour
 
 /** The same for one of several pieces, where each says its own. */
 export function describePieceRefusal(code: string, message?: string, reason?: RefusalReason): string {
-    return code === 'task_version_conflict' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message, reason);
+    return code === 'task_version_conflict' || code === 'task_handoff_mismatch' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message, reason);
+}
+
+/** Why one of several accepted returns was not taken, or null once it was. */
+export function describeReturnAcceptance(result: ActionExecuteResult): string | null {
+    if (!result.ok) return describePieceRefusal(result.errorCode, result.error, result);
+    const answer = result.result as Readonly<{ status?: string; reason?: string }>;
+    return answer.status === 'applied' ? null
+        : describePieceRefusal(answer.reason ?? (answer.status === 'unavailable' ? 'task_storage_unavailable' : 'invalid_action_output'));
 }
 
 /** Puts one of the person's own Tasks before every other in their order, which is the order ready Tasks are handed out in. */

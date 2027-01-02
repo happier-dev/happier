@@ -3,6 +3,7 @@ import * as React from 'react';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { AllResults } from '@/components/results/AllResultsScreen';
 import type { ListedReview } from '@/components/results/useListedReviews';
+import type { ReturnedTasks } from '@/components/results/returnedTasks';
 import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
 import { t } from '@/text';
 
@@ -56,9 +57,14 @@ const REVIEWS = {
     more: null,
 };
 
+/** The letter came back for a Task that waits for its Accept. */
+const TASKS: ReturnedTasks = { known: true, tasks: [{ address: { ownerAccountId: 'specimen', taskId: 'letter' }, version: 2, returnToAccept: 2,
+    returned: { results: [{ artifactId: 'r1', bodyVersion: 1 }] } }] };
+
 export function AllResultsSpecimen({ state }: Readonly<{ state: AllResultsSpecimenState }>): React.ReactElement {
     return <AllResults rows={state === 'rows' || state === 'reviewed' || state === 'stale' || state === 'partial' ? ROWS : []}
         reviews={state === 'reviewed' || state === 'onlyReviews' ? REVIEWS : undefined}
+        tasks={TASKS}
         purpose={t('sessionWork.allResults.inProject', { project: 'shop' })} onRetry={() => {}}
         state={state === 'loading' || state === 'partial' ? 'reading' : state === 'failed' || state === 'stale' ? 'failed' : state === 'otherHome' ? 'otherHome' : 'ready'} />;
 }

@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import { Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
-import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
+import { DetailsPaneOpenAsPageButton, useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, joinHappierFacts, type HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -35,7 +35,10 @@ import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layou
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { CollectionRowMenu } from '@/components/ui/lists/collection/CollectionRowMenu';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
+import { SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBarPinnedFrame';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -50,6 +53,8 @@ import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
 import { openReturnedResult, ResultRow, ResultSheet } from './ReturnedResults';
 import { describeResultAcceptance, describeResultReview } from './resultAcceptance';
+import { ResultSelection, type ResultAcceptOutcome } from './ResultSelection';
+import { NO_RETURNED_TASKS, readAcceptTargets, readTaskAcceptance, useReturnedTasks, type ReturnedTasks } from './returnedTasks';
 import { describeReturnedItemSource, presentReturnedResult, readReturnedArtifactReference, readReturnedItem } from './returnedResult';
 import { useReturnedRunsRead } from './returnedRunName';
 import { useListedReviews, type DocumentReviewOutcome, type ListedReview, type ListedReviews } from './useListedReviews';
@@ -132,6 +137,7 @@ function ScopedResults({ scope, sessionIds, conversations, belongs, purpose }: R
         ? [{ key: `page:${page.id}`, livePage: page, title: page.title }] : []), [kept.entries]);
     const pagesReading = kept.loading || kept.entries.some(page => page.availability === 'loading');
     const reviews = useListedReviews({ serverId: scope.serverId, sessionIds, results: rows, enabled: focused });
+    const tasks = useReturnedTasks({ serverId: scope.serverId, rows, enabled: focused });
     const retryReviews = reviews.retry;
     const retryConversations = conversations?.retry;
     const retryAll = React.useCallback(() => { retry(); retryReviews(); retryConversations?.(); }, [retry, retryReviews, retryConversations]);
@@ -143,7 +149,7 @@ function ScopedResults({ scope, sessionIds, conversations, belongs, purpose }: R
     // A failed read waits for the person.
     const readsOn = focused && loaded && nothingYet && !anyFailed && more !== null && !more.busy;
     React.useEffect(() => { if (readsOn) more?.load(); }, [more, readsOn]);
-    return <AllResults rows={rows} pages={pages} reviews={listed} purpose={purpose} onRetry={retryAll}
+    return <AllResults rows={rows} pages={pages} reviews={listed} tasks={tasks} purpose={purpose} onRetry={retryAll}
         state={anyFailed ? 'failed' : loaded && !(reads && nothingYet) ? 'ready' : 'reading'} />;
 }
 
@@ -160,11 +166,13 @@ export function AllResults(props: Readonly<{
     rows: readonly ReturnedResultRow[];
     pages?: readonly LivePageRow[];
     reviews?: Pick<ListedReviews, 'rounds' | 'outcomes' | 'more'>;
+    /** The Tasks these results came back for: which of them can be accepted, and who accepted one with its Task. */
+    tasks?: ReturnedTasks;
     purpose: string | null;
     state: AllResultsState;
     onRetry: () => void;
 }>): React.ReactElement {
-    const { rows, pages = NO_PAGES, reviews = NO_REVIEWS, state } = props;
+    const { rows, pages = NO_PAGES, reviews = NO_REVIEWS, tasks = NO_RETURNED_TASKS, state } = props;
     const { rounds, outcomes, more } = reviews;
     const focused = useIsFocused();
     const held = rows.length + pages.length + rounds.length;
@@ -226,15 +234,23 @@ export function AllResults(props: Readonly<{
         }
     }, [besidePage, openerOf, outcomes, pages, rounds, router, rowByKey]);
     const close = React.useCallback(() => setOpenedAt(null), []);
+    const titleOf = (key: string) => { const row = rowByKey.get(key); return row ? present(row).title : ''; };
     const opened = openedAt === null ? null : rowByKey.get(openedAt.key) ?? null;
     // The version that came back, until another one is chosen in the head.
     const shownVersion = openedAt?.bodyVersion ?? opened?.returnedVersion ?? 1;
     const showVersion = (bodyVersion: number) => { if (opened) setOpenedAt({ key: opened.key, bodyVersion }); };
-    const model = useHappierCollection<ListedRow>({ items: listed, keyOf, window, openKey: opened?.key ?? null, onOpenChange: open });
-    const anatomy = useAllResultsAnatomy(rows, pages, reviews, itemFacts);
-    const cardFacts = React.useMemo(() => ({ outcomes, itemFacts }), [itemFacts, outcomes]);
+    const model = useHappierCollection<ListedRow>({ items: listed, keyOf, window, openKey: opened?.key ?? null, onOpenChange: open, selection: 'multiple' });
+    const store = model.selectionStore!;
+    const targets = React.useMemo(() => readAcceptTargets(listed.filter((row): row is ReturnedResultRow => isResult(row) && itemOf(row) === null), tasks), [listed, tasks]);
+    const selection = React.useMemo(() => ({ multiple: { store, isItemSelectable: (row: ListedRow) => targets.has(row.key) } }), [store, targets]);
+    const [accepted, setAccepted] = React.useState<ResultAcceptOutcome | null>(null);
+    const standingOf = useStandingWords(tasks);
+    const anatomy = useAllResultsAnatomy(rows, pages, reviews, itemFacts, standingOf);
+    const end = <PageEnd store={store} tray={accepted !== null} />;
     const search = React.useMemo(() => held === 0 ? null
         : { value: query, onChangeText: setQuery, placeholder: t('sessionWork.allResults.search'), testID: 'results:search' }, [held, query]);
+    // What a drawn card reads beside its own row.
+    const cards = React.useMemo(() => ({ outcomes, itemFacts, standingOf, targets }), [itemFacts, outcomes, standingOf, targets]);
 
     // Above the table, so the title, the search and the column heads stay while the rows scroll.
     const head = <View style={styles.head}>
@@ -262,24 +278,29 @@ export function AllResults(props: Readonly<{
                     showLabel: t('panes.mainColumn.showPage', { title: t('sessionWork.allResults.title') }),
                     identity: { name: t('sessionWork.allResults.title') },
                 }}
-                main={<PageFrame column="wide" content="column" style={styles.column}>
+                // The bar acts on the listed results, so it floats over their column, not across an open one beside it.
+                main={<View style={styles.screen}><PageFrame column="wide" content="column" style={styles.column}>
                     {head}
                     <View style={[styles.rows, phone && styles.phoneRows]}>
                         {phone ? listed.length > 0
-                            ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} extraData={cardFacts} keyExtractor={keyOf} contentContainerStyle={styles.cards}
-                                onEndReachedThreshold={0.35} onEndReached={more && !more.busy ? more.load : undefined}
-                                renderItem={({ item }) => <ResultCard row={item} review={outcomes.get(item.key)} itemFacts={itemFacts} onOpen={open}
-                                    onDelete={canDeleteItem(item) ? () => deleteItem(item) : undefined} />} />
+                            ? <CardSelection store={store} rows={listed} targets={targets}>
+                                <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} extraData={cards} keyExtractor={keyOf}
+                                    onEndReachedThreshold={0.35} onEndReached={more && !more.busy ? more.load : undefined} ListFooterComponent={end}
+                                    renderItem={({ item }) => <ResultCard row={item} standing={standingOf(item, outcomes.get(item.key))} store={store} selectable={targets.has(item.key)}
+                                        itemFacts={itemFacts} onOpen={open} onDelete={canDeleteItem(item) ? () => deleteItem(item) : undefined} />} />
+                            </CardSelection>
                             : state === 'reading' && held === 0 ? <SkeletonRows testID="results:loading" rows={4} rowHeight={RESULT_PICTURE_SIZE.regular.height + 24} accessibilityLabel={t('common.loading')} /> : empty
                         : <CoreCollectionScope>
                             <Collection<ListedRow> testID="results:collection" model={model} anatomy={anatomy} useRowActions={itemActions}
-                                accessibilityLabel={t('sessionWork.allResults.title')} presentation="table" detail="none"
+                                accessibilityLabel={t('sessionWork.allResults.title')} presentation="table" detail="none" selection={selection}
                                 minListWidth={LIST_MIN_WIDTH_PX} minDetailWidth={LIST_MIN_WIDTH_PX} preferredListRatio={1}
                                 loading={state === 'reading' && held === 0} empty={empty}
-                                afterRows={listed.length > 0 ? PAGE_END : undefined} />
+                                afterRows={listed.length > 0 ? end : undefined} />
                         </CoreCollectionScope>}
                     </View>
-                </PageFrame>}
+                </PageFrame>
+                    <ResultSelection store={store} serverId={rows[0]?.serverId ?? null} targets={targets} titleOf={titleOf} tasks={tasks} accepted={accepted} onAccepted={setAccepted} />
+                </View>}
                 mainMinWidthPx={PAGE_MIN_WIDTH_PX}
                 onCloseDetails={close}
                 details={opened ? {
@@ -354,12 +375,18 @@ const versionWords = (row: ListedRow) => isPage(row) ? t('sessionWork.allResults
 const latestWords = (row: ListedRow) => isResult(row) && !itemOf(row) && row.latestVersion !== undefined && row.latestVersion > row.returnedVersion
     ? t('sessionWork.allResults.latest', { n: row.latestVersion }) : null;
 
+type StandingWords = (row: ListedRow, review: DocumentReviewOutcome | undefined) => readonly string[];
+
 /** Whether somebody accepted it, then how its Review came out. A live page has no version anybody could accept. */
-const standingWords = (row: ListedRow, review: DocumentReviewOutcome | undefined): readonly string[] => {
-    if (!isResult(row)) return isReview(row) && row.outcome ? [row.outcome] : [];
-    if (itemOf(row)) return [];
-    return [describeResultAcceptance(row), review ? describeResultReview(row, review) : null].filter(words => words !== null);
-};
+function useStandingWords(tasks: ReturnedTasks): StandingWords {
+    const accountId = useAccountSettingsScope()?.accountId ?? null;
+    return React.useCallback((row, review) => {
+        if (!isResult(row)) return isReview(row) && row.outcome ? [row.outcome] : [];
+        if (itemOf(row)) return [];
+        const by = readTaskAcceptance(row, tasks);
+        return [describeResultAcceptance(row, by && { by, accountId }), review ? describeResultReview(row, review) : null].filter(words => words !== null);
+    }, [accountId, tasks]);
+}
 
 const changedWords = (row: ListedRow) => changedAt(row) > 0 ? formatShortRelativeTime(changedAt(row)) : null;
 
@@ -388,13 +415,15 @@ function ResultMadeBy({ row }: Readonly<{ row: ReturnedResultRow }>) {
 const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
 
 /** A phone has no table: each result is the same card an Overview shows, with its version, its age and who made it. */
-function ResultCard({ row, review, itemFacts, onOpen, onDelete }: Readonly<{ row: ListedRow; review: DocumentReviewOutcome | undefined; itemFacts: ItemFacts; onOpen: (key: string) => void; onDelete?: () => void }>) {
+function ResultCard({ row, standing, store, selectable, itemFacts, onOpen, onDelete }: Readonly<{ row: ListedRow; standing: readonly string[]; store: ListMultiSelectionStore; selectable: boolean; itemFacts: ItemFacts; onOpen: (key: string) => void; onDelete?: () => void }>) {
     const said = present(row);
-    const standing = standingWords(row, review);
+    const selection = useCollectionRowSelection(store, row.key);
     const card = <ResultRow testID={rowTestID(row)} icon={said.icon} {...pictureOf(row)} title={said.title}
             fact={itemFacts.refusalOf(row) ?? joinHappierFacts(itemFacts.sourceOf(row), saysKind(row) ? said.fact : null, isSnapshotRow(row) ? null : versionWords(row), latestWords(row), changedWords(row))}
             below={<><Standing row={row} words={standing} />{isReview(row) ? <ReviewedConversation row={row} /> : <MadeBy row={row} />}</>}
-            open={{ label: [...standing, said.open ?? said.title].join('. '), onPress: () => onOpen(row.key) }} />;
+            chosen={selection.isSelectionMode && selectable ? selection.isSelected : undefined}
+            press={{ controlRef: selection.pressableRef, onLongPress: selectable ? selection.onLongPress : undefined, onKeyDown: selection.onPressableKeyDown, onFocusChange: focused => { if (focused) selection.onFocus(); } }}
+            open={{ label: [...standing, said.open ?? said.title].join('. '), onPress: event => { if (!selection.selectOnPress(event)) onOpen(row.key); } }} />;
     return <View style={styles.card}><ResultSheet>{onDelete ? <View style={styles.cardWithMenu}>
         <View style={styles.cardRow}>{card}</View>
         <View style={styles.cardMenu}><ItemMenu testID={`${rowTestID(row)}:menu`} onDelete={onDelete} /></View>
@@ -410,6 +439,12 @@ function ItemMenu({ testID, onDelete }: Readonly<{ testID: string; onDelete: () 
             onSelect={() => { onClose(); onDelete(); }} />} />;
 }
 
+/** The cards share the table's selection; without a table this list says which of them are here. */
+function CardSelection({ store, rows, targets, children }: React.PropsWithChildren<Readonly<{ store: ListMultiSelectionStore; rows: readonly ListedRow[]; targets: ReadonlyMap<string, unknown> }>>) {
+    React.useLayoutEffect(() => { store.setVisibleRows({ visibleOrderedKeys: rows.map(keyOf), eligibleKeys: new Set(targets.keys()) }); }, [rows, store, targets]);
+    return <CollectionRowSelectionScope store={store}>{children}</CollectionRowSelectionScope>;
+}
+
 /** One line each: whether it was accepted, and how its Review came out. */
 function Standing({ row, words }: Readonly<{ row: ListedRow; words: readonly string[] }>) {
     return words.length === 0 ? null : <View testID={`${rowTestID(row)}:standing`} style={styles.standings}>
@@ -417,7 +452,7 @@ function Standing({ row, words }: Readonly<{ row: ListedRow; words: readonly str
     </View>;
 }
 
-function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[], { rounds, outcomes }: Pick<ListedReviews, 'rounds' | 'outcomes'>, { sourceOf, refusalOf }: ItemFacts): CollectionAnatomy<ListedRow> {
+function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[], { rounds, outcomes }: Pick<ListedReviews, 'rounds' | 'outcomes'>, { sourceOf, refusalOf }: ItemFacts, standingWords: StandingWords): CollectionAnatomy<ListedRow> {
     // A column nobody has a fact for isn't drawn.
     const origins = pages.length > 0 || rows.some(hasOrigin);
     const standings = outcomes.size > 0 || [...rows, ...rounds].some(row => standingWords(row, undefined).length > 0);
@@ -441,11 +476,16 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonl
         accessibilityLabel: row => [present(row).title, refusalOf(row) ?? sourceOf(row) ?? present(row).fact, versionWords(row), latestWords(row), ...standingWords(row, outcomes.get(row.key))].filter(Boolean).join(', '),
         testID: rowTestID,
         columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.madeBy') },
-    }), [origins, outcomes, refusalOf, sourceOf, standings, versions]);
+    }), [origins, outcomes, refusalOf, sourceOf, standings, standingWords, versions]);
 }
 
 const PICTURE = { widthPx: RESULT_PICTURE_SIZE.regular.width, heightPx: RESULT_PICTURE_SIZE.regular.height } as const;
-const PAGE_END = <View style={{ height: HAPPIER_PAGE_METRICS.pagePaddingBottomPx }} />;
+
+/** The last row stays clear of the bar, and of what came of it. */
+function PageEnd({ store, tray }: Readonly<{ store: ListMultiSelectionStore; tray: boolean }>) {
+    const covered = useListMultiSelectionStoreSnapshot(store).count > 0 || tray;
+    return <View style={{ height: covered ? SELECTION_ACTION_BAR_RESERVE_PX : HAPPIER_PAGE_METRICS.pagePaddingBottomPx }} />;
+}
 
 const styles = StyleSheet.create(theme => ({
     screen: { flex: 1 },
@@ -454,7 +494,6 @@ const styles = StyleSheet.create(theme => ({
     // The rows' own inset brings their text to the title's edge.
     rows: { flex: 1, minHeight: 0, paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset },
     phoneRows: { paddingHorizontal: theme.space.s16 },
-    cards: { paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx },
     card: { paddingBottom: theme.space.s8 },
     cardWithMenu: { flexDirection: 'row', alignItems: 'center' },
     cardRow: { flex: 1, minWidth: 0 },

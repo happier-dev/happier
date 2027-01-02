@@ -15,6 +15,11 @@ import { RETURNED_ITEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -24,6 +29,7 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createExternalWorkItemsPluginFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
 import { encodeBase64 } from '@/encryption/base64';
 import { SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { allResultsTranslations } from '@/text/translations/allResultsTranslations';
@@ -41,12 +47,30 @@ vi.mock('@/components/ui/lists/virtualized', async importOriginal => ({
     VirtualizedList: (await import('@/dev/testkit/mocks/virtualizedList')).createRowKeepingListMock(),
 }));
 
+// A Task change leaves for its Home here where a test answers it; every other Action runs as it does in the App.
+const changeTask = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return { ...original, createFrontDoorActionExecute: (...args: Parameters<typeof original.createFrontDoorActionExecute>) => {
+        const execute = original.createFrontDoorActionExecute(...args);
+        const route = (run: typeof execute.confirmed): typeof execute.confirmed => async (actionId, input, context) =>
+            actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && changeTask.getMockImplementation() ? changeTask(input) : run(actionId, input, context);
+        return Object.assign(route(execute), execute, { confirmed: route(execute.confirmed) });
+    } };
+});
+
 await initializeArtifactInventoryDemandHarness();
 const { WorkspaceRouteBody } = await import('@/app/(app)/projects/results');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
+const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { EMPTY_PLUGIN_UI_PROJECTION, resolvePluginUiClientExecutablePlatform } = await import('@/sync/domains/plugins/ui/projection');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
+const resultPictureType = Reflect.get((await import('@/components/results/ResultPicture')).ResultPicture, 'type');
 const { artifactViewRoute, reviewViewRoute } = await import('@/components/artifacts/artifactViewRoute');
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -128,7 +152,7 @@ describe('/projects/results', () => {
         }, fixture.accountId);
     }
 
-    async function openPage(params: Record<string, string>, width = 1440, settle = true) {
+    async function openPage(params: Record<string, string>, width = 1440, settle = true, Shell: React.ComponentType<React.PropsWithChildren> = React.Fragment) {
         const viewport = { width, height: 900, scale: 1, fontScale: 1 };
         vi.spyOn(ReactNative, 'useWindowDimensions').mockReturnValue(viewport);
         vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue(viewport);
@@ -138,7 +162,7 @@ describe('/projects/results', () => {
             <DestinationInstanceContext.Provider value={{ tabId: 'all-results', ref: { kind: 'projects', params },
                 pathname, focused: true, visible: true, isFocused: () => true, navigation }}>
                 <InjectedAuthProvider credentials={null}>
-                    <AppPaneProvider><WorkspaceRouteBody /></AppPaneProvider>
+                    <AppPaneProvider><Shell><WorkspaceRouteBody /></Shell></AppPaneProvider>
                 </InjectedAuthProvider>
             </DestinationInstanceContext.Provider>,
         );
@@ -1305,6 +1329,198 @@ describe('/projects/results', () => {
         await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('prices'))).not.toBeNull());
         expect(page.findHostByTestId('results:stale')).toBeNull();
     });
+
+    /** The Tasks of this conversation, read through the same installed work items the App reads. */
+    async function holdTasks(tasks: Readonly<Record<string, Omit<NonNullable<PluginWorkItemV1['task']>, 'address'>>>) {
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const item = (taskId: string, task: (typeof tasks)[string]): PluginWorkItemV1 => ({ title: taskId, category: null,
+            linkedSessions: [{ serverId: serverId(), sessionId }], task: { address: { ownerAccountId: fixture.accountId, taskId }, ...task } });
+        const installed = createExternalWorkItemsPluginFixture(Object.fromEntries(Object.entries(tasks).map(([taskId, task]) => [taskId, item(taskId, task)])));
+        const { pluginId } = INTERNAL_TASK_SOURCE_V1;
+        const platform = resolvePluginUiClientExecutablePlatform();
+        const { workItems, ...others } = installed.plugin.manifest.contributes;
+        const contributes = PluginContributesV2Schema.parse({ ...others, workItems: workItems!.map(one => ({ ...one, platforms: [platform] })) });
+        const target = { ...installed.client, platform };
+        const cache = createPluginReactNativeBundleCache();
+        const identity = { pluginId, contributionId: 'work-items', platform: target.platform, artifactId: target.artifactId, artifactDigest: `sha256:${'a'.repeat(64)}` as const };
+        cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
+        const executionOrigin = { serverIdentityId: 'srv_results', materializationRef: { pluginId, machineId: 'machine', materializationId: 'current' } };
+        const pluginVersion = installed.plugin.manifest.version;
+        const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId: 'current', definition: contributes.workItems[0]!, executionOrigin };
+        const composition = getInstalledPluginUiClientExecutableComposition();
+        await composition.reconcile([{ pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId: source.occurrenceId,
+            hostUiApiRange: '^1.0.0', authority: { serverId: serverId(), machineId: 'machine' }, cache, identity,
+            moduleReference: { exportName: target.exportName }, accountLifetime: lifetime, isCurrent: lifetime.isCurrent,
+            backend: { backendId: 'commonJs', available: true, async loadInstalledBundle() { return installed.activateClient; } } }]);
+        const shell = { pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } }, accountLifetime: lifetime,
+            interactionEnabled: true, pluginBrowserProjection: null, phase: 'current' as const, machineId: 'machine', serverId: serverId(), platform,
+            clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} };
+        return {
+            Shell: ({ children }: React.PropsWithChildren) => <AppShellPluginUiProjectionValueProvider value={shell}>{children}</AppShellPluginUiProjectionValueProvider>,
+            change: (taskId: string, task: (typeof tasks)[string]) => installed.setItem(taskId, item(taskId, task)),
+            stop: () => composition.reconcile([]),
+        };
+    }
+    const cameBack = (...editions: ReadonlyArray<readonly [number, number]>) => ({ results: editions.map(([index, bodyVersion]) => ({ artifactId: id(index), bodyVersion })) });
+    const ok = (taskId: string, version: number) => ({ ok: true, result: { status: 'applied', scope: { serverId: serverId(), accountId: fixture.accountId },
+        todo: { id: taskId, title: taskId, state: 'completed', done: true, createdAt: 1, updatedAt: 2, version } } });
+
+    it.each([1440, 390])('accepts several chosen results, each with its own outcome, and tries only what failed again, at width %i', async width => {
+        const edition = (index: number, title: string, more: Partial<Readonly<Record<string, unknown>>> = {}, access: 'owner' | 'view' = 'owner', saved = 1) =>
+            ({ ...document(index, title, { returned }, saved, undefined, access), acceptedVersions: [], ...more });
+        fixture.inventory = [
+            edition(1, 'Letter'), edition(2, 'Prices'), edition(3, 'Budget'), edition(4, 'Shop page'), edition(5, 'Shop pictures'),
+            // These can't be accepted here: seen only, accepted before, a newer version was saved, and its Task is being worked on.
+            edition(6, 'Seen only', {}, 'view'), edition(7, 'Accepted before', { acceptedVersions: [person(1, 'Sam')] }),
+            edition(8, 'Edited since', {}, 'owner', 2), edition(9, 'Worked on again'),
+        ];
+        const waiting = (version: number, returnToAccept: number, ...editions: ReadonlyArray<readonly [number, number]>) =>
+            ({ state: 'ready_for_review' as const, version, returnToAccept, returned: cameBack(...editions) });
+        const held = await holdTasks({ letter: waiting(4, 4, [1, 1]), prices: waiting(7, 6, [2, 1]), shop: waiting(3, 3, [4, 1], [5, 1]),
+            again: { state: 'started', version: 5, returned: cameBack([9, 1]) } });
+        const accepts: string[] = [];
+        let budgetFails = true;
+        answer = async (url, init) => {
+            if (init?.method !== 'POST' || !url.pathname.endsWith('/accept')) return null;
+            accepts.push(url.pathname);
+            return budgetFails ? Response.json({ error: 'internal' }, { status: 500 })
+                : Response.json({ acceptedAt: 40, acceptedBy: { bodyVersion: 1, displayName: null }, actor: { kind: 'person' } });
+        };
+        const sent: unknown[] = [];
+        changeTask.mockReset().mockImplementation(async ({ taskId, expectedVersion, claim }: { taskId: string; expectedVersion: number; claim: { kind: string; returnVersion: number } }) => {
+            sent.push([taskId, expectedVersion, claim]);
+            // Prices came back once more while this page still showed the earlier edition.
+            if (taskId === 'prices') {
+                held.change('prices', { state: 'ready_for_review', version: 9, returnToAccept: 9, returned: cameBack([2, 2]) });
+                return { ok: true, result: { status: 'refused', reason: 'task_version_conflict' } };
+            }
+            held.change(taskId, { state: 'completed', version: expectedVersion + 1, returned: { ...cameBack(...(taskId === 'letter' ? [[1, 1]] as const : [[4, 1], [5, 1]] as const)),
+                acceptedBy: { kind: 'person', accountId: fixture.accountId } } });
+            return ok(taskId, expectedVersion + 1);
+        });
+        try {
+            const page = await openPage({ serverId: serverId(), sessionId }, width, true, held.Shell);
+            await vi.waitFor(() => expect(page.findHostByTestId(row(9))).not.toBeNull());
+            const choose = (index: number, shiftKey = false) => act(async () => {
+                invokeTestInstanceHandler(page.findHostByTestId(row(index)), 'onPress', { nativeEvent: { shiftKey }, preventDefault() {}, stopPropagation() {} });
+            });
+            const picturesIn = (index: number) => page.findHostByTestId(row(index))!.findAll(node => node.type === resultPictureType).length;
+            expect(picturesIn(1)).toBe(1);
+            const count = () => { const bar = page.findHostByTestId('results:selection'); return bar ? Number(/\d+/u.exec(textOf(bar))?.[0]) : 0; };
+            await vi.waitFor(async () => { if (count() === 0) await choose(1, true); expect(count()).toBe(1); }, { timeout: 15_000 });
+            for (const index of [6, 7, 8, 9]) { await choose(index); expect(count(), `result ${index}`).toBe(1); }
+            await choose(2);
+            await choose(3);
+            expect(count()).toBe(3);
+            // The Task takes its whole return, so both of its results are chosen and left together.
+            await choose(4);
+            expect(count()).toBe(5);
+            await choose(5);
+            expect(count()).toBe(3);
+            await choose(5);
+            expect(count()).toBe(5);
+            // Every result keeps its picture while several are chosen; the mark stands on it.
+            for (const index of [1, 8]) expect(picturesIn(index), `result ${index}`).toBe(1);
+
+            await page.pressByTestIdAsync('results:selection:accept');
+            await vi.waitFor(() => expect(page.findHostByTestId('work-piece-outcome')).not.toBeNull());
+            expect(sent).toEqual([['letter', 4, { kind: 'accept', returnVersion: 4 }], ['prices', 7, { kind: 'accept', returnVersion: 6 }], ['shop', 3, { kind: 'accept', returnVersion: 3 }]]);
+            expect(accepts).toEqual([`/v1/artifacts/${id(3)}/revisions/1/accept`]);
+            expect(count()).toBe(0);
+            const said = () => textOf(page.findHostByTestId('work-piece-outcome')!);
+            expect(said()).toContain(t('stepIn.pieces.countAccepted', { count: 3 }));
+            expect(said()).toContain(t('stepIn.pieces.countNot', { count: 2 }));
+            const standing = (index: number) => textOf(page.findHostByTestId(`${row(index)}:standing`)!);
+            await vi.waitFor(() => { for (const index of [1, 4, 5]) expect(standing(index)).toBe('You accepted it'); });
+            for (const index of [2, 3]) expect(standing(index)).toBe('Not accepted yet');
+
+            sent.length = 0;
+            accepts.length = 0;
+            budgetFails = false;
+            await page.pressByTestIdAsync('work-piece-outcome-retry');
+            await vi.waitFor(() => expect(said()).toContain(t('stepIn.pieces.countAccepted', { count: 4 })));
+            // Still the edition that was chosen: what came back since was never looked at, so it is refused, and only it.
+            expect(sent).toEqual([['prices', 9, { kind: 'accept', returnVersion: 6 }]]);
+            expect(accepts).toEqual([`/v1/artifacts/${id(3)}/revisions/1/accept`]);
+            expect(said()).toContain(`Prices: ${t('stepIn.pieces.changed')}`);
+            await vi.waitFor(() => expect(standing(3)).toBe('You accepted it'));
+            await page.pressByTestIdAsync('work-piece-outcome-close');
+            expect(page.findHostByTestId('work-piece-outcome')).toBeNull();
+        } finally { await held.stop(); }
+    });
+
+    /** Starts the selection with the first result, once the Tasks were read and it can be chosen. */
+    const chooseFirst = (page: Screen) => vi.waitFor(async () => {
+        if (!page.findHostByTestId('results:selection')) await act(async () => {
+            invokeTestInstanceHandler(page.findHostByTestId(row(1)), 'onPress', { nativeEvent: { shiftKey: true }, preventDefault() {}, stopPropagation() {} });
+        });
+        expect(page.findHostByTestId('results:selection')).not.toBeNull();
+    }, { timeout: 15_000 });
+
+    // The Action, its executor and its refusals are the App's own here: only the Home's answers are given.
+    it.each([
+        { name: 'it came back again meanwhile', version: 5, says: () => t('stepIn.pieces.changed') },
+        { name: 'somebody else accepted it first', version: 4, acceptedBy: 'sam', says: () => t('stepIn.pieces.changed') },
+        { name: 'the person may not change it any more', refusal: [403, 'task_access_forbidden'], says: () => t('errors.permissionDenied') },
+        { name: 'it is gone', refusal: [404, 'task_not_found'], says: () => t('inbox.actionOperations.taskUnavailable') },
+        { name: 'the Home fails', refusal: [500, 'Internal Server Error'], says: () => t('errors.serverError') },
+        { name: 'the Home can not be reached', refusal: 'unreachable', says: () => t('settingsPlugins.targetSelection.unreachableThisHome') },
+    ] as const)('says in its own words why a result was not accepted: $name', async scenario => {
+        changeTask.mockReset();
+        fixture.inventory = [{ ...document(1, 'Letter', { returned }, 1), acceptedVersions: [] }];
+        const held = await holdTasks({ letter: { state: 'ready_for_review', version: 4, returnToAccept: 4, returned: cameBack([1, 1]) } });
+        const attempt = { sessionId: 'worker', runId: 'delivered-run' };
+        const task = TaskResourceV1Schema.parse({ ownerAccountId: fixture.accountId, taskId: 'letter', access: 'owner', encryptionMode: 'plain',
+            encryptedDataKey: null, version: 'version' in scenario ? scenario.version : 4, content: { t: 'plain', v: { id: 'letter', title: 'Letter',
+                ...('acceptedBy' in scenario ? { done: true, state: 'completed', returnAcceptances: [{ returnVersion: 4, attempt, acceptedBy: { kind: 'person', accountId: scenario.acceptedBy } }] }
+                    : { done: false, state: 'ready_for_review' }),
+                createdAt: 1, updatedAt: 1, settledClaim: { attempt, expectedVersion: 3 } } } });
+        const asked: string[] = [];
+        answer = async (url, init) => {
+            if (url.pathname === '/v1/kv/bulk') return Response.json({ values: [] });
+            if (url.pathname !== '/v1/tasks' && !url.pathname.startsWith('/v1/tasks/')) return null;
+            asked.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+            if (scenario.refusal !== undefined) {
+                if (scenario.refusal === 'unreachable') throw new TypeError('Failed to fetch');
+                return Response.json({ error: scenario.refusal[1] }, { status: scenario.refusal[0] });
+            }
+            if (init?.method === 'PUT') return Response.json({ error: 'task_version_conflict' }, { status: 409 });
+            return Response.json(url.pathname === '/v1/tasks' ? { selectionApplied: true, tasks: [task] } : task);
+        };
+        try {
+            const page = await openPage({ serverId: serverId(), sessionId }, 390, true, held.Shell);
+            await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+            await chooseFirst(page);
+            await page.pressByTestIdAsync('results:selection:accept');
+            await vi.waitFor(() => expect(page.findHostByTestId('work-piece-outcome')).not.toBeNull(), { timeout: 15_000 });
+            expect(asked).not.toHaveLength(0);
+            expect(textOf(page.findHostByTestId('work-piece-outcome')!)).toContain(scenario.says());
+        } finally { await held.stop(); }
+    }, 30_000);
+
+    it.each([
+        { name: 'the person may not accept it any more', refusal: [403, 'artifact_access_forbidden'], says: () => t('errors.permissionDenied') },
+        { name: 'it is gone', refusal: [404, 'Artifact not found'], says: () => t('artifacts.notFound') },
+        { name: 'the Home fails', refusal: [500, 'Internal Server Error'], says: () => t('errors.serverError') },
+        // It may have arrived: nobody can say yet that it was not accepted.
+        { name: 'the connection ends before the answer', refusal: 'unreachable', says: () => t('errors.scmOutcomeUnknown') },
+    ] as const)('says in its own words why a result without a Task was not accepted: $name', async scenario => {
+        fixture.inventory = [{ ...document(1, 'Budget', { returned }, 1), acceptedVersions: [] }];
+        answer = async (url, init) => {
+            if (init?.method !== 'POST' || !url.pathname.endsWith('/accept')) return null;
+            if (scenario.refusal === 'unreachable') throw new TypeError('Failed to fetch');
+            return Response.json({ error: scenario.refusal[1] }, { status: scenario.refusal[0] });
+        };
+        const held = await holdTasks({});
+        try {
+            const page = await openPage({ serverId: serverId(), sessionId }, 390, true, held.Shell);
+            await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+            await chooseFirst(page);
+            await page.pressByTestIdAsync('results:selection:accept');
+            await vi.waitFor(() => expect(page.findHostByTestId('work-piece-outcome')).not.toBeNull(), { timeout: 15_000 });
+            expect(textOf(page.findHostByTestId('work-piece-outcome')!)).toContain(scenario.says());
+        } finally { await held.stop(); }
+    }, 30_000);
 });
 
 it('provides every All results translation key in every supported locale', () => {

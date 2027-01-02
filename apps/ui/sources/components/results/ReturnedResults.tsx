@@ -11,6 +11,7 @@ import { useConversationName } from '@/components/sessions/presentation/useConve
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -162,6 +163,10 @@ export function ResultRow(props: Readonly<{
     /** It has no sheet of its own (a link, a live page): its mark stands alone. */
     plain?: boolean;
     pictures?: ResultPictureSize | false;
+    /** While several are chosen, whether this one is: the mark stands on the corner of the picture. */
+    chosen?: boolean;
+    /** What choosing it among others adds to its press. */
+    press?: Pick<React.ComponentProps<typeof HappierPressable>, 'controlRef' | 'onLongPress' | 'onKeyDown' | 'onFocusChange'>;
     /** Its picture lies there as a print: a snapshot under the page it was taken of. */
     print?: boolean;
     title: string;
@@ -174,18 +179,19 @@ export function ResultRow(props: Readonly<{
     /** The fact says what stands in the way: the mark warns. */
     problem?: boolean;
     divided?: boolean;
-    open?: Readonly<{ label: string; onPress: () => void }>;
+    open?: Readonly<{ label: string; onPress: (event?: unknown) => void }>;
     /** What can be done when it can't be opened. */
     trailing?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
-    const { testID, title, fact, checked, problem, open } = props;
+    const { testID, title, fact, checked, problem, open, chosen } = props;
     const version = props.version === undefined ? null : t('artifacts.browser.history.version', { n: props.version });
     const versionWords = version ? <Text testID={`${testID}:version`} variant="meta" style={[styles.fact, styles.version]}>{version}</Text> : null;
     const content = <>
-        {props.pictures === false ? null : <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} onWithheld={props.onWithheld} livePage={props.livePage}
-            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />}
+        {props.pictures === false ? null : <View style={styles.picture}><ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} onWithheld={props.onWithheld} livePage={props.livePage}
+            size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />
+            {chosen === undefined ? null : <View pointerEvents="none" style={styles.mark}><ListSelectionMark selected={chosen} /></View>}</View>}
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
             {checked ? <Text testID={`${testID}:checks`} variant="body" numberOfLines={1} style={styles.fact}>
@@ -201,9 +207,9 @@ export function ResultRow(props: Readonly<{
     </>;
     const rule = props.divided ? styles.divided : null;
     if (!open) return <View testID={testID} style={[styles.row, rule]}>{content}</View>;
-    return <HappierPressable testID={testID} accessibilityRole="link"
+    return <HappierPressable testID={testID} accessibilityRole={chosen === undefined ? 'link' : 'checkbox'} checked={chosen} {...props.press}
         accessibilityLabel={[title, ...(checked ?? []).map(({ words }) => words), fact, version, open.label].filter(Boolean).join('. ')} onPress={open.onPress}
-        style={({ hovered, pressed }) => [styles.row, rule, pressed ? styles.pressed : hovered ? styles.hovered : null]}>
+        style={({ hovered, pressed }) => [styles.row, rule, pressed || chosen ? styles.pressed : hovered ? styles.hovered : null]}>
         {content}
     </HappierPressable>;
 }
@@ -232,6 +238,9 @@ const styles = StyleSheet.create((theme) => ({
     divided: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     hovered: { backgroundColor: theme.colors.surface.pressed },
     pressed: { backgroundColor: theme.colors.surface.selected },
+    picture: { flexShrink: 0 },
+    // Its own ground keeps the empty circle visible on every picture.
+    mark: { position: 'absolute', top: theme.space.s4, right: theme.space.s4, padding: 1, borderRadius: 999, backgroundColor: theme.colors.surface.base },
     words: { flex: 1, minWidth: 0 },
     title: { color: theme.colors.text.primary },
     fact: { color: theme.colors.text.secondary },

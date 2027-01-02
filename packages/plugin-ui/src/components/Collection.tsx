@@ -1035,6 +1035,8 @@ type CollectionView = Readonly<{
 type HostCollectionAnatomy<Item> = CollectionAnatomy<Item> & Readonly<{
   /** Override the visual indent for a host tree row. Its nesting and accessibility level still follow parentKey. */
   treeLevel?: (item: Item) => number;
+  /** What stands on the corner of a row's picture (`glyphPicture`) while several are chosen. */
+  pictureMark?: (item: Item) => ReactNode;
 }>;
 
 type CollectionStage<Item> = Readonly<{
@@ -1647,6 +1649,7 @@ const PICTURE_GLYPH_GAP = 14;
 const PICTURE_ROW_AIR = 2 * 10 + 2;
 const pictureGlyphStyle = (picture: NonNullable<CollectionAnatomy<unknown>['glyphPicture']>): HappierPortableStyle =>
   ({ width: picture.widthPx, marginRight: PICTURE_GLYPH_GAP - TABLE.gap, alignItems: 'flex-start', justifyContent: 'center' });
+const pictureSelectionMarkStyle: HappierPortableStyle = { position: 'absolute', top: 4, right: 4, padding: 1, borderRadius: 999 };
 /** What leads a row before its title: the glyph's box, or the picture's, with its gap. */
 const leadingGlyphPx = (anatomy: Pick<CollectionAnatomy<unknown>, 'glyphPicture'>): number =>
   anatomy.glyphPicture === undefined ? TABLE.glyphBox + TABLE.glyphGap : anatomy.glyphPicture.widthPx + PICTURE_GLYPH_GAP;
@@ -1842,7 +1845,7 @@ function TableCells<Item>(props: Readonly<{
   textStyle: HappierPortableStyle;
   /** Draw the title (the resting table) or leave its place empty (the fading overlay above a list row). */
   withTitle: boolean;
-  anatomy: CollectionAnatomy<Item>;
+  anatomy: HostCollectionAnatomy<Item>;
   /** A nested table's indent and disclosure, before the glyph. */
   leading?: TreeLeading | null;
   itemKey?: HappierCollectionKey;
@@ -1871,7 +1874,7 @@ function TableCells<Item>(props: Readonly<{
       {leadingControl !== null ? (
         <View pointerEvents={layer?.control} style={glyphStyle}><View style={glyphControlStyle}>{leadingControl}</View></View>
       ) : anatomy.loadingGlyph === false ? null : (
-        <View pointerEvents={layer?.leaf} style={anatomy.glyphPicture === undefined ? glyphStyle : pictureGlyphStyle(anatomy.glyphPicture)}>{item === null || !props.withTitle ? null : anatomy.glyphPicture !== undefined ? anatomy.glyph(item) : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{anatomy.glyph(item)}</MarkSlotGlyphPx>}</View>
+        <View pointerEvents={layer?.leaf} style={anatomy.glyphPicture === undefined ? glyphStyle : pictureGlyphStyle(anatomy.glyphPicture)}>{item === null || !props.withTitle ? null : anatomy.glyphPicture !== undefined ? <View>{anatomy.glyph(item)}{anatomy.pictureMark?.(item)}</View> : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{anatomy.glyph(item)}</MarkSlotGlyphPx>}</View>
       )}
       {renderTableRowCells(item, columns, (column, spanWidth) => {
         const cellKey = column.key === 'title' ? null : column.fieldKey;
@@ -2143,7 +2146,7 @@ const ROW_LAYER_POINTER_EVENTS = {
 
 function ListCells<Item>(props: Readonly<{
   item: Item;
-  anatomy: CollectionAnatomy<Item>;
+  anatomy: HostCollectionAnatomy<Item>;
   leading: TreeLeading | null;
   rowRole: HappierCollectionRowRole;
   listHasLeading: boolean;
@@ -2320,7 +2323,8 @@ function ListCells<Item>(props: Readonly<{
               <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
             </View>
           ) : leadingControl !== null && !catalog && leadingGlyphStyle === null ? <View style={glyphControlStyle}>{mark}</View>
-            : leadingControl !== null || catalog || !hasMark || anatomy.glyphPicture !== undefined ? mark
+            : !catalog && anatomy.glyphPicture !== undefined ? <View>{mark}{anatomy.pictureMark?.(item)}</View>
+            : leadingControl !== null || catalog || !hasMark ? mark
             // The glyph stands beside the title, so it grows with the title's text (the rule core's rows use).
             : <HappierIconLabelGrowthContext.Provider value={labelTextGrowth}>{page || restingFlat ? mark
               : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}</HappierIconLabelGrowthContext.Provider>}
@@ -2929,10 +2933,22 @@ function CollectionChoiceMark(): ReactElement {
   return <HappierRadioMark selected={selection?.selected === true} disabled={selection?.activatable === false} theme={theme} />;
 }
 
-/** The anatomy's glyph column holds the selection mark alone: no badge, and no control in the glyph's place. */
-function withSelectionModeMarks<Item>(anatomy: HostCollectionAnatomy<Item>): HostCollectionAnatomy<Item> {
+/**
+ * The anatomy's glyph column holds the selection mark alone: no badge, and no control in the glyph's place. A row that
+ * can't be chosen keeps its own glyph, because an empty mark says it can. A picture stays and carries the mark on its
+ * corner: it is what a person chooses by, and its column is too wide for a mark alone.
+ */
+function withSelectionModeMarks<Item>(anatomy: HostCollectionAnatomy<Item>, isItemSelectable: ((item: Item) => boolean) | undefined): HostCollectionAnatomy<Item> {
   const { glyphBadge: _glyphBadge, leadingControl: _leadingControl, ...rest } = anatomy;
-  return { ...rest, glyph: () => <CollectionSelectionMark />, loadingGlyph: true };
+  const marked = (item: Item): boolean => isItemSelectable?.(item) !== false;
+  if (anatomy.glyphPicture !== undefined) return { ...rest, pictureMark: item => marked(item) ? <PictureSelectionMark /> : null };
+  return { ...rest, glyph: (item, layout) => marked(item) ? <CollectionSelectionMark /> : anatomy.glyph(item, layout), loadingGlyph: true };
+}
+
+/** Its own ground keeps the empty circle visible on every picture. */
+function PictureSelectionMark(): ReactElement {
+  const theme = useHappierUiTheme();
+  return <View pointerEvents="none" style={[pictureSelectionMarkStyle, { backgroundColor: theme.colors.surface }]}><CollectionSelectionMark /></View>;
 }
 
 function CollectionSelectionMark(): ReactElement {
@@ -2970,17 +2986,18 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const { fields: shownFields, pinnedKeys, hiddenKeys: hiddenColumnKeys } = useCollectionShownFields(props.anatomy.fields, props.columns);
   const chosenAnatomy = useMemo<HostCollectionAnatomy<Item>>(() => shownFields === props.anatomy.fields ? props.anatomy
     : { ...props.anatomy, fields: shownFields }, [props.anatomy, shownFields]);
-  // In selection mode every row leads with the selection mark in the glyph's column (a table gains that column while
+  // In selection mode every row that can be chosen leads with the selection mark in the glyph's column (a table gains that column while
   // the mode lasts); a grid card marks its chosen cards with its ring instead.
   const selectionModeMarks = useListMultiSelectionStoreSnapshot(props.selection?.multiple?.store ?? null).isSelectionMode
     && !ringMarksChoice;
+  const markedSelectable = props.selection?.multiple?.isItemSelectable;
   const anatomy = useMemo<HostCollectionAnatomy<Item>>(() => singleChoice === undefined ? selectionModeMarks
-    ? withSelectionModeMarks(chosenAnatomy) : chosenAnatomy : {
+    ? withSelectionModeMarks(chosenAnatomy, markedSelectable) : chosenAnatomy : {
     ...chosenAnatomy,
     destination: undefined,
     ...(ringMarksChoice ? {} : { glyph: () => <CollectionChoiceMark /> }),
     reason: (item) => singleChoice.unavailableReason?.(item) ?? chosenAnatomy.reason?.(item),
-  }, [chosenAnatomy, ringMarksChoice, selectionModeMarks, singleChoice?.unavailableReason, singleChoice === undefined]);
+  }, [chosenAnatomy, markedSelectable, ringMarksChoice, selectionModeMarks, singleChoice?.unavailableReason, singleChoice === undefined]);
   const translate = usePluginTranslation();
   const accessibility = useHappierUiAccessibility();
   const typography = useOptionalHappierUiTypography();

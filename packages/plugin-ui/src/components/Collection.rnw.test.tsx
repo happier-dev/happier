@@ -1897,6 +1897,55 @@ describe('Collection table', () => {
     },
   );
 
+  it.each(['table', 'list'] as const)(
+    'keeps the own glyph of a %s row that can not be chosen in selection mode',
+    async (presentation) => {
+      const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+      const view = mount({
+        presentation,
+        anatomy: { ...anatomy, glyph: entry => <Text testID={`glyph:${entry.id}`}>•</Text> },
+        selection: { multiple: { store, isItemSelectable: entry => entry.id !== 'b' } },
+      });
+      try {
+        view.measure(1440);
+        act(() => { store.enter('a'); });
+        expect(view.queryAll('selection-mark:on')).toHaveLength(1);
+        expect(view.queryAll('selection-mark:off')).toHaveLength(1);
+        expect(view.query('glyph:b')).not.toBeNull();
+        expect(view.query('glyph:c')).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+
+  it.each(['table', 'list'] as const)(
+    'keeps the picture of every %s row in selection mode and marks the ones that can be chosen on it',
+    async (presentation) => {
+      const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+      const view = mount({
+        presentation,
+        anatomy: { ...anatomy, glyphPicture: { widthPx: 76, heightPx: 56 }, glyph: entry => <Text testID={`picture:${entry.id}`}>•</Text> },
+        selection: { multiple: { store, isItemSelectable: entry => entry.id !== 'b' } },
+      });
+      try {
+        view.measure(1440);
+        const picture = view.query('picture:a');
+        expect(picture).not.toBeNull();
+        act(() => { store.enter('a'); });
+        // The same picture, not drawn anew: it would be read again and flash.
+        expect(view.query('picture:a')).toBe(picture);
+        expect(picture!.parentElement!.querySelector('[data-testid="selection-mark:on"]')).not.toBeNull();
+        expect(view.query('picture:c')!.parentElement!.querySelector('[data-testid="selection-mark:off"]')).not.toBeNull();
+        expect(view.query('picture:b')!.parentElement!.querySelector('[data-testid^="selection-mark"]')).toBeNull();
+        act(() => { store.exit(); });
+        expect(view.queryAll('selection-mark:on')).toHaveLength(0);
+      } finally {
+        view.unmount();
+      }
+    },
+  );
+
   it.each(['list', 'board', 'grid'] as const)(
     'extends selection through the canonical eligible inventory in %s',
     async (presentation) => {

@@ -163,7 +163,11 @@ describe('internal task Work Items batch', () => {
                 settledClaim: { attempt: { sessionId: 'session', runId: 'previous-run' } } } : {}),
             ...(index === 2 ? { state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'session' },
                 runLink: { sessionId: 'session', runId: 'returned-run' },
+                results: [{ artifactId: 'sale-page', bodyVersion: 3 }],
                 settledClaim: { attempt: { sessionId: 'session', runId: 'returned-run' }, expectedVersion: 0 } } : {}),
+            ...(index === 3 ? { state: 'completed', done: true, results: [{ artifactId: 'price-list', bodyVersion: 1 }],
+                settledClaim: { attempt: { sessionId: 'unrelated' }, expectedVersion: 0 },
+                returnAcceptances: [{ returnVersion: 1, attempt: { sessionId: 'unrelated' }, acceptedBy: { kind: 'person', accountId: 'account' } }] } : {}),
             linkedSessions: index === 2 ? {} : { session: { title: 'Current work', linkedAt: 3, session: { ...scope, sessionId: index < 3 ? 'session' : 'unrelated' } },
                 foreign: { title: 'Other Home', linkedAt: 4, session: { ...scope, serverId: 'other-home', sessionId: 'foreign' } } },
         }));
@@ -197,7 +201,7 @@ describe('internal task Work Items batch', () => {
             });
         } } as unknown as PluginServices['actions'];
         const { kit, onInvoke, invoke } = await createWorkItemsTestkit(actions);
-        const itemIds = todos.slice(0, 3).map(todo => buildTriageEntryRouteSegmentV1({ source,
+        const [acceptedId, ...itemIds] = [todos[3]!, ...todos.slice(0, 3)].map(todo => buildTriageEntryRouteSegmentV1({ source,
             kindId: 'task', collisionScope: 'personal', entryId: todo.id }));
         try {
             onInvoke(async context => {
@@ -205,7 +209,7 @@ describe('internal task Work Items batch', () => {
                 const linked = await findLinkedTriageWorkItems({ serverId: scope.serverId, sessionIds }, context);
                 expect(linked).toEqual({ itemIds, complete: true });
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
-                const first = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds, includeNativeTaskFacts: true }, context);
+                const first = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds: [...itemIds, acceptedId!], includeNativeTaskFacts: true }, context);
                 expect(itemIds.map(id => first[id]?.title)).toEqual(['Task 0', 'Task 1', 'Task 2']);
                 expect(first[itemIds[0]!]!.parentItemId).toBe(itemIds[1]);
                 // The state a Task is already in isn't offered; every other one is.
@@ -224,7 +228,12 @@ describe('internal task Work Items batch', () => {
                 expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnedBy');
                 expect(first[itemIds[2]!]!).toMatchObject({ linkedSessions: [],
                     task: { assigneeSessionId: 'session', hasEarlierWork: true,
-                        returnedBy: { sessionId: 'session', runId: 'returned-run' }, version: 1, returnToAccept: 1 } });
+                        returnedBy: { sessionId: 'session', runId: 'returned-run' }, version: 1, returnToAccept: 1,
+                        returned: { results: [{ artifactId: 'sale-page', bodyVersion: 3 }] } } });
+                // Which results a return holds stays known once it is accepted, with who accepted it.
+                expect(first[acceptedId!]!.task).toMatchObject({ returned: { results: [{ artifactId: 'price-list', bodyVersion: 1 }],
+                    acceptedBy: { kind: 'person', accountId: 'account' } } });
+                expect(first[acceptedId!]!.task).not.toHaveProperty('returnToAccept');
                 expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnToAccept');
                 rows.set('todo.task-0', { value: { ...todos[0]!, title: 'Updated task', linkedSessions: {} }, version: 2 });
                 const { claimedAt: _activeAt, attemptBinding: _attempt, ...former } = todos[1]!;

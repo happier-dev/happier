@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 import { TaskResourceVersionV1Schema } from '../../todos/taskResourceV1.js';
-import { TodoTrackerCopyAttemptV1Schema, TodoClaimAttemptBindingV1ProtocolSchema, TodoItemV1Schema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../../todos/todoSessionLinkV1.js';
+import { TodoAcceptanceActorV1ProtocolSchema, TodoTrackerCopyAttemptV1Schema, TodoClaimAttemptBindingV1ProtocolSchema, TodoItemV1Schema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema, WorkerKeptArtifactAddressV1ProtocolSchema } from '../../todos/todoSessionLinkV1.js';
 import { PluginNoticePageV1Schema } from '../../activity/accountNoticePageV1.js';
 import { PluginClientExecutionPlatformsV1Schema, PluginClientExecutionReferenceV1Schema } from './clientExecution.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -65,6 +65,11 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
     version: z.optional(TaskResourceVersionV1Schema),
     /** The returned edition that waits for a person's Accept. */
     returnToAccept: z.optional(TaskResourceVersionV1Schema),
+    /** What the latest return holds, each in its exact saved version, and who accepted that return. */
+    returned: z.optional(z.readonly(z.strictObject({
+      results: z.readonly(z.array(asProtocolZod(WorkerKeptArtifactAddressV1ProtocolSchema))),
+      acceptedBy: z.optional(asProtocolZod(TodoAcceptanceActorV1ProtocolSchema)),
+    }))),
     /** A worker returned it or handed it over: the Task gives its own status until somebody takes it. */
     hasEarlierWork: z.optional(z.literal(true)),
     savedJobLeadSessionId: z.optional(ItemId),

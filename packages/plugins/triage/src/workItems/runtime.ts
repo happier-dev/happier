@@ -295,6 +295,10 @@ async function readWorkItems(
                     ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
                     ...(expectedVersion === undefined ? {} : { version: expectedVersion }),
                     ...(nativeDetail.acceptance?.asked ? { returnToAccept: nativeDetail.acceptance.returnVersion } : {}),
+                    ...(nativeDetail.earlierResult?.results === undefined ? {} : { returned: {
+                        results: nativeDetail.earlierResult.results,
+                        ...(nativeDetail.acceptance?.by === undefined ? {} : { acceptedBy: nativeDetail.acceptance.by }),
+                    } }),
                     ...(nativeDetail.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: nativeDetail.assignedAgent.sessionId }),
                 }),
                 ...(nativeRead?.finishedAtMs === undefined ? {} : { finishedAtMs: nativeRead.finishedAtMs }),

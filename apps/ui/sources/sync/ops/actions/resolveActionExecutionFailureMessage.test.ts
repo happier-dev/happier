@@ -979,6 +979,11 @@ describe('Action failure presentation', () => {
         expect(presentActionExecutionFailure({ ok: false, errorCode: refusal.code }, 'fallback', { closedCodesOnly: true }).reason)
             .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
     });
+    it('says why a Task did not change when its answer did not come back whole, or somebody settled it first', () => {
+        const said = (code: string) => resolveActionExecutionErrorMessage({ code }, 'fallback');
+        expect(said('task_receipt_incomplete')).toBe(t('errors.scmOutcomeUnknown'));
+        expect(said('task_handoff_mismatch')).toBe(said('task_version_conflict'));
+    });
     it('says the Home did not answer when a Home read fails in transport or behind its proxy, never its code', () => {
         for (const code of ['network_error', 'http_error']) {
             expect(resolveActionExecutionErrorMessage(new HappyError(code, false, { kind: 'network', code }), 'fallback'))

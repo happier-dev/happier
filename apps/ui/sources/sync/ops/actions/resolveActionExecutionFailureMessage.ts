@@ -431,6 +431,10 @@ export function describeTaskActionRefusal(code: unknown, details?: unknown): str
         case 'task_not_found':
         case 'task_unavailable': return t('inbox.actionOperations.taskUnavailable');
         case 'task_access_forbidden': return t('errors.permissionDenied');
+        // What the Home wrote could not be read back whole.
+        case 'task_receipt_incomplete': return t('errors.scmOutcomeUnknown');
+        // Somebody settled what it came back with first.
+        case 'task_handoff_mismatch':
         case 'task_conflict':
         case 'task_version_conflict': return t('plugins.triage.tasks.write.versionConflict');
         case 'task_lead_changed':

@@ -5,7 +5,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { t } from '@/text';
 
-import { describePieceRefusal, moveOwnTask, putOwnTaskFirst } from './editOwnTask';
+import { describeReturnAcceptance, moveOwnTask, putOwnTaskFirst } from './editOwnTask';
 import { planOwnTaskStart, startOwnTasks, type GiveTo, type OwnTaskStart } from './giveOwnTasks';
 import { readSelectedWorkStopTarget, type SelectedWorkStopTarget } from './selectedWorkStop';
 import { useSessionWorkSources } from './sessionWorkSources';
@@ -125,13 +125,9 @@ export function useWorkPieceVerbs(input: Readonly<{
         }));
         answers.forEach(({ result }, index) => {
             const { key } = chosen[index]!;
-            if (!result.ok) {
-                problems.set(key, describePieceRefusal(result.errorCode, result.error));
-                return;
-            }
-            const answer = result.result as Readonly<{ status?: string; reason?: string }>;
-            if (answer.status === 'applied') problems.delete(key);
-            else problems.set(key, describePieceRefusal(answer.reason ?? 'invalid_action_output'));
+            const why = describeReturnAcceptance(result);
+            if (why === null) problems.delete(key);
+            else problems.set(key, why);
         });
         return problems;
     };

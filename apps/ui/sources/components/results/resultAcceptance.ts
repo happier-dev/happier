@@ -1,4 +1,5 @@
 import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { TodoAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { t } from '@/text';
 
@@ -16,10 +17,18 @@ export function describeAcceptance({ acceptedBy, actor }: Pick<ArtifactRevisionA
 /**
  * Whether somebody accepted this result, in one line. Null when the Home doesn't say: an older Home, or a row
  * read without it. Only the accepted version counts, so its number is named once the result has another one.
+ * A result of a Task is accepted with its Task, which then says who did.
  */
-export function describeResultAcceptance(row: Pick<ReturnedResultRow, 'artifact' | 'returnedVersion' | 'latestVersion'>): string | null {
+export function describeResultAcceptance(row: Pick<ReturnedResultRow, 'artifact' | 'returnedVersion' | 'latestVersion'>,
+    withTask?: Readonly<{ by: TodoAcceptanceActorV1; accountId: string | null }>): string | null {
     const { artifact, returnedVersion, latestVersion = returnedVersion } = row;
     const acceptedVersions = artifact.isDecrypted ? artifact.acceptedVersions : undefined;
+    if (withTask && !acceptedVersions?.length) {
+        const { by, accountId } = withTask;
+        const own = by.kind === 'person' && by.accountId === accountId;
+        return describeAcceptance({ actor: { kind: by.kind }, ...(own ? { acceptedBy: { bodyVersion: returnedVersion, displayName: null } } : {}) },
+            returnedVersion === latestVersion ? null : returnedVersion);
+    }
     if (acceptedVersions === undefined) return null;
     if (acceptedVersions.length === 0) return t('sessionWork.allResults.notAccepted');
     const accepted = acceptedVersions.reduce((newest, one) => one.bodyVersion > newest.bodyVersion ? one : newest);
