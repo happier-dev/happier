@@ -7,6 +7,7 @@ import { Popover } from '@/components/ui/popover';
 import { HomeWidgetAddPopoverEntry } from '@/components/widgets/add/HomeWidgetAddPopoverEntry';
 import { StagedMoveDockFooter, StagedMoveDockSlotContext, useStagedMoveDockSlot } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
 import { CustomModal } from '@/modal/components/CustomModal';
+import { PageModalPortal } from '@/modal/portal/PageModalPortal';
 import type { CustomModalConfig } from '@/modal/types';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -102,7 +103,9 @@ export const HomeCustomizeBar = React.memo(function HomeCustomizeBar(
         interactionBoundaryRef={props.interactionBoundaryRef}
       />
       {sectionsOpen && phone ? (
-        <CustomModal visible config={sheetConfig} onClose={closeSections} />
+        <PageModalPortal>
+          <CustomModal visible config={sheetConfig} onClose={closeSections} />
+        </PageModalPortal>
       ) : sectionsOpen ? (
         <Popover
           open

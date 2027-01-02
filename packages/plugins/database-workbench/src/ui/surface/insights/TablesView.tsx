@@ -12,6 +12,7 @@ import {
   ContentInset,
   Item,
   ItemGroup,
+  ScrollArea,
   Select,
   Stack,
   Text,
@@ -218,6 +219,8 @@ function TablesCollection(
       model={model}
       anatomy={anatomy}
       presentation="table"
+      // The page scrolls: a list that scrolls itself has no height between the blocks around it.
+      scroll="page"
       collapsedGroups={EMPTY_SET}
       loading={props.loading && props.rows.length === 0}
       empty={
@@ -338,7 +341,7 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
       ? indexObservation.data
       : NO_ROWS;
   return (
-    <Stack gap="xlarge">
+    <ScrollArea><Stack gap="xlarge">
       {tableObservation?.status === 'unavailable' ? <InsightsSetup observation={tableObservation} />
         : tables.status === 'unavailable' ? <>
           <CatalogueReadFailure layout="centered" error={tables.error} refresh={tables.refresh}
@@ -350,6 +353,6 @@ function SchemaHealth(props: Readonly<{ targetKey: string; schema: string; onOpe
       {indexes.status === 'unavailable' ? <CatalogueReadFailure error={indexes.error} refresh={indexes.refresh} />
         : <UnusedIndexes rows={indexRows} paged={indexObservation?.status === 'available' && Boolean(indexes.previousPage || indexes.nextPage)} />}
       <CataloguePagination kind="indexes" previousPage={indexes.previousPage} nextPage={indexes.nextPage} />
-    </Stack>
+    </Stack></ScrollArea>
   );
 }

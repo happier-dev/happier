@@ -24,6 +24,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { CustomModal } from '@/modal/components/CustomModal';
+import { PageModalPortal } from '@/modal/portal/PageModalPortal';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
@@ -79,9 +80,9 @@ export function CommentWalk(props: CommentWalkProps): React.ReactElement | null 
         </View>
         {open > 0 || chosen ? <RoundButton testID="comment-walk:open" size="small" display="secondary" title={t('reviewOneByOne.open')}
             leading={<Icon name="stack" size={ICON_SIZE.xs} color={theme.colors.text.primary} />} onPress={() => setWalk(comments.filter(({ id }) => !answers.sent.has(id)))} /> : null}
-        <CustomModal visible={walk !== null} onClose={close} config={{ id: 'comment-walk', type: 'custom', component: WalkStage,
+        <PageModalPortal><CustomModal visible={walk !== null} onClose={close} config={{ id: 'comment-walk', type: 'custom', component: WalkStage,
             props: { children: walk ? <WalkCards {...props} comments={walk} answers={answers} onAnswers={setAnswers} onClose={close} /> : null },
-            accessibilityLabel: t('reviewOneByOne.comments.title'), chrome: { kind: 'stage', title: t('reviewOneByOne.comments.title'), testID: 'comment-walk:stage' } }} />
+            accessibilityLabel: t('reviewOneByOne.comments.title'), chrome: { kind: 'stage', title: t('reviewOneByOne.comments.title'), testID: 'comment-walk:stage' } }} /></PageModalPortal>
     </View>;
 }
 

@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import type { FlowSheetProps } from '@happier-dev/plugin-ui/components';
 import { CustomModal } from '@/modal/components/CustomModal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { PageModalPortal } from '@/modal/portal/PageModalPortal';
 import { PluginModalCardFooterSlotContext, useOfferedPluginModalCardFooter, usePluginModalCardFooterSlot } from './pluginModalCardFooterSlot';
 
 function FlowBody(props: Readonly<{ children?: React.ReactNode }>) {
@@ -16,7 +17,7 @@ export function PluginFlowSheet(props: FlowSheetProps) {
     // A form in the body that owns its actions has them pinned here; the sheet's own footer stays its author's.
     const slot = usePluginModalCardFooterSlot();
     const offered = useOfferedPluginModalCardFooter(slot);
-    return <PluginModalCardFooterSlotContext.Provider value={props.footer === undefined ? slot.set : null}>
+    return <PageModalPortal><PluginModalCardFooterSlotContext.Provider value={props.footer === undefined ? slot.set : null}>
         <CustomModal visible={props.open} onClose={close} config={{
             id: 'plugin-flow-sheet', type: 'custom', component: FlowBody,
             props: { children: props.children }, accessibilityLabel: props.title, webPlacement: 'top',
@@ -25,5 +26,5 @@ export function PluginFlowSheet(props: FlowSheetProps) {
                 dimensions: { size: 'md' }, phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
                 testID: props.testID },
         }} />
-    </PluginModalCardFooterSlotContext.Provider>;
+    </PluginModalCardFooterSlotContext.Provider></PageModalPortal>;
 }

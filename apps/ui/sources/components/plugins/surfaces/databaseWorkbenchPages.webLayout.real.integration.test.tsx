@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import {
     DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1, DATABASE_ROWS_READ_ACTION_ID_V1,
-    DATABASE_SCHEMAS_LIST_ACTION_ID_V1, DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
+    DATABASE_SCHEMAS_LIST_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
@@ -37,7 +37,7 @@ const RAIL_TABLES = [['customers', '12000'], ['subscriptions', '388000'], ['plan
 const columns = names('column', 18).map(name => ({ name, nativeType: 'text', semanticType: 'text', nullable: true }));
 
 /** A database with more of everything than one screen holds. */
-async function answer({ action }: PluginUiTestkitExecuteActionInput) {
+async function answer({ action, input }: PluginUiTestkitExecuteActionInput) {
     const is = (id: string) => action === databaseActionLocalIdV1(id as never);
     if (is(DATABASE_TARGETS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ targets: [descriptor], completeness: complete });
     if (is(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)) return { ok: true, operation: 'schemas.list', schemas: [{ name: 'public' }], completeness: complete };
@@ -50,6 +50,13 @@ async function answer({ action }: PluginUiTestkitExecuteActionInput) {
         indexes: names('index', 8).map(name => ({ name, unique: false, primary: false, columns: [{ kind: 'column', column: 'column_2' }] })) } });
     if (is(DATABASE_ROWS_READ_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: { columns,
         rows: names('row', 60).map(row => ({ cells: columns.map(column => ({ type: 'text', value: `${row} ${column.name}` })) })), estimate: '60', completeness: complete } });
+    const group = is(DATABASE_STATS_READ_ACTION_ID_V1) ? (input as { request?: { group?: string } }).request?.group : undefined;
+    if (group === 'tables' || group === 'indexes') return projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: {
+        v: 1, observedAtMs: 1_797_000_000_000, engineId: descriptor.engine, scope: { database: 'billing_dev' },
+        intervalBasis: { bindingKey: 'binding', databaseIdentity: 'billing_dev', selectionKey: group },
+        status: 'available', group, coverage: { status: 'complete' }, completeness: complete,
+        data: group === 'tables' ? names('stats', 24).map(name => ({ relation: { schema: 'public', name }, estimatedRows: '40' }))
+            : names('unused', 8).map(name => ({ name, relation: invoices, unique: false, primary: false, constraint: false, scans: '0' })) } });
     if (is(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, completeness: complete,
         observation: { v: 1, sourceRef: { pluginId: 'happier.database', localId: action },
             sourceScope: { machineId: workspace.machineId, serverId: workspace.serverId }, evidenceIdentity: 'observation-a', kind: 'statements',
@@ -97,12 +104,14 @@ const lastWithText = (pattern: RegExp) => withText(pattern).at(-1);
 
 // The room a page has beside the sidebar at 1440×900, and between the phone's bars at 390×844.
 const SIZES = [{ width: 1180, height: 840 }, { width: 390, height: 720 }];
-const PAGES = [
+const PAGES: readonly Readonly<{ page: string; subPath: string; tab?: string; first?: RegExp; last: RegExp }>[] = [
     { page: 'Overview', subPath: 'overview', last: /^table_24$/u },
     { page: 'Structure', subPath: 'structure/public/invoices', last: /^index_8$/u },
     // These already scroll their own rows: the page must not put a second scroller around them.
     { page: 'Browse', subPath: 'data/public/invoices', last: /^row_\d+ column_1$/u },
     { page: 'Findings', subPath: 'insights', tab: 'Findings', first: /^TABLE f_1$/u, last: /^TABLE f_24$/u },
+    { page: 'Tables and indexes', subPath: 'insights', tab: 'Tables and indexes', last: /^stats_24$/u },
+    { page: 'Tables and indexes, indexes', subPath: 'insights', tab: 'Tables and indexes', last: /^unused_8$/u },
 ];
 
 it.each(PAGES.flatMap(page => SIZES.map(size => ({ ...page, ...size }))))('reaches the last row of $page at $width px with one scroll', async ({ page, subPath, tab, first, last, width, height }) => {
