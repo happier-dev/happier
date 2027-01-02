@@ -437,7 +437,7 @@ it.each(([
   if (!allowed) {
     expect(actions).toMatchObject([stopped
       ? { blockId: 'start', reason: 'held_by_person', reasonMessage: expect.stringMatching(/stopped.*resume/i) }
-      : { blockId: 'start', reason: 'execution_run_target_unavailable' }]);
+      : { blockId: 'start', reason: encryptionMode === 'e2ee' ? 'target_not_local' : 'execution_run_target_unavailable' }]);
     expect(manager.listPublic()).toEqual([]);
     expect(native.opens).toEqual([]);
     expect(native.inputs).toEqual([]);
