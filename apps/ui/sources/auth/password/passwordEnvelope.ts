@@ -11,7 +11,7 @@ import {
     type PasswordWrappedRecoverySecretV1,
     type PasswordWrappedRecoverySecretV2,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountSigningSeedV2, derivePasswordEnvelopeAuthKeyV1, derivePasswordEnvelopeWrapKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
@@ -126,8 +126,8 @@ export async function derivePasswordKeys(password: string, kdf: PasswordEnvelope
     let authKey: Uint8Array | undefined;
     try {
         assertPasswordDerivationCurrent(options.signal);
-        wrapKey = await deriveKey(root, 'Happier Password Envelope', ['v1', 'wrap']);
-        authKey = await deriveKey(root, 'Happier Password Envelope', ['v1', 'auth']);
+        wrapKey = await derivePasswordEnvelopeWrapKeyV1(root, deriveKey);
+        authKey = await derivePasswordEnvelopeAuthKeyV1(root, deriveKey);
         assertPasswordDerivationCurrent(options.signal);
         return { wrapKey, authKey };
     } catch (error) {

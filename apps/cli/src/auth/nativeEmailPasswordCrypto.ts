@@ -3,7 +3,7 @@ import tweetnacl from 'tweetnacl';
 import sodiumModule from './passwordSodium.cjs';
 
 import { PasswordEnvelopeKdfV1Schema, PasswordWrappedRecoverySecretV1Schema, PasswordWrappedRecoverySecretV2Schema, PASSWORD_ENVELOPE_KDF_SALT_BYTES_V1, PASSWORD_ENVELOPE_NONCE_BYTES_V1, PASSWORD_ENVELOPE_WRITER_PROFILE_V1, acceptPasswordTextV1, createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountSigningSeedV2, derivePasswordEnvelopeAuthKeyV1, derivePasswordEnvelopeWrapKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import type { PasswordSignInKeyMaterialV1, PasswordWrappedRecoverySecretV2 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -91,8 +91,8 @@ export async function deriveNativeEmailPasswordKeys(input: Readonly<{
       sodium.crypto_pwhash_ALG_ARGON2ID13,
     );
     assertCurrent(input.signal);
-    wrapKey = await deriveKey(root, 'Happier Password Envelope', ['v1', 'wrap']);
-    authKey = await deriveKey(root, 'Happier Password Envelope', ['v1', 'auth']);
+    wrapKey = await derivePasswordEnvelopeWrapKeyV1(root, deriveKey);
+    authKey = await derivePasswordEnvelopeAuthKeyV1(root, deriveKey);
     return { wrapKey, authKey };
   } catch (error) {
     wrapKey?.fill(0);

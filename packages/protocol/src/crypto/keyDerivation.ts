@@ -45,6 +45,18 @@ export function deriveKey(master: Uint8Array, usage: string, path: readonly stri
   return state.key;
 }
 
+const PASSWORD_ENVELOPE_KEY_USAGE_V1 = 'Happier Password Envelope';
+
+type AsyncKeyTreeDerivation = (master: Uint8Array, usage: string, path: string[]) => Promise<Uint8Array>;
+
+export function derivePasswordEnvelopeWrapKeyV1(root: Uint8Array, derive: AsyncKeyTreeDerivation): Promise<Uint8Array> {
+  return derive(root, PASSWORD_ENVELOPE_KEY_USAGE_V1, ['v1', 'wrap']);
+}
+
+export function derivePasswordEnvelopeAuthKeyV1(root: Uint8Array, derive: AsyncKeyTreeDerivation): Promise<Uint8Array> {
+  return derive(root, PASSWORD_ENVELOPE_KEY_USAGE_V1, ['v1', 'auth']);
+}
+
 export const ACCOUNT_SIGNING_KEY_USAGE_V2 = 'Happier Account Signing';
 
 const encryptedDataKeyPurposes = [

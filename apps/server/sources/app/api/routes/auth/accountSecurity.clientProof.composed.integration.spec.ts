@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
@@ -23,7 +24,8 @@ import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifi
 import { enrollAccountPassword, prepareKeyedPlainAccountPasswordEnroll, requestAccountPasswordEnrollmentEmail, fetchAccountSecurity, prepareE2eeAccountPasswordChange, submitAccountPasswordChange } from "../../../../../../ui/sources/sync/api/auth/accountSecurity";
 import { authRoutes } from "./authRoutes";
 import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
-import { deriveNativeEmailPasswordAuthenticationKey } from "../../../../../../cli/src/auth/nativeEmailPasswordCrypto";
+import { deriveNativeEmailPasswordAuthenticationKey, deriveNativeEmailPasswordKeys, openNativeEmailPasswordEnvelope, prepareNativeEmailPasswordCredential } from "../../../../../../cli/src/auth/nativeEmailPasswordCrypto";
+import { derivePasswordKeys, openPasswordEnvelope, sealPasswordEnvelope } from "../../../../../../ui/sources/auth/password/passwordEnvelope";
 import { loginEmailPassword } from "../../../../../../ui/sources/auth/password/loginEmailPassword";
 import { provisionEmailPasswordAccount } from "../../../../../../ui/sources/auth/password/provisionEmailPasswordAccount";
 import { derivePasswordAuthenticationKey, preparePasswordSignInKey } from "../../../../../../ui/sources/auth/password/preparePasswordCredential";
@@ -41,6 +43,93 @@ vi.mock("../../../../../../ui/sources/platform/cryptoRandom", async () =>
     await import("../../../../../../ui/sources/platform/cryptoRandom.node"));
 vi.mock("../../../../../../ui/sources/platform/digest", async () =>
     await import("../../../../../../ui/sources/platform/digest.node"));
+
+vi.mock("node:crypto", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:crypto")>();
+    return { ...actual, randomBytes: vi.fn(actual.randomBytes) };
+});
+
+it("preserves the fixed v1 bytes and opens envelopes across App and CLI", async () => {
+    await installProductionPasswordKdfWorkerBoundary();
+    const password = "a password with spaces 🗝";
+    const kdf = {
+        algorithm: "argon2id13", salt: "AAAAAAAAAAAAAAAAAAAAAA",
+        opsLimit: 3, memLimitBytes: 64 * 1024 * 1024, outputBytes: 32,
+    } as const;
+    // Captured with both original clients at 4cd2da23cb08e8c008ba3c72ef2b0e7fdcdce2bb.
+    const expectedKeyDigest = "25de4027ca24c16482f1f38497312221eec384dd8c083fc872c258ccb1560c5e";
+    const originalAppEnvelope = {
+        v: 1, kdf, accountSigningPublicKey: "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+        cipher: {
+            algorithm: "aes256gcm", nonce: "BwcHBwcHBwcHBwcH",
+            ciphertext: "W3ZjalN6RfUuEWyibCT3YEyAOi7GpB1ukBXDOZpLR99BbMwVrtKIzG-A1NBqs_cw",
+        },
+    };
+    const originalCliEnvelope = {
+        ...originalAppEnvelope,
+        cipher: {
+            algorithm: "aes256gcm", nonce: "CQkJCQkJCQkJCQkJ",
+            ciphertext: "tFzCqQfnccCSg8KoPvJO_S26ByiDIoQBMvpbrPWIU6hY3pDbSs0yxi44I77Lo8cP",
+        },
+    };
+    const secret = new Uint8Array(32).fill(17);
+    const app = await derivePasswordKeys(password, kdf);
+    const cli = await deriveNativeEmailPasswordKeys({ password, kdf });
+    try {
+        const appEnvelope = await sealPasswordEnvelope({
+            secret, kdf, wrapKey: app.wrapKey, nonce: new Uint8Array(12).fill(7),
+        });
+        vi.mocked(randomBytes)
+            .mockImplementationOnce(() => Buffer.alloc(16))
+            .mockImplementationOnce(() => Buffer.alloc(12, 9));
+        const cliCredential = await prepareNativeEmailPasswordCredential({ password, secret });
+        const digest = (keys: typeof app) =>
+            createHash("sha256").update(keys.wrapKey).update(keys.authKey).digest("hex");
+        expect(digest(app)).toBe(expectedKeyDigest);
+        expect(digest(cli)).toBe(expectedKeyDigest);
+        // The original readers opened these exact bytes from the other client.
+        expect(appEnvelope).toEqual(originalAppEnvelope);
+        expect(cliCredential.envelope).toEqual(originalCliEnvelope);
+        expect(cliCredential.authKey === encodePasswordCredentialFieldV1(cli.authKey)).toBe(true);
+        for (const envelope of [originalAppEnvelope, originalCliEnvelope, appEnvelope, cliCredential.envelope]) {
+            const appSecret = await openPasswordEnvelope(envelope, app.wrapKey);
+            try {
+                expect(appSecret.every((byte, index) => byte === secret[index])).toBe(true);
+            } finally {
+                appSecret.fill(0);
+            }
+            const cliSecret = openNativeEmailPasswordEnvelope(envelope, cli.wrapKey);
+            try {
+                expect(cliSecret.every((byte, index) => byte === secret[index])).toBe(true);
+            } finally {
+                cliSecret.fill(0);
+            }
+        }
+
+        const wrongApp = await derivePasswordKeys("a wrong password", kdf);
+        const wrongCli = await deriveNativeEmailPasswordKeys({ password: "a wrong password", kdf });
+        try {
+            await expect(openPasswordEnvelope(originalCliEnvelope, wrongApp.wrapKey))
+                .rejects.toThrow("password_authentication_failed");
+            expect(() => openNativeEmailPasswordEnvelope(originalAppEnvelope, wrongCli.wrapKey))
+                .toThrow("password_authentication_failed");
+        } finally {
+            wrongApp.wrapKey.fill(0);
+            wrongApp.authKey.fill(0);
+            wrongCli.wrapKey.fill(0);
+            wrongCli.authKey.fill(0);
+        }
+    } finally {
+        app.wrapKey.fill(0);
+        app.authKey.fill(0);
+        cli.wrapKey.fill(0);
+        cli.authKey.fill(0);
+        secret.fill(0);
+        vi.mocked(randomBytes).mockReset();
+        vi.unstubAllGlobals();
+    }
+});
+
 
 describe("Account Security real client proof → registered HTTP consumer", () => {
     let harness: LightSqliteHarness;

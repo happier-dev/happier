@@ -123,21 +123,29 @@ it('derives keys using the off-thread worker from the static export base', async
     expect(terminated).toBe(true);
 });
 
-it('terminates a cancelled worker and rejects late key completion', async () => {
+it('wipes a cancelled attempt and its late worker result', async () => {
     let complete: (() => void) | undefined;
+    let postedPassword: Uint8Array | undefined;
     let terminated = false;
+    const lateRoot = rootVector.slice();
     vi.stubGlobal('Worker', class {
         onmessage: ((event: { data: unknown }) => void) | null = null;
         onerror: (() => void) | null = null;
         onmessageerror: (() => void) | null = null;
-        postMessage() { complete = () => this.onmessage?.({ data: { ok: true, key: rootVector.slice() } }); }
+        postMessage(input: { password: Uint8Array }) {
+            postedPassword = input.password;
+            const onmessage = this.onmessage;
+            complete = () => onmessage?.({ data: { ok: true, key: lateRoot } });
+        }
         terminate() { terminated = true; }
     });
-    const { derivePasswordEnvelopeKey } = await import('./derivePasswordEnvelopeKey.web');
     const abort = new AbortController();
-    const operation = derivePasswordEnvelopeKey({ password: 'a password with spaces 🗝', kdf, signal: abort.signal });
+    const operation = derivePasswordKeys('a password with spaces 🗝', kdf, { signal: abort.signal });
+    expect(complete).toBeTypeOf('function');
     abort.abort();
     complete?.();
     await expect(operation).rejects.toMatchObject({ name: 'AbortError' });
     expect(terminated).toBe(true);
+    expect(postedPassword?.every(byte => byte === 0)).toBe(true);
+    expect(lateRoot.every(byte => byte === 0)).toBe(true);
 });

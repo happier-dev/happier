@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import sodiumModule from './passwordSodium.cjs';
 
 import { decodeBase64 } from '@/api/encryption';
 import {
@@ -32,6 +33,48 @@ describe('native email password crypto', () => {
     } finally {
       keys.authKey.fill(0);
       keys.wrapKey.fill(0);
+    }
+  });
+
+  it('wipes the password and Argon2 output when derivation is cancelled', async () => {
+    const sodium = sodiumModule as {
+      ready: Promise<unknown>;
+      crypto_pwhash(
+        outputBytes: number,
+        password: Uint8Array,
+        salt: Uint8Array,
+        opsLimit: number,
+        memLimitBytes: number,
+        algorithm: number,
+      ): Uint8Array;
+    };
+    await sodium.ready;
+    const pwhash = sodium.crypto_pwhash;
+    const abort = new AbortController();
+    let passwordBytes: Uint8Array | undefined;
+    let root: Uint8Array | undefined;
+    const spy = vi.spyOn(sodium, 'crypto_pwhash').mockImplementationOnce((...args) => {
+      passwordBytes = args[1];
+      root = pwhash.call(sodium, ...args);
+      abort.abort();
+      return root;
+    });
+    try {
+      await expect(deriveNativeEmailPasswordKeys({
+        password: 'a password with spaces 🗝',
+        kdf: {
+          algorithm: 'argon2id13',
+          salt: 'AAAAAAAAAAAAAAAAAAAAAA',
+          opsLimit: 3,
+          memLimitBytes: 64 * 1024 * 1024,
+          outputBytes: 32,
+        },
+        signal: abort.signal,
+      })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(passwordBytes?.every(byte => byte === 0)).toBe(true);
+      expect(root?.every(byte => byte === 0)).toBe(true);
+    } finally {
+      spy.mockRestore();
     }
   });
 
