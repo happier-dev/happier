@@ -2111,12 +2111,18 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (signal?.aborted) {
           return { type: 'error', code: 'cancelled', retryable: true };
         }
-        if (code === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE) {
-          const shutdown = spawnErrorDetails.find(detail => detail?.kind === 'launch_error' && detail.code === 'daemon_shutting_down');
-          if (shutdown?.kind === 'launch_error' && sessionId === undefined && (spawnResponse.effectAttempted ?? details.effectAttempted) === false) {
+        if (code === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE || code === 'daemon_shutting_down') {
+          // The creation service can promote the launch detail to the error code.
+          // Preserve the target's no-effect evidence in either form.
+          const refusal = spawnResponse.type === 'error' ? spawnResponse : details;
+          const shutdown = normalizeSpawnSessionErrorDetail(refusal.errorDetail ?? refusal);
+          if (shutdown?.kind === 'launch_error' && shutdown.code === 'daemon_shutting_down'
+            && sessionId === undefined && refusal.effectAttempted === false) {
             return projectSessionSpawnFailure({ errorCode: code, errorMessage: shutdown.message, errorDetail: shutdown,
               effectAttempted: false });
           }
+        }
+        if (code === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE) {
           if (spawnErrorDetails.some(detail => detail?.kind === 'requester_home_unavailable')) {
             return { type: 'error', code: 'target_unavailable', retryable: true };
           }

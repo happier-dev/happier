@@ -5,6 +5,9 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { createDaemonAdmissionDrain, projectSessionSpawnAdmissionRefusal, waitForSessionSpawnAdmission } from '@/daemon/lifecycle/admissionDrain';
+import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -1015,13 +1018,14 @@ it.each([
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', loseReceiverWaitReply: true, lostReply: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', receiverAlreadyBack: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true, recoverShutdown: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', freePeer: true, copyProjectFiles: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', shutdownOutcomeUnproven: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'Home offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
   { count: 1, mode: 'plain', restart: false, stop: true, startupFault: 'reply lost before discovery' },
-] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, copy=$copyProjectFiles, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven)', async ({ count, mode, restart, stop, ...scenario }) => {
+] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, copy=$copyProjectFiles, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven, recover shutdown=$recoverShutdown)', async ({ count, mode, restart, stop, ...scenario }) => {
   await installPoolPublisherFixture();
   const directory = await projectDirectory();
   const runId = randomUUID();
@@ -1032,7 +1036,10 @@ it.each([
   const selectLeadAfterWait = 'selectLeadAfterWait' in scenario;
   const starter = 'starter' in scenario ? scenario.starter : undefined;
   const localReceiver = localRefusal || selectLeadAfterWait || starter !== undefined;
-  const receiver = localReceiver ? machineId : 'pool-worker';
+  const recoverShutdown = 'recoverShutdown' in scenario;
+  const exerciseReceiver = 'startupFault' in scenario && scenario.startupFault === 'worker shutting down'
+    && 'freePeer' in scenario && !copyProjectFiles;
+  const receiver = localReceiver ? machineId : exerciseReceiver ? 'machine' : 'pool-worker';
   const requester = 'workflow-requester';
   const { encryption, prepare, accountSecret } = await createDirectRunKeyFixture(mode, 1, requester);
   const { runCrypto, keyCensus } = await prepare(runId, 3);
@@ -1091,6 +1098,35 @@ it.each([
   let deliveryAttempts = 0;
   let workerFull = localRefusal || starter !== undefined;
   const workers = createStartingMachinePoolWorkers({ machineId: () => receiver, readPressure: () => workerFull ? 'full' : 'room' });
+  const receiverDrain = createDaemonAdmissionDrain();
+  const receivingDaemon = exerciseReceiver ? await (async () => {
+    const controlServer = await import('@/daemon/controlServer');
+    let control: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
+    const listen = vi.spyOn(controlServer, 'startDaemonControlServer').mockImplementation(async options => {
+      control = options;
+      return { port: 43129, stop: async () => {} };
+    });
+    const restoreRequest = vi.mocked(axios.request).getMockImplementation()!;
+    const receiverCredentials: StoredCredentials = {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: requester,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+      })).toString('base64url')}.signature`,
+      encryption: null,
+    };
+    const fixture = await createInstalledProjectAgentDaemonFixture(() => control, 'claude', true, undefined, undefined, {
+      ordinaryAccountSession: true,
+      accountActionCredentials: receiverCredentials,
+      credentials: receiverCredentials,
+      serverId: 'stable-home',
+      serverUrl: 'https://fixture-home.test',
+      admissionDrain: receiverDrain,
+      externalActionAccountId: requester,
+      homeServerIdentityId: 'srv_workflow_shutdown_fixture',
+    });
+    listen.mockRestore();
+    vi.mocked(axios.request).mockImplementation(restoreRequest);
+    return fixture.daemon;
+  })() : undefined;
   const roomAvailable = Promise.withResolvers<void>();
   const receiverRecovered = Promise.withResolvers<void>();
   const releaseLostStartupReply = Promise.withResolvers<void>();
@@ -1214,7 +1250,84 @@ it.each([
     return { sessionId: id };
   };
   const refusals = new Map<string, ReturnType<typeof ActionOperationSnapshotV1Schema.parse>>();
-  const remoteWithNativeReceipt = () => createWorkflowRemoteSessionStartup({
+
+  const shutdownOperations = createHostActionOperationRuntime({ machineId: receiver, resolveAccountId: async () => requester });
+  let retainBeforeRecovery = recoverShutdown;
+  let receiverAvailable = true;
+  let shutdownOperationId: string | undefined;
+  let refusalReply: Awaited<ReturnType<ReturnType<typeof createMachineSessionSpawnRpcHandler>>> | undefined;
+  const stages: Record<string, unknown> = {};
+  let receivingError: unknown;
+  const readAdmission = createWorkflowActionAdmissionReader({ storage: kit, nativeAccountId: requester,
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }) });
+  let shutdownSnapshot: ReturnType<typeof ActionOperationSnapshotV1Schema.parse> | undefined;
+  const observeNativeStartup = async (request: Parameters<NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']>>[0]) => {
+    if (!receivingDaemon) throw new Error('Missing receiving daemon');
+    const receive = createMachineSessionSpawnRpcHandler({ handlers: {
+      spawnSession: options => {
+        if (!recoverShutdown) receiverDrain.beginShutdown();
+        // When the stop is reversible, this request is already in admission
+        // when the daemon makes its final decision.
+        const release = recoverShutdown ? receiverDrain.beginTemporaryDrain() : undefined;
+        const result = receivingDaemon.spawnSession(options);
+        if (release) {
+          receiverDrain.beginShutdown();
+          release();
+        }
+        return result;
+      },
+    } });
+    const direct = createMachineSessionDirectTargetTransport({
+      machineId: receiver,
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+      spawnLifecycleHandler: async (input, context) => {
+        try {
+          refusalReply = await receive(input, context);
+          return refusalReply;
+        } catch (error) {
+          receivingError = String(error);
+          throw error;
+        }
+      },
+    });
+    const deps = createCliActionDeps({
+      credentials, token: credentials.token, sessionId: 'pool-receiver', mode: 'plain', ctx: null,
+      serverId: 'stable-home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://fixture-home.test',
+      sessionSpawnDirectTargetTransport: direct,
+    });
+    const creationKey = request.input.creationKey;
+    // Home supplies the authenticated leaf at delivery. The receiver opens
+    // the same stored Step to recover its launch recipe and target directory.
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-leaf',
+      binding: { serverIdentityId: 'stable-home', accountId: requester, custodianAccountId: requester,
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: receiver, installationId: 'receiver-installation',
+        requestId: creationKey, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain', admittedMachineRole: 'manage',
+        target: { kind: 'machine', machineId: receiver }, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        workflowActionOrigin: { runId, requestId: creationKey, sessionStartLeaf: { invocationId: request.invocationId } },
+        workflowSessionStartAdmission: { publisherMachineId: machineId, requesterOwnsPublisher: true },
+      } });
+    const context = { ...request.context, actionRequestId: creationKey, externalActionExecutionAuthorization: authorization };
+    const admission = await readAdmission({ runId, context });
+    const start = admission && await readWorkflowSessionStartAdmission({ admission, context, openedInput: request.input,
+      machineId: receiver, teamRead: { credentials, serverId: 'stable-home', serverHttpBaseUrl: 'https://fixture-home.test' } });
+    if (!start) throw new Error('The receiver could not open the stored Workflow start');
+    const executor = createActionExecutor({ ...deps,
+      sessionSpawnNewDirectoryApprovalPreflight: async args =>
+        stages.prepare = await deps.sessionSpawnNewDirectoryApprovalPreflight!(args),
+      sessionSpawnNew: async (...args) => stages.spawn = await deps.sessionSpawnNew!(...args),
+    });
+    const { input } = start;
+    return await shutdownOperations.observeExecution({
+      actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input, rpcContext: {}, actionContext: { ...request.context, ...start.context },
+      response: 'admission',
+      onOperation: operation => { shutdownOperationId = operation.operationId; },
+      execute: async operation => stages.execution = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, input, {
+        ...request.context, ...start.context, actionRequestId: creationKey,
+        signal: operation.signal, operationAcceptance: operation.operationAcceptance,
+      }),
+    });
+  };
+  const makeRemoteStartup = () => createWorkflowRemoteSessionStartup({
     cancel: async () => { throw new Error('startup cancellation was unexpected'); },
     accountId: requester,
     dispatch: async request => {
@@ -1255,6 +1368,7 @@ it.each([
         if (!scope) throw new Error('Expected the retried start to request the Project copy');
         expect(admitCopy?.({ accountId: requester, runId, invocationId: request.invocationId, requestId, scope })).toBeDefined();
       }
+      if (refusedForShutdown && exerciseReceiver) return await observeNativeStartup(request);
       const id = refused ? undefined : await remote(request);
       if (id && lostReply) return { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' };
       const shutdownRefusal = async () => {
@@ -1279,7 +1393,13 @@ it.each([
       }));
       return { ok: true, result: { status: 'accepted', machineId: target, operationId } };
     },
-    observe: async ({ operationId }, mode) => {
+    observe: async ({ operationId }, mode, signal) => {
+      if (operationId === shutdownOperationId) {
+        if (!receiverAvailable) return { kind: 'not_found' };
+        return await shutdownOperations.handlers.getV2({ operationId,
+          ...(mode !== 'get' ? { waitForTerminal: true } : {}),
+        }, { signal });
+      }
       const operation = [...refusals.values()].find(record => record.operationId === operationId);
       if (!operation) throw new Error('unknown_fixture_operation');
       return { kind: 'found', operation: mode === 'get'
@@ -1290,6 +1410,19 @@ it.each([
       ...request, credentials, serverId: 'server-1', serverIdentityId: 'stable-home',
     }),
   });
+  const remoteWithNativeReceipt = (): ReturnType<typeof makeRemoteStartup> => {
+    const startup = makeRemoteStartup();
+    return request => startup({ ...request, onObservation: async operation => {
+      await request.onObservation?.(operation);
+      if (operation.operationId === shutdownOperationId && operation.state === 'failed') {
+        shutdownSnapshot = operation;
+        if (retainBeforeRecovery) {
+          retainBeforeRecovery = false;
+          throw new WorkflowRuntimeInterruption();
+        }
+      }
+    } });
+  };
   let failedPreparation = false;
   const prepareTarget = createPrepareSessionSpawnTarget({ credentials }, async () => {
     if (startupFault === 'target preparation offline' && !failedPreparation) {
@@ -1463,6 +1596,16 @@ it.each([
       expect(dispatches.size).toBe(0);
       return;
     }
+    if (recoverShutdown) {
+      await expect(active.settled).resolves.toMatchObject({ error: expect.any(WorkflowRuntimeInterruption) });
+      expect(dispatches.size).toBe(0);
+      expect(startKeys).toHaveLength(1);
+      expect(leaves()[0]?.progress.execution).toMatchObject({
+        kind: 'action', output: { operation: { operationId: shutdownOperationId, state: 'failed' } },
+      });
+      receiverAvailable = false;
+      active = start();
+    }
     if (shutdownOutcomeUnproven) {
       await expect(active.settled).resolves.toMatchObject({ value: { state: 'failed' } });
       expect(leaves()[0]?.progress.reason).toMatchObject({ code: 'daemon_shutting_down' });
@@ -1500,7 +1643,18 @@ it.each([
       }
       receiverRecovered.resolve();
     }
-    await expect(active.settled).resolves.toMatchObject({ value: { state: 'succeeded' } });
+    const terminal = await active.settled;
+    if (exerciseReceiver) {
+      expect(refusalReply, JSON.stringify({ shutdownSnapshot, receivingError, stages, terminal })).toMatchObject({
+        type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
+        errorDetail: { kind: 'launch_error', code: 'daemon_shutting_down' }, effectAttempted: false,
+      });
+      expect(shutdownSnapshot).toMatchObject({
+        state: 'failed', scope: { accountId: requester, machineId: receiver }, requestId: startKeys[0],
+        result: { type: 'error', code: 'spawn_failed', launchError: { code: 'daemon_shutting_down' }, effectAttempted: false },
+      });
+    }
+    expect(terminal).toMatchObject({ value: { state: 'succeeded' } });
     if (receiverAlreadyBack) expect(observers).toHaveLength(2);
     if (freePeer) {
       expect(observers).toHaveLength(1);
