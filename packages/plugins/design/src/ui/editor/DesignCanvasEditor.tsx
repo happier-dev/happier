@@ -216,6 +216,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onDuplicate?(): Promise<void>;
   /** Rename the Work and link it to a Project from the Studio title; absent when the viewer cannot edit. */
   place?: DesignWorkPlacement;
+  fontActions?: Pick<Parameters<typeof DesignFontControlsProvider>[0], 'add' | 'readSystemFonts'>;
   keepImproving?: Readonly<{
     initialFrameId?: string;
     setup(frameId: string): DesignImproveSetup;
@@ -1833,8 +1834,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     />
   );
   const inspectorBody = (
-    <DesignFontControlsProvider fonts={props.fonts} add={editable ? props.place?.addFont : undefined}
-      readSystemFonts={editable ? props.place?.readSystemFonts : undefined}>
+    <DesignFontControlsProvider fonts={props.fonts} add={editable ? props.fontActions?.add : undefined}
+      readSystemFonts={editable ? props.fontActions?.readSystemFonts : undefined}>
     <InspectorBody
       title={props.title}
       onAddDarkMode={props.place?.onAddDarkMode}

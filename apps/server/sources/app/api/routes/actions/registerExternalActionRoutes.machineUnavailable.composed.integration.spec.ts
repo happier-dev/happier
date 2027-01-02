@@ -328,6 +328,13 @@ it('lets the App draw a repository Design again when the same Full Use share is 
 
 it.each([
     { localId: 'repo/read', actionInput: {} },
+    { localId: 'styles/read', actionInput: {
+        repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} }, frameId: 'frame', frameRevision: 1,
+        viewportId: 'desktop', modeId: 'default', nodeIds: ['headline'], properties: ['color'],
+    } },
+    { localId: 'fonts/add', actionInput: {
+        repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} }, family: 'Playfair Display',
+    } },
     { localId: 'repo/save', actionInput: {
         repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} }, pages: { roots: [], nodes: {} },
     } },

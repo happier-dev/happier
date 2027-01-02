@@ -43,7 +43,7 @@ import { describeDesignLibraryAudience, type DesignLibraryContents, type DesignL
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
-import { DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
+import { DesignRepoAddImageResultSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import { designCommentPerson, isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions, readDesignDiscussionMessages,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentProjection.js';
 import { DesignProposalCreateInputSchema, DesignProposalDecisionResultSchema, DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
@@ -2391,14 +2391,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
     if (result.includesCopiedMedia === true || [...collectEditableDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
       // The write landed. Keep the visible scene until its media can be read.
-      const read = async () => {
-        const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
-        if (stopped()) return;
-        const previous = hasLayerHistory ? next : committed;
-        const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
-        installRepoWork(current, { accepted: matches ? basis : undefined, previous });
-        if (matches) acceptRepoSave(basis, result.workspaceFileWrite, current.diagnostics);
-      };
+      const read = () => reopenSavedRepo(checkout.ref, basis, result.workspaceFileWrite, hasLayerHistory ? next : undefined);
       if (keepReopen) keepReopen(read);
       else await read();
     } else {
@@ -2407,6 +2400,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       committed = next;
     }
     return !stopped();
+  }
+
+  async function reopenSavedRepo(ref: DesignRepoRef, basis: DesignRepoSaveBasis, workspaceFileWrite: unknown,
+    previous?: DesignWorkV1) {
+    const current = await readRepoDesignEditor(input.executeAction, ref, input.signal);
+    if (stopped()) return;
+    const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
+    installRepoWork(current, { accepted: matches ? basis : undefined, previous: previous ?? committed });
+    if (matches) acceptRepoSave(basis, workspaceFileWrite, current.diagnostics);
   }
 
   function markPendingCheckoutOverlaps(checkout: NonNullable<typeof repo>, next: DesignWorkV1, acceptedFrameId?: string) {
@@ -3819,14 +3821,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               : { projectKey: null }),
             onDuplicate: reportOperation(duplicateWork, say('plugins.design.ui.thisDesignCouldNotBeDuplicated', 'This design could not be duplicated.')),
             ...(input.copyToRepo ? { onCopyToRepo: reportOperation(startCopyToRepo, say('plugins.design.ui.theProjectsCouldNotBe', 'The Projects could not be opened.')) } : {}),
-            ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont,
-              ...(input.readProjectLibrary ? { readSystemFonts } : {}),
-            } : {}),
+            ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports } } : {}),
             ...(canWrite() && designThemeModesWithDark(displayWork) ? { onAddDarkMode: addDarkMode } : {}),
             ...(input.sessionId || input.hostApi?.selectActionInput && input.hostApi.openNewSession ? { panel: {
               frames: designPanelFrames(work), listEngines: listPanelEngines, start: startPanel,
               ...(input.sessionId ? { watchReconnect: watchPanelReconnect } : { choosePlacement: choosePanelPlacement }),
             } } : {}),
+          } } : {})}
+          {...(editable() && canWrite() ? { fontActions: { add: addFont,
+            ...(artifact && input.readProjectLibrary ? { readSystemFonts } : {}),
           } } : {})}
           built={builtSource?.controls(input.onImplement && editable() && canWrite() ? implementFrame : undefined, !input.repoHistoryOnly && !editable(),
             artifact && canEdit && (!input.readOnly || input.repoHistoryOnly) && canWrite() ? {
@@ -4373,20 +4376,40 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** Add the family, reopen the Work with its own faces, then edit the chosen layer. */
   function addFont(family: string, onAdded: () => void, system?: DesignSystemFontSource) {
+    const added = () => {
+      if (stopped()) return;
+      input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this design.', { family }));
+      onAdded();
+    };
+    const checkout = repo;
+    if (checkout) {
+      void enqueue(async (_snapshot, refuse, _retrying, keepReopen) => {
+        const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, {
+          ref: checkout.ref, repoSaveBasis: checkout.basis, family,
+        }, { ...options, externalActionTarget: { kind: 'machine', machineId: checkout.ref.machineId } });
+        if (stopped() || awaitingApproval(result, 'font', refuse)) return;
+        const { repoSaveBasis: basis, workspaceFileWrite } = DesignRepoAddImageResultSchema.parse(result);
+        acceptRepoSave(basis, workspaceFileWrite);
+        const read = async () => {
+          await reopenSavedRepo(checkout.ref, basis, workspaceFileWrite);
+          added();
+        };
+        keepReopen(read);
+        await read();
+      });
+      return;
+    }
     void enqueueReopeningMutation(async refuse => {
       const { ref, revision } = artifactBasis();
       const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, {
         artifactId: ref.artifactId, expectedRevision: revision, family, ...(system ? { system } : {}),
       }, options);
       if (awaitingApproval(result, 'font', refuse)) {
-        if (!repo) await reopen();
+        await reopen();
         return;
       }
       return { result };
-    }, () => {
-      input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this design.', { family }));
-      onAdded();
-    }, ({ result }) => reopen(undefined, readRevision(result), 'own-write'));
+    }, added, ({ result }) => reopen(undefined, readRevision(result), 'own-write'));
   }
 
   async function chooseRepoFolderImport(signal: AbortSignal) {

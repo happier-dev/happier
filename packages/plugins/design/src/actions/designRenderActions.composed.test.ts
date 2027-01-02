@@ -73,6 +73,27 @@ it('captures one exact repo Work scene and preserves checkout and stale-frame re
     expect(effects.persist).toHaveBeenCalledTimes(1);
 });
 
+it('reads computed styles from an exact checkout and preserves a checkout refusal', async () => {
+    const effects = renderFixture();
+    const nodeId = frame.layerTree.roots[0]!;
+    const observation = { nodes: [{ nodeId, bounds: { x: 0, y: 1, width: 10, height: 10 }, properties: { color: 'rgb(20, 20, 20)' } }],
+        missingNodeIds: [], unsupportedProperties: [], unavailableFonts: [] };
+    effects.render.mockResolvedValueOnce({ ok: true, observations: [{ kind: 'styles', observation }] });
+    const input = { ...repoTarget, nodeIds: [nodeId], properties: ['color'] };
+    await expect(runDesignRenderAction(ids.stylesRead, input, effects)).resolves.toMatchObject({
+        ...target, observation, placement: 'daemon',
+    });
+    expect(effects.openRepo).toHaveBeenCalledWith(ref, repoSaveBasis);
+    expect(effects.render.mock.calls[0]?.[0][0]?.operation).toEqual({ kind: 'styles', nodeIds: [nodeId], properties: ['color'] });
+
+    const refusal = new PluginError({ code: 'access_denied', message: 'Checkout access denied' });
+    effects.openRepo.mockRejectedValueOnce(refusal);
+    const otherCheckout = { ...ref, workspaceId: 'other-checkout' };
+    await expect(runDesignRenderAction(ids.stylesRead, { ...input, ref: otherCheckout }, effects)).rejects.toBe(refusal);
+    expect(effects.openRepo).toHaveBeenLastCalledWith(otherCheckout, repoSaveBasis);
+    expect(effects.render).toHaveBeenCalledTimes(1);
+});
+
 it('refuses inline output through the published Screenshot input before any render', async () => {
     const effects = renderFixture();
     await expect(runDesignRenderAction(ids.screenshot, { ...repoTarget, destination: 'inline' }, effects))

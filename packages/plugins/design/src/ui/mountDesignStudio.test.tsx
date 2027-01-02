@@ -13,9 +13,9 @@ import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_S
 import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectPagesListOutputV1Schema, REGISTRY_UPDATES_CHECK_ACTION_ID_V1, REGISTRY_SOURCE_CREATE_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
-import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import type { ArtifactReviewAnchorV1, PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+import type { ArtifactReviewAnchorV1, PluginHostedWebArtifactBinaryOperationV1, PluginUiActionExecutionOptions, PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { configuration } from '../../../../../apps/cli/src/configuration';
@@ -71,7 +71,7 @@ type StudioScenario = Readonly<{
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string, signal?: AbortSignal) => string | Promise<string>;
   watchCurrentUiAction?: PluginUiHostApi['watchCurrentUiAction'];
-  workAction?: (id: string, input: unknown, options?: { file?: Blob }) => Promise<unknown>;
+  workAction?: (id: string, input: unknown, options?: { file?: Blob; externalActionTarget?: PluginUiActionExecutionOptions['externalActionTarget'] }) => Promise<unknown>;
   actionFileUploads?: true;
   presentActionFailure?: NonNullable<PluginUiHostApi['presentActionFailure']>;
   artifactUpload?: {
@@ -127,7 +127,7 @@ function checkoutEnvironment(checkout: NonNullable<Awaited<ReturnType<typeof ope
     readTransfer: input => transfers.read(context, input),
     closeTransfer: input => transfers.close(context, input),
     async admitCheckout({ workspaceId, machineId }) {
-      if (workspaceId !== REPO.workspaceId || machineId !== REPO.machineId) throw new Error('Another checkout was requested');
+      if (workspaceId !== REPO.workspaceId || machineId !== REPO.machineId) return undefined;
       return transfers.open({ context, signal: new AbortController().signal,
         retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()), open: async () => checkout });
     },
@@ -199,7 +199,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     async (
       id: string,
       input: { artifactId?: string; revision?: ArtifactRevisionV1; ref?: { artifactId: string } },
-      options?: { file?: Blob },
+      options?: Parameters<NonNullable<StudioScenario['workAction']>>[2],
     ) => {
       if (id === 'projects.list')
         return {
@@ -1069,6 +1069,93 @@ function repoWork(text: string, frameRevision: number, extraMarkup = '') {
   };
   return work;
 }
+
+it('adds and applies a checkout font through Typography', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-font-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  const work = repoWork('Pricing', 1);
+  work.frames[FRAME]!.layerTree = importDesignHtml('<p data-node-id="headline" data-name="Headline" style="font-family: system-ui, sans-serif">Pricing</p>', {
+    repo: { issue: () => {}, frameStyles: () => {} },
+  });
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout design', work });
+  const { repoSaveBasis } = await openDesignRepoWork(checkout, REPO, { includeAssets: 'scene' });
+
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const fontUrl = 'https://fonts.gstatic.com/s/example/latin.woff2';
+  const face = Uint8Array.of(119, 79, 70, 50);
+  const family = 'Playfair Display';
+  const request = vi.fn(async ({ url }: { url: string }) => ({
+    status: 200, headers: {}, body: url === fontUrl ? face : new TextEncoder()
+      .encode(`@font-face { font-family: '${family}'; src: url(${fontUrl}) format('woff2'); }`),
+  }));
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: checkoutEnvironment(checkout),
+    http: createPluginHttpFixture({ request }),
+  } });
+  const invokeDaemon = (id: string, value: JsonValue) => daemon.invokeAction(id, value, {
+    surface: 'plugin', requesterAccount: { accountId: accountScope.accountId },
+  });
+  const actions = { async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    expect(options?.machineId).toBe(REPO.machineId);
+    return invokeDaemon(id.localId, value);
+  } } as ActionsService;
+  const storage = { account: { kv: { async get() { return null; } } } } as unknown as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  let acceptLayerWrite!: (result: Promise<unknown>) => void;
+  const layerWrite = new Promise<unknown>(resolve => { acceptLayerWrite = resolve; });
+  const workAction: NonNullable<StudioScenario['workAction']> = (id, value, options) => {
+    if (id === DESIGN_ACTION_IDS.fontsAdd) {
+      expect(value).toEqual({ ref: REPO, repoSaveBasis, family });
+      expect(options?.externalActionTarget).toEqual({ kind: 'machine', machineId: REPO.machineId });
+      return invokeDaemon(id, value as JsonValue);
+    }
+    const result = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+    if (id === DESIGN_ACTION_IDS.edit) acceptLayerWrite(result);
+    return result;
+  };
+  await expect(invokeDaemon(DESIGN_ACTION_IDS.fontsAdd, {
+    ref: { ...REPO, workspaceId: 'another-checkout' }, repoSaveBasis, family,
+  })).rejects.toMatchObject({ code: 'source_unavailable' });
+  expect(request).not.toHaveBeenCalled();
+
+  const studio = await mountStudio({ subPath: REPO_PATH, workAction });
+  const layer = await vi.waitFor(() => {
+    const row = [...studio.root.querySelectorAll<HTMLElement>('[role=treeitem]')].find(item => item.textContent?.includes('Headline'));
+    expect(row).toBeDefined();
+    return row!;
+  });
+  await act(async () => layer.click());
+  await act(async () => button(studio.root, 'Font: system-ui').click());
+  const picker = studio.root.querySelector('[role=dialog][aria-label=Font]')!;
+  expect(picker).not.toBeNull();
+  await typeInto(picker.querySelector<HTMLInputElement>('[aria-label="Search fonts"]')!, family);
+  const choose = [...picker.querySelectorAll<HTMLButtonElement>('[role=option]')]
+    .find(row => row.querySelector('.t')?.textContent === family);
+  expect(choose).toBeDefined();
+  await act(async () => {
+    choose!.click();
+    await expect(layerWrite).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+  });
+
+  const path = join(directory, REPO.path);
+  const manifest = decodeDesignRepoManifest(await readFile(path)).value;
+  expect(manifest.fontFaces).toMatchObject([{ family }]);
+  const file = manifest.assets[manifest.fontFaces[0]!.assetId]!.file;
+  expect([...await readFile(join(dirname(path), file))]).toEqual([...face]);
+  const html = await readFile(join(dirname(path), manifest.frames[FRAME]!.file), 'utf8');
+  expect(html).toContain(family);
+  expect(repoHeadline(studio.root).style.fontFamily).toContain(family);
+  await studio.unmount();
+  const reopened = await mountStudio({ subPath: REPO_PATH, workAction });
+  expect(repoHeadline(reopened.root).style.fontFamily).toContain(family);
+});
 
 function repoOpen(work: ReturnType<typeof repoWork>, hash: string, diagnostics: readonly unknown[] = []) {
   const title = 'Pricing from Git';

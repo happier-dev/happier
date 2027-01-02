@@ -41,8 +41,8 @@ const captureInput = z.union([artifactInput.extend({
         || (input.format !== 'pdf' && input.filledValues === undefined));
 export type DesignPdfPage = z.output<typeof pdfPage>;
 export type RepoRenderTarget = z.output<typeof repoInput>;
-const stylesInput = artifactInput.extend({
-    nodeIds: z.array(designId), properties: RenderStyleObservationV1Schema.shape.properties });
+const stylesFields = { nodeIds: z.array(designId), properties: RenderStyleObservationV1Schema.shape.properties };
+const stylesInput = z.union([artifactInput.extend(stylesFields), repoInput.extend(stylesFields)]);
 
 function artifactTarget({ clientId, ref: { serverId, artifactId }, revision, frameId, frameRevision, viewportId, modeId }: z.output<typeof artifactInput>) {
     const target: RenderTargetV1 = { ref: { serverId, artifactId }, revision, frameId, frameRevision, viewportId, modeId };
@@ -61,7 +61,7 @@ export const renderInput = {
             ? { kind: 'pdf' } as const : { kind: 'screenshot', ...(draftScene ? { draftScene } : {}) } as const };
     }),
     [DESIGN_ACTION_IDS.stylesRead]: stylesInput.transform(({ nodeIds, properties, ...target }) =>
-        ({ ...artifactTarget(target), operation: { kind: 'styles', nodeIds, properties } as const })),
+        ({ ...workTarget(target), operation: { kind: 'styles', nodeIds, properties } as const })),
     [DESIGN_ACTION_IDS.lint]: lintInput.transform(({ scale, filledValues, ...target }) =>
         ({ ...workTarget(target), scale, filledValues, operation: { kind: 'lint/geometry' } as const })),
 } satisfies Record<RenderActionId, z.ZodType>;
@@ -71,7 +71,7 @@ function declaration(title: PluginActionDeclaration['title'], cli: string[], inp
         title, cli: { path: ['design', ...cli] }, execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
         readOnly: true, dangerLevel: 'safe', returnsContent: 'none',
-        ...(input === stylesInput ? {} : { hostAccess: [designCheckoutAccess.id] }),
+        hostAccess: [designCheckoutAccess.id],
         inputSchema: designActionJsonSchema(input),
         run() {
             throw new PluginError({ code: 'design_renderer_unavailable', message: 'The Design renderer is unavailable on this host.' });
