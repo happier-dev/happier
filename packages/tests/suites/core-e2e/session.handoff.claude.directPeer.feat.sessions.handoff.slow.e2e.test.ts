@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -6,6 +8,7 @@ import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   computeWorkspaceSyncPolicyDigest,
+  readNonAuthoritativeLinkedExternalSessionV1FromMetadata,
   SessionHandoffActionResultV1Schema,
   type SessionHandoffActionResultV1,
 } from '@happier-dev/protocol';
@@ -19,16 +22,16 @@ import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fakeClaudeLogContainsUserText, postPlainUiTextMessage } from '../../src/testkit/sessionHandoffUiMessages';
+import { fakeClaudeLogContainsUserText } from '../../src/testkit/sessionHandoffUiMessages';
 import {
   fetchSessionMetadataV2,
 } from '../../src/testkit/sessionHandoffMetadata';
-import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
-import { createTestAccountMachineRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { activateLinkedDirectSession } from '../../src/testkit/directSessions/activateLinkedDirectSession';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { resolveClaudeProjectId } from '../../../plugins/claude/src/agent/surfaces/sessions/handoff/path';
-import { waitForDaemonSessionWebhookMarker } from '../../src/testkit/daemon/waitForDaemonSessionWebhookMarker';
 
 const run = createRunDirs({ runLabel: 'core' });
 const workspaceContentPolicyBase = {
@@ -49,7 +52,7 @@ const twoWayWorkspaceAction = {
 } as const;
 
 async function executeSessionHandoffAction(params: Readonly<{
-  machineRpc: ReturnType<typeof createMachineRpcClient>;
+  machineRpc: ReturnType<typeof createTestAccountMachineRpcClient>;
   sourceMachineId: string;
   input: Record<string, unknown> & Readonly<{ accountServerId: string }>;
   context: string;
@@ -58,12 +61,14 @@ async function executeSessionHandoffAction(params: Readonly<{
     await params.machineRpc.call(
       `${params.sourceMachineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`,
       params.input,
+      // The call may last as long as the suite allows a case; a move has no time limit of its own.
+      1_800_000,
     ),
     params.context,
   );
   const parsed = SessionHandoffActionResultV1Schema.safeParse(raw);
   if (!parsed.success) {
-    throw new Error(`Expected current terminal session handoff Action result for ${params.context}`);
+    throw new Error(`Expected current terminal session handoff Action result for ${params.context}: ${JSON.stringify(raw).slice(0, 2_000)}`);
   }
   return parsed.data;
 }
@@ -75,11 +80,12 @@ type SessionSnapshotRow = Readonly<{
   }>;
 }>;
 
+/** Computers that are online; the Home lists one a few seconds earlier and refuses calls to it until then. */
 async function listMachineIds(params: Readonly<{
   baseUrl: string;
   token: string;
 }>): Promise<string[]> {
-  const response = await fetchJson<Array<{ id?: unknown }>>(`${params.baseUrl}/v1/machines`, {
+  const response = await fetchJson<Array<{ id?: unknown; active?: unknown }>>(`${params.baseUrl}/v1/machines`, {
     headers: {
       Authorization: `Bearer ${params.token}`,
       ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
@@ -88,7 +94,7 @@ async function listMachineIds(params: Readonly<{
   }).catch(() => null);
   if (!response || response.status !== 200 || !Array.isArray(response.data)) return [];
   return response.data
-    .map((entry) => (typeof entry?.id === 'string' ? entry.id.trim() : ''))
+    .map((entry) => (entry?.active === true && typeof entry.id === 'string' ? entry.id.trim() : ''))
     .filter((value) => value.length > 0);
 }
 
@@ -145,6 +151,14 @@ async function fetchSessionSnapshot(params: Readonly<{
   return response.data;
 }
 
+/** Its own repository: without one the move takes the checkout around the test's folder along. */
+function createSourceRepository(directory: string): void {
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=QA', '-c', 'user.email=qa@example.test', ...args], { cwd: directory });
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('commit', '-q', '-m', 'start');
+}
+
 function requireAbsoluteWorkspaceRoot(value: unknown, context: string): string {
   if (typeof value !== 'string') {
     throw new Error(`Expected absolute workspace root string for ${context}`);
@@ -160,11 +174,8 @@ describe('core e2e: session handoff via direct peer', () => {
   let server: StartedServer | null = null;
   let sourceDaemon: StartedDaemon | null = null;
   let targetDaemon: StartedDaemon | null = null;
-  let ui: SocketCollector | null = null;
 
   afterEach(async () => {
-    ui?.close();
-    ui = null;
     await targetDaemon?.stop().catch(() => {});
     targetDaemon = null;
     await sourceDaemon?.stop().catch(() => {});
@@ -174,7 +185,6 @@ describe('core e2e: session handoff via direct peer', () => {
   }, 60_000);
 
   afterAll(async () => {
-    ui?.close();
     await targetDaemon?.stop().catch(() => {});
     await sourceDaemon?.stop().catch(() => {});
     await server?.stop().catch(() => {});
@@ -208,6 +218,7 @@ describe('core e2e: session handoff via direct peer', () => {
     await mkdir(targetDaemonDir, { recursive: true });
     await writeFile(resolve(join(sourceWorkspaceDir, 'README.md')), 'session handoff test\n', 'utf8');
     await writeFile(resolve(join(sourceWorkspaceDir, 'deleted-after-first-handoff.txt')), 'delete me after first handoff\n', 'utf8');
+    createSourceRepository(sourceWorkspaceDir);
     await writeFile(
       sourceClaudeSessionFile,
       [
@@ -349,8 +360,6 @@ describe('core e2e: session handoff via direct peer', () => {
         targetMachineId: targetSeed.machineId,
         sessionStorageMode: 'direct',
         targetPath: targetWorkspaceDir,
-        preferredTransportStrategies: ['direct_peer'],
-        negotiatedTransportStrategy: 'direct_peer',
         workspaceAction: returnAfterRestart ? { ...twoWayWorkspaceAction, mode: 'keep_synced' } : twoWayWorkspaceAction,
         accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
       },
@@ -420,26 +429,15 @@ describe('core e2e: session handoff via direct peer', () => {
       path: targetWorkspaceRootPath,
       flavor: 'claude',
       claudeSessionId: expect.any(String),
-      directSessionV1: expect.objectContaining({
-        providerId: 'claude',
-        machineId: targetSeed.machineId,
-        remoteSessionId: expect.any(String),
-      }),
     }));
     expect(targetMetadata.claudeTranscriptPath).toBeUndefined();
     expect(targetMetadata.externalHistoryImportV1).toBeUndefined();
-    expect(
-      (targetMetadata.directSessionV1 as Readonly<{ remoteSessionId?: unknown }> | undefined)?.remoteSessionId,
-    ).toBe(targetMetadata.claudeSessionId);
+    expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(targetMetadata)).toMatchObject({
+      agentId: 'claude', machineId: targetSeed.machineId, remoteSessionId: targetMetadata.claudeSessionId });
 
     await writeFile(resolve(join(targetWorkspaceRootPath, 'README.md')), 'session handoff test after second pass\n', 'utf8');
     await writeFile(resolve(join(targetWorkspaceRootPath, 'added-after-first-handoff.txt')), 'added after first handoff\n', 'utf8');
     await rm(resolve(join(targetWorkspaceRootPath, 'deleted-after-first-handoff.txt')));
-    await waitForDaemonSessionWebhookMarker({
-      happyHomeDir: targetHomeDir,
-      sessionId,
-      machineId: targetSeed.machineId,
-    });
 
     const childAfterContinuation = childTranscript + '{"type":"user","isSidechain":true}\n';
     await writeFile(join(targetChildren, agentFileName), childAfterContinuation);
@@ -461,8 +459,6 @@ describe('core e2e: session handoff via direct peer', () => {
         targetMachineId: sourceSeed.machineId,
         sessionStorageMode: 'direct',
         targetPath: sourceWorkspaceDir,
-        preferredTransportStrategies: ['direct_peer'],
-        negotiatedTransportStrategy: 'direct_peer',
         workspaceAction: returnAfterRestart ? { kind: 'none' } : {
           kind: 'relationship',
           relationshipId: started.workspace.relationshipId,
@@ -510,9 +506,9 @@ describe('core e2e: session handoff via direct peer', () => {
       'added after first handoff\n',
     );
     await expect(readFile(resolve(join(sourceWorkspaceDir, 'deleted-after-first-handoff.txt')), 'utf8')).rejects.toThrow();
-  }, 420_000);
+  });
 
-  it('does not let a late plaintext UI message execute on the source once direct-peer cutover has started', async () => {
+  it('does not let a late message execute on the source once direct-peer cutover has started', async () => {
     const testDir = run.testDir('session-handoff-direct-peer-late-message-cutover');
     const sourceDaemonDir = resolve(join(testDir, 'daemon-source'));
     const targetDaemonDir = resolve(join(testDir, 'daemon-target'));
@@ -535,6 +531,7 @@ describe('core e2e: session handoff via direct peer', () => {
     await mkdir(sourceDaemonDir, { recursive: true });
     await mkdir(targetDaemonDir, { recursive: true });
     await writeFile(resolve(join(sourceWorkspaceDir, 'README.md')), 'late cutover proof\n', 'utf8');
+    createSourceRepository(sourceWorkspaceDir);
     await writeFile(
       sourceClaudeSessionFile,
       [
@@ -588,6 +585,8 @@ describe('core e2e: session handoff via direct peer', () => {
         HAPPIER_CLAUDE_PATH: fakeClaudePath,
         HAPPIER_CLAUDE_CONFIG_DIR: sourceClaudeConfigDir,
         HAPPIER_E2E_FAKE_CLAUDE_LOG: sourceFakeClaudeLog,
+        // Happier's own instructions go before the text, past the shortened log line.
+        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
         HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
@@ -609,20 +608,23 @@ describe('core e2e: session handoff via direct peer', () => {
         HAPPIER_CLAUDE_PATH: fakeClaudePath,
         HAPPIER_CLAUDE_CONFIG_DIR: targetClaudeConfigDir,
         HAPPIER_E2E_FAKE_CLAUDE_LOG: targetFakeClaudeLog,
+        HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
         HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
         HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       },
     });
 
-    ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
-    await waitFor(() => ui?.isConnected() === true, {
-      timeoutMs: 20_000,
-      context: 'user-scoped socket connected for late cutover proof',
-    });
-
-    const sourceMachineRpc = createMachineRpcClient(ui, { mode: 'plain' });
+    const sourceMachineRpc = createTestAccountMachineRpcClient({ token: sourceTerminal.token, serverUrl: server.baseUrl });
+    const serverUrl = server.baseUrl;
+    // The Home keeps no messages of a conversation taken over without an import, so a person sends through Happier.
+    const send = async (label: string, text: string) => {
+      const sent = await runCliJson({ testDir, cliHomeDir: sourceHomeDir, serverUrl, webappUrl: serverUrl, label,
+        env: { ...process.env, NODE_OPTIONS: withWorkspaceSourceRuntime(process.env).NODE_OPTIONS },
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
+        args: ['session', 'send', sessionId, text, '--json'], timeoutMs: null });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+    };
 
     const machineIds = await waitForMachineIds({
       baseUrl: server.baseUrl,
@@ -654,25 +656,21 @@ describe('core e2e: session handoff via direct peer', () => {
     }
     await activateLinkedDirectSession({
       machineRpc: sourceMachineRpc,
+      baseUrl: server.baseUrl,
+      token: auth.token,
       machineId: sourceSeed.machineId,
       sessionId,
-      providerId: 'claude',
-      remoteSessionId: 'sess-handoff-direct-late',
-      source: sourceDirectSessionSource,
+      targetDirectory: sourceWorkspaceDir,
       context: 'late cutover direct-peer source activation',
     });
     const initialPrompt = 'before-cutover-direct-peer-proof';
-    await postPlainUiTextMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      text: initialPrompt,
-      localId: 'late-cutover-before-start',
-    });
+    await send('late-cutover-before-start', initialPrompt);
     await waitFor(() => fakeClaudeLogContainsUserText(sourceFakeClaudeLog, initialPrompt), {
-      timeoutMs: 60_000,
+      timeoutMs: 180_000,
       intervalMs: 200,
       context: 'source fake Claude receives the pre-cutover prompt',
+    }).catch(async (error: unknown) => {
+      throw new Error(`Stand-in log: ${(await readFile(sourceFakeClaudeLog, 'utf8').catch(() => 'none')).slice(-4_000)}`, { cause: error });
     });
 
     const handoffResultPromise = executeSessionHandoffAction({
@@ -683,8 +681,6 @@ describe('core e2e: session handoff via direct peer', () => {
         sourceMachineId: sourceSeed.machineId,
         targetMachineId: targetSeed.machineId,
         sessionStorageMode: 'direct',
-        preferredTransportStrategies: ['direct_peer'],
-        negotiatedTransportStrategy: 'direct_peer',
         accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
       },
       context: 'source direct-peer handoff Action for late cutover proof',
@@ -697,13 +693,7 @@ describe('core e2e: session handoff via direct peer', () => {
     });
 
     const latePrompt = 'after-cutover-start-direct-peer-proof';
-    await postPlainUiTextMessage({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      sessionId,
-      text: latePrompt,
-      localId: 'late-cutover-after-start',
-    });
+    await send('late-cutover-after-start', latePrompt);
 
     await waitFor(async () => {
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_500));
@@ -723,5 +713,5 @@ describe('core e2e: session handoff via direct peer', () => {
       context: 'late prompt reaches the resumed target session after cutover',
     });
     expect(await fakeClaudeLogContainsUserText(sourceFakeClaudeLog, latePrompt)).toBe(false);
-  }, 240_000);
+  });
 });

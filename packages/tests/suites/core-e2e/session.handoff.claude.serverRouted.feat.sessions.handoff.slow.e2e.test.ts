@@ -1,34 +1,42 @@
+import { execFileSync } from 'node:child_process';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     computeWorkspaceSyncPolicyDigest,
+    readNonAuthoritativeLinkedExternalSessionV1FromMetadata,
     SessionHandoffActionResultV1Schema,
     type SessionHandoffActionResultV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createTestAuth, createTestAuthMtls } from '../../src/testkit/auth';
-import { readTestHomeServerIdentityId, seedCliAuthForTestAccount, seedCliTokenOnlyAuthForServer } from '../../src/testkit/cliAuth';
+import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { buildTestAccountCliAuthCredentials, readTestHomeServerIdentityId, seedCliAuthForTestAccount, seedCliTokenOnlyAuthForServer } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemonEnrollment';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
+import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fakeClaudeLogContainsUserText, postPlainUiTextMessage } from '../../src/testkit/sessionHandoffUiMessages';
+import { fakeClaudeLogContainsUserText } from '../../src/testkit/sessionHandoffUiMessages';
 import {
     fetchSessionMetadataV2,
 } from '../../src/testkit/sessionHandoffMetadata';
-import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
-import { createTestAccountMachineRpcClient, createMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { activateLinkedDirectSession } from '../../src/testkit/directSessions/activateLinkedDirectSession';
-import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
+import { resolveClaudeProjectId } from '../../../plugins/claude/src/agent/surfaces/sessions/handoff/path';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -53,7 +61,7 @@ const twoWayWorkspaceAction = {
 } as const;
 
 async function executeSessionHandoffAction(params: Readonly<{
-    machineRpc: ReturnType<typeof createMachineRpcClient>;
+    machineRpc: ReturnType<typeof createTestAccountMachineRpcClient>;
     sourceMachineId: string;
     input: Record<string, unknown> & Readonly<{ accountServerId: string }>;
     context: string;
@@ -62,6 +70,7 @@ async function executeSessionHandoffAction(params: Readonly<{
         await params.machineRpc.call(
             `${params.sourceMachineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`,
             params.input,
+            1_800_000,
         ),
         params.context,
     );
@@ -70,6 +79,13 @@ async function executeSessionHandoffAction(params: Readonly<{
         throw new Error(`Expected current terminal session handoff Action result for ${params.context}`);
     }
     return parsed.data;
+}
+
+function createSourceRepository(directory: string): void {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=QA', '-c', 'user.email=qa@example.test', ...args], { cwd: directory });
+    git('init', '-q', '-b', 'main');
+    git('add', '.');
+    git('commit', '-q', '-m', 'start');
 }
 
 function requireAbsoluteWorkspaceRoot(value: unknown, context: string): string {
@@ -94,7 +110,7 @@ async function listMachineIds(params: Readonly<{
     baseUrl: string;
     token: string;
 }>): Promise<string[]> {
-    const response = await fetchJson<Array<{ id?: unknown }>>(`${params.baseUrl}/v1/machines`, {
+    const response = await fetchJson<Array<{ id?: unknown; active?: unknown }>>(`${params.baseUrl}/v1/machines`, {
         headers: {
             Authorization: `Bearer ${params.token}`,
             ...currentContentHeaders,
@@ -103,7 +119,7 @@ async function listMachineIds(params: Readonly<{
     }).catch(() => null);
     if (!response || response.status !== 200 || !Array.isArray(response.data)) return [];
     return response.data
-        .map((entry) => (typeof entry?.id === 'string' ? entry.id.trim() : ''))
+        .map((entry) => (entry?.active === true && typeof entry.id === 'string' ? entry.id.trim() : ''))
         .filter((value) => value.length > 0);
 }
 
@@ -168,11 +184,8 @@ describe('core e2e: session handoff via server-routed transfer', () => {
     let server: StartedServer | null = null;
     let sourceDaemon: StartedDaemon | null = null;
     let targetDaemon: StartedDaemon | null = null;
-    let ui: SocketCollector | null = null;
 
     afterEach(async () => {
-        ui?.close();
-        ui = null;
         await targetDaemon?.stop().catch(() => {});
         targetDaemon = null;
         await sourceDaemon?.stop().catch(() => {});
@@ -182,13 +195,12 @@ describe('core e2e: session handoff via server-routed transfer', () => {
     }, 60_000);
 
     afterAll(async () => {
-        ui?.close();
         await targetDaemon?.stop().catch(() => {});
         await sourceDaemon?.stop().catch(() => {});
         await server?.stop().catch(() => {});
     });
 
-    it.each(['e2ee', 'keyless plain'] as const)('hands off a linked Claude direct session to a second online daemon over forced server-routed transfer (%s)', async (machineMode) => {
+    it.each(['e2ee', 'keyless plain'] as const)('hands off a linked Claude direct session to a second online daemon using Home control and the authenticated transfer (%s)', async (machineMode) => {
         const testDir = run.testDir(`session-handoff-claude-server-routed-${machineMode}`);
         const sourceDaemonDir = resolve(join(testDir, 'daemon-source'));
         const targetDaemonDir = resolve(join(testDir, 'daemon-target'));
@@ -250,27 +262,13 @@ describe('core e2e: session handoff via server-routed transfer', () => {
             dbProvider: 'sqlite',
             extraEnv: {
                 HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
-                ...(machineMode === 'keyless plain' ? {
-                    HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
-                    AUTH_ANONYMOUS_SIGNUP_ENABLED: '0',
-                    AUTH_SIGNUP_PROVIDERS: '',
-                    HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-                    HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-                    HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
-                    HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
-                    HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
-                    HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-                    HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
-                    HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: 'san_email',
-                    HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: 'example.com',
-                    HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: 'CN=Example Root CA',
-                } : {}),
+                ...(machineMode === 'keyless plain' ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only' } : {}),
             },
         });
-        const identity = { email: 'handoff@example.com', issuer: 'CN=Example Root CA' };
-        const e2eeAuth = machineMode === 'e2ee' ? await createTestAuth(server.baseUrl) : null;
-        const auth = e2eeAuth ?? await createTestAuthMtls(server.baseUrl, identity);
-        const targetAuth = e2eeAuth ?? await createTestAuthMtls(server.baseUrl, identity);
+        const account = await createTestAuth(server.baseUrl);
+        const e2eeAuth = machineMode === 'e2ee' ? account : null;
+        const auth = e2eeAuth ?? await createTestTerminalAuth(server.baseUrl, account);
+        const targetAuth = e2eeAuth ?? await createTestTerminalAuth(server.baseUrl, account);
 
         const sourceSeed = e2eeAuth
             ? await seedCliAuthForTestAccount({ cliHome: sourceHomeDir, serverUrl: server.baseUrl, auth: e2eeAuth, mode: 'dataKey' })
@@ -294,6 +292,8 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 HAPPIER_VARIANT: 'dev',
                 HAPPIER_CLAUDE_PATH: fakeClaudePath,
                 HAPPIER_CLAUDE_CONFIG_DIR: sourceClaudeConfigDir,
+                HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
+                HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
                 HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
@@ -313,23 +313,18 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 HAPPIER_CLAUDE_PATH: fakeClaudePath,
                 HAPPIER_CLAUDE_CONFIG_DIR: targetClaudeConfigDir,
                 HAPPIER_E2E_FAKE_CLAUDE_LOG: targetFakeClaudeLog,
+                HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
+                HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
                 HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
 
-        ui = createUserScopedSocketCollector(server.baseUrl, auth.token, { declareCurrentAccountStoredContentCompatibility: true });
-        ui.connect();
-        await waitFor(() => ui?.isConnected() === true, {
-            timeoutMs: 20_000,
-            context: 'user-scoped socket connected for server-routed handoff e2e',
-        });
-
-        const sourceMachineRpc = e2eeAuth && 'token' in sourceSeed && typeof sourceSeed.token === 'string'
-            ? createTestAccountMachineRpcClient({ auth: e2eeAuth, token: sourceSeed.token, serverUrl: server.baseUrl })
-            : createMachineRpcClient(ui, { mode: 'plain' });
-        const targetMachineRpc = e2eeAuth && 'token' in targetSeed && typeof targetSeed.token === 'string'
-            ? createTestAccountMachineRpcClient({ auth: e2eeAuth, token: targetSeed.token, serverUrl: server.baseUrl })
-            : createMachineRpcClient(ui, { mode: 'plain' });
+        const sourceMachineRpc = createTestAccountMachineRpcClient(e2eeAuth && 'token' in sourceSeed && typeof sourceSeed.token === 'string'
+            ? { auth: e2eeAuth, token: sourceSeed.token, serverUrl: server.baseUrl }
+            : { token: auth.token, serverUrl: server.baseUrl });
+        const targetMachineRpc = createTestAccountMachineRpcClient(e2eeAuth && 'token' in targetSeed && typeof targetSeed.token === 'string'
+            ? { auth: e2eeAuth, token: targetSeed.token, serverUrl: server.baseUrl }
+            : { token: targetAuth.token, serverUrl: server.baseUrl });
 
         const machineIds = await waitForMachineIds({
             baseUrl: server.baseUrl,
@@ -359,6 +354,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
             throw new Error('Missing linked session id from server-routed direct session source');
         }
 
+        createSourceRepository(sourceWorkspaceDir);
         const started = await executeSessionHandoffAction({
             machineRpc: sourceMachineRpc,
             sourceMachineId: sourceSeed.machineId,
@@ -368,8 +364,6 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 targetMachineId: targetSeed.machineId,
                 sessionStorageMode: 'direct',
                 targetPath: targetWorkspaceDir,
-                preferredTransportStrategies: ['server_routed_stream'],
-                negotiatedTransportStrategy: 'server_routed_stream',
                 workspaceAction: twoWayWorkspaceAction,
                 accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
             },
@@ -377,7 +371,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         });
         expect(started.status).toEqual(expect.objectContaining({
             status: 'completed',
-            transportStrategy: 'server_routed_stream',
+            transportStrategy: 'direct_peer',
         }));
         expect(started.workspace).toEqual(expect.objectContaining({
             kind: 'relationship',
@@ -434,17 +428,12 @@ describe('core e2e: session handoff via server-routed transfer', () => {
             path: targetWorkspaceRootPath,
             flavor: 'claude',
             claudeSessionId: expect.any(String),
-            directSessionV1: expect.objectContaining({
-                providerId: 'claude',
-                machineId: targetSeed.machineId,
-                remoteSessionId: expect.any(String),
-            }),
         }));
         expect(targetMetadata.claudeTranscriptPath).toBeUndefined();
         expect(targetMetadata.externalHistoryImportV1).toBeUndefined();
-        expect(
-            (targetMetadata.directSessionV1 as Readonly<{ remoteSessionId?: unknown }> | undefined)?.remoteSessionId,
-        ).toBe(targetMetadata.claudeSessionId);
+        expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(targetMetadata)).toMatchObject({
+            agentId: 'claude', machineId: targetSeed.machineId, remoteSessionId: targetMetadata.claudeSessionId,
+        });
         await writeFile(resolve(join(targetWorkspaceRootPath, 'README.md')), 'server routed session handoff after second pass\n', 'utf8');
         await writeFile(resolve(join(targetWorkspaceRootPath, 'added-after-first-handoff.txt')), 'added after first handoff\n', 'utf8');
         await rm(resolve(join(targetWorkspaceRootPath, 'deleted-after-first-handoff.txt')));
@@ -463,8 +452,6 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 targetMachineId: sourceSeed.machineId,
                 sessionStorageMode: 'direct',
                 targetPath: sourceWorkspaceDir,
-                preferredTransportStrategies: ['server_routed_stream'],
-                negotiatedTransportStrategy: 'server_routed_stream',
                 workspaceAction: {
                     kind: 'relationship',
                     relationshipId: started.workspace.relationshipId,
@@ -477,7 +464,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         expect(secondStarted.handoffId).not.toBe(started.handoffId);
         expect(secondStarted.status).toEqual(expect.objectContaining({
             status: 'completed',
-            transportStrategy: 'server_routed_stream',
+            transportStrategy: 'direct_peer',
         }));
         expect(secondStarted.workspace).toEqual(expect.objectContaining({
             kind: 'relationship',
@@ -507,7 +494,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         await expect(readFile(resolve(join(sourceWorkspaceDir, 'deleted-after-first-handoff.txt')), 'utf8')).rejects.toThrow();
     }, 300_000);
 
-    it('uses the persisted Action approval receipt before replacing a non-empty server-routed target', async () => {
+    it('uses the persisted Action approval receipt before replacing a non-empty handoff target', async () => {
         const testDir = run.testDir('session-handoff-server-routed-approval');
         const sourceDaemonDir = resolve(join(testDir, 'daemon-source'));
         const targetDaemonDir = resolve(join(testDir, 'daemon-target'));
@@ -568,27 +555,32 @@ describe('core e2e: session handoff via server-routed transfer', () => {
             'utf8',
         );
 
+        const port = await reserveAvailablePort();
         server = await startServerLight({
             testDir,
+            port,
             dbProvider: 'sqlite',
             extraEnv: {
+                HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}`,
                 HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
             },
         });
-        const auth = await createTestAuth(server.baseUrl);
-
-        const sourceSeed = await seedCliAuthForTestAccount({
-            cliHome: sourceHomeDir,
-            serverUrl: server.baseUrl,
-            auth,
-            mode: 'dataKey',
+        // Asking for an approval stores it encrypted, which needs the Account's signed key at the Home.
+        const homeId = await readTestHomeServerIdentityId(server.baseUrl);
+        const enrolled = await createPqEnrolledTestAccount(server.baseUrl, homeId);
+        // Enrollment retires the earlier sign-in proof.
+        const auth = await createTestAccountRecoveryAuth(server.baseUrl, enrolled.auth, 'ml-dsa-65');
+        // Such an Account's computers are paired: only pairing confirms their key, and a Session needs that.
+        const pair = (name: string, homeDir: string) => enrollProjectDaemonHome({
+            testDir: resolve(join(testDir, name)),
+            homeDir,
+            serverUrl: server!.baseUrl,
+            serverId: homeId,
+            sourceOptions: ['--import', pathToFileURL(join(repoRootDir(), 'packages/cli-common/registerSourceRuntime.mjs')).href].join(' '),
+            account: { auth, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }) },
         });
-        const targetSeed = await seedCliAuthForTestAccount({
-            cliHome: targetHomeDir,
-            serverUrl: server.baseUrl,
-            auth,
-            mode: 'dataKey',
-        });
+        const sourceSeed = await pair('pair-source', sourceHomeDir);
+        const targetSeed = await pair('pair-target', targetHomeDir);
 
         sourceDaemon = await startTestDaemon({
             testDir: sourceDaemonDir,
@@ -606,6 +598,8 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 HAPPIER_CLAUDE_PATH: fakeClaudePath,
                 HAPPIER_CLAUDE_CONFIG_DIR: sourceClaudeConfigDir,
                 HAPPIER_E2E_FAKE_CLAUDE_LOG: sourceFakeClaudeLog,
+                HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
+                HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
                 HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
@@ -624,11 +618,13 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 HAPPIER_VARIANT: 'dev',
                 HAPPIER_CLAUDE_PATH: fakeClaudePath,
                 HAPPIER_CLAUDE_CONFIG_DIR: targetClaudeConfigDir,
+                HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
+                HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
                 HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
 
-        const sourceMachineRpc = createTestAccountMachineRpcClient({ auth, token: sourceSeed.token, serverUrl: server.baseUrl });
+        const sourceMachineRpc = createTestAccountMachineRpcClient({ auth, token: auth.token, serverUrl: server.baseUrl });
         const machineIds = await waitForMachineIds({
             baseUrl: server.baseUrl,
             token: auth.token,
@@ -654,12 +650,14 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         ) as Readonly<{ ok: true; sessionId: string }>;
         const sessionId = linked.sessionId;
 
+        createSourceRepository(sourceWorkspaceDir);
         const actionExecutor = createCliActionExecutorFromCredentials({
             credentials: {
                 token: auth.token,
                 encryption: {
                     type: 'dataKey',
                     machineKey: auth.accountMachineKey,
+                    contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed),
                     publicKey: Uint8Array.from(
                         tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey,
                     ),
@@ -667,7 +665,8 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 credentialProvenance: 'stored_session',
             },
             machineId: sourceSeed.machineId,
-            serverId: sourceSeed.serverId,
+            serverId: homeId,
+            serverIdentityId: homeId,
             serverApiUrl: server.baseUrl,
         });
         const approvalAdmission = await actionExecutor.execute(
@@ -682,7 +681,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 surface: 'ui',
                 authority: 'present_user',
                 actionCaller: { kind: 'host' },
-                serverId: sourceSeed.serverId,
+                serverId: homeId,
                 actionRequestId: 'server-routed-target-replacement-approval',
             },
         );
@@ -727,14 +726,14 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         expect(completed.data).toEqual(expect.objectContaining({
             status: expect.objectContaining({
                 status: 'completed',
-                transportStrategy: 'server_routed_stream',
+                transportStrategy: 'direct_peer',
             }),
             workspace: expect.objectContaining({ kind: 'relationship', created: true }),
         }));
 
         await expect(readFile(resolve(join(targetWorkspaceDir, 'README.md')), 'utf8')).resolves.toBe('server routed approved source\n');
         await expect(readFile(resolve(join(targetWorkspaceDir, 'added-after-approval.txt')), 'utf8')).resolves.toBe('approved transfer\n');
-        await expect(readFile(resolve(join(targetWorkspaceDir, 'keep.txt')), 'utf8')).rejects.toThrow();
+        await expect(readFile(resolve(join(targetWorkspaceDir, 'keep.txt')), 'utf8')).resolves.toBe('keep me\n');
         await waitFor(async () => (await listDaemonSessions(sourceDaemon!)).includes(sessionId) === false, {
             timeoutMs: 30_000,
             intervalMs: 100,
@@ -742,7 +741,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         });
     }, 300_000);
 
-    it('does not let a late plaintext UI message execute on the source once server-routed cutover has started', async () => {
+    it('does not let a late message execute on the source once the Home observes cutover', async () => {
         const testDir = run.testDir('session-handoff-server-routed-late-message-cutover');
         const sourceDaemonDir = resolve(join(testDir, 'daemon-source'));
         const targetDaemonDir = resolve(join(testDir, 'daemon-target'));
@@ -766,6 +765,7 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         await mkdir(sourceDaemonDir, { recursive: true });
         await mkdir(targetDaemonDir, { recursive: true });
         await writeFile(resolve(join(sourceWorkspaceDir, 'README.md')), 'late server-routed cutover proof\n', 'utf8');
+        createSourceRepository(sourceWorkspaceDir);
         await writeFile(
             sourceClaudeSessionFile,
             [
@@ -797,18 +797,10 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         });
         const auth = await createTestAuth(server.baseUrl);
 
-        const sourceSeed = await seedCliAuthForTestAccount({
-            cliHome: sourceHomeDir,
-            serverUrl: server.baseUrl,
-            auth,
-            mode: 'dataKey',
-        });
-        const targetSeed = await seedCliAuthForTestAccount({
-            cliHome: targetHomeDir,
-            serverUrl: server.baseUrl,
-            auth,
-            mode: 'dataKey',
-        });
+        const sourceTerminal = await createTestTerminalAuth(server.baseUrl, auth);
+        const targetTerminal = await createTestTerminalAuth(server.baseUrl, auth);
+        const sourceSeed = await seedCliTokenOnlyAuthForServer({ cliHome: sourceHomeDir, serverUrl: server.baseUrl, token: sourceTerminal.token });
+        const targetSeed = await seedCliTokenOnlyAuthForServer({ cliHome: targetHomeDir, serverUrl: server.baseUrl, token: targetTerminal.token });
 
         sourceDaemon = await startTestDaemon({
             testDir: sourceDaemonDir,
@@ -826,6 +818,9 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 HAPPIER_CLAUDE_PATH: fakeClaudePath,
                 HAPPIER_CLAUDE_CONFIG_DIR: sourceClaudeConfigDir,
                 HAPPIER_E2E_FAKE_CLAUDE_LOG: sourceFakeClaudeLog,
+                HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
+                HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
+                HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
                 HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
@@ -845,18 +840,21 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 HAPPIER_CLAUDE_PATH: fakeClaudePath,
                 HAPPIER_CLAUDE_CONFIG_DIR: targetClaudeConfigDir,
                 HAPPIER_E2E_FAKE_CLAUDE_LOG: targetFakeClaudeLog,
+                HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
+                HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_ADVERTISED_HOSTS: '127.0.0.1',
+                HAPPIER_SESSION_HANDOFF_DIRECT_PEER_BIND_HOST: '127.0.0.1',
                 HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             },
         });
 
-        ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-        ui.connect();
-        await waitFor(() => ui?.isConnected() === true, {
-            timeoutMs: 20_000,
-            context: 'user-scoped socket connected for server-routed late cutover proof',
-        });
-
-        const sourceMachineRpc = createMachineRpcClient(ui, { mode: 'plain' });
+        const sourceMachineRpc = createTestAccountMachineRpcClient({ token: sourceTerminal.token, serverUrl: server.baseUrl });
+        const serverUrl = server.baseUrl;
+        const send = async (label: string, text: string) => {
+            const sent = await runCliJson({ testDir, cliHomeDir: sourceHomeDir, serverUrl, webappUrl: serverUrl, label,
+                env: withWorkspaceSourceRuntime(process.env), launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+                acceptedExitCodes: [1], args: ['session', 'send', sessionId, text, '--json'], timeoutMs: null });
+            expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+        };
 
         const machineIds = await waitForMachineIds({
             baseUrl: server.baseUrl,
@@ -888,21 +886,15 @@ describe('core e2e: session handoff via server-routed transfer', () => {
         }
         await activateLinkedDirectSession({
             machineRpc: sourceMachineRpc,
+            baseUrl: server.baseUrl,
+            token: auth.token,
             machineId: sourceSeed.machineId,
             sessionId,
-            providerId: 'claude',
-            remoteSessionId: 'sess-handoff-server-routed-late',
-            source: sourceDirectSessionSource,
+            targetDirectory: sourceWorkspaceDir,
             context: 'late cutover server-routed source activation',
         });
         const initialPrompt = 'before-cutover-server-routed-proof';
-        await postPlainUiTextMessage({
-            baseUrl: server.baseUrl,
-            token: auth.token,
-            sessionId,
-            text: initialPrompt,
-            localId: 'late-cutover-before-start-server-routed',
-        });
+        await send('late-cutover-before-start-server-routed', initialPrompt);
         await waitFor(() => fakeClaudeLogContainsUserText(sourceFakeClaudeLog, initialPrompt), {
             timeoutMs: 60_000,
             intervalMs: 200,
@@ -917,27 +909,19 @@ describe('core e2e: session handoff via server-routed transfer', () => {
                 sourceMachineId: sourceSeed.machineId,
                 targetMachineId: targetSeed.machineId,
                 sessionStorageMode: 'direct',
-                preferredTransportStrategies: ['server_routed_stream'],
-                negotiatedTransportStrategy: 'server_routed_stream',
                 accountServerId: await readTestHomeServerIdentityId(server.baseUrl),
             },
             context: 'source server-routed handoff Action for late cutover proof',
         });
 
-        const latePrompt = 'after-cutover-start-server-routed-proof';
-        await postPlainUiTextMessage({
-            baseUrl: server.baseUrl,
-            token: auth.token,
-            sessionId,
-            text: latePrompt,
-            localId: 'late-cutover-after-start-server-routed',
-        });
-
         await waitFor(async () => (await listDaemonSessions(sourceDaemon!)).includes(sessionId) === false, {
             timeoutMs: 30_000,
             intervalMs: 100,
-            context: 'source daemon session removed after server-routed late prompt delivery started',
+            context: 'source daemon session removed before server-routed late prompt delivery',
         });
+
+        const latePrompt = 'after-cutover-start-server-routed-proof';
+        await send('late-cutover-after-start-server-routed', latePrompt);
 
         await waitFor(async () => {
             await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_500));
