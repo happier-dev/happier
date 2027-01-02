@@ -9681,9 +9681,9 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       copiesToOwnerUnnamed: "Seus arquivos serão copiados para o computador de outra pessoa, que poderá lê-los lá.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente em ${machine} · trabalhando em ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `Copia ${path} de ${workspace} para uma cópia em ${machine}; você revisa o que volta`,
+        `Copia ${path} de ${workspace} para uma cópia em ${machine}; as alterações ficam na cópia`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `Copia ${path} para uma cópia em ${machine}; você revisa o que volta`,
+        `Copia ${path} para uma cópia em ${machine}; as alterações ficam na cópia`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `Clona ${repository} em ${branch} para uma cópia em ${machine}`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

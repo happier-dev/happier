@@ -9300,9 +9300,9 @@ export const zhHans: TranslationStructure = {
       copiesToOwnerUnnamed: "你的文件将复制到他人的电脑，其所有者可以在那里读取它们。",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `将 ${workspace} 中的 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,
+        `将 ${workspace} 中的 ${path} 复制到 ${machine} 的副本；更改会留在副本中`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `将 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,
+        `将 ${path} 复制到 ${machine} 的副本；更改会留在副本中`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `将 ${repository}（${branch}）克隆到 ${machine} 的副本中`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

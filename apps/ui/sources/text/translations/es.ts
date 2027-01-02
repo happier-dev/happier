@@ -9580,9 +9580,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       copiesToOwnerUnnamed: "Tus archivos se copiarán al ordenador de otra persona, que podrá leerlos allí.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente en ${machine} · trabajando en ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `Copia ${path} desde ${workspace} a una copia en ${machine}; revisas lo que vuelve`,
+        `Copia ${path} desde ${workspace} a una copia en ${machine}; los cambios se quedan en la copia`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `Copia ${path} a una copia en ${machine}; revisas lo que vuelve`,
+        `Copia ${path} a una copia en ${machine}; los cambios se quedan en la copia`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `Clona ${repository} en ${branch} a una copia en ${machine}`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

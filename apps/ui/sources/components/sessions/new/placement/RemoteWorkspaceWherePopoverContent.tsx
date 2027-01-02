@@ -78,6 +78,8 @@ export function RemoteWorkspaceWherePopoverContent(
         onRequestClose: () => void;
         cloudWhere?: CloudWhereChoice;
         copyOnSourceMachine?: boolean;
+        /** The other computer that gets the copy. */
+        copyMachineName?: string | null;
         copyMachinePicker?: React.ReactNode;
     }>,
 ): React.ReactElement {
@@ -99,6 +101,8 @@ export function RemoteWorkspaceWherePopoverContent(
             </View>
         );
     }
+
+    const otherMachineSelected = !cloudWhere?.selected && props.copyOnSourceMachine === false && props.selected === 'copy';
 
     return (
         <View testID="new-session-remote-where-popover" style={styles.container}>
@@ -279,9 +283,17 @@ export function RemoteWorkspaceWherePopoverContent(
                 <SelectableRow
                     testID="new-session-remote-where-copy-other-machine"
                     presentation="menu"
-                    title={t('newSession.selectMachineTitle')}
+                    accessibilityRole="radio"
+                    accessibilityChecked={otherMachineSelected}
+                    selected={otherMachineSelected}
+                    title={(otherMachineSelected ? props.copyMachineName : null) ?? t('newSession.selectMachineTitle')}
                     subtitle={t('machineDetailPage.projectFiles.copyOnce')}
                     left={<Icon name="hard-drives" size={ICON_SIZE.sm} />}
+                    right={otherMachineSelected ? (
+                        <View style={styles.rowRight}>
+                            <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} />
+                        </View>
+                    ) : undefined}
                     onPress={() => {
                         cloudWhere?.onSelectMachine?.();
                         setChoosingCopyMachine(true);

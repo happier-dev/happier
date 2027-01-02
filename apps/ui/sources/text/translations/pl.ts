@@ -9432,9 +9432,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       copiesToOwnerUnnamed: "Twoje pliki zostaną skopiowane na komputer innej osoby. Właściciel może je tam odczytać.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent na ${machine} · pracuje w ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `Kopiuje ${path} z ${workspace} do kopii na ${machine}; Ty sprawdzasz, co wraca`,
+        `Kopiuje ${path} z ${workspace} do kopii na ${machine}; zmiany zostają w kopii`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `Kopiuje ${path} do kopii na ${machine}; Ty sprawdzasz, co wraca`,
+        `Kopiuje ${path} do kopii na ${machine}; zmiany zostają w kopii`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `Klonuje ${repository} na gałęzi ${branch} do kopii na ${machine}`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

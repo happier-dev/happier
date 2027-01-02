@@ -9400,9 +9400,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       copiesToOwnerUnnamed: "Vos fichiers seront copiés sur l’ordinateur d’une autre personne, qui pourra les y lire.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent sur ${machine} · travaille dans ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `Copie ${path} depuis ${workspace} vers une copie sur ${machine} ; vous vérifiez ce qui revient`,
+        `Copie ${path} depuis ${workspace} vers une copie sur ${machine} ; les modifications restent dans la copie`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `Copie ${path} vers une copie sur ${machine} ; vous vérifiez ce qui revient`,
+        `Copie ${path} vers une copie sur ${machine} ; les modifications restent dans la copie`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `Clone ${repository} sur ${branch} dans une copie sur ${machine}`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

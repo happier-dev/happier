@@ -3993,11 +3993,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         temporaryComputerCreator,
     ]);
     const selectedServerId = targetServerId;
+    const { broughtFolder, selectCloudNoFolder: bringNoFolder } = projectFilesPlacement;
     const selectNoFolder = React.useCallback(() => {
+        if (broughtFolder) bringNoFolder();
         void draftActions.setDirectory({ kind: 'managed' }).then(applied => {
             if (applied) announceAccessibilityMessage(t('newSession.folder.a11y.removed'));
         });
-    }, [draftActions.setDirectory]);
+    }, [bringNoFolder, broughtFolder, draftActions.setDirectory]);
     // A Temporary computer's endpoint chooses its folder.
     const offersNoFolder = (executionTarget?.kind === 'machine' || offersDevcontainerWorkspace) && !directoryIntentFixed;
     const devcontainerWorkspaceFolder = readDevcontainerWorkspaceFolderV1(selectedMachine?.metadata?.devcontainerChild);
@@ -4296,6 +4298,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         remoteWorkspaceCopy: !directoryIntentFixed && managedProjectSourceServerId ? {
             sourceServerId: managedProjectSourceServerId,
             onSourceMachine: !copyOnAnotherMachine,
+            machineName: copyOnAnotherMachine ? selectedMachineSentenceName : null,
             selectMachine: onManagedProjectCopyMachine,
         } : undefined,
         isolationWorkKind,
@@ -4314,7 +4317,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedPath,
         setSelectedPath: setDraftPathWithAction,
         setDraftSelectedPath,
-        noFolderSelected: launchDirectoryKind === 'managed',
+        // A copied folder starts in a place of its own, so the start has no directory but does bring files.
+        noFolderSelected: launchDirectoryKind === 'managed' && !broughtFolder,
         onSelectNoFolder: offersNoFolder && !cloudSelected ? selectNoFolder : undefined,
         placementCandidates: cloudSelected ? undefined : seededPlacementChoices,
         recentPaths,

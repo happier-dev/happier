@@ -9549,9 +9549,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         copiesToOwnerUnnamed: "Deine Dateien werden auf den Rechner einer anderen Person kopiert, und der Besitzer kann sie dort lesen.",
         sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent auf ${machine} · arbeitet in ${workspace}`,
         outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-          `Kopiert ${path} aus ${workspace} in eine Kopie auf ${machine}; du prüfst, was zurückkommt`,
+          `Kopiert ${path} aus ${workspace} in eine Kopie auf ${machine}; Änderungen bleiben in der Kopie`,
         outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-          `Kopiert ${path} in eine Kopie auf ${machine}; du prüfst, was zurückkommt`,
+          `Kopiert ${path} in eine Kopie auf ${machine}; Änderungen bleiben in der Kopie`,
         outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
           `Klont ${repository} auf ${branch} in eine Kopie auf ${machine}`,
         outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

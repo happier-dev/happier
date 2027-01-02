@@ -107,6 +107,7 @@ import {
 } from '../run/WorkflowRunContent';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
+import { workflowRunChangedRoles } from '../run/WorkflowRunRoles';
 import { readWorkflowFileInputNames } from '../run/workflowFileInputs';
 import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { useWorkflowSuiteResults } from '../run/useWorkflowSuiteResults';
@@ -3477,7 +3478,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 testBasis={testBasis}
                 materializedLeaves={shownLeaves}
                 selectedPieceLeaves={selectedPieceLeaves}
-                rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
+                rolesChangedForRun={workflowRunChangedRoles(visibleAcceptedContext?.roleOverrides, visibleAuthoredDefinition?.roles)}
                 stepEdits={stepEdits}
                 leftOutSteps={leftOutSteps}
                 onChangeSteps={canEdit && !historyOnly && visibleStepRevisions !== undefined && (typeof routeTarget === 'string' || routeTarget?.kind === 'managed')

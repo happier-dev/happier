@@ -9319,9 +9319,9 @@ export const ru: TranslationStructure = {
       copiesToOwnerUnnamed: "Ваши файлы будут скопированы на чужой компьютер. Владелец сможет их там прочитать.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Агент на ${machine} · работает в ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `Копирует ${path} из ${workspace} в копию на ${machine}; вы проверяете, что вернуть`,
+        `Копирует ${path} из ${workspace} в копию на ${machine}; изменения остаются в копии`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `Копирует ${path} в копию на ${machine}; вы проверяете, что вернуть`,
+        `Копирует ${path} в копию на ${machine}; изменения остаются в копии`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `Клонирует ${repository} на ветке ${branch} в копию на ${machine}`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

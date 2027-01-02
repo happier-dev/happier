@@ -109,6 +109,23 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
         }
     });
 
+    it.each([
+        ['another computer', false, 'copy', true], ['the folder’s own computer', true, 'copy', false],
+        ['the folder itself', true, 'in_place', false],
+    ] as const)('marks and names the other computer only when the copy goes there: %s', async (_place, copyOnSourceMachine, selected, chosen) => {
+        const screen = await renderScreen(<RemoteWorkspaceWherePopoverContent {...baseProps} selected={selected}
+            copyOptionId={selected === 'copy' ? 'copy_once' : null} copyOnSourceMachine={copyOnSourceMachine}
+            copyMachineName={copyOnSourceMachine ? null : 'Studio'} copyMachinePicker={<></>} />);
+        try {
+            expect(screen.findByTestId('new-session-remote-where-copy-other-machine')?.props.accessibilityState)
+                .toMatchObject({ checked: chosen });
+            expect(screen.getTextContent().includes('Studio')).toBe(chosen);
+        } finally {
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
     it('presents Cloud beside remote in-place and file copy and keeps the selected controller', async () => {
         const onSelectCopyOption = vi.fn();
         const inspect = vi.fn();
@@ -302,7 +319,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             agent: 'workspace',
             copyOptionId: 'copy_once',
         })).toEqual({
-            text: 'Copies /home/coder/qa-rws-repo from qa-rws-workspace to a copy on NODE3-5-36-33; you review what comes back',
+            text: 'Copies /home/coder/qa-rws-repo from qa-rws-workspace to a copy on NODE3-5-36-33; changes stay in the copy',
             glyph: 'hard-drives',
         });
 

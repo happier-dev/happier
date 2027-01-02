@@ -71,7 +71,7 @@ export const PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE = 'project_files_clone_sourc
 
 export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1 = {
   key: 'workflows.problem.projectFilesCopyUnavailable',
-  text: 'This run couldn’t bring the folder with Copy once. Choose Git clone, or choose No folder to run with no files.',
+  text: 'This run couldn’t bring the folder with Copy once. If the folder uses Git, choose Git clone. Or choose No folder to run with no files.',
 } as const;
 export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1 = {
   key: 'workflows.problem.projectFilesCopySourceOffline',

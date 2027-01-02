@@ -80,6 +80,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
     remoteWorkspaceCopy?: Readonly<{
         sourceServerId: string;
         onSourceMachine: boolean;
+        /** The other computer that gets the copy. */
+        machineName: string | null;
         selectMachine: SessionMachineChoiceParams['selectMachineTarget'];
     }>;
     machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
@@ -339,6 +341,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
                         presentation={presentation}
                         onRequestClose={requestClose}
                         copyOnSourceMachine={copy?.onSourceMachine}
+                        copyMachineName={copy?.machineName}
                         copyMachinePicker={copyHome ? (typeof copyMachinePopover.renderContent === 'function'
                             ? copyMachinePopover.renderContent(props) : copyMachinePopover.renderContent) : undefined}
                     />
@@ -349,7 +352,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
             scrollEnabled: true,
             keyboardShouldPersistTaps: 'handled',
         };
-    }, [cloudWhere, copy?.onSourceMachine, copyHome, copyMachinePopover, remoteWorkspaceWhereSignature,
+    }, [cloudWhere, copy?.machineName, copy?.onSourceMachine, copyHome, copyMachinePopover, remoteWorkspaceWhereSignature,
         cloudSelected ? standardMachinePopover : null]);
     const machinePopover = remoteWorkspacePopover ?? ordinaryWherePopover;
 

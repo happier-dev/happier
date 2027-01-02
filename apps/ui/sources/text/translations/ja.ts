@@ -9897,9 +9897,9 @@ localTailscale: {
       copiesToOwnerUnnamed: "あなたのファイルはほかの人のコンピュータにコピーされ、その所有者がそこで読むことができます。",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `${machine} 上のエージェント · ${workspace} で作業中`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `${workspace} の ${path} を ${machine} のコピーへ複製します。戻す変更は確認できます`,
+        `${workspace} の ${path} を ${machine} のコピーへ複製します。変更はコピー内に残ります`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `${path} を ${machine} のコピーへ複製します。戻す変更は確認できます`,
+        `${path} を ${machine} のコピーへ複製します。変更はコピー内に残ります`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `${repository}（${branch}）を ${machine} のコピーへクローンします`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

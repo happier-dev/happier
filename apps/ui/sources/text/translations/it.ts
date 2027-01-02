@@ -9814,9 +9814,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       copiesToOwnerUnnamed: "I tuoi file verranno copiati sul computer di un’altra persona, che potrà leggerli lì.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente su ${machine} · lavora in ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `Copia ${path} da ${workspace} in una copia su ${machine}; tu rivedi cosa torna`,
+        `Copia ${path} da ${workspace} in una copia su ${machine}; le modifiche restano nella copia`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `Copia ${path} in una copia su ${machine}; tu rivedi cosa torna`,
+        `Copia ${path} in una copia su ${machine}; le modifiche restano nella copia`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `Clona ${repository} su ${branch} in una copia su ${machine}`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

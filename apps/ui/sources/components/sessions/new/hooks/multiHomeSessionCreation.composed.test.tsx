@@ -1309,6 +1309,39 @@ describe('multi-Home Session creation composition', () => {
                     expect(current.simpleProps.connectionStatus?.text).not.toEqual(refusal);
                     expect(current.simpleProps.sessionIsolation?.remoteWorkspace).toMatchObject({ placement: 'copy' });
                 }
+                if (place === 'another own computer') {
+                    const renderWhere = current.simpleProps.machinePopover?.renderContent;
+                    if (typeof renderWhere !== 'function') throw new Error('Expected the production Where picker');
+                    const where = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+                        {renderWhere({ requestClose, maxHeight: 420 })}
+                    </InjectedAuthProvider>);
+                    expect(where.findHostByTestId('new-session-remote-where-copy-other-machine')?.props.accessibilityState)
+                        .toMatchObject({ checked: true });
+                    await where.unmount();
+
+                    const noFolder = 'path-selection-list:path-root:option:no-folder';
+                    const renderFolders = async () => {
+                        const now = hook.getCurrent();
+                        if (now.variant !== 'simple') throw new Error('Expected the simple composer');
+                        const renderPath = now.simpleProps.pathPopover?.renderContent;
+                        if (typeof renderPath !== 'function') throw new Error('Expected the production folder picker');
+                        return await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+                            {renderPath({ requestClose, maxHeight: 420 })}
+                        </InjectedAuthProvider>);
+                    };
+                    // The row's ARIA owner may be an inner gridcell rather than its layout row.
+                    const noFolderChosen = (list: Awaited<ReturnType<typeof renderFolders>>) => list.tree.root.findAll(node =>
+                        typeof node.type === 'string' && node.props.id === noFolder && typeof node.props['aria-selected'] === 'boolean')[0]?.props['aria-selected'];
+                    const folders = await renderFolders();
+                    expect(noFolderChosen(folders)).toBe(false);
+                    await folders.pressByTestIdAsync(noFolder);
+                    await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.sessionPlacement ?? {})
+                        .not.toHaveProperty('projectFilesSource'));
+                    await folders.unmount();
+                    const withoutFolder = await renderFolders();
+                    expect(noFolderChosen(withoutFolder)).toBe(true);
+                    await withoutFolder.unmount();
+                }
             } finally {
                 await screen.unmount();
             }

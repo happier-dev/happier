@@ -4269,9 +4269,19 @@ describe('WorkflowRunScreen', () => {
     });
 
     const sourceArtifactId = '1d7ade5a-0ab4-4fca-b38d-e20261c5beaf';
-    it('shows the accepted role changes for this Run without consulting current role defaults', async () => {
-        await renderRunScreen({ acceptedContext: { ...ACCEPTED_CONTEXT, roleOverrides: [{ roleId: 'reviewer' }] } });
-        expect(readContentProps()?.rolesChangedForRun).toBe(true);
+    const roleAgent = { agentTargetKey: 'agent:happier.agent.codex/codex' };
+    it.each([
+        ['how the role runs', [{ roleId: 'reviewer', runsAs: { kind: 'session' as const } }], undefined, true],
+        ['the role’s model', [{ roleId: 'reviewer', engine: { ...roleAgent, modelId: 'gpt-6.1-sol' } }], undefined, true],
+        ['the Agent the Workflow names for the role', [{ roleId: 'reviewer', engine: roleAgent }],
+            [{ roleId: 'reviewer', engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }], true],
+        ['nothing, the start only says which Agent runs the role', [{ roleId: 'reviewer', engine: roleAgent }], undefined, false],
+        ['nothing', [], undefined, false],
+    ] as const)('says the roles changed for this Run from its own record: %s', async (_change, roleOverrides, roles, changed) => {
+        const definition = createWorkflowDefinitionFixture({ ...(roles ? { roles: [...roles] } : {}) });
+        await renderRunScreen({ definition, authoredDefinition: definition,
+            acceptedContext: { ...ACCEPTED_CONTEXT, roleOverrides: [...roleOverrides] } });
+        expect(readContentProps()?.rolesChangedForRun).toBe(changed);
     });
     async function sourceArtifact(access: typeof sourceArtifactAccess = 'owner') {
         sourceArtifactAccess = access;

@@ -8281,9 +8281,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       copiesToOwnerUnnamed: "你的檔案將複製到他人的電腦，其擁有者可以在那裡讀取它們。",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `將 ${workspace} 中的 ${path} 複製到 ${machine} 的副本；由你審核回傳的變更`,
+        `將 ${workspace} 中的 ${path} 複製到 ${machine} 的副本；變更會留在副本中`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `將 ${path} 複製到 ${machine} 的副本；由你審核回傳的變更`,
+        `將 ${path} 複製到 ${machine} 的副本；變更會留在副本中`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `將 ${repository}（${branch}）複製到 ${machine} 的副本中`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

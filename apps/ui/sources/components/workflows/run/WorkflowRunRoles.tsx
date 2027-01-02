@@ -118,6 +118,19 @@ export function useWorkflowRunRoleSelections(
     }, [availableAgentTargetKeys, readOnlyAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
 }
 
+/**
+ * Whether a Run changed a Role. A start names the Agent it showed for every Role that leaves its Agent open
+ * (`startOverrides` above), so an Agent alone is a change only where the Workflow names one for that Role.
+ */
+export function workflowRunChangedRoles(overrides: readonly RoleOverrideV1[] | undefined, roles: WorkflowRoleDefinition['roles']): boolean {
+    return (overrides ?? []).some(({ roleId, engine, ...others }) => {
+        if (Object.values(others).some(value => value !== undefined)) return true;
+        if (!engine) return false;
+        return engine.modelId !== undefined || engine.effort !== undefined || engine.providerConnectionId !== undefined
+            || roles?.some(role => role.roleId === roleId && role.engine !== undefined) === true;
+    });
+}
+
 /** Who an experiment asks for: comparing measures versions that are there and builds none. */
 export const experimentRolesFor = (way: ExperimentWay, roles: ReturnType<typeof useWorkflowRunRoleSelections>) => (way === 'compare'
     ? { ...roles, selections: roles.selections.filter(({ roleId }) => roleId !== 'builder') } : roles);

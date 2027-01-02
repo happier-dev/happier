@@ -9914,9 +9914,9 @@ const enNewSession = {
     copiesToOwnerUnnamed: "Your files will be copied to someone else’s computer, where its owner can read them.",
     sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent on ${machine} · working in ${workspace}`,
     outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-      `Copies ${path} from ${workspace} to a copy on ${machine}; you review what comes back`,
+      `Copies ${path} from ${workspace} to a copy on ${machine}; changes stay in the copy`,
     outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-      `Copies ${path} to a copy on ${machine}; you review what comes back`,
+      `Copies ${path} to a copy on ${machine}; changes stay in the copy`,
     outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
       `Clones ${repository} at ${branch} into a copy on ${machine}`,
     outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

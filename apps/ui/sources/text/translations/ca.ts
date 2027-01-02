@@ -9043,9 +9043,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
       copiesToOwnerUnnamed: "Els teus fitxers es copiaran a l’ordinador d’una altra persona, que els hi podrà llegir.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent a ${machine} · treballant a ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
-        `Copia ${path} de ${workspace} a una còpia a ${machine}; tu revises què torna`,
+        `Copia ${path} de ${workspace} a una còpia a ${machine}; els canvis es queden a la còpia`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
-        `Copia ${path} a una còpia a ${machine}; tu revises què torna`,
+        `Copia ${path} a una còpia a ${machine}; els canvis es queden a la còpia`,
       outcomeGitClone: ({ repository, branch, machine }: { repository: string; branch: string; machine: string }) =>
         `Clona ${repository} a ${branch} en una còpia a ${machine}`,
       outcomeGitCloneRepo: ({ repository, machine }: { repository: string; machine: string }) =>

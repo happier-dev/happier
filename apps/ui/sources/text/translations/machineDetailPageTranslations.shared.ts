@@ -262,7 +262,7 @@ export const english = {
             description: "How each new machine gets the session’s folder. New Session can change it.",
             how: "How files get in",
             copyOnce: "Copy once",
-            copyOnceHelp: "Copies your folder at start, uncommitted changes too; you review what comes back.",
+            copyOnceHelp: "Copies your folder at start, uncommitted changes too; changes stay in the copy.",
             gitClone: "Git clone",
             gitCloneHelp: "Clones the repository at a branch, no local changes; work comes back as a branch.",
             keepSynced: "Keep in sync one way",
