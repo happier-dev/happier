@@ -47,7 +47,7 @@ import {
   countTryIt, findTryItFinding, firstTryItSelection, groupTryItExpectations, isTryItOnlyTold, listTryItTargets, projectTryItExpectations, readTryItAddress, readTryItBefore, readTryItDuration, readTryItIdle,
   readTryItFeatureCame, readTryItMoment, readTryItPage, readTryItRecordingEnd, readTryItSelection, sameTryItStep,
   selectTryItExpectation, selectTryItFeature, TRY_IT_VERDICT_ORDER, tryItAddress, tryItDisagrees, tryItKeyStep, untriedTryItFeatures,
-  type TryItBefore, type TryItEarlierRound, type TryItExpectation, type TryItFinding, type TryItSelection, type TryItTester,
+  type TryItBefore, type TryItEarlierRound, type TryItExpectation, type TryItFinding, type TryItResult, type TryItSelection, type TryItTester,
   type TryItIdle,
 } from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
@@ -400,7 +400,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
             : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" {...describeMissingRecording(report, step)} /></View>}
           {recording?.coverage === 'partial' && endedAtMs === null ? <View style={styles.note}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
             title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} reason={describeRecordingEnd(recording.outcomeReason)} /></View> : null}
-          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={keepable ? props.onKeepTest : undefined}
+          <TryItStepPanel result={current.result} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={keepable ? props.onKeepTest : undefined}
             onCompare={phone && comparable ? phoneCompare : undefined} onTryAgain={phone ? tryAgain.openFailed : undefined}
             minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : (hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT) + (props.onKeepTest ? PANEL_KEEP_HEIGHT : 0)}
             onDecide={props.onDecide} onOpenFinding={onOpenFinding} />
@@ -540,24 +540,27 @@ const TryItSwitches = React.memo(function TryItSwitches(props: Readonly<{
 
 /** What happened at this moment, and what can be done about it. */
 const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
-  tester: TryItTester; expectation: TryItExpectation; step: ReviewTryItStepResultV1; finding: TryItFinding | null; stacked: boolean; minHeight: number;
+  result: TryItResult; expectation: TryItExpectation; step: ReviewTryItStepResultV1; finding: TryItFinding | null; stacked: boolean; minHeight: number;
   onKeepTest?: KeepTest; onDecide: (findingId: string, decision: ReviewFindingDecision) => void; onOpenFinding: (findingId: string) => void;
   /** Only a phone holds it here, at its bottom. */
   onTryAgain?: () => void;
   onCompare?: () => void;
 }>) {
-  const { expectation, finding, onCompare, onDecide, onKeepTest, onTryAgain, step, tester } = props;
+  const { expectation, finding, onCompare, onDecide, onKeepTest, onTryAgain, result, step } = props;
+  const { tester } = result;
   const { theme } = useUnistyles();
   const findingId = finding?.rowId;
   const decide = React.useCallback((decision: ReviewFindingDecision) => { if (findingId) onDecide(findingId, decision); }, [findingId, onDecide]);
   const words = step.observed ?? step.reason ?? null;
-  // The other tester's answer to the same step stands beside this one's when they differ.
-  const others = tryItDisagrees(expectation) ? expectation.results.flatMap(result => {
-    const other = result.tester.rowId === tester.rowId ? undefined
-      : result.steps.find(item => item.stepId === step.stepId && item.title === step.title && item.occurrence === step.occurrence);
+  // Each tester has their own latest attempt. An older view compares the same attempt number.
+  const latest = step.attempt === result.attempts.at(-1);
+  const others = expectation.results.flatMap(otherResult => {
+    if (otherResult.tester.rowId === tester.rowId) return [];
+    const steps = latest ? otherResult.steps : readAttempt(otherResult, step.attempt);
+    const other = steps.find(item => item.stepId === step.stepId && item.title === step.title && item.occurrence === step.occurrence);
     const seen = other && other.verdict !== step.verdict ? other.observed ?? other.reason : undefined;
-    return other && seen ? [{ key: result.tester.rowId, name: result.tester.name, verdict: other.verdict, words: seen, told: isTryItOnlyTold(other) }] : [];
-  }) : [];
+    return other && seen ? [{ key: otherResult.tester.rowId, name: otherResult.tester.name, verdict: other.verdict, words: seen, told: isTryItOnlyTold(other) }] : [];
+  });
   const passed = step.verdict === 'passed' && others.length === 0;
   const toldBy = [...(isTryItOnlyTold(step) ? [tester.name] : []), ...others.flatMap(other => other.told ? [other.name] : [])];
   const label = others.length > 0 ? t('reviewWalkthrough.detail.tryIt.personSaw', { name: tester.name })

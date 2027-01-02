@@ -269,6 +269,52 @@ it('keeps two testers’ results and recordings apart, and says that they disagr
   expect(screen.findHostByTestId('review-try-it:step-panel')).not.toBeNull();
 });
 
+it.each(['passed', 'failed'] as const)('compares the open attempt when the other tester’s latest verdict is %s', async latestVerdict => {
+  const report = buildReviewTryItReportFixture();
+  const first = report.steps.find(step => step.stepId === 'rename-4')!;
+  const answer = (attempt: number, verdict: 'passed' | 'failed', observed: string) => ({ ...first, attempt, verdict, observed, moments: [] });
+  const withAnswers = (steps: ReviewTryItReportV1['steps']): ReviewTryItReportV1 => ({ ...report, steps, recordings: [] });
+  const testers = [
+    tester('qa', 'QA', withAnswers([answer(1, 'passed', 'QA first answer'), answer(2, 'passed', 'QA latest answer')])),
+    tester('second', 'Second', withAnswers([answer(1, 'failed', 'Second first answer'), answer(2, latestVerdict, 'Second latest answer')])),
+    tester('third', 'Third', withAnswers([answer(2, latestVerdict, 'Third latest answer')])),
+  ];
+  const focus: Props['focus'] = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: first.scenarioId,
+    stepId: first.stepId, targetId: first.targetId, occurrence: first.occurrence, attempt: 2 };
+  const screen = await renderScreen(<ReviewTryItReport {...props(testers, { focus })} />);
+  expect(screen.getTextContent()).toContain('QA latest answer');
+  if (latestVerdict === 'failed') expect(screen.getTextContent()).toContain('Second latest answer');
+
+  await screen.pressByTestIdAsync('review-try-it:attempt:1');
+  const text = screen.getTextContent();
+  expect(text).toContain('QA first answer');
+  expect(text).not.toContain('Second latest answer');
+  expect(text).not.toContain('Third latest answer');
+  expect(text).toContain('Second first answer');
+});
+
+it('uses each tester’s latest answer until an older attempt is opened', async () => {
+  const report = buildReviewTryItReportFixture();
+  const first = report.steps.find(step => step.stepId === 'rename-4')!;
+  const answer = (attempt: number, verdict: 'passed' | 'failed', observed: string) => ({ ...first, attempt, verdict, observed, moments: [] });
+  const withAnswers = (steps: ReviewTryItReportV1['steps']): ReviewTryItReportV1 => ({ ...report, steps, recordings: [] });
+  const testers = [
+    tester('qa', 'QA', withAnswers([answer(1, 'failed', 'QA first failure'), answer(2, 'failed', 'QA latest failure')])),
+    tester('second', 'Second', withAnswers([answer(1, 'passed', 'Second only answer')])),
+  ];
+  const focus: Props['focus'] = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: first.scenarioId,
+    stepId: first.stepId, targetId: first.targetId, occurrence: first.occurrence, attempt: 2 };
+  const screen = await renderScreen(<ReviewTryItReport {...props(testers, { focus })} />);
+  expect(screen.getTextContent()).toContain('QA latest failure');
+  expect(screen.getTextContent()).toContain('Second only answer');
+
+  await screen.pressByTestIdAsync('review-try-it:attempt:1');
+  const text = screen.getTextContent();
+  expect(text).toContain('QA first failure');
+  expect(text).not.toContain('QA latest failure');
+  expect(text).toContain('Second only answer');
+});
+
 it('says that one tester’s clip can’t be played, and still plays the other’s', async () => {
   video.undecodable.add('blob:test-1');
   const screen = await renderScreen(<ReviewTryItReport {...props([
