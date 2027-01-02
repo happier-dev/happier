@@ -7,7 +7,7 @@ import { isWorkflowRunRevisionRecordV1 } from './workflowRunStorageV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, type WorkflowRunDataKeyV1 } from './workflowRunDataKeyV1.js';
 import {
   parseWorkflowStoredContentEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
-  openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
   openWorkflowCheckpointStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowDestinationProgressV1,
   openWorkflowFinalResultStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
@@ -59,13 +59,13 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
     census: source.keyCensus, visibleTeamId, randomBytes: params.randomBytes });
   const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
     : { ...prepared.runCrypto, randomBytes: params.randomBytes };
-  const acceptedSnapshotEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-    ...sealMode, binding: { ...binding, purpose: 'accepted_snapshot' },
+  const { acceptedEnvelope: acceptedSnapshotEnvelope, displayEnvelope: displaySummaryEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+    ...sealMode, accountId: binding.accountId, runId: binding.runId,
     acceptedSnapshot: { ...accepted.content, ...(visibleTeamId ? { visibleTeamId } : {}),
       materializedLeaves: sealMode.mode === 'plain'
         ? accepted.content.materializedLeaves.map(({ automaticDeploymentOwner: _owner, automaticDeploymentSourceOwner: _sourceOwner, ...leaf }) => leaf)
         : accepted.content.materializedLeaves },
-  }));
+  });
   let checkpointEnvelope: string | null = null;
   if (source.checkpointEnvelope !== null) {
     const checkpoint = openWorkflowCheckpointStoredEnvelopeV1({ ...openMode,
@@ -166,7 +166,7 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
       ...(reportFile ? { reportFile } : {}) });
   }
   return { resultEnvelope, workflow: AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse({
-    sourceAcceptedSnapshotEnvelope: source.acceptedSnapshotEnvelope, acceptedSnapshotEnvelope,
+    sourceAcceptedSnapshotEnvelope: source.acceptedSnapshotEnvelope, acceptedSnapshotEnvelope, displaySummaryEnvelope,
     sourceCheckpointEnvelope: source.checkpointEnvelope, checkpointEnvelope,
     ...(resultRecipient ? { resultRecipient } : {}),
     expectedDataEncryptionKey: source.keyCensus.dataEncryptionKey,

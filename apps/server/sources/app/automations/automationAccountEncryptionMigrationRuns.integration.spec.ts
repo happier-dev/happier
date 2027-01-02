@@ -11,12 +11,11 @@ import {
     AutomationSourceSelectorIdV1Schema,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
     sealAutomationRunFailureDetailStoredEnvelopeV1,
-    WorkflowAcceptedSnapshotStoredBindingV1Schema,
     WorkflowAcceptedSnapshotV1Schema,
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     serializeAutomationRunExecutionRecipeV1,
     type PluginJsonValueV2,
 } from "@happier-dev/protocol";
+import { sealWorkflowRunAcceptedEnvelopesV1 } from "@happier-dev/protocol/workflows";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
@@ -263,57 +262,52 @@ const workflowTransitionDefinition = {
     }],
 };
 
-function buildWorkflowAcceptedSnapshotEnvelope(params: Readonly<{
+function buildWorkflowRunEnvelopes(params: Readonly<{
     mode: "plain" | "e2ee";
     accountId: string;
     runId: string;
     machineId: string;
     origin: { kind: "direct" } | { kind: "automation"; automationId: string };
-}>): string {
-    const binding = {
-                v: 1,
-                purpose: "accepted_snapshot",
-                accountId: params.accountId,
-                runId: params.runId,
-            } as const;
+}>): ReturnType<typeof sealWorkflowRunAcceptedEnvelopesV1> {
     const mode = params.mode === "plain" ? { mode: params.mode } as const : {
         mode: params.mode,
         runDataKey: WORKFLOW_TRANSITION_RUN_DATA_KEY,
         randomBytes: workflowTransitionRandomBytes,
     } as const;
-    return JSON.stringify(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    return sealWorkflowRunAcceptedEnvelopesV1({
         ...mode,
-        binding: WorkflowAcceptedSnapshotStoredBindingV1Schema.parse(binding),
+        accountId: params.accountId,
+        runId: params.runId,
         acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
-                definition: workflowTransitionDefinition,
-                authoredDefinition: workflowTransitionDefinition,
-                metadata: null,
-                startedBy: params.origin.kind === "automation" ? "trigger" : "user",
-                workDepth: 0,
-                materializedLeaves: [],
-                frozenChildren: {},
-                source: params.origin.kind === "automation"
-                    ? { kind: "automation", automationId: params.origin.automationId }
-                    : { kind: "inline" },
-                inputs: {},
-                machineId: params.machineId,
-                executionTarget: { kind: "session" },
-                workspaceTarget: {
-                    project: {
-                        machineId: params.machineId,
-                        directory: "/repo",
-                        checkoutRootPath: "/repo",
-                    },
+            definition: workflowTransitionDefinition,
+            authoredDefinition: workflowTransitionDefinition,
+            metadata: null,
+            startedBy: params.origin.kind === "automation" ? "trigger" : "user",
+            workDepth: 0,
+            materializedLeaves: [],
+            frozenChildren: {},
+            source: params.origin.kind === "automation"
+                ? { kind: "automation", automationId: params.origin.automationId }
+                : { kind: "inline" },
+            inputs: {},
+            machineId: params.machineId,
+            executionTarget: { kind: "session" },
+            workspaceTarget: {
+                project: {
+                    machineId: params.machineId,
+                    directory: "/repo",
+                    checkoutRootPath: "/repo",
                 },
-                ...(params.origin.kind === "direct"
-                    ? { origin: params.origin }
-                    : {}),
-                authorization: {
-                    admittedPermissionCeiling: "default",
-                    principal: { kind: "host" },
-                },
+            },
+            ...(params.origin.kind === "direct"
+                ? { origin: params.origin }
+                : {}),
+            authorization: {
+                admittedPermissionCeiling: "default",
+                principal: { kind: "host" },
+            },
         }),
-    }));
+    });
 }
 
 const migrationRunContentSelect = {
@@ -908,16 +902,17 @@ describe("Automation account-encryption Run migration (integration)", () => {
             for (let index = 0; index < count; index += 1) {
                 const runId = randomUUID();
                 const scope = { accountId: account.id, runId };
-                const snapshot = (mode: "e2ee" | "plain") => buildWorkflowAcceptedSnapshotEnvelope({
+                const snapshot = (mode: "e2ee" | "plain") => buildWorkflowRunEnvelopes({
                     ...scope, mode, machineId: "retained-workflow-machine", origin: { kind: "direct" },
                 });
-                const sourceAcceptedSnapshotEnvelope = snapshot("e2ee");
-                const acceptedSnapshotEnvelope = snapshot("plain");
+                const { acceptedEnvelope: sourceAcceptedSnapshotEnvelope, displayEnvelope: sourceDisplaySummaryEnvelope } = snapshot("e2ee");
+                const { acceptedEnvelope: acceptedSnapshotEnvelope, displayEnvelope: displaySummaryEnvelope } = snapshot("plain");
                 const run = await db.automationRun.create({
                     data: {
                         id: runId, accountId: account.id, linkedAccountId: account.id, originKind: "direct",
                         causeKind: null, state: "succeeded", workflowCustodyState: "settled",
                         workflowAcceptedSnapshotEnvelope: sourceAcceptedSnapshotEnvelope,
+                        workflowDisplaySummaryEnvelope: sourceDisplaySummaryEnvelope,
                         scheduledAt: new Date(0), dueAt: new Date(0),
                     },
                 });
@@ -929,7 +924,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                     triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null, resultEnvelope: null,
                     replyContextEnvelope: null, failureDetailEnvelope: null,
                     workflow: {
-                        sourceAcceptedSnapshotEnvelope, acceptedSnapshotEnvelope,
+                        sourceAcceptedSnapshotEnvelope, acceptedSnapshotEnvelope, displaySummaryEnvelope,
                         sourceCheckpointEnvelope: null, checkpointEnvelope: null,
                         expectedDataEncryptionKey: encryptedDataKey.toString("base64"), recipientKeyEnvelopes: [], invocations: [],
                     },
@@ -942,7 +937,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
             expect(migration.result).toEqual({ status: "applied" });
             const migrated = await db.automationRun.findMany({
                 where: { accountId: account.id },
-                select: { id: true, revision: true, workflowAcceptedSnapshotEnvelope: true },
+                select: { id: true, revision: true, workflowAcceptedSnapshotEnvelope: true, workflowDisplaySummaryEnvelope: true },
             });
             expect(migrated).toHaveLength(count);
             const targets = new Map<string, (typeof runs)[number]>(runs.map(run => [run.runId, run]));
@@ -951,6 +946,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 if (!target) throw new Error(`Unexpected migrated Workflow Run: ${row.id}`);
                 expect(row.revision).toBe(target.expectedRunRevision + 1);
                 expect(row.workflowAcceptedSnapshotEnvelope).toBe(target.workflow.acceptedSnapshotEnvelope);
+                expect(row.workflowDisplaySummaryEnvelope).toBe(target.workflow.displaySummaryEnvelope);
             }
             expect(await db.workflowRunDataKeyEnvelope.count({ where: { recipientAccountId: account.id } })).toBe(0);
             expect(migration.summary?.sqlCount).toBeGreaterThan(0);

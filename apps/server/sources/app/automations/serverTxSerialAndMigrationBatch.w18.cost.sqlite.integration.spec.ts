@@ -14,6 +14,7 @@ import {
 import {
     materializeWorkflowAcceptedSnapshotV1,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from "@happier-dev/protocol/workflows";
@@ -175,11 +176,9 @@ describe("W18-3 server Prisma tx serialization and Account encryption migration 
                 binding: acceptedBinding,
                 acceptedSnapshot,
             }));
-            const targetAccepted = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-                ...e2eeMode,
-                binding: acceptedBinding,
-                acceptedSnapshot,
-            }));
+            const { acceptedEnvelope: targetAccepted, displayEnvelope: targetDisplay } = sealWorkflowRunAcceptedEnvelopesV1({
+                ...e2eeMode, accountId: account.id, runId, acceptedSnapshot,
+            });
             const invocationBinding = {
                 v: 1 as const,
                 purpose: "invocation_progress" as const,
@@ -251,6 +250,7 @@ describe("W18-3 server Prisma tx serialization and Account encryption migration 
                 workflow: {
                     sourceAcceptedSnapshotEnvelope: sourceAccepted,
                     acceptedSnapshotEnvelope: targetAccepted,
+                    displaySummaryEnvelope: targetDisplay,
                     sourceCheckpointEnvelope: null,
                     checkpointEnvelope: null,
                     expectedDataEncryptionKey: null,

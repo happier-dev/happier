@@ -6,7 +6,7 @@ import * as privacyKit from "privacy-kit";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from "@happier-dev/protocol/workflows";
@@ -71,9 +71,7 @@ describe("dated Workflow wait publication across real database transactions", ()
         const runDataKey = tweetnacl.randomBytes(32);
         const encrypted = { mode: "e2ee" as const, runDataKey, randomBytes: tweetnacl.randomBytes };
         const accepted = (mode: typeof plain | typeof encrypted) =>
-            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-                ...mode, binding: { v: 1, purpose: "accepted_snapshot", accountId, runId }, acceptedSnapshot: snapshot,
-            }));
+            sealWorkflowRunAcceptedEnvelopesV1({ ...mode, accountId, runId, acceptedSnapshot: snapshot });
         const progress = (mode: typeof plain | typeof encrypted, id: string, result?: string) => {
             const isRoot = id === rootId;
             return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
@@ -86,14 +84,14 @@ describe("dated Workflow wait publication across real database transactions", ()
                     ...(result === undefined ? {} : { result }) },
             }));
         };
-        const sourceAccepted = accepted(plain);
-        const targetAccepted = accepted(encrypted);
+        const { acceptedEnvelope: sourceAccepted, displayEnvelope: sourceDisplay } = accepted(plain);
+        const { acceptedEnvelope: targetAccepted, displayEnvelope: targetDisplay } = accepted(encrypted);
         const plainRoot = progress(plain, rootId);
         const plainWait = progress(plain, invocationId);
         const sealedWait = progress(encrypted, invocationId);
         await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, originKind: "direct", causeKind: null,
             state: "waiting_for_review", scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending",
-            workflowAcceptedSnapshotEnvelope: sourceAccepted, executionInputEnvelope: sourceAccepted } });
+            workflowAcceptedSnapshotEnvelope: sourceAccepted, workflowDisplaySummaryEnvelope: sourceDisplay, executionInputEnvelope: sourceAccepted } });
         await db.workflowRunInvocation.create({ data: { id: rootId, runId, sequence: 0n, memberOrdinal: 0n,
             attempt: 0n, lifecycle: "running", contentEnvelope: plainRoot } });
         await db.workflowRunInvocation.create({ data: { id: invocationId, runId, sequence: 1n, memberOrdinal: 0n,
@@ -106,7 +104,7 @@ describe("dated Workflow wait publication across real database transactions", ()
         const conversion = { action: "migrate" as const, templates: [], runs: [{
             runId, expectedRunRevision: 0, triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null,
             executionInputEnvelope: targetAccepted, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null,
-            workflow: { sourceAcceptedSnapshotEnvelope: sourceAccepted, acceptedSnapshotEnvelope: targetAccepted,
+            workflow: { sourceAcceptedSnapshotEnvelope: sourceAccepted, acceptedSnapshotEnvelope: targetAccepted, displaySummaryEnvelope: targetDisplay,
                 sourceCheckpointEnvelope: null, checkpointEnvelope: null, expectedDataEncryptionKey: null,
                 recipientKeyEnvelopes: [{ recipientAccountId: accountId,
                     recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,

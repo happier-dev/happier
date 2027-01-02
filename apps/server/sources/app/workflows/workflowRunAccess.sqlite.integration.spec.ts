@@ -46,7 +46,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from "@happier-dev/protocol/workflows";
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
@@ -1428,10 +1428,19 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
             envelope: parseWorkflowStoredContentEnvelopeV1(source.workflowAcceptedSnapshotEnvelope!) });
         if (opened.kind !== 'available') throw new Error('Expected the source Workflow');
-        expect(opened.content.workspaceTarget?.project).toBeDefined();
+        const project = opened.content.workspaceTarget?.project;
+        if (!project) throw new Error('Expected the source Workflow workspace');
         const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId, runId,
             acceptedSnapshot: { ...opened.content, metadata: { title },
                 authoredDefinition: { ...opened.content.authoredDefinition, starterOrigin } } });
+        const summaryBinding = { v: 1, purpose: 'display_summary', accountId, runId } as const;
+        const originalSummary = openWorkflowRunDisplaySummaryStoredEnvelopeV1({
+            mode: 'plain', binding: summaryBinding, envelope: parseWorkflowStoredContentEnvelopeV1(displayEnvelope),
+        });
+        expect(originalSummary).toMatchObject({ kind: 'available', content: {
+            metadata: { title },
+            workspaceTarget: { project: { machineId: project.machineId, directory: project.directory } },
+        } });
         await db.automationRun.update({ where: { id: runId }, data: { starterOrigin,
             workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowDisplaySummaryEnvelope: displayEnvelope } });
         await db.sessionGrant.deleteMany({ where: { accountId, sessionId: report.originSession!.id } });
@@ -1590,7 +1599,6 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 if (selected) {
                     const stored = await db.automationRun.findUniqueOrThrow({ where: { id: runId },
                         select: { workflowDisplaySummaryEnvelope: true } });
-                    expect(stored.workflowDisplaySummaryEnvelope).toBeNull();
                     const listed = await app.inject({ method: 'POST', headers, url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
                         payload: { operation: 'list', request: { runIds: [runId] }, pageByteLimit: 1_000_000 } });
                     expect(listed.statusCode, listed.body).toBe(200);
@@ -1598,14 +1606,27 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                         runs: Array<{ id: string; starterOrigin?: string }>;
                         acceptedEnvelopesByRunId: Record<string, string>;
                         displayEnvelopesByRunId?: Record<string, string>;
+                        keyCensusByRunId: Record<string, unknown>;
                     }>();
                     expect(page.runs).toMatchObject([{ id: runId, starterOrigin }]);
-                    expect(page.displayEnvelopesByRunId?.[runId]).toBeUndefined();
                     expect(page.acceptedEnvelopesByRunId).toEqual({});
+                    const envelope = page.displayEnvelopesByRunId?.[runId];
+                    if (!envelope) throw new Error('Expected the converted Workflow display summary in the list');
+                    expect(envelope).toBe(stored.workflowDisplaySummaryEnvelope);
+                    const listedCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(page.keyCensusByRunId[runId]);
+                    expect(listedCensus.encryptionMode).toBe(accountMode);
+                    const key = await resolveWorkflowRunDataKeyV1({
+                        census: listedCensus, encryption: encryptionFor(listedCensus.ownerAccountCurrentness),
+                    });
+                    if (key.kind !== 'available') throw new Error('Expected the converted Workflow key');
+                    expect(openWorkflowRunDisplaySummaryStoredEnvelopeV1({
+                        ...key.encryption.runCrypto, binding: summaryBinding,
+                        envelope: parseWorkflowStoredContentEnvelopeV1(envelope),
+                    })).toEqual(originalSummary);
                     const projected = await actionOwner.execute({ actionId: 'workflow.run.list',
                         input: { runIds: [runId] }, context: { surface: 'ui', authority: 'present_user' } });
-                    expect(projected).toMatchObject({ runs: [{ id: runId, starterOrigin, where: null }] });
-                    expect(projected).toHaveProperty('metadataByRunId', {});
+                    expect(projected).toMatchObject({ runs: [{ id: runId, starterOrigin }],
+                        metadataByRunId: { [runId]: { kind: 'available', value: { title } } } });
                 }
 
                 const reopened = await download();

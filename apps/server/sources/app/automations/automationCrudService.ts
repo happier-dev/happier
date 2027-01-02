@@ -1812,6 +1812,7 @@ function automationRunMigrationParticipantSelect() {
         triggerEvidenceEnvelope: true,
         executionInputEnvelope: true,
         workflowAcceptedSnapshotEnvelope: true,
+        workflowDisplaySummaryEnvelope: true,
         workflowCheckpointEnvelope: true,
         workflowCheckpointEnvelopeBytes: true,
         resultRecipientSessionId: true,
@@ -3748,6 +3749,8 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 });
                 const workflow = item.workflow;
                 if (workflow) {
+                    assertWorkflowEnvelope({ raw: workflow.displaySummaryEnvelope, mode: params.toMode,
+                        binding: { v: 1, purpose: "display_summary", accountId: params.accountId, runId: row.id } });
                     const byId = new Map(workflow.invocations.map((invocation) => [invocation.id, invocation]));
                     for (const invocation of workflowInvocationsByRunId.get(row.id)!) {
                         const binding = workflowInvocationStoredBinding(params.accountId, invocation);
@@ -3878,9 +3881,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     resultRecipientEnvelope: item.workflow.resultRecipient?.envelope ?? null,
                     workflowCheckpointEnvelope: storedCheckpoint!.value,
                     workflowCheckpointEnvelopeBytes: storedCheckpoint!.bytes,
-                    // The display summary was sealed under the replaced Run key;
-                    // the list reads this Run from its re-sealed snapshot instead.
-                    workflowDisplaySummaryEnvelope: null,
+                    workflowDisplaySummaryEnvelope: item.workflow.displaySummaryEnvelope,
                 } : {}),
                 resultEnvelope: storedResult.value,
                 resultEnvelopeBytes: storedResult.bytes,
@@ -4179,6 +4180,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
             if (item.workflow) {
                 const workflow = item.workflow;
                 if (row.workflowAcceptedSnapshotEnvelope !== workflow.acceptedSnapshotEnvelope
+                    || row.workflowDisplaySummaryEnvelope !== workflow.displaySummaryEnvelope
                     || row.workflowCheckpointEnvelope !== workflow.checkpointEnvelope
                     || row.resultRecipientEnvelope !== (workflow.resultRecipient?.envelope ?? null)) {
                     return { status: "mismatch" };

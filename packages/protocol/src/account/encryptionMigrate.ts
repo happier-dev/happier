@@ -406,6 +406,7 @@ function workflowRunFileMigrationSchema(fileId: typeof WorkflowRunReportFileIdV1
 export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(() => z.strictObject({
   sourceAcceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
   acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+  displaySummaryEnvelope: WorkflowRunStoredEnvelopeStringSchema,
   sourceCheckpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
   checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
   resultRecipient: z.optional(z.strictObject({

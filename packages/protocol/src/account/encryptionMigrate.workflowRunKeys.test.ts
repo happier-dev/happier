@@ -13,6 +13,7 @@ import { materializeWorkflowAcceptedSnapshotV1 } from '../workflows/materializeW
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1,
+  openWorkflowRunDisplaySummaryStoredEnvelopeV1, projectWorkflowRunDisplaySummaryV1,
   openWorkflowProgressStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1,
   openWorkflowRunRevisionStoredEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1,
   sealWorkflowResultRecipientStoredEnvelopeV1, openWorkflowResultRecipientStoredEnvelopeV1,
@@ -22,7 +23,7 @@ import type { AccountEncryptionMigrateAutomationsInventoryResponse } from './enc
 describe('active Account transition Workflow participant', () => {
   it('carries one current-run key transition with exact invocation currentness', () => {
     const workflow = {
-      sourceAcceptedSnapshotEnvelope: 'source-snapshot', acceptedSnapshotEnvelope: 'target-snapshot',
+      sourceAcceptedSnapshotEnvelope: 'source-snapshot', acceptedSnapshotEnvelope: 'target-snapshot', displaySummaryEnvelope: 'target-display',
       sourceCheckpointEnvelope: null, checkpointEnvelope: null, expectedDataEncryptionKey: null,
       recipientKeyEnvelopes: [], invocations: [{ id: '22222222-2222-4222-8222-222222222222',
         expectedContentRevision: '3', sourceContentEnvelope: 'source-row', contentEnvelope: 'target-row' }],
@@ -32,6 +33,11 @@ describe('active Account transition Workflow participant', () => {
       executionInputEnvelope: null, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null,
       workflow }] };
     expect(AccountEncryptionMigrateAutomationsDirectiveSchema.safeParse(request).success).toBe(true);
+    const { displaySummaryEnvelope: _display, ...withoutDisplay } = workflow;
+    const rejected = AccountEncryptionMigrateAutomationsDirectiveSchema.safeParse({
+      ...request, runs: [{ ...request.runs[0], workflow: withoutDisplay }],
+    });
+    expect(rejected.error?.issues).toMatchObject([{ path: ['runs', 0, 'workflow', 'displaySummaryEnvelope'] }]);
     expect(AccountEncryptionMigrateAutomationsDirectiveSchema.safeParse({ ...request, runs: [{ ...request.runs[0],
       workflow: { ...workflow, runDataKey: new Uint8Array(32) } }] }).success).toBe(false);
     expect(AccountEncryptionMigrateAutomationsDirectiveSchema.safeParse({ ...request, runs: [{ ...request.runs[0],
@@ -42,7 +48,7 @@ describe('active Account transition Workflow participant', () => {
     const large = 'x'.repeat(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES + 1);
     const run = { runId: 'run', expectedRunRevision: 1, triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null,
       executionInputEnvelope: null, resultEnvelope: large, replyContextEnvelope: null, failureDetailEnvelope: null };
-    const workflow = { sourceAcceptedSnapshotEnvelope: large, acceptedSnapshotEnvelope: large, sourceCheckpointEnvelope: large,
+    const workflow = { sourceAcceptedSnapshotEnvelope: large, acceptedSnapshotEnvelope: large, displaySummaryEnvelope: large, sourceCheckpointEnvelope: large,
       checkpointEnvelope: large, expectedDataEncryptionKey: null, recipientKeyEnvelopes: [], invocations: [] };
     const parse = (row: object) => AccountEncryptionMigrateAutomationsDirectiveSchema.safeParse({ action: 'migrate', templates: [], runs: [row] });
     expect(parse({ ...run, workflow }).success).toBe(true);
@@ -100,6 +106,10 @@ describe('active Account transition Workflow participant', () => {
           mode: 'plain', binding: rowBinding, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root',
             invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: id, result: 'Kept answer' } })) }] },
     };
+    await expect(convertWorkflowRunAccountEncryptionV1({
+      accountId, sourceEncryption: plain, targetEncryption: plain, randomBytes,
+      run: { ...run, workflow: { ...run.workflow!, acceptedSnapshotEnvelope: 'unreadable' } },
+    })).rejects.toMatchObject({ code: 'content_unavailable' });
     const recoverySecret = randomBytes(32);
     const homeId = 'srv_00000000-0000-4000-8000-000000000001';
     const { binding: targetBinding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
@@ -118,6 +128,14 @@ describe('active Account transition Workflow participant', () => {
     const resolved = await resolveWorkflowRunDataKeyV1({ encryption: target, census, accountMadeOnly: true });
     if (resolved.kind !== 'available') throw new Error('target_key_unavailable');
     const crypto = resolved.encryption.runCrypto;
+    const display = projectWorkflowRunDisplaySummaryV1({ ...materialized.snapshot, visibleTeamId: 'team-a' });
+    const displayBinding = { ...binding, purpose: 'display_summary' as const };
+    expect(openWorkflowRunDisplaySummaryStoredEnvelopeV1({ ...crypto, binding: displayBinding,
+      envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.workflow.displaySummaryEnvelope) }))
+      .toEqual({ kind: 'available', content: display });
+    expect(openWorkflowRunDisplaySummaryStoredEnvelopeV1({ ...crypto, binding: { ...displayBinding, runId: id },
+      envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.workflow.displaySummaryEnvelope) }))
+      .toEqual({ kind: 'bindingMismatch' });
     const encryptedRecipient = encrypted.workflow.resultRecipient?.envelope;
     expect(parseWorkflowStoredContentEnvelopeV1(encryptedRecipient)?.t).toBe('encrypted');
     expect(openWorkflowResultRecipientStoredEnvelopeV1({ ...crypto, binding: recipientBinding,
@@ -160,6 +178,9 @@ describe('active Account transition Workflow participant', () => {
       const next = await resolveWorkflowRunDataKeyV1({ encryption: { witness: target.witness, material: nextMaterial },
         census: { ...census, dataEncryptionKey: key, callerDataEncryptionKey: key } });
       if (next.kind !== 'available') throw new Error('rotated_key_unavailable');
+      expect(openWorkflowRunDisplaySummaryStoredEnvelopeV1({ ...next.encryption.runCrypto, binding: displayBinding,
+        envelope: parseWorkflowStoredContentEnvelopeV1(rotated.workflow.displaySummaryEnvelope) }))
+        .toEqual({ kind: 'available', content: display });
       expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...next.encryption.runCrypto, binding: { ...binding, purpose: 'accepted_snapshot' },
         envelope: parseWorkflowStoredContentEnvelopeV1(rotated.workflow.acceptedSnapshotEnvelope) }))
         .toMatchObject({ kind: 'available', content: { visibleTeamId: 'team-a' } });
@@ -172,6 +193,9 @@ describe('active Account transition Workflow participant', () => {
           { index, contentEnvelope: encrypted.workflow.invocations[1].contentEnvelope }] } },
       randomBytes: () => { throw new Error('Plain target must not generate keys'); },
     });
+    expect(openWorkflowRunDisplaySummaryStoredEnvelopeV1({ mode: 'plain', binding: displayBinding,
+      envelope: parseWorkflowStoredContentEnvelopeV1(decrypted.workflow.displaySummaryEnvelope) }))
+      .toEqual({ kind: 'available', content: display });
     expect(decrypted.workflow.recipientKeyEnvelopes).toEqual([]);
     expect(decrypted.workflow.invocations.map(row => row.id)).toEqual([editId, id]);
     expect(decrypted.workflow.resultRecipient).toEqual({ sourceEnvelope: encryptedRecipient, envelope: resultRecipientEnvelope });
