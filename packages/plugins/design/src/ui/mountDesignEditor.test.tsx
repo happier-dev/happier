@@ -9609,6 +9609,80 @@ describe('Studio editing commands', () => {
     /** What the host answers without sending anything once the browser itself says that it is offline. */
     const browserOffline = () => new PluginError({ code: 'action_failed', message: 'server_unreachable' });
 
+    it.each(['another frame', 'the same text', 'a frame saved again after the draft landed'] as const)('shows a waiting Home edit while reopening after a change to %s', async target => {
+        const f = await studio({ device: true, sameLayersInCheckout: true });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const typeHeading = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer().getAttribute('contenteditable')).toBe('plaintext-only');
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        const title = f.nodes()[f.layerId]!;
+        if (title.kind !== 'element') throw new Error('Expected the heading layer.');
+        const textId = title.children[0]!;
+        const conflicts = target === 'the same text';
+
+        f.conflict(browserOffline());
+        await typeHeading('Heading from the earlier visit');
+        expect(f.waitingEditCount()).toBe(1);
+        f.recover();
+        f.executeAction.mockClear();
+        f.status.mockClear();
+
+        const device = Promise.withResolvers<boolean>();
+        const release = Promise.withResolvers<void>();
+        const read = f.reopen.getMockImplementation()!;
+        onTestFinished(() => { device.resolve(true); release.resolve(); });
+        f.reopen.mockImplementationOnce(async () => { await release.promise; return read(); });
+        const peerEdit = () => f.editFromAnotherStudio([{ op: 'set_text', nodeId: textId, text: 'Collaborator heading' }],
+            conflicts ? f.frameId : 'checkout');
+        if (conflicts) await peerEdit();
+        else f.deviceReads.mockImplementationOnce(() => device.promise);
+        await f.reload();
+        if (!conflicts) {
+            await peerEdit();
+            await act(async () => device.resolve(true));
+        }
+        await vi.waitFor(() => expect(f.reopen).toHaveBeenCalledOnce());
+        expect(layer().textContent).toBe('Heading from the earlier visit');
+        expect(f.status).toHaveBeenLastCalledWith('Not saved', undefined, true);
+        const sends = f.writes().length;
+        if (target === 'a frame saved again after the draft landed') {
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Heading from the earlier visit' });
+            await f.saveObservedText(textId, 'Heading saved after the draft');
+            await act(async () => release.resolve());
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Heading saved after the draft' });
+            expect(layer().textContent).toBe('Heading saved after the draft');
+            expect(f.waitingEditCount()).toBe(0);
+            expect(f.status).toHaveBeenLastCalledWith('');
+            return;
+        }
+
+        await typeHeading('Heading typed while reopening');
+        expect(layer().textContent).toBe('Heading typed while reopening');
+        expect(f.waitingEditCount()).toBeGreaterThan(0);
+        expect(f.writes()).toHaveLength(sends);
+        expect(f.status).toHaveBeenLastCalledWith('Not saved', undefined, true);
+        await act(async () => release.resolve());
+
+        if (conflicts) {
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator heading' });
+            expect(f.writes()).toHaveLength(0);
+            expect(f.status).toHaveBeenLastCalledWith(expect.stringContaining('Retry replaces the other version'),
+                { label: 'Retry', run: expect.any(Function) });
+            await act(async () => f.status.mock.lastCall![1]!.run());
+        } else {
+            expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Collaborator heading' });
+            expect(f.status.mock.calls.some(([, action]) => action?.label === 'Retry')).toBe(false);
+        }
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Heading typed while reopening' });
+        expect(layer().textContent).toBe('Heading typed while reopening');
+        expect(f.waitingEditCount()).toBe(0);
+        expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
     it.each(['refused', 'rejected'] as const)('reports a %s device read while reopening a waiting Design edit', async failure => {
         const f = await studio({ device: true });
         const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]

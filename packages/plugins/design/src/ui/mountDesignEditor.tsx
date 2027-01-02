@@ -5135,7 +5135,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           const revision = readRevision(result);
           const finishReopen = async () => {
             await reopen(accepted, revision);
-            return !stopped() && committed?.frames[frameId]?.frameRevision === frameRevision ? finish() : false;
+            if (stopped()) return false;
+            if (committed?.frames[frameId]?.frameRevision === frameRevision) return finish();
+            // The edit was acknowledged. A newer frame only makes this edit's inverse stale.
+            input.onStatus('');
+            return false;
           };
           keepReopen(async () => { await finishReopen(); });
           await adoptMutation(result);
@@ -5310,6 +5314,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (entry) repo?.pendingEdits.delete(entry);
       };
       const typed = local && !repo ? designWaitingText(operations) : undefined;
+      if (restored && typed?.length) input.onStatus(say('plugins.design.ui.notSaved', 'Not saved'), undefined, true);
       const write = keepWaitingSave(send, kept, typed ? () => typed.map(operation => operation.text) : undefined);
       if (typed?.length) {
         write.recoverUnplacedText = snapshot => {
