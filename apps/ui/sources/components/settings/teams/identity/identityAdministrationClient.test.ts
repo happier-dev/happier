@@ -28,12 +28,13 @@ const serverFetchMock = vi.hoisted(() => vi.fn());
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
 const getCredentialsForServerUrlMock = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
+const routerSetParams = vi.hoisted(() => vi.fn());
 
 // Navigation and native presentation are host boundaries; the identity client,
 // projection hook, shared detail and WorkOS step owner all remain real.
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { replace: routerReplace } }).module;
+    return createExpoRouterMock({ router: { replace: routerReplace, setParams: routerSetParams } }).module;
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const React = await import('react');
@@ -218,6 +219,7 @@ beforeEach(async () => {
     serverFetchMock.mockReset();
     getCredentialsForServerUrlMock.mockReset();
     routerReplace.mockReset();
+    routerSetParams.mockReset();
     getCredentialsForServerUrlMock.mockResolvedValue({ token: tokenForSub('account-1') });
     resetScopedHomeActionExecutorsForTests();
 });
@@ -323,7 +325,11 @@ describe('createIdentityAdministrationClient', () => {
             scope, teamId: null, connectionId: 'connection-1', mutationsAvailable: true,
             testReturn: { purpose: 'identity_connection_test', resultHandle: 'test-result-1', error: null },
         }));
-        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(`/settings/home/${serverId}/sign-in-providers/connections/connection-1`));
+        // The page stays open with the result; only the one-use return leaves its address.
+        await vi.waitFor(() => expect(routerSetParams).toHaveBeenCalledWith({
+            flow: undefined, purpose: undefined, resultHandle: undefined, error: undefined,
+        }));
+        expect(routerReplace).not.toHaveBeenCalled();
         const request = runtimeFetchMock.mock.calls.find(([input]) => new URL(input.url).pathname === '/v1/home/identity/connections/test/consume')?.[0];
         expect(JSON.parse(request.init.body)).toEqual({ v: 1, connectionId: 'connection-1', resultHandle: 'test-result-1' });
         expect(runtimeFetchMock.mock.calls.every(([input]) => new URL(input.url).origin === 'https://home-company-test.example')).toBe(true);
