@@ -390,7 +390,7 @@ describe('Resource read admission through an external authored Action', () => {
                 input: { kind: 'get', sessionId: 'selected-session' }, readObservation: {
                     invalidate() {}, retire() { authorityRetirements++; },
                     accept() { throw new Error('Withdrawn authority must not attach'); },
-                } })).toMatchObject({ code: 'plugin_action_generation_retired' });
+                } })).toMatchObject({ code: 'plugin_action_aborted' });
             await Promise.resolve();
             expect(authorityRetirements).toBe(2);
             expect(subscriptions).toBe(0);
