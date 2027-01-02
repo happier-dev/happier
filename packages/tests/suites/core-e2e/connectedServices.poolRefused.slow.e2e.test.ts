@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -9,12 +9,18 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
-import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
-import { createQualifiedConnectedAccountGroup, fetchQualifiedConnectedAccountGroup } from '../../src/testkit/connectedServicesRecovery';
+import { readEncryptedAccountWritePolicy, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { createQualifiedConnectedAccountGroup, fetchQualifiedConnectedAccountGroup, readRuntimeAuthRecoveryIntent } from '../../src/testkit/connectedServicesRecovery';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { createRunDirs } from '../../src/testkit/runDir';
+import {
+  SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1,
+  SESSION_OPEN_ACTION_ID_V1,
+  SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
+  SESSION_STOP_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
@@ -59,17 +65,27 @@ createInterface({ input: process.stdin }).on('line', line => {
   const key = account();
   const text = request.message.replace(/^<happier_input_context[^>]*>[\\s\\S]*?<\\/happier_input_context>\\s*/, '');
   appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ account: key, text,
-    model: model.provider + '/' + model.id, pid: process.pid }) + '\\n');
+    model: model.provider + '/' + model.id, pid: process.pid, atMs: Date.now() }) + '\\n');
   if (key?.endsWith('-a') && text === 'move this input') {
-    const refuse = () => respond(false, undefined, '429 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota, please check your plan and billing details."}}');
-    if (existsSync(${JSON.stringify(refusalGate)})) return refuse();
-    const waiting = watch(${JSON.stringify(dir)}, () => {
-      if (!existsSync(${JSON.stringify(refusalGate)})) return;
-      waiting.close();
-      refuse();
-    });
-    if (existsSync(${JSON.stringify(refusalGate)})) { waiting.close(); refuse(); }
-    return;
+    const readReset = () => Number(readFileSync(${JSON.stringify(refusalGate)}, 'utf8'));
+    const resetAtMs = existsSync(${JSON.stringify(refusalGate)}) ? readReset() : 0;
+    if (!resetAtMs || Date.now() < resetAtMs) {
+      const refuse = () => {
+        const resetAtMs = readReset();
+        respond(false, undefined, '429 ' + JSON.stringify({
+          error: { type: 'insufficient_quota', code: 'insufficient_quota', message: 'You exceeded your current quota, please check your plan and billing details.' },
+          ...(resetAtMs ? { resetAtMs } : {}),
+        }));
+      };
+      if (existsSync(${JSON.stringify(refusalGate)})) return refuse();
+      const waiting = watch(${JSON.stringify(dir)}, () => {
+        if (!existsSync(${JSON.stringify(refusalGate)})) return;
+        waiting.close();
+        refuse();
+      });
+      if (existsSync(${JSON.stringify(refusalGate)})) { waiting.close(); refuse(); }
+      return;
+    }
   }
   respond(true, {});
   if (key === 'owner-a' && text === 'use this direct key') {
@@ -148,12 +164,21 @@ it.each([
   { backend: 'pi', role: 'guest', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
   { backend: 'pi', role: 'owner', pool: 'exhausted', queueFollower: false, stop: 'without Stop' },
   { backend: 'copilot', role: 'owner', pool: 'replacement', queueFollower: false, stop: 'without Stop' },
-] as const)('handles a refused $backend input for the $role with pool outcome $pool $stop', async ({ backend, role, pool, queueFollower, stop }) => {
+  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Ask and Resume', preference: 'ask', recovery: 'resume' },
+  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Ask and Send again', preference: 'ask', recovery: 'send_again' },
+  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Ask and Send again on another account', preference: 'ask', recovery: 'switch' },
+  { backend: 'pi', role: 'guest', pool: 'direct', queueFollower: true, stop: 'with saved Ask', preference: 'ask' },
+  { backend: 'pi', role: 'owner', pool: 'direct', queueFollower: true, stop: 'with saved Wait', preference: 'wait' },
+] as const)('handles a refused $backend input for the $role with pool outcome $pool $stop', async (scenario) => {
+  const { backend, role, pool, queueFollower, stop } = scenario;
+  const preference = 'preference' in scenario ? scenario.preference : null;
+  const recovery = 'recovery' in scenario ? scenario.recovery : null;
+  const plainAccount = role === 'guest' || preference !== null;
   const stopBeforeRefusal = stop === 'with Stop before refusal';
   const sharedSession = role === 'guest';
   const agent = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
   const modelId = backend === 'pi' ? 'openai/fake-model' : 'fake-model';
-  const dir = run.testDir([backend, role, pool, ...(stopBeforeRefusal ? ['stop'] : [])].join('-'));
+  const dir = run.testDir([backend, role, pool, ...(preference ? [stop.replaceAll(' ', '-')] : stopBeforeRefusal ? ['stop'] : [])].join('-'));
   const log = join(dir, 'native-prompts.jsonl');
   const refusalGate = join(dir, 'release-refusal');
   const env = backend === 'pi'
@@ -162,17 +187,23 @@ it.each([
   if (!queueFollower) await writeFile(refusalGate, '');
   const fixture = await startProjectDaemonFixture({
     testDir: dir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
-    ...(sharedSession ? { daemonAuthentication: 'existing-terminal' } : {}),
+    ...(plainAccount ? { daemonAuthentication: 'existing-terminal' } : {}),
     serverEnv: { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_API_RATE_LIMITS_ENABLED: '0',
-      ...(sharedSession ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      ...(plainAccount ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
     },
   });
   onTestFinished(() => fixture.stop());
-  const plain = sharedSession ? { encryptionMode: 'plain' as const } : undefined;
+  const plain = plainAccount ? { encryptionMode: 'plain' as const } : undefined;
   const owner = await fixture.createAccount('owner', plain);
   const guest = sharedSession ? await fixture.createAccount('guest', plain) : null;
   const requester = guest ?? owner;
+  if (preference) {
+    await upsertPlainAccountSettingsV2({ baseUrl: fixture.server.baseUrl, token: owner.auth.token,
+      settings: { usageLimitRecoveryPreference: preference } });
+    if (guest) await upsertPlainAccountSettingsV2({ baseUrl: fixture.server.baseUrl, token: guest.auth.token,
+      settings: { usageLimitRecoveryPreference: 'wait' } });
+  }
   const accountId = (person: typeof requester) => fetchAccountId(fixture.server.baseUrl, person.auth.token);
   const settle = async (result: ReturnType<typeof requester.executeAsPerson>) => {
     const value = await result;
@@ -182,7 +213,7 @@ it.each([
   const saveKey = async (profile: string, key: string) => {
     const token = owner.credentials.token;
     const payload = { v: 1 as const, values: { token: key } };
-    const content = sharedSession
+    const content = plainAccount
       ? sealQualifiedConnectedAccountContentEnvelope({ accountMode: 'plain', kind: 'credential', payload, randomBytes })
       : await (async () => {
           const material = resolveCliAccountScopedCryptoMaterial(owner.credentials);
@@ -202,7 +233,7 @@ it.each([
     expect(response.status, JSON.stringify(response.data)).toBe(200);
   };
   await saveKey('a', 'owner-a');
-  if (pool !== 'direct') await saveKey('b', 'owner-b');
+  if (pool !== 'direct' || recovery === 'switch') await saveKey('b', 'owner-b');
   const group = {
     serverBaseUrl: fixture.server.baseUrl, authToken: owner.auth.token, legacyServiceId: 'openai', groupId: 'refused-input-pool',
   } as const;
@@ -239,7 +270,7 @@ it.each([
   }
   await requester.withPersonActionClient(async execute => {
     const query = { baseUrl: fixture.server.baseUrl, token: requester.auth.token, sessionId: started.sessionId };
-    const prompts = async (): Promise<Array<{ account: string; text: string; model: string; pid: number }>> => {
+    const prompts = async (): Promise<Array<{ account: string; text: string; model: string; pid: number; atMs?: number }>> => {
       const raw = await readFile(log, 'utf8').catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return '';
         throw error;
@@ -253,7 +284,7 @@ it.each([
         { timeoutMs: 40_000, context: 'the first native turn is running on A' });
     }
     const localId = randomUUID();
-    const text = pool === 'direct' ? 'use this direct key' : 'move this input';
+    const text = pool === 'direct' && !preference ? 'use this direct key' : 'move this input';
     expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: text, localId,
       requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
     if (stopBeforeRefusal) {
@@ -262,7 +293,7 @@ it.each([
     }
     await waitFor(async () => (await prompts()).some(row => row.account === 'owner-a' && row.text === text),
       { timeoutMs: 40_000, context: 'the original queued input reaches the native Agent on A' });
-    if (pool === 'direct') {
+    if (pool === 'direct' && !preference) {
       const readSession = () => fetchSessionV2(query.baseUrl, query.token, query.sessionId);
       await waitFor(async () => (await readSession()).latestTurnStatus === 'failed',
         { timeoutMs: 40_000, context: 'the Pi sign-in refusal reached Home' });
@@ -276,13 +307,20 @@ it.each([
       return;
     }
     const follower = { localId: randomUUID(), text: 'queued after it' };
+    const resetAtMs = preference ? Date.now() + (preference === 'wait' ? 30_000 : 120_000) : null;
     if (queueFollower) {
       expect(await settle(execute('session.message.send', { sessionId: started.sessionId, message: follower.text,
         localId: follower.localId, requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' }))).toMatchObject({ status: 'accepted' });
-      await writeFile(refusalGate, '');
+      if (resetAtMs === null) {
+        await writeFile(refusalGate, '');
+      } else {
+        const responseFile = `${refusalGate}.next`;
+        await writeFile(responseFile, String(resetAtMs));
+        await rename(responseFile, refusalGate);
+      }
     }
     const requesterId = await accountId(requester);
-    if (pool === 'exhausted') {
+    if (preference || pool === 'exhausted') {
       const pending = async () => (await fetchJson<{ pending: Array<{
         localId: string; accountActor: { accountId: string } | null; deliveryStatus: PendingDeliveryStatusV1;
       }> }>(`${query.baseUrl}/v2/sessions/${query.sessionId}/pending`, {
@@ -296,23 +334,89 @@ it.each([
           runtimeIssueV1: expect.objectContaining({ source: 'usage_limit' }),
         }),
       }));
-      expect((await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId).toBe('a');
       expect(await prompts()).toMatchObject([{ account: 'owner-a', text, model: modelId }]);
-      return;
+      if (!preference) {
+        expect((await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId).toBe('a');
+        return;
+      }
+      expect((await pending()).map(row => row.localId)).toEqual([localId, follower.localId]);
+      const readIntent = () => readRuntimeAuthRecoveryIntent({
+        fixture: { daemonHomeDir: machine.homeDir, serverId: machine.cliServerId },
+        sessionId: started.sessionId, serviceId: 'openai', profileId: 'a', groupId: null,
+      });
+      await waitFor(async () => {
+        const settled = await readIntent();
+        return settled?.status === 'cancelled' || (settled?.status === 'waiting' && Number(settled.attemptCount) > 0);
+      }, { timeoutMs: 15_000, context: 'the daemon settles the actual refusal in the recovery scheduler' });
+      const intent = await readIntent();
+      expect(intent).toMatchObject({
+        classification: { rejectedInput: { localId }, resetsAtMs: resetAtMs, usageLimitRecoveryPreference: preference },
+      });
+      if (preference === 'ask') {
+        expect(intent).toMatchObject({ status: 'cancelled', nextRetryAtMs: null });
+        if (!recovery) return;
+      } else {
+        expect(intent).toMatchObject({ status: 'waiting', nextRetryAtMs: expect.any(Number) });
+        expect(intent?.nextRetryAtMs).toBeGreaterThanOrEqual(resetAtMs!);
+      }
+
+      if (recovery === 'resume') {
+        expect(await execute(SESSION_STOP_ACTION_ID_V1, { sessionId: started.sessionId })).toMatchObject({ ok: true });
+        await waitFor(async () => !(await fetchSessionV2(query.baseUrl, query.token, query.sessionId)).active,
+          { timeoutMs: 40_000, context: 'the Session is stopped with its original message still pending' });
+        await writeFile(refusalGate, String(Date.now()));
+      } else if (recovery === 'send_again') {
+        await writeFile(refusalGate, String(Date.now()));
+      } else if (recovery === 'switch') {
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const result = await execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, {
+          sessionId: started.sessionId, machineId: machine.target.machineId,
+          routing: {
+            agentId: backend, selectedServiceId: serviceId,
+            bindings: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'b' } } },
+          },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true } });
+        expect((await pending()).map(row => row.localId)).toEqual([localId, follower.localId]);
+      }
+      if (recovery === 'resume') {
+        await settle(execute('session.pending.action.set', {
+          sessionId: started.sessionId, localId, requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false,
+        }));
+        await settle(execute(SESSION_OPEN_ACTION_ID_V1, { sessionId: started.sessionId, intent: 'resume' }));
+      } else if (recovery) {
+        const sent = await execute(SESSION_PENDING_SEND_NOW_ACTION_ID_V1, {
+          sessionId: started.sessionId, localId, deliveryIntent: 'interrupt_and_send',
+        });
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      }
+
+      await waitFor(async () => (await prompts()).length >= 3 && (await pending()).length === 0
+        && (await fetchSessionV2(query.baseUrl, query.token, query.sessionId)).latestTurnStatus === 'completed',
+        { timeoutMs: 75_000, context: 'the runner sends the refused message once before the next one' });
+      const deliveredAccount = recovery === 'switch' ? 'owner-b' : 'owner-a';
+      const attempts = await prompts();
+      if (preference === 'wait') {
+        expect(attempts[1]?.atMs).toBeGreaterThanOrEqual(resetAtMs!);
+      }
+      expect(attempts.map(row => [row.account, row.text])).toEqual([
+        ['owner-a', text], [deliveredAccount, text], [deliveredAccount, follower.text],
+      ]);
+    } else {
+      await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
+        { timeoutMs: 40_000, context: 'the real daemon moves the pool after the Agent refuses the prompt' });
+      await waitFor(async () => (await prompts()).filter(row => row.account === 'owner-b').length >= (queueFollower ? 2 : 1)
+        && (await fetchSessionV2(query.baseUrl, query.token, query.sessionId)).latestTurnStatus === 'completed',
+      { timeoutMs: 50_000, context: 'the replacement completes the original durable input' });
+      const attempts = await prompts();
+      expect(attempts.map(({ account, text, model }) => ({ account, text, model }))).toEqual([
+        ...(stopBeforeRefusal ? [{ account: 'owner-a', text: 'stop this turn', model: modelId }] : []),
+        { account: 'owner-a', text, model: modelId },
+        { account: 'owner-b', text, model: modelId },
+        ...(queueFollower ? [{ account: 'owner-b', text: follower.text, model: modelId }] : []),
+      ]);
+      expect(attempts.find(row => row.account === 'owner-b')?.pid).not.toBe(attempts[0]?.pid);
     }
-    await waitFor(async () => (await fetchQualifiedConnectedAccountGroup(group)).activeConnectedAccountId === 'b',
-      { timeoutMs: 40_000, context: 'the real daemon moves the pool after the Agent refuses the prompt' });
-    await waitFor(async () => (await prompts()).filter(row => row.account === 'owner-b').length >= (queueFollower ? 2 : 1)
-      && (await fetchSessionV2(query.baseUrl, query.token, query.sessionId)).latestTurnStatus === 'completed',
-    { timeoutMs: 50_000, context: 'the replacement completes the original durable input' });
-    const attempts = await prompts();
-    expect(attempts.map(({ account, text, model }) => ({ account, text, model }))).toEqual([
-      ...(stopBeforeRefusal ? [{ account: 'owner-a', text: 'stop this turn', model: modelId }] : []),
-      { account: 'owner-a', text, model: modelId },
-      { account: 'owner-b', text, model: modelId },
-      ...(queueFollower ? [{ account: 'owner-b', text: follower.text, model: modelId }] : []),
-    ]);
-    expect(attempts.find(row => row.account === 'owner-b')?.pid).not.toBe(attempts[0]?.pid);
     const response = await fetchJson<{ messages: Array<{
       seq: number; localId: string | null; accountActor?: { accountId: string } | null;
     }> }>(`${query.baseUrl}/v1/sessions/${query.sessionId}/messages?afterSeq=0&limit=100`, {

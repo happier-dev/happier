@@ -9762,7 +9762,7 @@ export async function startDaemonSessionControlRuntime(
         && input.classification.groupId === null) {
         const preference = input.classification.usageLimitRecoveryPreference;
         if (preference !== undefined && preference !== 'inherit'
-          && !input.classification.rejectedInput && !input.classification.allowUnprovenUsageLimitRetry
+          && !input.classification.allowUnprovenUsageLimitRetry
           && !resolveAutomaticUsageLimitWait(undefined, preference)) {
           return { status: 'awaiting_limit_reset' as const };
         }
