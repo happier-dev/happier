@@ -37,7 +37,7 @@ type Address = NonNullable<SessionQuestionProps['candidates'][number]['task']>;
 function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; onWorkers?: (names: string[]) => void; onPreview?: (editions: readonly string[]) => void }>) {
   const host = useOptionalPluginUiPresentationHost()!;
   return <PluginUiPresentationHostProviderInternal host={{ ...host,
-    renderWorkerUpdateCard: ({ run }) => <>{`Files from ${run.runId}`}</>,
+    renderWorkerUpdateCard: ({ run, taskResult }) => <>{`${taskResult === 'run' ? 'Open Run' : 'Files from'} ${run.runId}`}</>,
     renderReturnedArtifactPreview: ({ results }) => {
       const editions = results.map(result => `${result.artifactId} v${result.bodyVersion}`);
       props.onPreview?.(editions);
@@ -179,6 +179,7 @@ it.each(['report', 'files'] as const)('shows the phase result as %s when there i
   const content = document.body.textContent;
   expect(content).toContain(kind === 'report' ? report : 'Files from payment-run');
   expect(content).not.toContain(kind === 'report' ? 'Files from payment-run' : report);
+  expect(content).toContain('Open Run payment-run');
 });
 
 it('names on the job the phase or Task the planner asks about', async () => {
