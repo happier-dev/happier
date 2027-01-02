@@ -34,6 +34,30 @@ it('keeps one report action per protected entry instead of one per printable key
   expect(report.steps[0]?.actions).toEqual([actions[0], actions[2]]);
 });
 
+it.each([
+  ['nothing in it', [], ['Checkout']],
+  ['a gap in it', ['Dark mode', ' '], ['Checkout', 'Dark mode']],
+])('keeps the whole report when a tester adds fields nobody asked for, %s', (_name, besideScenario, notCovered) => {
+  const step = { targetId: 'desktop', requestIds: [] as string[] };
+  const answer = (verdict: string) => ({
+    findings: [{ id: 'F1', tryItStep: { scenarioId: 'save-filter', stepId: 'after-reload', targetId: 'desktop', title: 'Check Paid' } }],
+    tryIt: { notCovered: ['Checkout'], scenarios: [{ scenarioId: 'save-filter', title: 'Keep the filter', notCovered: besideScenario, steps: [
+      { ...step, stepId: 'save', title: 'Press Save filter', verdict: 'passed', requestIds: ['save-1'] },
+      { ...step, stepId: 'after-reload', title: 'Check Paid', verdict, expected: 'paid', observed: 'All', requestIds: ['check-1'], note: 'again' },
+    ] }] },
+  });
+  const views: ReadonlyMap<string, ReviewTryItViewFacts> = new Map([['desktop', { recordings: [], actions: [
+    { requestId: 'save-1', actionId: 'browser.automation.click', status: 'succeeded' },
+    { requestId: 'check-1', actionId: 'browser.automation.check', status: 'succeeded', check: { met: false, expected: 'paid', observed: 'All' } },
+  ] }]]);
+  const { tryIt: report, evidence } = joinReviewTryItReport({ round, reviewerId, tryIt, views, answer: answer('failed') });
+  expect(report.steps.map(({ stepId, verdict }) => [stepId, verdict])).toEqual([['save', 'passed'], ['after-reload', 'failed']]);
+  expect(report.notCovered).toEqual(notCovered);
+  expect(evidence.get('F1')).toMatchObject({ scenarioId: 'save-filter', stepId: 'after-reload' });
+  // A verdict we don't know may mean anything, so it never reads as one of ours.
+  expect(joinReviewTryItReport({ round, reviewerId, tryIt, views, answer: answer('mostly') }).tryIt.steps).toEqual([]);
+});
+
 it('reads the view named in the current invocation’s prompt and never reuses the retry’s earlier view', async () => {
   const promptParams: Parameters<typeof renderWorkflowSessionStepInput>[0] = { input: { text: 'Try Ledger.', values: [
     { kind: 'review_session.v1', reviewerId, tryIt },

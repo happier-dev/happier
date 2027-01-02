@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
   normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelStepRefV1Schema,
   type ReviewTryItActionV1, type ReviewTryItAddedExpectationV1, type ReviewTryItInputV1, type ReviewTryItRecordingV1,
@@ -229,7 +230,7 @@ export function joinReviewTryItReport(input: Readonly<{
     .flatMap(finding => typeof finding.id === 'string' ? [{ id: finding.id, step: finding.tryItStep, proof: readRecord(finding.test).testResultRef }] : []);
   for (const [id, finding] of indexUnique(findings, finding => finding.id)) {
     if (!finding) continue;
-    const parsed = ReviewTryItModelStepRefV1Schema.safeParse(finding.step);
+    const parsed = answerReader(ReviewTryItModelStepRefV1Schema).safeParse(finding.step);
     // A tester that names no step may still name the request that proves its finding, and one step holds that request.
     const proven = finding.step === undefined && typeof finding.proof === 'string' ? claimsByRequest.get(finding.proof)?.address : undefined;
     const address = parsed.success ? normalizeReviewTryItStepAddressV1(parsed.data) : proven;

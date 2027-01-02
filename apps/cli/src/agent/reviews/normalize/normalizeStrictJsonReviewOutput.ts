@@ -1,6 +1,7 @@
 import type { BackendTargetRefV1, ExecutionRunRetentionPolicy, ReviewFinding } from '@happier-dev/protocol';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { ReviewAssumptionSchema } from '@happier-dev/protocol/reviews/ReviewAssumption';
 import { ReviewFindingSchema, ReviewFindingTestEvidenceV1Schema } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { ReviewQuestionSchema } from '@happier-dev/protocol/reviews/ReviewQuestion';
@@ -30,7 +31,14 @@ function decodeReviewModelValue(value: unknown, schema: z.core.$ZodType) {
 }
 
 export function normalizeReviewTryItModelReport(value: unknown) {
-  return ReviewTryItModelReportV1Schema.safeParse(decodeReviewModelValue(value, ReviewTryItModelReportV1Schema));
+  const report = decodeReviewModelValue(value, ReviewTryItModelReportV1Schema);
+  // A field that isn't asked for must not cost the whole report; an unknown verdict still refuses it.
+  const read = answerReader(ReviewTryItModelReportV1Schema).safeParse(report);
+  if (!read.success || !isRecord(report) || !Array.isArray(report.scenarios)) return read;
+  // Testers also write what they left out beside the scenario it belongs to.
+  const beside = report.scenarios.flatMap(scenario => isRecord(scenario) && Array.isArray(scenario.notCovered) ? scenario.notCovered : [])
+    .filter((left): left is string => typeof left === 'string' && left.trim().length > 0);
+  return beside.length === 0 ? read : { ...read, data: { ...read.data, notCovered: [...new Set([...read.data.notCovered, ...beside])] } };
 }
 
 /**
