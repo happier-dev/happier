@@ -561,8 +561,9 @@ switching to foreground input.
 Wayland support depends on the target desktop. The driver uses the daemon's
 inherited Wayland connection, lists only windows it can enumerate, and offers a
 desktop only when it can confirm its geometry. In the current pinned driver,
-that desktop metadata is Hyprland-specific; a working screenshot alone does not
-establish safe desktop input. Other compositor paths may be available, but no
+that desktop metadata is Hyprland-specific, and its **Whole desktop** entry also
+spans every monitor; a working screenshot alone does not establish safe desktop
+input. Other compositor paths may be available, but no
 compositor or portal helper is installed automatically and native permissions
 still apply. If no target can be enumerated, Happier reports that the Wayland
 target is unavailable. Windows and compositor-specific capture/input

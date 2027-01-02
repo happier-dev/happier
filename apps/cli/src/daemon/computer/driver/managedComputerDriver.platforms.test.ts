@@ -30,7 +30,7 @@ describe('native Windows and Wayland sources', () => {
     const window = { kind: 'window' as const, displayId: 'primary', pid: 42, windowId: 123 };
     try {
       expect(await routes.dispatch('computer.targets.list', machine, human)).toMatchObject({
-        targets: expect.arrayContaining([expect.objectContaining({ target: display }), expect.objectContaining({ target: window })]),
+        targets: expect.arrayContaining([expect.objectContaining({ target: display, label: 'Main display' }), expect.objectContaining({ target: window })]),
         grants: { capture: 'granted', input: 'granted' },
       });
       const first = displayFirst ? display : window;
@@ -97,7 +97,7 @@ describe('native Windows and Wayland sources', () => {
     const target = { kind: 'display' as const, displayId: 'wayland-7' };
     try {
       expect(await routes.dispatch('computer.targets.list', machine, human)).toMatchObject({
-        targets: [expect.objectContaining({ target })], grants: { capture: 'granted', input: 'granted' },
+        targets: [expect.objectContaining({ target, label: 'Whole desktop' })], grants: { capture: 'granted', input: 'granted' },
       });
       expect(await routes.dispatch('computer.target.select', { ...machine, target, access: 'use' }, human)).toMatchObject({ selectedTarget: target });
       const source = registry.list()[0]!.computer!;
