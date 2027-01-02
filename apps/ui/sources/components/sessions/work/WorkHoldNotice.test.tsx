@@ -63,7 +63,7 @@ const leadId = 'lead';
 const successorId = 'successor';
 const pendingPath = '/v2/sessions/lead/pending';
 const messagesPath = '/v2/sessions/lead/messages';
-const conflict = 'errors.operationFailed';
+const conflict = 'plugins.triage.tasks.write.versionConflict';
 const retryId = 'session-work-notify-lead:job-0';
 const hold = { at: 1, by: { kind: 'person', accountId } } as const;
 
