@@ -307,7 +307,7 @@ describe('execution lifecycle restart recovery', () => {
       budgetRegistry: null, createRuntime: () => runtime, sendAcp: async () => {},
       parentProvider: 'test.agent', streamedTranscriptSession: null, getNowMs: () => 3,
       writeActivityMarker: async () => {}, voiceAgentManager,
-    })).toEqual({ ok: true });
+    })).toEqual({ ok: true, resumedByRequest: true });
     expect(resumedThread).toBe('exact-thread');
     expect(resumedRuns.get(run.runId)).toMatchObject({ runId: run.runId, status: 'running', resumeHandle: run.resumeHandle });
     await runtime.dispose();
