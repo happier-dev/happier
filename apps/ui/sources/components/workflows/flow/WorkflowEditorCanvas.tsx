@@ -249,6 +249,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const touchViewport = (editable || move !== undefined) && props.touchViewport === true;
   const takesSteps = editable && props.runShown?.onlyRun !== true;
   const movesSteps = takesSteps || move !== undefined;
+  const hasConnectionSlots = movesSteps || props.add !== undefined;
   const dragScope = movesSteps && !touchViewport ? (takesSteps ? props.dragScope : move?.dragScope) ?? null : null;
   const carryingNow = usePointerCarriedBlock(runtime, draftId, dragScope !== null);
   // Carrying state is consumed only by connection slots; keeping it in a readable store prevents
@@ -385,12 +386,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   }, [draftStore, finishRename, onChange, ownBlock, renaming, testIDPrefix]);
   const holdsList = React.useCallback(
     (node: WorkflowFlowNode) =>
-      editable && resolveWorkflowCanvasNodeList(projection, node) !== null,
-    [editable, projection],
+      hasConnectionSlots && resolveWorkflowCanvasNodeList(projection, node) !== null,
+    [hasConnectionSlots, projection],
   );
   const renderSlot = React.useCallback(
     // A read-only map, or one showing a Run, has no "+" between its steps.
-    (slot: HappierWorkMapSlot) => !movesSteps && props.add === undefined ? null : (
+    (slot: HappierWorkMapSlot) => !hasConnectionSlots ? null : (
       <WorkflowCanvasSlot
         parentNodeId={slot.parentNodeId}
         index={slot.index}
@@ -417,7 +418,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       carryingStore,
       clearMove,
       draftStore,
-      movesSteps,
+      hasConnectionSlots,
       takesSteps,
       move,
       props.add,

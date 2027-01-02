@@ -502,6 +502,41 @@ describe('workflow canvas authoring', () => {
     await canvas.screen.unmount();
   });
 
+
+  it('moves an upcoming Run step between other steps inside a repetition', async () => {
+    const runDefinition = createWorkflowDefinitionFixture({ blocks: [{
+      kind: 'loop', id: 'pieces', repetition: {
+        kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+        items: { kind: 'literal', value: ['first piece', 'second piece', 'third piece'] },
+      },
+      body: ['source', 'step-1', 'gate', 'move', 'inspect', 'tail'].map(wait),
+    }] } as never);
+    const move = {
+      dragScope,
+      offers: (blockId: string) => blockId === 'move',
+      takes: (after: WorkflowEditorDraft, blockId: string) => {
+        const loop = after.blocks.find(block => block.id === 'pieces');
+        return blockId === 'move' && loop?.kind === 'loop' && loop.body[2]?.id === 'move';
+      },
+    };
+    const canvas = await renderCanvas(null, undefined, undefined, undefined, runDefinition, undefined, false, undefined, move);
+    const runtime = useEntityDragDropRuntime();
+    const sourceId = 'carried-wrap-step';
+    const unregister = runtime.registerSource({ id: sourceId, scope: dragScope, isCurrent: () => true,
+      getItem: () => ({ kind: 'workflow-block', scope: dragScope, draftId: 'draft-1', blockId: 'move' }) });
+    try {
+      const targets = runtime.getDestinations(sourceId).filter(({ admission }) => admission.status === 'allowed');
+      expect(targets.map(({ targetId }) => targetId.split(':')[0])).toEqual(['canvas-slot-pieces-2']);
+      await act(async () => { await runtime.perform(sourceId, targets[0]!.targetId); });
+      const loop = canvas.changes[0]?.draft.blocks[0];
+      expect(loop?.kind === 'loop' && loop.body.map(({ id }) => id))
+        .toEqual(['source', 'step-1', 'move', 'gate', 'inspect', 'tail']);
+    } finally {
+      unregister();
+      await canvas.screen.unmount();
+    }
+  });
+
   it('drops a carried step on a connection as one "Move step" edit and refuses a step from another draft', async () => {
     const canvas = await renderCanvas(null);
     const runtime = useEntityDragDropRuntime();
