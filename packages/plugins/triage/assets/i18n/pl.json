@@ -1616,6 +1616,7 @@
   "plugins.triage.text.connectedSource": "Połączone źródło",
   "plugins.triage.text.sessionCheckout": "Checkout sesji",
   "plugins.triage.text.kind": "Rodzaj",
+  "plugins.triage.text.resource": "Zasób",
   "plugins.triage.text.startASessionOnAnEntry": "Rozpocznij sesję dla wpisu",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "Rozpocząć sesję dla tego wpisu?",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "Tworzy wybraną sesję lub dołącza do niej ponownie, zapisuje ten wpis jako jej pracę i otwiera sesję.",

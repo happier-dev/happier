@@ -470,7 +470,8 @@ function createTriagePlugin(): TriagePlugin {
         inputHints: { fields: [
           // `kind` belongs to the manual input and `reviewRules` to the selected one. Naming both keeps the whole union
           // in the form; naming one alone would narrow it to that input and drop the other's fields.
-          { path: 'kind', title: { key: 'plugins.triage.text.kind', fallback: 'Kind' }, widget: 'json',
+          { path: 'kind', title: { key: 'plugins.triage.text.kind', fallback: 'Kind' }, widget: 'select',
+            options: [{ value: 'resolvedPullRequestForSession', label: { key: 'bundledPlugins.shared.pullRequest', fallback: 'Pull request' } }],
             visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'reviewRules' } } },
           { path: 'reviewRules.ignorePaths', title: { key: 'plugins.triage.review.rules.ignorePaths', fallback: 'Paths to ignore' },
             widget: 'text_list', listSeparator: 'newline', placeholder: 'dist/**',

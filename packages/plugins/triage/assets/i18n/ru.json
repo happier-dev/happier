@@ -1616,6 +1616,7 @@
   "plugins.triage.text.connectedSource": "Подключённый источник",
   "plugins.triage.text.sessionCheckout": "Checkout сессии",
   "plugins.triage.text.kind": "Тип",
+  "plugins.triage.text.resource": "Ресурс",
   "plugins.triage.text.startASessionOnAnEntry": "Начать сессию по записи",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "Начать сессию по этой записи?",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "Создаёт выбранную сессию или возвращается в неё, записывает эту запись как её работу и открывает сессию.",

@@ -1614,6 +1614,7 @@
   "plugins.triage.text.connectedSource": "Connected source",
   "plugins.triage.text.sessionCheckout": "Session checkout",
   "plugins.triage.text.kind": "Kind",
+  "plugins.triage.text.resource": "Resource",
   "plugins.triage.text.startASessionOnAnEntry": "Start a session on an entry",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "Start a session on this entry?",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "This creates or rejoins the selected session, records this entry as its work, and opens the session.",

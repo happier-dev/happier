@@ -1614,6 +1614,7 @@
   "plugins.triage.text.connectedSource": "Origine collegata",
   "plugins.triage.text.sessionCheckout": "Checkout della sessione",
   "plugins.triage.text.kind": "Tipo",
+  "plugins.triage.text.resource": "Risorsa",
   "plugins.triage.text.startASessionOnAnEntry": "Avvia una sessione su una voce",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "Avviare una sessione su questa voce?",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "Crea o riprende la sessione selezionata, registra questa voce come suo lavoro e apre la sessione.",

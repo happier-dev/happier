@@ -1614,6 +1614,7 @@
   "plugins.triage.text.connectedSource": "已连接的来源",
   "plugins.triage.text.sessionCheckout": "会话检出",
   "plugins.triage.text.kind": "类型",
+  "plugins.triage.text.resource": "资源",
   "plugins.triage.text.startASessionOnAnEntry": "针对条目开始会话",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "针对此条目开始会话？",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "这会创建或重新加入所选会话，将此条目记录为其工作，并打开该会话。",

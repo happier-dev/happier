@@ -889,7 +889,9 @@ export function useMachineCapabilitiesCache(params: {
 
     React.useEffect(() => {
         if (!cacheKey || !machineId) {
-            setObserved({ cacheKey, state: { status: 'idle' } });
+            // A reader without a machine has nothing to report, so mounting one draws nothing again.
+            setObserved(current => current.cacheKey === cacheKey && current.state.status === 'idle' ? current
+                : { cacheKey, state: { status: 'idle' } });
             return;
         }
 

@@ -1614,6 +1614,7 @@
   "plugins.triage.text.connectedSource": "已連結的來源",
   "plugins.triage.text.sessionCheckout": "工作階段簽出",
   "plugins.triage.text.kind": "類型",
+  "plugins.triage.text.resource": "資源",
   "plugins.triage.text.startASessionOnAnEntry": "針對項目開始工作階段",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "針對此項目開始工作階段？",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "這會建立或重新加入所選工作階段，將此項目記錄為其作業，並開啟該工作階段。",

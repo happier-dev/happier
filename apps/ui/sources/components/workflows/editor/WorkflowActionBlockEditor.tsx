@@ -298,8 +298,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const { spec, state: actionState } = authored;
     const openSettings = React.useContext(WorkflowSettingsOpenerContext);
     const missesItsPlace = actionState === 'needsComputer' || actionState === 'computerUnreachable' || actionState === 'pluginOff';
-    // Its fields have no names yet, so the card says what it needs instead of the raw keys the step keeps.
-    const namesNoFields = missesItsPlace || (spec === null && isPluginAction && (!catalog.machineId || actionState === 'loading'));
+    // Its fields have no names here, so the card says what it needs instead of the raw keys the step keeps.
+    const namesNoFields = missesItsPlace || (spec === null && isPluginAction
+        && (authored.title !== null || !catalog.machineId || actionState === 'loading'));
     // An optional group is open for its fields before any has a value, and stays open while its last one is retyped.
     const [openGroups, setOpenGroups] = React.useState<ReadonlySet<string>>(NO_OPEN_GROUPS);
     const shownInput = React.useMemo<WorkflowActionLeafV1['input']>(() => !props.selected || openGroups.size === 0 ? block.input
@@ -371,10 +372,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         && (resolveWorkflowUnnamedHeading(block) === 'card' || displayName === actionTitle);
     const catalogReadLabel = actionState === 'failed' ? t('common.requestFailed') : actionState === 'loading' ? t('common.loading')
         : actionState === 'unavailable' ? t('common.unavailable') : null;
-    // While the catalog cannot be read, the card's note says so once; the source line does not repeat it.
+    // While the catalog cannot be read, the card's note says so once; the source line does not repeat it. Nor does it for an
+    // Action the App has words for: its plugin stands there, and the note says that it isn't offered here.
     const actionSource = spec !== null ? spec.plugin?.title ?? 'Happier'
-        : actionState === 'notInCatalog' ? t('workflows.page.blocks.actionNotInCatalog')
-        : missesItsPlace ? authored.plugin?.name ?? undefined : undefined;
+        : actionState === 'notInCatalog' && authored.title === null ? t('workflows.page.blocks.actionNotInCatalog')
+        : missesItsPlace || actionState === 'notInCatalog' ? authored.plugin?.name ?? undefined : undefined;
 
     // Keep meaningful values, declared defaults and fields that need attention in view.
     // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).

@@ -20,6 +20,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useWorkflowCatalogProjection } from './useWorkflowCatalogProjection';
 
 const EMPTY_SPECS: readonly WorkflowActionSpec[] = Object.freeze([]);
+const NO_PLUGIN_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_ACTIONS: readonly ActionDiscoveryDefinitionSummaryV1[] = Object.freeze([]);
 
 type WorkflowActionCatalogOptions = Readonly<{ enabled?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>;
@@ -110,10 +111,17 @@ export function useProjectedWorkflowActionCatalog(
         return runsOnPreset ? listed.filter(spec => !spec.plugin
             || current?.installedPackagesById[spec.plugin.id]?.source.kind === 'bundled') : listed;
     }, [enabled, current, uiProjection, language, localize, offered, purpose, runsOnPreset]);
+    // The computer's answer names every plugin it has, and its Actions come with the same answer: one it calls off has not
+    // taken up being turned on, or is kept off there.
+    const pluginIdsOff = React.useMemo(() => {
+        const off = Object.values(enabled ? current?.installedPackagesById ?? {} : {})
+            .filter(plugin => !plugin.enabled && (!runsOnPreset || plugin.source.kind === 'bundled'));
+        return off.length === 0 ? NO_PLUGIN_IDS : off.map(plugin => plugin.id);
+    }, [enabled, current, runsOnPreset]);
     const phase = !enabled ? 'idle' : !machineId && target === null
         ? accountResolution.kind === 'resolving' ? 'loading' : accountResolution.kind === 'unavailable' ? 'error' : 'unsupported'
         : !machineId || projection.phase === 'ready' ? currentDiscovery?.phase ?? 'loading' : projection.phase;
     const computerUnreachable = phase === 'error' && Boolean(machineId) && projection.phase === 'error'
         && isMachineUnreachableProjectionFailure(projection.failureReason);
-    return { specs, phase, computerUnreachable, machineId, sessionId, serverId: serverId ?? null, retry };
+    return { specs, pluginIdsOff, phase, computerUnreachable, machineId, sessionId, serverId: serverId ?? null, retry };
 }

@@ -122,6 +122,8 @@ describe('useWorkflowActionCatalog', () => {
     let holdProjection: (() => Promise<void>) | undefined;
     let transportUnavailable: boolean;
     let manifestReads: number;
+    /** What the computer says about its own plugin switches; unset, it can't say. */
+    let capabilitiesAnswer: unknown;
 
     beforeEach(async () => {
         network.resetRequests();
@@ -130,6 +132,7 @@ describe('useWorkflowActionCatalog', () => {
         holdProjection = undefined;
         transportUnavailable = false;
         manifestReads = 0;
+        capabilitiesAnswer = undefined;
         deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
             protocolVersion: 1, projection, projectionDigest: 'b'.repeat(64) }));
         let sectionByIndexDigest: Map<string, string>;
@@ -142,6 +145,7 @@ describe('useWorkflowActionCatalog', () => {
         const home = await network.addHome('https://workflow-action-catalog.example.test', 'account-a');
         serverId = home.id;
         network.setRpcAckResponder(async (request) => {
+            if (request.method === RPC_METHODS.CAPABILITIES_DETECT && capabilitiesAnswer !== undefined) return { ok: true, result: capabilitiesAnswer };
             if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                 return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
             }
@@ -1125,6 +1129,8 @@ describe('useWorkflowActionCatalog', () => {
         async function renderStep(options: Readonly<{
             machineId: string | null; localId?: string; input?: WorkflowActionLeafV1['input'];
             inputHints?: Readonly<{ fields: typeof fields }>; openSettings?: (part: string) => void;
+            /** The trigger's "Do an action" rows instead of a workflow's step. */
+            then?: true;
         }>) {
             const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
             const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
@@ -1132,6 +1138,7 @@ describe('useWorkflowActionCatalog', () => {
             const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
             const { WorkflowActionBlockEditor } = await import('../editor/WorkflowActionBlockEditor');
             const { WorkflowSettingsOpenerContext } = await import('../editor/workflowSettingsReveal');
+            const { TriggerPopover } = await import('../triggers/TriggerPopover');
             // What the App itself carries for an installed plugin: its name and its Actions' own words.
             const pluginUiProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [pluginId]: {
                 ...projection.installedPackagesById[pluginId], actionPresentationsById: {
@@ -1146,9 +1153,13 @@ describe('useWorkflowActionCatalog', () => {
                 platform: 'web', accountLifetime: null, reloadConnectedAccountProjection: () => {},
                 clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
             }}><WorkflowSettingsOpenerContext.Provider value={options.openSettings ?? null}>
-                <WorkflowActionBlockEditor block={block} draft={createWorkflowEditorDraft({ draftId: 'saved-action', blocks: [block] })}
+                {options.then ? <TriggerPopover testID="saved" anchorRef={{ current: null }} onRequestClose={() => {}}
+                    whenKinds={['turnEnds']} sessionId={null} workflowOptions={[]} machineId={options.machineId} serverId={serverId} onSubmit={changed}
+                    initial={{ when: { kind: 'turnEnds' }, enabled: true,
+                        then: { kind: 'doAction', actionId: block.actionId, input: { rawStoredKey: 'kept' } } }} />
+                : <WorkflowActionBlockEditor block={block} draft={createWorkflowEditorDraft({ draftId: 'saved-action', blocks: [block] })}
                     ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="saved"
-                    composerScope={{ kind: 'machine', machineId: options.machineId, serverId }} />
+                    composerScope={{ kind: 'machine', machineId: options.machineId, serverId }} />}
             </WorkflowSettingsOpenerContext.Provider></AppShellPluginUiProjectionValueProvider>);
             return { screen, changed };
         }
@@ -1236,8 +1247,15 @@ describe('useWorkflowActionCatalog', () => {
             const { PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
             const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-            deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
-                protocolVersion: 1, projectionDigest: 'f'.repeat(64), projection: { ...projection, actionsById: {} } }));
+            const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+            // The computer's own answer while the plugin is off there: still installed, switched off, none of its Actions.
+            const publishComputer = (generation: number, enabled: boolean) => {
+                deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                    protocolVersion: 1, projectionDigest: String(generation).repeat(64), projection: { ...projection, generation,
+                        installedPackagesById: { [pluginId]: { ...projection.installedPackagesById[pluginId], enabled } },
+                        actionsById: enabled ? { 'acme.deploy/ship': { ...projection.actionsById['acme.deploy/ship'], inputHints: { fields } } } : {} } }));
+            };
+            publishComputer(4, false);
             const intentReads = [{ pluginId, response: { availabilityCursor: 1, hostingCapability: { enabled: false as const },
                 packageAssets: [], uiArtifacts: [], release: null, intent: { pluginId, desiredVersion: null, enabled: false,
                     offlineUiHosting: 'disabled' as const, writableCollections: [], revision: 'disabled-1' } } }];
@@ -1252,21 +1270,87 @@ describe('useWorkflowActionCatalog', () => {
             });
             await act(async () => replacePluginAccountAvailabilityProjection({ scope: captureActiveServerAccountScopeLifetime()!.scope,
                 snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads } }));
-            const { screen } = await renderStep({ machineId: 'machine-1' });
+            const { screen } = await renderStep({ machineId: 'machine-1', input: { shipTo: { kind: 'literal', value: 'staging' } } });
             await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionPluginOff'));
             expect(screen.getTextContent()).toContain('inbox.pluginTurnOn');
             expect(screen.getTextContent()).toContain('Ship it');
-            expect(screen.getTextContent()).not.toMatch(/raw ?stored ?key/i);
+            expect(screen.getTextContent()).not.toMatch(/ship ?to|staging/i);
             expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
 
             // Turned on for the Account; the computer still answers with what it knew before.
             await act(async () => replacePluginAccountAvailabilityProjection({ scope: captureActiveServerAccountScopeLifetime()!.scope,
                 snapshot: { availabilityCursor: 2, materializations: [], snapshots: [], intentReads: intentReads.map(read => ({ ...read,
                     response: { ...read.response, availabilityCursor: 2, intent: { ...read.response.intent, enabled: true, revision: 'enabled-2' } } })) } }));
-            await settled(() => expect(screen.getTextContent()).toContain('common.loading'));
-            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionPluginOff');
+            const waits = () => {
+                expect(screen.getTextContent()).toContain('common.loading');
+                expect(screen.getTextContent()).toContain('Ship it');
+                expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionPluginOff');
+                expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionUnavailable');
+                expect(screen.getTextContent()).not.toMatch(/ship ?to|staging/i);
+                expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
+            };
+            await settled(waits);
+            // It publishes its list again, for other reasons, before it has taken up the plugin.
+            for (const generation of [5, 6]) {
+                const read = manifestReads;
+                publishComputer(generation, false);
+                await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId }, 'refresh'));
+                await settled(() => expect(manifestReads).toBeGreaterThan(read));
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+                waits();
+            }
+            publishComputer(7, true);
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId }, 'refresh'));
+            await settled(() => expect(screen.getTextContent()).toContain('Where to ship'));
+            expect(screen.getTextContent()).not.toContain('common.loading');
+        });
+
+        it('says in one sentence that the computer does not offer an Action the App has words for', async () => {
+            deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projectionDigest: 'f'.repeat(64), projection: { ...projection, actionsById: {} } }));
+            const { screen } = await renderStep({ machineId: 'machine-1' });
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionUnavailable'));
+            expect(screen.getTextContent()).toContain('Ship it');
+            expect(screen.getTextContent()).toContain('Deploy');
             expect(screen.getTextContent()).not.toMatch(/raw ?stored ?key/i);
             expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionNotInCatalog');
+        });
+
+        it('waits on a trigger too until the computer has taken up the plugin, then names what it does not offer', async () => {
+            const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+            const publishComputer = (generation: number, enabled: boolean) => {
+                deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                    protocolVersion: 1, projectionDigest: String(generation).repeat(64), projection: { ...projection, generation, actionsById: {},
+                        installedPackagesById: { [pluginId]: { ...projection.installedPackagesById[pluginId], enabled } } } }));
+            };
+            publishComputer(4, false);
+            const { screen } = await renderStep({ machineId: 'machine-1', then: true });
+            await settled(() => expect(screen.getTextContent()).toContain('common.loading'));
+            expect(screen.getTextContent()).toContain('Ship it');
+            expect(screen.getTextContent()).not.toContain('workflows.page.blocks.actionUnavailable');
+            publishComputer(5, true);
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId }, 'refresh'));
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionUnavailable'));
+            expect(screen.getTextContent()).toContain('Ship it');
+            expect(screen.getTextContent()).not.toContain('acme.deploy');
+            expect(screen.getTextContent()).not.toMatch(/raw ?stored ?key/i);
+        });
+
+        it.each([
+            ['its own switch', { machineEnabled: false }],
+            ['its organization', { machineEnabled: true, organizationPolicy: { rule: 'blocked', organization: 'Acme' } }],
+        ] as const)('does not wait for a plugin that %s keeps off on the computer', async (_by, facts) => {
+            deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projectionDigest: 'f'.repeat(64), projection: { ...projection, actionsById: {},
+                    installedPackagesById: { [pluginId]: { ...projection.installedPackagesById[pluginId], enabled: false } } } }));
+            capabilitiesAnswer = { protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1, data: {
+                installedPlugins: [{ pluginId, title: 'Deploy', description: null, version: '1.0.0', enabled: false, accountEnabled: true,
+                    source: { kind: 'path', locator: '/plugins/acme.deploy' }, install: { mode: 'linked', manifestVersion: '1.0.0' },
+                    compatibility: { status: 'compatible', diagnostics: [] }, diagnostics: [], ...facts }] } } } };
+            const { screen } = await renderStep({ machineId: 'machine-1' });
+            await settled(() => expect(screen.getTextContent()).toContain('workflows.page.blocks.actionUnavailable'));
+            expect(screen.getTextContent()).not.toContain('common.loading');
+            expect(screen.getTextContent()).not.toMatch(/raw ?stored ?key/i);
         });
     });
 });

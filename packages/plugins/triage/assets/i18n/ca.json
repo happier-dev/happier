@@ -1614,6 +1614,7 @@
   "plugins.triage.text.connectedSource": "Origen connectat",
   "plugins.triage.text.sessionCheckout": "Checkout de la sessió",
   "plugins.triage.text.kind": "Tipus",
+  "plugins.triage.text.resource": "Recurs",
   "plugins.triage.text.startASessionOnAnEntry": "Inicia una sessió sobre una entrada",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "Vols iniciar una sessió sobre aquesta entrada?",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "Es crea o es reprèn la sessió seleccionada, es registra aquesta entrada com a treball seu i s’obre la sessió.",

@@ -1614,6 +1614,7 @@
   "plugins.triage.text.connectedSource": "接続済みのソース",
   "plugins.triage.text.sessionCheckout": "セッションのチェックアウト",
   "plugins.triage.text.kind": "種類",
+  "plugins.triage.text.resource": "リソース",
   "plugins.triage.text.startASessionOnAnEntry": "エントリーでセッションを開始",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "このエントリーでセッションを開始しますか？",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "選択したセッションを作成または再参加し、このエントリーをその作業として記録して、セッションを開きます。",

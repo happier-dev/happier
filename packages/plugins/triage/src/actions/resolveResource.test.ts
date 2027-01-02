@@ -15,6 +15,8 @@ import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TriageReadEntryDetailResul
 import { getActionDefinitionForCatalogSurface, listActionDefinitionsForCatalogSurface, searchActionDefinitionSummaries } from '@happier-dev/protocol/actions/actionCatalog';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from './entrySessionProtocol.js';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
@@ -129,6 +131,20 @@ it.each([
         pluginId: PLUGIN_MANIFEST.id, localId,
     }));
 }, 60_000); // The first case parses the whole Action catalogue and GitHub manifest cold; nothing here waits.
+
+it.each([
+    { localId: TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, kinds: { pullRequestForSession: 'Pull request', conversationAmongLinks: 'Links' },
+        fields: ['resource', 'configuredOrder', 'reference', 'sessionId', 'links'] },
+    { localId: TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, kinds: { resolvedPullRequestForSession: 'Pull request' },
+        fields: ['request', 'sessionId', 'entryRef', 'comparisonSource'] },
+])('names every kind $localId can be given and keeps its other fields', ({ localId, kinds, fields }) => {
+    const action = PLUGIN_MANIFEST.contributes.actions.find(entry => entry.id === localId);
+    const shown = normalizePluginActionInputHintsV2(action?.inputHints, action?.inputSchema ?? undefined)?.fields ?? [];
+    const kind = shown.find(field => field.path === 'kind');
+    expect(kind?.widget).toBe('select');
+    expect(Object.fromEntries((kind?.options ?? []).map(option => [option.value, option.label]))).toEqual(kinds);
+    expect(shown.map(field => field.path)).toEqual(expect.arrayContaining(fields));
+});
 
 it.each(['plain', 'e2ee'] as const)('resolves a URL through agent admission in a %s Account, without a mounted page', async mode => {
     const action = PLUGIN_MANIFEST.contributes.actions.find(entry => entry.id === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1);

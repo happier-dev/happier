@@ -623,6 +623,16 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         placementBindings: [],
         dangerLevel: 'safe',
         readOnly: true,
+        inputHints: { fields: [
+          // `resource` belongs to one input and `kind` to the others. Naming both keeps the whole union in the form.
+          { path: 'resource', title: { key: 'plugins.triage.text.resource', fallback: 'Resource' }, widget: 'json',
+            visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'kind' } } },
+          { path: 'kind', title: { key: 'plugins.triage.text.kind', fallback: 'Kind' }, widget: 'select',
+            visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'resource' } }, options: [
+            { value: 'pullRequestForSession', label: { key: 'bundledPlugins.shared.pullRequest', fallback: 'Pull request' } },
+            { value: 'conversationAmongLinks', label: { key: 'plugins.triage.tasks.links', fallback: 'Links' } },
+          ] },
+        ] },
         inputSchema: TriageResolveResourceActionInputV1Schema,
         resultSchema: TriageResolveResourceActionResultV1Schema,
         hostAccess: ['account-storage'],

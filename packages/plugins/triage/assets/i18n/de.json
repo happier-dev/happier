@@ -1614,6 +1614,7 @@
   "plugins.triage.text.connectedSource": "Verbundene Quelle",
   "plugins.triage.text.sessionCheckout": "Checkout der Session",
   "plugins.triage.text.kind": "Art",
+  "plugins.triage.text.resource": "Ressource",
   "plugins.triage.text.startASessionOnAnEntry": "Session zu einem Eintrag starten",
   "plugins.triage.text.startASessionOnThisEntryQuestion": "Eine Session zu diesem Eintrag starten?",
   "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession": "Die ausgewählte Session wird erstellt oder wieder aufgenommen, dieser Eintrag wird als ihre Arbeit vermerkt, und die Session wird geöffnet.",

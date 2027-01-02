@@ -1580,6 +1580,12 @@ function DoActionRows(props: Readonly<{
                 }}
             />
             <WorkflowActionMissingNotice action={authored} testID={`${props.testID}-action-missing`} onRetry={catalog.retry} />
+            {value.actionId === null || spec !== null ? null : authored.state === 'loading'
+                ? <SurfaceStateCard testID={`${props.testID}-action-loading`} kind="loading" size="line" title={t('common.loading')} />
+                : authored.state === 'notInCatalog'
+                    ? <SurfaceStateCard testID={`${props.testID}-action-not-offered`} kind="unavailable" size="line"
+                        title={t('workflows.page.blocks.actionUnavailable', { action: authored.title ?? t('workflows.page.blocks.menuAction') })} />
+                    : null}
             {digestChannels === undefined ? null : <>
                 <BoardDigestInputFields names={['boardId', 'widgets']} input={value.input} editable
                     onPatch={(patch) => props.onChange({ ...value, input: { ...value.input, ...patch } })}

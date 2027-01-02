@@ -3,6 +3,9 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { MARKETPLACE_CAPABILITY_REQUEST } from '@/components/settings/plugins/model/usePluginMachineDetails';
+import { readInstalledPlugins } from '@/components/settings/plugins/model/pluginMarketplaceModel';
+import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import { useDisabledAccountPluginIds, usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
 import { createPluginProjectedActionReviewResolver, resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { usePluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -59,7 +62,7 @@ function showsWholeInput(spec: WorkflowActionSpec | null, input: Readonly<Record
  * Action nobody offers here keeps the words the App carries for it and says what is missing.
  */
 export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }: Readonly<{
-    catalog: Pick<ReturnType<typeof useWorkflowActionCatalog>, 'specs' | 'phase' | 'computerUnreachable' | 'machineId' | 'sessionId' | 'serverId'>;
+    catalog: Pick<ReturnType<typeof useWorkflowActionCatalog>, 'pluginIdsOff' | 'phase' | 'computerUnreachable' | 'machineId' | 'sessionId' | 'serverId'>;
     actionId: string | null;
     input: Readonly<Record<string, unknown>>;
     offered: WorkflowActionSpec | null;
@@ -85,15 +88,16 @@ export function useAuthoredWorkflowAction({ catalog, actionId, input, offered }:
     const noComputer = !catalog.machineId || catalog.computerUnreachable;
     const settled = catalog.phase === 'ready' || noComputer;
     const off = useDisabledAccountPluginIds(scope, pluginIds, missing && settled).length > 0;
-    // A plugin turned on while its step is open: until the computer's list changes, it still names what the plugin offered while off.
-    const [turnedOn, setTurnedOn] = React.useState<Readonly<{ pluginId: string; since: readonly WorkflowActionSpec[] }> | null>(null);
-    const offPluginId = React.useRef<string | null>(null);
-    React.useLayoutEffect(() => {
-        if (!missing || !settled) return;
-        if (!off && offPluginId.current === pluginId) setTurnedOn({ pluginId, since: catalog.specs });
-        offPluginId.current = off ? pluginId : null;
-    }, [catalog.specs, missing, off, pluginId, settled]);
-    const catchingUp = turnedOn !== null && turnedOn.pluginId === pluginId && turnedOn.since === catalog.specs;
+    // On for the Account while the computer's own answer still calls it off: that computer has not taken it up yet, unless
+    // it keeps the plugin off itself. Only its plugin settings tell the two apart, so they are read in this case alone.
+    const offThere = missing && !off && !noComputer && catalog.phase === 'ready' && catalog.pluginIdsOff.includes(pluginId);
+    const { state: computerPlugins } = useMachineCapabilitiesCache({ machineId: offThere ? catalog.machineId : null, serverId,
+        enabled: offThere, staleMs: 0, request: MARKETPLACE_CAPABILITY_REQUEST });
+    const catchingUp = React.useMemo(() => {
+        if (!offThere) return false;
+        const there = readInstalledPlugins(computerPlugins).find(plugin => plugin.pluginId === pluginId);
+        return there?.machineEnabled !== false && there?.organizationPolicy?.rule !== 'blocked';
+    }, [computerPlugins, offThere, pluginId]);
     return React.useMemo((): AuthoredWorkflowAction => {
         if (offered !== null || actionId === null || identity === null) {
             return { spec: offered, title: offered?.title ?? null, plugin: null, serverId, state: offered !== null ? 'known'
