@@ -9,6 +9,7 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } f
 import type { StoredSender } from '@/session/services/transcript/typedSender';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { logger } from '@/ui/logger';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 const askedBy = (accountId: string, requestRef: string): ActionRequestAttributionV1 => ({ requestRef,
@@ -257,10 +258,19 @@ it('counts text typed in the terminal as typed by the Session\u2019s own Account
 });
 
 it('gives a turn without a known cause to the Session\u2019s own Account only where nobody else ever wrote', async () => {
-  let stored: () => Promise<boolean> = async () => { throw new Error('offline'); };
+  let stored: () => Promise<boolean> = async () => {
+    throw Object.assign(new Error('private response detail'), { code: 'ECONNREFUSED' });
+  };
+  using warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
   const read = vi.fn(() => stored());
   const session = openSession(undefined, false, read);
   expect(await session.withoutCause('unanswered')).toBeNull();
+  expect(warn.mock.calls).toContainEqual(['[turnRequester] Session history read failed', {
+    sessionId: 'session-1',
+    read: 'didOthersWrite',
+    errorCode: 'network',
+    statusCode: undefined,
+  }]);
   stored = async () => false;
   expect(await session.withoutCause('own')).toMatchObject({ person: { requestRef: 'own', requester: { accountId: 'owner' } } });
   expect(await session.withoutCause('own-again')).not.toBeNull();

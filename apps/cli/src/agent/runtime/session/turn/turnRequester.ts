@@ -5,11 +5,13 @@ import { isFromAnotherPersonV1, sameActionRequestPersonV1, type ActionRequestAtt
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 
 import { hasWaitingSessionPlanOffer } from '@/agent/permissions/sessionPlanOfferState';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { nativePendingVerifiedPresentWriter, type UserMessage } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
 import { isWrittenByAnother, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
+import { logger } from '@/ui/logger';
 
 type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender' | 'didOthersWrite'>
   & Partial<Pick<ApiSessionClient, 'getServerIdentityId' | 'hasOwnerMetadataAuthority' | 'getMetadataSnapshot' | 'getAgentStateSnapshot' | 'readSessionAccessGrants'>>;
@@ -106,7 +108,17 @@ export function createTurnRequester(openedSession: RequesterSession, onPersonInp
   const readOthersWrote = async (signal?: AbortSignal): Promise<boolean | undefined> => {
     if (othersWrote !== undefined) return othersWrote;
     const asked = session.sessionId;
-    const stored = await session.didOthersWrite(signal).catch(() => undefined);
+    const stored = await session.didOthersWrite(signal).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      const { kind: errorCode, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+      logger.warnLocalFile('[turnRequester] Session history read failed', {
+        sessionId: asked,
+        read: 'didOthersWrite',
+        errorCode,
+        statusCode,
+      });
+      return undefined;
+    });
     signal?.throwIfAborted();
     if (asked !== session.sessionId) return undefined;
     // Keep an observation that arrived while reading the transcript.
