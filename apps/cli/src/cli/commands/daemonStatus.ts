@@ -1,3 +1,4 @@
+import { formatRelayAccountIdentity } from '@/auth/formatRelayAccountIdentity';
 import { banner, kv, sectionTitle } from '@happier-dev/cli-common/output';
 
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -207,7 +208,6 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
 
     if (inspection.status === 'running') {
       const runningState = inspection.state;
-      const { formatRelayAccountIdentity } = await import('@/auth/formatRelayAccountIdentity');
       const hasStoredCreds = lightCtx && lightStateMod ? lightStateMod.hasStoredCredentialsFileSync(lightCtx) : true;
       let serverUrl: string;
       let accountLabel: string | null = null;
