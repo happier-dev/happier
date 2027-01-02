@@ -41,6 +41,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { storage } from '@/sync/domains/state/storage';
+import { saveResolvedAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { normalizeAccountSettingsForLocalStorage, normalizeAccountSettingsForServerStorage, openAccountSettingsStoredContent, type OpenedAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
 import { stripLocalOnlyAccountSettings } from '@/sync/domains/settings/localOnlyAccountSettings';
@@ -433,7 +434,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     // Opening converts an older document, so the App continues from what the Home holds now.
     const openedSettings = settingsVersion === (options.settingsVersion ?? 1) ? settings
         : settingsParse(openAccountSettingsStoredContent({ content: settingsContent, encryption, expectedMode: mode }).raw);
-    storage.setState({ settings: localSettings(openedSettings), settingsScope: scope, settingsVersion });
+    const openedLocal = localSettings(openedSettings);
+    storage.setState({ settings: openedLocal, settingsScope: scope, settingsVersion });
+    saveResolvedAccountSettings(scope, { settings: openedLocal, accepted: openedLocal, version: settingsVersion }, true);
     return {
         credentials, encryption, scope, request, resources, recipients, updates, creations, deletes, repairs, settingsWrites, promotions, catalogRows, artifacts, purposes,
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -458,7 +461,12 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                     storage.getState().applySettingsForScope(scope, localSettings(next), settingsVersion);
                 } else {
                     // Retain same-version fixture setup; it is not server ingress.
-                    storage.setState({ settings: localSettings(next), settingsVersion, settingsScope: scope });
+                    // Keep the persisted accepted envelope aligned with the in-memory store so
+                    // subsequent `applySettingsLocal` -> `resolveAccountSettings` calls at the
+                    // same version do not resurrect pre-replacement persisted settings.
+                    const nextLocal = localSettings(next);
+                    storage.setState({ settings: nextLocal, settingsVersion, settingsScope: scope });
+                    saveResolvedAccountSettings(scope, { settings: nextLocal, accepted: nextLocal, version: settingsVersion }, true);
                 }
                 // The Home's push hands the App this version together with its document.
                 retainAccountSettingsRawSnapshot(scope, settingsVersion,
