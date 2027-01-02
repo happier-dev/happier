@@ -208,7 +208,7 @@ function elementCenterReader(
       ? "el.scrollIntoView({ block: 'nearest', inline: 'nearest' });" : "el.scrollIntoView({ block: 'center', inline: 'center' });"}
     ${focus === 'none' ? '' : `
     if (typeof focusTarget.focus === 'function') { try { focusTarget.focus(); } catch {} }
-    ${forPress ? 'await 0; // Let focus listeners move focus before the final key-target read.\n    ' : ''}const current = locate();
+    ${forPress ? 'await new Promise(next => setTimeout(next)); // A page that moves focus on focus often does so in its next task; the key must not land there.\n    ' : ''}const current = locate();
     const errorCode = (${browserLocatorChangeError.toString()})(el, current);
     if (errorCode) return { errorCode, afterFocus: true };`}
     ${typing ? `if (resolveField() !== focusTarget) return { errorCode: 'field_value_rejected', afterFocus: true };` : ''}
@@ -301,7 +301,7 @@ const setValueBody = `
 
 const selectOptionBody = `
     if (!(el instanceof HTMLSelectElement) || isDisabled(el)) return 'field_value_rejected';
-    const matches = option => option.value === value && !option.disabled && !option.closest('optgroup[disabled]');
+    const matches = option => option.value === value && !isDisabled(option);
     // Several options can share a value; one of them that is chosen already stays.
     if (el.selectedOptions.length === 1 && matches(el.selectedOptions[0])) return true;
     const index = Array.from(el.options).findIndex(matches);

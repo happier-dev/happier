@@ -68,7 +68,7 @@ const PICKED_ELEMENT_REFERENCE_RUNTIME = `
   function describePickedElement(node, includeSiblings = false) {
     const description = describeElement(node);
     const nodes = document.querySelectorAll('*');
-    const [reference] = collectBrowserElementReferences(node, nodes);
+    const [reference] = collectBrowserElementReferences(node, nodes, !includeSiblings);
     const values = new Set();
     collectBrowserSensitiveFieldValues(
       browserCaptureElements(document, nodes), isSensitiveElement, addBrowserSensitiveTextForms, values

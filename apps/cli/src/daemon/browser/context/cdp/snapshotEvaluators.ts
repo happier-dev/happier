@@ -40,7 +40,7 @@ export function interactiveElementsExpression(): string {
     return `(() => {
     ${BROWSER_ELEMENT_POSITION_RUNTIME}
     ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
-    return collectBrowserElementReferences().map(({ el, role, name, context, selector, position, anchorValue, repeated }) => {
+    return collectBrowserElementReferences(undefined, undefined, true).map(({ el, role, name, context, selector, position, anchorValue, repeated }) => {
       let rect = { x: 0, y: 0, width: 0, height: 0 };
       try {
         const r = el.getBoundingClientRect();

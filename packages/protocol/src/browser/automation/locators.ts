@@ -160,6 +160,7 @@ export type BrowserLocatorScopeElement = BrowserNameNode & Readonly<{
     querySelectorAll?(selector: string): ArrayLike<BrowserLocatorScopeElement>;
   };
   children: ArrayLike<BrowserLocatorScopeElement>;
+  contains?(other: BrowserLocatorScopeElement): boolean;
   matches(selector: string): boolean;
   querySelector(selector: string): BrowserNameNode | null;
   getAttribute(name: string): string | null;
@@ -263,9 +264,34 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
       memberContexts.set(scope, result);
       return result;
     },
+    /** The part of `parent` that holds the element, and the tags from there down to it. */
+    part(from: BrowserLocatorScopeElement, parent: BrowserLocatorScopeElement) {
+      let shape = from.tagName;
+      let block = from;
+      while (block.parentElement && block.parentElement !== parent) {
+        block = block.parentElement;
+        shape += ' ' + block.tagName;
+      }
+      return { block, shape };
+    },
+    /** A list without list markup: blocks of the same shape beside each other, each holding one of the alike controls. */
+    repeatedBlock(element: BrowserLocatorScopeElement, alike: readonly BrowserLocatorScopeElement[]) {
+      const at = alike.indexOf(element);
+      // In document order the nearest shared parent is the one shared with a neighbour.
+      const neighbours = [alike[at - 1], alike[at + 1]].filter(other => other !== undefined);
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const shared = parent;
+        const beside = neighbours.filter(other => shared.contains?.(other));
+        if (beside.length === 0) continue;
+        const own = context.part(element, shared);
+        return own.block !== element && beside.some(other => context.part(other, shared).shape === own.shape) ? own.block : undefined;
+      }
+      return undefined;
+    },
   };
 
-  return (element: BrowserLocatorScopeElement, includeUnnamedCards = true): BrowserElementContext => {
+  return (element: BrowserLocatorScopeElement, includeUnnamedCards = true,
+    alike?: readonly BrowserLocatorScopeElement[]): BrowserElementContext => {
     const cardTexts: string[] = [];
     let row: BrowserLocatorScopeElement | undefined;
     for (let scope = element.parentElement; scope; scope = scope.parentElement) {
@@ -281,12 +307,15 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
       }
       if (includeUnnamedCards || scope.matches(listOrArticleSelector)) cardTexts.push(...member.labels);
     }
-    return { labels: cardTexts, inRow: false, row };
+    const block = row || !alike ? undefined : context.repeatedBlock(element, alike);
+    const text = block && context.normalize(readText(block, 'row'));
+    return { labels: text ? [text] : cardTexts, inRow: false, row };
   };
 }
 
-export function readBrowserElementContext(element: BrowserLocatorScopeElement): BrowserElementContext {
-  return createBrowserElementContextReader(readBrowserLabelText)(element);
+export function readBrowserElementContext(element: BrowserLocatorScopeElement, includeUnnamedCards = true,
+  alike?: readonly BrowserLocatorScopeElement[]): BrowserElementContext {
+  return createBrowserElementContextReader(readBrowserLabelText)(element, includeUnnamedCards, alike);
 }
 
 type BrowserLocatorElement = Readonly<{
@@ -355,8 +384,10 @@ export function resolveBrowserTextEntryTarget<E extends BrowserTextEntryNode>(
   const tag = element.tagName.toLowerCase();
   if (tag === 'input' || tag === 'textarea') {
     if (element.readOnly) return null;
-    if (mode !== 'setValue' && tag === 'input'
-      && !/^(text|search|tel|url|email|password|number)$/.test(element.type ?? '')) return null;
+    const type = tag === 'input' ? element.type ?? '' : 'text';
+    // The value of a button is its caption, never something to fill in.
+    if (mode === 'setValue' ? /^(submit|button|reset|image)$/.test(type)
+      : !/^(text|search|tel|url|email|password|number)$/.test(type)) return null;
     return element;
   }
   if (mode !== 'setValue' && element.isContentEditable) {
@@ -494,10 +525,12 @@ export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(l
       });
     }
     let unresolvedName: E | undefined;
-    const matching = elements.filter(element => {
-      if (readRole(element) !== locator.role || (locator.name !== undefined && readName(element) !== locator.name)) return false;
+    const alike = elements.filter(element => readRole(element) === locator.role
+      && (locator.name === undefined || readName(element) === locator.name));
+    const matching = alike.filter(element => {
       if (locator.context === undefined) return true;
-      const scope = readContext?.(element as E & BrowserLocatorScopeElement);
+      const scope = readContext?.(element as E & BrowserLocatorScopeElement, true,
+        alike as readonly E[] as readonly (E & BrowserLocatorScopeElement)[]);
       if (!locator.context) return !scope?.inRow;
       if (scope?.labels.includes(locator.context)) return true;
       if (scope?.ambiguousName !== locator.context) return false;
@@ -590,11 +623,13 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       }
       return null;
     };
-    function collectBrowserElementReferences(picked, nodes = document.querySelectorAll('*')) {
+    /** An input comes right after the read. The page editor keeps its references, so it never names a control by words it may change. */
+    function collectBrowserElementReferences(picked, givenNodes, forInput = false) {
+      const nodes = givenNodes ?? document.querySelectorAll('*');
       const readContext = newContextReader();
       const out = [];
       const byIdentity = new Map();
-      const anchorIndex = arguments.length < 2 ? { idOwner: new Map(), testIdOwner: new Map() } : undefined;
+      const anchorIndex = !givenNodes ? { idOwner: new Map(), testIdOwner: new Map() } : undefined;
       // A full document query supplies every sibling in tree order.
       const positions = anchorIndex ? new Map() : undefined;
       const singleHtmlTagGroups = positions && document.contentType === 'text/html' ? new Map() : undefined;
@@ -646,12 +681,16 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
         if (group) group.push(entry ?? { el });
         else byIdentity.set(key, [entry ?? { el }]);
       }
+      // A numbered ID can belong to the place instead of the control: after a sort the next row wears it.
+      const isNumbered = anchor => /\\d/u.test(anchor.value);
       const distinguished = new Map();
       for (const group of byIdentity.values()) {
         const entriesByLabel = new Map();
+        const alike = forInput && group.length > 1 ? group.map(entry => entry.el) : undefined;
         for (const entry of group) {
           entry.repeated = group.length > 1;
-          const { labels, inRow, row } = readContext(entry.el, entry.repeated);
+          const anchor = alike && stableAnchor(entry.el, anchorIndex);
+          const { labels, inRow, row } = readContext(entry.el, entry.repeated, anchor && !isNumbered(anchor) ? undefined : alike);
           entry.row = row;
           // A unique control may supply all the text in its unnamed card.
           entry.labels = entry.repeated || inRow || (row && labels[0] !== entry.name) ? labels : [];
@@ -686,10 +725,11 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
         const context = distinguished.get(entry);
         // A unique anchor can name a row's position. Prefer its distinguishing label for generated references.
         const own = context || entry.placeOnly ? null : stableAnchor(el, anchorIndex);
-        const semantic = !own && el.matches(projectedSelector) && /^[a-z][\\w-]*$/u.test(role) && ((repeated === false && !entry.inRow) || context)
+        const mayMove = own && forInput && name && isNumbered(own);
+        const semantic = (!own || mayMove) && el.matches(projectedSelector) && /^[a-z][\\w-]*$/u.test(role) && ((repeated === false && !entry.inRow) || context)
           ? 'role=' + role + '[name=' + JSON.stringify(name) + '][context=' + JSON.stringify(context || '') + ']'
           : '';
-        const anchor = own || (!semantic && !context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector, anchorIndex) : null);
+        const anchor = semantic ? null : own || (!context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector, anchorIndex) : null);
         const selector = semantic || anchor?.selector;
         // A tag confined to one sibling group needs at most its ordinal. Otherwise the
         // full indexed path identifies its position without another document query.

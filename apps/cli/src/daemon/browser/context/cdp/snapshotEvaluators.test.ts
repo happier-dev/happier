@@ -138,6 +138,35 @@ describe('CDP interactive element extraction', () => {
     expect(evaluate(synthesizeLocatorElementsExpression(locator))).toEqual([staging.querySelector('input')]);
   });
 
+  it.each([
+    ['a list without list markup', (row: string, slot: number) => `<div><span>${row}</span><button id="slot-${slot}" data-row="${row}">Edit</button></div>`],
+    ['the same without IDs', (row: string) => `<div><p><b>${row}</b></p><p><button data-row="${row}">Edit</button></p></div>`],
+    ['controls with names of their own', (row: string, slot: number) => `<div><button id="slot-${slot}" data-row="${row}">Edit ${row}</button></div>`],
+    ['rows that differ only in a later cell', (row: string, slot: number) => `<tr><td>Web</td><td><button id="slot-${slot}" data-row="${row}">Edit</button></td><td>${row}</td></tr>`],
+  ] as const)('reaches the control that was read after its place is taken: %s', (_name, render) => {
+    const page = document.implementation.createHTMLDocument();
+    const evaluate = (expression: string) => Function('document', 'window', 'CSS', `return ${expression}`)(page, window, { escape: String });
+    const draw = (rows: readonly string[]) => {
+      const html = rows.map((row, slot) => render(row, slot)).join('');
+      page.body.innerHTML = `<h1>Services</h1>${html.startsWith('<tr') ? `<table>${html}</table>` : `<main>${html}</main>`}`;
+    };
+    draw(['Staging', 'Production', 'Preview']);
+    const read = parseInteractiveElements(evaluate(interactiveElementsExpression()), unmasked).elements.filter(element => element.role === 'button');
+    draw(['Preview', 'Production', 'Staging']);
+    const reached = read.map(element => (evaluate(synthesizeLocatorElementsExpression(parseLocator(element.selector))) as Element[])
+      .map(element => element.getAttribute('data-row')));
+    expect(reached).toEqual([['Staging'], ['Production'], ['Preview']]);
+  });
+
+  it('keeps an ID where nothing else tells two controls apart, or where it names the control', () => {
+    const page = document.implementation.createHTMLDocument();
+    page.body.innerHTML = '<div><input id="qty-0" aria-label="Quantity"></div><div><input id="qty-1" aria-label="Quantity"></div>'
+      + '<div><span>Production</span><input id="production-replicas" aria-label="Replicas"></div><div><span>Staging</span><input id="staging-replicas" aria-label="Replicas"></div>';
+    const evaluate = (expression: string) => Function('document', 'window', 'CSS', `return ${expression}`)(page, window, { escape: String });
+    expect(parseInteractiveElements(evaluate(interactiveElementsExpression()), unmasked).elements.map(element => element.selector))
+      .toEqual(['#qty-0', '#qty-1', '#production-replicas', '#staging-replicas']);
+  });
+
   it('preserves every valid control and its full accessible name through evaluator and parser', () => {
     const name = 'Accessible label '.repeat(20).trim();
     const nodes = Array.from({ length: 513 }, (_, index) => ({

@@ -363,7 +363,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 })()`);
                 const anchored = await snapshotForAgent('model-anchored-snapshot');
                 const anchoredElements = anchored.elements as Element[];
-                expect.soft(anchoredElements.find(element => element.name === 'Private selector')?.selector).toMatch(/^read-only=/u);
+                expect.soft(anchoredElements.find(element => element.name === 'Private selector')?.selector).toBe('role=button[name="Private selector"][context=""]');
                 const anchoredReplicas = anchoredElements.filter(element => element.name === 'Replicas');
                 expect.soft(anchoredReplicas[0]?.selector).toBe('role=textbox[name="Replicas"][context="Production Replicas EditRefresh"]');
                 const stagingSelector = anchoredReplicas[1]?.selector;

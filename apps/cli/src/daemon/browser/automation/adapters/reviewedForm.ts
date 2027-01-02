@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { serializeBrowserReviewedFormV1, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
-import { parseLocator, readBrowserFocusedElement, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_LOCATOR_READERS_RUNTIME, parseLocator, readBrowserFocusedElement, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 import { SYNTHESIZE_SELECTOR } from '../../context/cdp/snapshotEvaluators';
 import { synthesizeBrowserHitExpression, synthesizeLocatorTargetExpression } from '../locators';
@@ -71,6 +71,14 @@ const PAGE = `
     const override = button ? attribute(button, 'formaction') : null;
     return new URL((override ?? attribute(control.form, 'action')) || location.href, document.baseURI);
   };
+  // Which of several alike buttons or fields this is, by the words of its row or block. Another one can take its ID.
+  const placeOf = control => {
+    ${BROWSER_LOCATOR_READERS_RUNTIME}
+    const name = readName(control);
+    const alike = Array.from(Node.prototype.getRootNode.call(control).querySelectorAll(control.tagName))
+      .filter(other => other.type === control.type && readName(other) === name);
+    return alike.length > 1 ? newContextReader()(control, true, alike).labels : [];
+  };
   // What is sent and how, beyond what the question shows. This never leaves the page's isolated world.
   const sentAs = (control, button) => {
     const chosen = (own, from) => ((button && attribute(button, own)) ?? attribute(control.form, from) ?? '').toLowerCase();
@@ -82,7 +90,7 @@ const PAGE = `
       || ['checkbox', 'radio'].includes(field.type) && field.checked);
     // A control without a name isn't sent.
     return JSON.stringify([
-      submitAction(control, button).href, !!button,
+      submitAction(control, button).href, !!button, placeOf(control),
       // Whether a picked file's content goes along depends on the encoding of a posted form.
       ...(method === 'post' ? [method, chosen('formenctype', 'enctype')] : [method === 'dialog' ? method : 'get']),
       fields.map(field => attribute(field, 'name') || null),
@@ -116,6 +124,19 @@ const PAGE = `
     .filter(shown).map(notice => text(notice.textContent)).filter(Boolean);
 `;
 
+/** Names the control for the review as a page read names it, so the yes reaches the same one. What a secret field holds stays in the page. */
+const NAME_CONTROL = `
+  ${SYNTHESIZE_SELECTOR}
+  const locatorOf = control => {
+    try {
+      const { selector } = collectBrowserElementReferences(control, document.querySelectorAll('*'), true)[0];
+      const secrets = Array.from(document.querySelectorAll('input,select,textarea')).filter(isSensitive).map(field => field.value).filter(Boolean);
+      if (selector && !secrets.some(secret => selector.includes(JSON.stringify(secret).slice(1, -1)))) return selector;
+    } catch {}
+    return synth(control);
+  };
+`;
+
 /**
  * From here on a form that the page sends stays: its `submit` event ends before the page hears it. A step can turn its
  * own button into a send button, so a look before the press doesn't tell. A page that sends without that event is not held.
@@ -145,11 +166,11 @@ export function holdSentFormsExpression(): string {
 export function releaseHeldFormExpression(): string {
   return `(() => {
     ${PAGE}
-    ${SYNTHESIZE_SELECTOR}
+    ${NAME_CONTROL}
     const sent = releaseForms()?.sent;
     if (!sent) return false;
     const control = [...(sent.submitter ? [sent.submitter] : []), ...controlsOf(sent.form)].find(control => waysToSend(control).includes(sent.submitter));
-    return control ? { ...rememberProposal(control, ${JSON.stringify(randomUUID())}, sent.submitter), locator: synth(control) } : null;
+    return control ? { ...rememberProposal(control, ${JSON.stringify(randomUUID())}, sent.submitter), locator: locatorOf(control) } : null;
   })()`;
 }
 
@@ -183,7 +204,7 @@ export function readSentFormExpression(
       : synthesizeBrowserHitExpression(String(step.x), String(step.y));
   return `(() => {
     ${PAGE}
-    ${SYNTHESIZE_SELECTOR}
+    ${NAME_CONTROL}
     if (globalThis.happierHeldForms?.sent) return null; // The step already led to a send; no further press.
     ${locator ? `const target = ${locate(locator)};
     if ('errorCode' in target) return target.errorCode;` : ''}
@@ -194,7 +215,7 @@ export function readSentFormExpression(
     const control = ${key
       ? `isSubmit(hit) ? hit : ${step === 'Enter' ? 'enterSends(hit)' : 'null'}`
       : `[hit.closest('button,input'), hit.closest('label')?.control].find(isSubmit)`};
-    return control ? { ...rememberProposal(control, ${JSON.stringify(randomUUID())}), locator: synth(control) } : false;
+    return control ? { ...rememberProposal(control, ${JSON.stringify(randomUUID())}), locator: locatorOf(control) } : false;
   })()`;
 }
 
