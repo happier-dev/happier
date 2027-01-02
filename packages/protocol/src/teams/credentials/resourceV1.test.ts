@@ -739,6 +739,7 @@ describe('team credential resource errors', () => {
       broker_unavailable: 400,
       broker_operation_unavailable: 503,
       broker_signer_unavailable: 403,
+      share_again_required: 403,
       update_required: 400,
       resource_corrupt: 400,
       resource_not_found: 404,
