@@ -9657,6 +9657,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.noChanges'
     | 'plugins.seo.ui.noChangesMatch'
     | 'plugins.seo.ui.noChromeFieldDataHere'
+    | 'plugins.seo.ui.noClicksOrImpressionsInEither'
     | 'plugins.seo.ui.noCrawlerForThisPurpose'
     | 'plugins.seo.ui.noDeclinesInImpressionsWere'
     | 'plugins.seo.ui.noDeployIsOldEnough'
@@ -22725,6 +22726,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.noChanges",
   "plugins.seo.ui.noChangesMatch",
   "plugins.seo.ui.noChromeFieldDataHere",
+  "plugins.seo.ui.noClicksOrImpressionsInEither",
   "plugins.seo.ui.noCrawlerForThisPurpose",
   "plugins.seo.ui.noDeclinesInImpressionsWere",
   "plugins.seo.ui.noDeployIsOldEnough",

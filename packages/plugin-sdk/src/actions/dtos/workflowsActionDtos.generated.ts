@@ -330,6 +330,7 @@ export type WorkflowsActionInputById = {
         subject?: ActionDtoShape_6ab95c9fdd88ec7a;
         cursor?: string | undefined;
         limit?: number | undefined;
+        order?: 'finished_at' | undefined;
         projection?: 'activity' | 'machine_control' | 'membership' | undefined;
         runId?: string | undefined;
         runIds?: string[] | undefined;
