@@ -498,7 +498,7 @@ describe("authenticated billing sessions", () => {
                 return;
             }
             const subject = { subjectKind: "account", subjectId: member.id };
-            const occupancy = () => db.planSubscriberOccupancy.findMany({ where: subject, select: { planId: true, endsAt: true } });
+            const occupancy = () => db.planSubscriberOccupancy.findMany({ where: subject, orderBy: { planId: "asc" }, select: { planId: true, endsAt: true } });
             const periods = () => db.planSubscriberPeriod.findMany({ where: subject });
             if (interruptRead) {
                 const restored = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: memberHeaders });
@@ -513,7 +513,9 @@ describe("authenticated billing sessions", () => {
                 expect(first.statusCode, first.body).toBe(200);
                 expect(first.json()).toEqual({ status: "changed" });
                 expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus" });
-                expect.soft(await occupancy()).toEqual([{ planId: "plus", endsAt: periodEnd }]);
+                expect.soft(await occupancy()).toEqual([
+                    { planId: "entry", endsAt: periodEnd }, { planId: "plus", endsAt: periodEnd },
+                ]);
                 expect.soft(await periods()).toEqual(expect.arrayContaining([
                     expect.objectContaining({ planId: "entry", endedByChange: true }),
                     expect.objectContaining({ planId: "plus", startedByChange: true, endedMonth: null }),
@@ -647,18 +649,23 @@ describe("authenticated billing sessions", () => {
 
     it.each([
         { scenario: "Home Set plan now without a Store term", useHome: true, storeEndOrder: null, effectiveAt: "now" },
+        { scenario: "Home Set plan now without a Store term and successful readback", useHome: true, storeEndOrder: "no Store verified", effectiveAt: "now" },
         { scenario: "Plans change at renewal", useHome: false, storeEndOrder: null, effectiveAt: "renewal" },
         { scenario: "Home Set plan now with a longer Store term", useHome: true, storeEndOrder: "later", effectiveAt: "now" },
         { scenario: "Home Set plan now with a shorter Store term", useHome: true, storeEndOrder: "earlier", effectiveAt: "now" },
+        { scenario: "Home Set plan now with two shorter Store terms", useHome: true, storeEndOrder: "two earlier", effectiveAt: "now" },
+        { scenario: "Home Set plan now with a Store term ending after Polar", useHome: true, storeEndOrder: "two straddling", effectiveAt: "now" },
+        { scenario: "Home Set plan now with grace following a current paid term", useHome: true, storeEndOrder: "paid with grace", effectiveAt: "now" },
         { scenario: "Home Set plan now during Store grace", useHome: true, storeEndOrder: "during grace", effectiveAt: "now" },
+        { scenario: "Home Set plan now with family-shared Store access and failed readback", useHome: true, storeEndOrder: "family interrupted", effectiveAt: "now" },
         { scenario: "Home Set plan now with family-shared Store access and successful readback", useHome: true, storeEndOrder: "family", effectiveAt: "now" },
         { scenario: "Home Set plan now with sandbox Store access", useHome: true, storeEndOrder: "sandbox", effectiveAt: "now" },
         { scenario: "Home Set plan at renewal", useHome: true, storeEndOrder: null, effectiveAt: "renewal" },
     ] as const)("reconciles subscriber rows after a Polar plan change ($scenario)", async ({ useHome, storeEndOrder, effectiveAt }) => {
         const upperPlanId = "extended";
-        const hasStoreTerm = storeEndOrder !== null;
+        const hasStoreTerm = storeEndOrder !== null && storeEndOrder !== "no Store verified";
         const entryProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
-        const storeProductId = "happier_plus_monthly";
+        const storeProductIds = { appStore: "happier_plus_monthly", playStore: "happier_plus:monthly" };
         const baseline = readPlansConfig(env);
         if (!baseline.ok || !baseline.config) throw new Error("Missing test plans configuration");
         const [plus] = baseline.config.plans;
@@ -669,7 +676,7 @@ describe("authenticated billing sessions", () => {
             ...env,
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({ ...baseline.config, supporter: null, plans: [
-                entry, { ...plus, id: upperPlanId, name: "Extended", maxActiveSubscribers: 1, prices: plus.prices.map(price => ({ ...price, storeProductId })) },
+                entry, { ...plus, id: upperPlanId, name: "Extended", maxActiveSubscribers: 1, prices: plus.prices.map(price => ({ ...price, storeProductIds })) },
             ] }),
             REVENUECAT_SECRET_KEY: hasStoreTerm ? "fixture" : undefined,
         });
@@ -689,13 +696,17 @@ describe("authenticated billing sessions", () => {
         const periodStart = new Date(now - 3 * dayMs).toISOString();
         const periodEnd = new Date(now + dayMs);
         const inStoreGrace = storeEndOrder === "during grace";
-        const isFamilyShared = storeEndOrder === "family";
+        const hasPaidTermWithGrace = storeEndOrder === "paid with grace";
+        const isFamilyShared = storeEndOrder === "family" || storeEndOrder === "family interrupted";
         const isSandbox = storeEndOrder === "sandbox";
         const nonpayingStoreTerm = isFamilyShared || isSandbox;
         const countsStoreTerm = hasStoreTerm && !inStoreGrace && !nonpayingStoreTerm;
-        const shorterStoreTerm = storeEndOrder === "earlier" || inStoreGrace;
+        const shorterStoreTerm = storeEndOrder === "earlier" || storeEndOrder === "two earlier"
+            || storeEndOrder === "two straddling" || inStoreGrace || hasPaidTermWithGrace;
         const storeEnd = new Date(now + (shorterStoreTerm ? 0.5 : 2) * dayMs);
-        const storeGraceEnd = inStoreGrace ? new Date(now + 0.75 * dayMs) : null;
+        const playEnd = storeEndOrder === "two earlier" ? new Date(now + 0.75 * dayMs)
+            : storeEndOrder === "two straddling" ? new Date(now + 2 * dayMs) : null;
+        const storeGraceEnd = inStoreGrace || hasPaidTermWithGrace ? new Date(now + 0.75 * dayMs) : null;
         const changeTime = inStoreGrace ? new Date(now + 0.625 * dayMs) : new Date(now);
         const subscriptionId = "sub-live-plus";
         let currentProductId = productId;
@@ -712,15 +723,19 @@ describe("authenticated billing sessions", () => {
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (hasStoreTerm && url.hostname === "api.revenuecat.com" && url.pathname.endsWith(`/${member.id}`)) {
+                const apple = {
+                    purchase_date: new Date(now - 4 * dayMs).toISOString(),
+                    expires_date: storeEnd.toISOString(), unsubscribe_detected_at: periodStart,
+                    ...(storeGraceEnd && { grace_period_expires_date: storeGraceEnd.toISOString() }),
+                    store: "app_store", is_sandbox: isSandbox,
+                    ownership_type: isFamilyShared ? "FAMILY_SHARED" : "PURCHASED",
+                };
                 return Response.json({ subscriber: {
-                    entitlements: { [upperPlanId]: { product_identifier: storeProductId } },
-                    subscriptions: { [storeProductId]: {
-                        purchase_date: new Date(now - 4 * dayMs).toISOString(),
-                        expires_date: storeEnd.toISOString(), unsubscribe_detected_at: periodStart,
-                        ...(storeGraceEnd && { grace_period_expires_date: storeGraceEnd.toISOString() }),
-                        store: "app_store", is_sandbox: isSandbox,
-                        ownership_type: isFamilyShared ? "FAMILY_SHARED" : "PURCHASED",
-                    } },
+                    entitlements: { [upperPlanId]: { product_identifier: storeProductIds.appStore } },
+                    subscriptions: {
+                        [storeProductIds.appStore]: apple,
+                        ...(playEnd && { [storeProductIds.playStore]: { ...apple, store: "play_store", expires_date: playEnd.toISOString() } }),
+                    },
                     non_subscriptions: {},
                 } });
             }
@@ -736,6 +751,9 @@ describe("authenticated billing sessions", () => {
             }
             if (url.pathname === "/v1/orders/") {
                 if (failOrderRead) {
+                    if (!orderReadFailed && effectiveAt === "now") {
+                        expect.soft((await subscriberRows()).occupancy).toContainEqual({ planId: "entry", endsAt: periodEnd });
+                    }
                     orderReadFailed = true;
                     return new Response("{}", { status: 503 });
                 }
@@ -765,14 +783,23 @@ describe("authenticated billing sessions", () => {
                     const accountOffers = await app.inject({ url: "/v1/account/plan", headers: buyerHeaders });
                     expect(accountOffers.statusCode, accountOffers.body).toBe(200);
                     expect.soft(accountOffers.json().offers.plans).toContainEqual(expect.objectContaining({ id: upperPlanId, full }));
+                    const checkout = await app.inject({
+                        method: "POST", url: "/v1/billing/checkout", headers: buyerHeaders,
+                        payload: { product: `plan:${upperPlanId}:month` },
+                    });
+                    expect.soft(checkout.statusCode, checkout.body).toBe(full ? 409 : 200);
+                    if (full) expect.soft(checkout.json()).toEqual({ error: "plan_capacity_reached" });
                 };
                 await refresh();
                 if (nonpayingStoreTerm) await readOffers(true);
                 const before = await subscriberRows();
-                expect(before.occupancy).toEqual([{ planId: upperPlanId, endsAt: storeEndOrder === "later" ? storeEnd : periodEnd }]);
+                const verifiedStoreEnd = playEnd ?? storeEnd;
+                expect(before.occupancy).toEqual([{
+                    planId: upperPlanId, endsAt: countsStoreTerm && verifiedStoreEnd > periodEnd ? verifiedStoreEnd : periodEnd,
+                }]);
                 expect(before.periods).toMatchObject([{ planId: upperPlanId, endedMonth: null }]);
 
-                failOrderRead = !isFamilyShared;
+                failOrderRead = storeEndOrder !== "family" && storeEndOrder !== "no Store verified";
                 const storeReads = () => fetchImpl.mock.calls.filter(([input]) => new URL(String(input)).hostname === "api.revenuecat.com").length;
                 expect(storeReads()).toBe(hasStoreTerm ? 1 : 0);
                 const reviewedSource = { subscriptionId, planId: upperPlanId, interval: "month", endsAt: periodEnd.getTime(), renews: true };
@@ -784,7 +811,7 @@ describe("authenticated billing sessions", () => {
                     });
                     expect(result.statusCode, result.body).toBe(200);
                     expect(HomeBillingPlanSetResultV1Schema.parse(result.json())).toEqual({
-                        kind: "polar", subscriptionId, providerRecoveryNeeded: !isFamilyShared,
+                        kind: "polar", subscriptionId, providerRecoveryNeeded: failOrderRead,
                     });
                 } else {
                     const result = await app.inject({
@@ -794,11 +821,11 @@ describe("authenticated billing sessions", () => {
                     expect(result.statusCode, result.body).toBe(200);
                     expect(BillingPlanChangeResultV1Schema.parse(result.json())).toEqual({ status: "changed" });
                 }
-                expect(orderReadFailed).toBe(!isFamilyShared);
+                expect(orderReadFailed).toBe(failOrderRead);
                 expect(storeReads()).toBe(hasStoreTerm ? 2 : 0);
-                const expectedOccupancy = [
-                    { planId: "entry", endsAt: periodEnd },
-                    ...(countsStoreTerm ? [{ planId: upperPlanId, endsAt: storeEnd }] : []),
+                const destination = { planId: "entry", endsAt: periodEnd };
+                const verifiedOccupancy = [
+                    destination, ...(countsStoreTerm ? [{ planId: upperPlanId, endsAt: verifiedStoreEnd }] : []),
                 ];
                 const after = await subscriberRows();
                 if (effectiveAt === "renewal") {
@@ -808,10 +835,9 @@ describe("authenticated billing sessions", () => {
                 } else {
                     expect(currentProductId).toBe(entryProductId);
                     expect(pendingProductId).toBeNull();
-                    expect.soft(after.occupancy).toEqual(expectedOccupancy);
-                    if (hasStoreTerm) {
-                        if (!isFamilyShared) expect.soft(after.periods).toEqual(before.periods);
-                    } else {
+                    expect.soft(after.occupancy).toEqual(failOrderRead ? [destination, ...before.occupancy] : verifiedOccupancy);
+                    if (hasStoreTerm && failOrderRead) expect.soft(after.periods).toEqual(before.periods);
+                    if (!hasStoreTerm && failOrderRead) {
                         expect.soft(after.periods).toMatchObject([
                             { planId: "entry", startedByChange: true, endedMonth: null },
                             { planId: upperPlanId, endedByChange: true, endedMonth: expect.any(String) },
@@ -832,34 +858,30 @@ describe("authenticated billing sessions", () => {
                 };
                 if (inStoreGrace || nonpayingStoreTerm) await readStoreAccess();
 
-                if (hasStoreTerm) {
-                    const checkout = () => app.inject({
-                        method: "POST", url: "/v1/billing/checkout", headers: buyerHeaders,
-                        payload: { product: `plan:${upperPlanId}:month` },
-                    });
-                    if (countsStoreTerm) {
-                        vi.setSystemTime(new Date(storeEnd.getTime() - 60_000));
+                if (failOrderRead) {
+                    if (playEnd && playEnd < periodEnd) {
+                        vi.setSystemTime(new Date(storeEnd.getTime() + 1));
                         await readOffers(true);
-                        const full = await checkout();
-                        expect.soft(full.statusCode, full.body).toBe(409);
-                        expect.soft(full.json()).toEqual({ error: "plan_capacity_reached" });
-                        vi.setSystemTime(new Date(storeEnd.getTime() + 60_000));
+                        vi.setSystemTime(new Date(playEnd.getTime() - 1));
+                    }
+                    if (effectiveAt === "now") await readOffers(true);
+                    failOrderRead = false;
+                    await refresh();
+                }
+                const recovered = await subscriberRows();
+                if (hasStoreTerm && !nonpayingStoreTerm && !playEnd) expect(recovered.periods).toEqual(before.periods);
+                if (inStoreGrace || nonpayingStoreTerm) await readStoreAccess();
+                if (effectiveAt === "renewal") {
+                    expect.soft(recovered).toEqual(after);
+                } else {
+                    expect(recovered.occupancy).toEqual(verifiedOccupancy);
+                    if (!hasStoreTerm && orderReadFailed) expect.soft(recovered.periods).toEqual(after.periods);
+                    if (countsStoreTerm) {
+                        vi.setSystemTime(new Date(verifiedStoreEnd.getTime() - 1));
+                        await readOffers(true);
+                        vi.setSystemTime(new Date(verifiedStoreEnd.getTime() + 1));
                     }
                     await readOffers(false);
-                    const available = await checkout();
-                    expect.soft(available.statusCode, available.body).toBe(200);
-                    vi.setSystemTime(changeTime);
-                }
-                failOrderRead = false;
-                if (!isFamilyShared) await refresh();
-                const recovered = await subscriberRows();
-                if (hasStoreTerm) {
-                    expect(recovered.occupancy).toEqual(expectedOccupancy);
-                    if (!nonpayingStoreTerm) expect(recovered.periods).toEqual(before.periods);
-                    if (inStoreGrace || nonpayingStoreTerm) await readStoreAccess();
-                    if (inStoreGrace || isSandbox) await readOffers(false);
-                } else {
-                    expect.soft(recovered).toEqual(after);
                 }
                 if (!useHome) {
                     const plan = await app.inject({ url: "/v1/account/plan", headers: memberHeaders });

@@ -38,7 +38,7 @@ import {
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
 import { isReversedPolarReferralOrder } from "./polarOrderCorrections";
-import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isProductionStorePlan, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import {
     isNewAccountSubscriberIntake, isOccupyingPolarSubscription, writeConfirmedAccountSubscriberPlanChangeInTx, type SubscriberTerm,
 } from "./subscriberIntake";
@@ -380,22 +380,11 @@ export async function writeConfirmedPolarAccountPlanChange(
         if (previousTerm) {
             const extendsTerm = previousEnd !== null && endsAt > previousEnd;
             if (changesPlan || extendsTerm) {
-                const remainingEnds = changesPlan
-                    ? remaining.filter(candidate => candidate.planId === previousTerm.planId
-                        && (candidate.source === "polar" || (isProductionStorePlan(candidate) && !candidate.voiceBillingBlocked)))
-                        .map(candidate => candidate.endsAt)
-                    : [];
-                const remainingEnd = latestDate(remainingEnds);
-                const formerOffer = !changesPlan ? undefined
-                    : remainingEnds.length === 0 ? { planId: previousTerm.planId }
-                    : previousEnd && remainingEnd && !remainingEnds.includes(null)
-                        ? { planId: previousTerm.planId, replacement: { previousEnd, endsAt: remainingEnd } }
-                        : undefined;
                 const occupied = isOccupyingPolarSubscription(subscription.status) ? { planId: term.planId, endsAt } : null;
                 const payment = changesPlan ? readPolarSubscriptionPayment(subscription).paid : null;
                 const paidPlan = payment && !remaining.some(candidate => isNewAccountSubscriberIntake(plans, candidate.planId, term.planId))
                     ? { planId: term.planId, ...payment } : null;
-                await writeConfirmedAccountSubscriberPlanChangeInTx(tx, accountId, { formerOffer, term: occupied, paidPlan }, now);
+                await writeConfirmedAccountSubscriberPlanChangeInTx(tx, accountId, { term: occupied, paidPlan }, now);
             }
         }
         const plan = await applyKnownAccountPlanInTx(tx, account, next, table, now);

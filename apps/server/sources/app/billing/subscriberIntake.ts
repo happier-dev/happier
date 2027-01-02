@@ -62,26 +62,13 @@ export async function extendSubscriberTermInTx(
     }
 }
 
-/** Apply one confirmed plan change and preserve terms from the other subscriptions. */
+/** Record a confirmed term and payer. Only a verified snapshot replaces former terms. */
 export async function writeConfirmedAccountSubscriberPlanChangeInTx(
     tx: Tx, accountId: string, change: Readonly<{
-        formerOffer?: Readonly<{ planId: string; replacement?: Readonly<{ previousEnd: Date; endsAt: Date }> }>;
         term: SubscriberTerm | null;
         paidPlan: PaidSubscriptionFacts['plan'];
     }>, now: Date,
 ): Promise<void> {
-    const subject = { subjectKind: 'account', subjectId: accountId };
-    if (change.formerOffer) {
-        const { planId, replacement } = change.formerOffer;
-        if (replacement) {
-            // A different deadline can belong to another subscription.
-            await tx.planSubscriberOccupancy.updateMany({
-                where: { ...subject, planId, endsAt: replacement.previousEnd }, data: { endsAt: replacement.endsAt },
-            });
-        } else {
-            await tx.planSubscriberOccupancy.deleteMany({ where: { ...subject, planId } });
-        }
-    }
     if (change.term) {
         await extendSubscriberTermInTx(tx, 'account', accountId, change.term);
     }
