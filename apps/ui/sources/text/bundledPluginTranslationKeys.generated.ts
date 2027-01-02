@@ -11117,6 +11117,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.reviewSkip.source.projectAutomation'
     | 'plugins.triage.reviewSkip.title'
     | 'plugins.triage.reviews.unavailable'
+    | 'plugins.triage.session.instructions.commentLabel'
+    | 'plugins.triage.session.instructions.explainPr'
+    | 'plugins.triage.session.instructions.failedChecksLabel'
+    | 'plugins.triage.session.instructions.fix'
+    | 'plugins.triage.session.instructions.fixChecks'
+    | 'plugins.triage.session.instructions.fixDeployment'
+    | 'plugins.triage.session.instructions.investigate'
+    | 'plugins.triage.session.instructions.investigateRun'
+    | 'plugins.triage.session.instructions.organise'
+    | 'plugins.triage.session.instructions.review'
+    | 'plugins.triage.session.instructions.setUpDeployment'
     | 'plugins.triage.sessionLinks.alreadyLinked'
     | 'plugins.triage.sessionLinks.approved'
     | 'plugins.triage.sessionLinks.browse'
@@ -24145,6 +24156,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.reviewSkip.source.projectAutomation",
   "plugins.triage.reviewSkip.title",
   "plugins.triage.reviews.unavailable",
+  "plugins.triage.session.instructions.commentLabel",
+  "plugins.triage.session.instructions.explainPr",
+  "plugins.triage.session.instructions.failedChecksLabel",
+  "plugins.triage.session.instructions.fix",
+  "plugins.triage.session.instructions.fixChecks",
+  "plugins.triage.session.instructions.fixDeployment",
+  "plugins.triage.session.instructions.investigate",
+  "plugins.triage.session.instructions.investigateRun",
+  "plugins.triage.session.instructions.organise",
+  "plugins.triage.session.instructions.review",
+  "plugins.triage.session.instructions.setUpDeployment",
   "plugins.triage.sessionLinks.alreadyLinked",
   "plugins.triage.sessionLinks.approved",
   "plugins.triage.sessionLinks.browse",
