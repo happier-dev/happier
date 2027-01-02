@@ -11,6 +11,7 @@ import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/prov
 import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProviders';
 import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -54,11 +55,13 @@ beforeAll(async () => {
     await import('@/components/plugins/surfaces/PluginSurfaceHost');
     const { manifest: source } = await import('../../../../../packages/plugins/document-previews/src/manifest');
     const { ui, openableContentViewers } = source.contributes;
-    const views = formats.flatMap(format => ui.views
+    const { views: pages, renderers } = ui ?? {};
+    if (!pages || !renderers || !openableContentViewers) throw new Error('The plugin offers no Office pages');
+    const views = formats.flatMap(format => pages
         .filter(view => view.id === `${format}-app-file` && view.target.kind === 'app')
         .map(({ fallbackRenderers: _fallbacks, ...view }) => ({ ...view, renderer: format })));
     const manifest = PluginPortableReleaseManifestV1Schema.parse({ ...source, contributes: { ...source.contributes,
-        ui: { ...ui, views, renderers: ui.renderers.filter(renderer => views.some(view => view.renderer === renderer.id)) },
+        ui: { ...ui, views, renderers: renderers.filter(renderer => views.some(view => view.renderer === renderer.id)) },
         openableContentViewers: openableContentViewers.filter(viewer => views.some(view => view.id === viewer.destination)),
     } });
     const repoRoot = resolve(import.meta.dirname, '../../../../..');
@@ -489,7 +492,7 @@ it.each(['plain', 'e2ee'] as const)('keeps the page of a kept file through later
     // The hosted page is the boundary here: it watches the file it was given.
     let told = 0;
     const stop = content.watch!(() => { told += 1; });
-    const answer = Promise.withResolvers<void>();
+    const answer = createDeferred<void>();
     home.reading = answer.promise;
     await arrives(editions[1]!);
     expect(pages(), 'the page stands while the next version is read').toHaveLength(1);
@@ -510,7 +513,7 @@ it.each(['plain', 'e2ee'] as const)('keeps the page of a kept file through later
     const last = page().binding!.openableContent!;
     let toldLast = 0;
     last.watch!(() => { toldLast += 1; });
-    const late = Promise.withResolvers<void>();
+    const late = createDeferred<void>();
     home.reading = late.promise;
     await arrives(editions[3]!);
     expect(pages()).toHaveLength(1);
