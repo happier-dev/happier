@@ -113,7 +113,7 @@ it.each([
       const effect = await waitForFakeClaudeRuntimeContinuityEffect({ logPath: agent.logPath, promptMarker: opening, timeoutMs: 65_000 });
       await until('Home says the first turn is open', async () => (await read()).latestTurnStatus === 'in_progress');
       const openingTurnId = (await read()).latestTurnId;
-      if (!openingTurnId) throw new Error('Home did not identify the open turn');
+      if (typeof openingTurnId !== 'string') throw new Error('Home did not identify the open turn');
       const firstHostPid = await readHostPid();
       if (typeof firstHostPid !== 'number' || firstHostPid < 2 || firstHostPid === effect.pid) {
         throw new Error('Expected separate Session host and Agent processes');

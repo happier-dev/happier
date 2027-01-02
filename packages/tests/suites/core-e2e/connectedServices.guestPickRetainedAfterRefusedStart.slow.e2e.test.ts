@@ -132,6 +132,7 @@ it.each([
   const person = ownComputer ? owner : guest;
   await fixture.claimHomeOwner(owner);
   const ownerId = readAccountIdFromToken(owner.auth.token);
+  if (!ownerId) throw new Error('The owner token names no Account');
   // Plain enrollment resolves Home features through the signed-in App's Home profile.
   const machine = await owner.withPersonActionClient(() => fixture.enrollDaemon(owner, { env: {
     HAPPIER_CLAUDE_PATH: claude.executablePath,
@@ -184,7 +185,7 @@ it.each([
     try {
       const birth = database.prepare('SELECT "runtimeMachineTarget", "archivedAt" FROM "Session" WHERE "id" = ?').get(sessionId);
       expect(birth).toMatchObject({ runtimeMachineTarget: null });
-      expect(birth?.archivedAt == null).toBe(!ordinary);
+      expect(birth).toHaveProperty('archivedAt', ordinary ? expect.anything() : null);
     } finally {
       database.close();
     }
@@ -195,6 +196,7 @@ it.each([
     : await startRefusedSession();
   if (shared) {
     const guestId = readAccountIdFromToken(guest.auth.token);
+    if (!guestId) throw new Error('The guest token names no Account');
     await setUsername(baseUrl, owner.auth.token, 'heldchoice_owner');
     await setUsername(baseUrl, guest.auth.token, 'heldchoice_guest');
     await addFriend(baseUrl, owner.auth.token, guestId);

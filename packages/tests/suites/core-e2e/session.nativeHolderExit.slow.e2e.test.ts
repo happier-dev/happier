@@ -75,7 +75,7 @@ it.skipIf(process.platform === 'win32')('settles the exact turn when only its Ag
                 return false;
             }, { timeoutMs: 65_000, context: 'the recorded holder owns the open turn' });
             const session = await read();
-            if (!session.latestTurnId || !holderPid || holderPid === effect.pid) throw new Error('Missing turn or holder identity');
+            if (typeof session.latestTurnId !== 'string' || !holderPid || holderPid === effect.pid) throw new Error('Missing turn or holder identity');
             turnId = session.latestTurnId;
             onTestFinished(() => {
                 try { process.kill(effect.pid, 'SIGKILL'); } catch (error) {
