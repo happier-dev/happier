@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 
@@ -101,20 +101,25 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
   expect.soft(ran).toMatchObject({ asked: true, ended: { observation: 'terminal', run: { state: 'succeeded' } },
     command: { index: { lifecycle: 'completed' }, progress: { result: { exitCode: 0, stdout: expect.stringContaining('ready') } } } });
 
-  // Its other steps on the computer run too: making a folder, listing skills and services, and creating a branch.
+  // Its other steps on the computer run too: making a folder, copying a file, listing skills and services, and creating a branch.
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', ...args],
     { cwd: computer.workspaceDir, encoding: 'utf8' });
   git('init'); git('commit', '--allow-empty', '-m', 'start');
   const makeFolder = (path: string) => actionStep('folder', 'daemon.filesystem.createDirectory', { rootPath: computer.workspaceDir, path });
+  writeFileSync(join(computer.workspaceDir, 'original.txt'), 'original');
+  const copyFile = (to: string) => actionStep('copy', 'daemon.filesystem.copy', { rootPath: computer.workspaceDir,
+    from: 'original.txt', to, overwrite: false, recursive: false });
   const full = await mint(owner, API_TOKEN_FULL_GRANT_V1, false);
-  const worked = await startAndFollow(full, { version: 1, inputs: [], defaults: {}, blocks: [makeFolder('made-by-token'),
+  const worked = await startAndFollow(full, { version: 1, inputs: [], defaults: {}, blocks: [makeFolder('made-by-token'), copyFile('copied-by-token.txt'),
     actionStep('skills', 'skills.found.list', { machineId }),
     actionStep('services', 'machines.services.list', { serverId: home.serverId, machineId }),
     actionStep('branch', 'scm.branch.create', { cwd: computer.workspaceDir, name: 'from-token', checkout: false })] });
   expect.soft(worked.step('services')?.progress).toMatchObject({ result: { kind: 'snapshot' } });
-  expect.soft(worked.ended, JSON.stringify(['folder', 'skills', 'services', 'branch'].map(id => worked.step(id)?.progress.reason)))
+  expect.soft(worked.ended, JSON.stringify(['folder', 'copy', 'skills', 'services', 'branch'].map(id => worked.step(id)?.progress.reason)))
     .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
   expect.soft(existsSync(join(computer.workspaceDir, 'made-by-token'))).toBe(true);
+  const copied = join(computer.workspaceDir, 'copied-by-token.txt');
+  expect.soft(existsSync(copied) && readFileSync(copied, 'utf8')).toBe('original');
   expect.soft(git('branch', '--list', 'from-token')).toContain('from-token');
   // The computer takes this read only with the person's own signature. The step says so.
   const signed = await startAndFollow(full, { version: 1, inputs: [], defaults: {}, blocks: [actionStep('security', 'machines.security.inspect', { machineId })] });
@@ -151,5 +156,8 @@ it.each(['plain', 'e2ee'] as const)('runs the steps of an approved token start a
     message: 'The token does not allow machines.command.run, so create a token that allows it or start as yourself.' } });
   const folder = await startAndFollow(await limited(['workflow.run.start'], [machineId]), { version: 1, inputs: [], defaults: {}, blocks: [makeFolder('not-made')] });
   expect.soft(folder.step('folder')).toMatchObject({ index: { lifecycle: 'failed' }, progress: { reason: { code: 'credential_scope_denied' } } });
-  expect(existsSync(join(computer.workspaceDir, 'not-made'))).toBe(false);
+  expect.soft(existsSync(join(computer.workspaceDir, 'not-made'))).toBe(false);
+  const copy = await startAndFollow(await limited(['workflow.run.start'], [machineId]), { version: 1, inputs: [], defaults: {}, blocks: [copyFile('not-copied.txt')] });
+  expect.soft(copy.step('copy')).toMatchObject({ index: { lifecycle: 'failed' }, progress: { reason: { code: 'credential_scope_denied' } } });
+  expect(existsSync(join(computer.workspaceDir, 'not-copied.txt'))).toBe(false);
 });

@@ -3,11 +3,15 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
+import { resolveApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalSurface';
 import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DEFAULT_MEMORY_SETTINGS } from '@happier-dev/protocol/memory/memorySettings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { registerMachineMemoryRpcHandlers } from '@/api/machine/rpcHandlers.memory';
 import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
@@ -58,7 +62,10 @@ const onlyActions = (...ids: ActionId[]): ApiTokenGrantV1 => ({ ...API_TOKEN_FUL
 
 /** A step that leaves this computer gets no answer here, so only what the Run itself may do here can succeed. */
 function refuseTheNetwork() {
-  return vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('left this computer'));
+  const leave = vi.fn(async () => { throw new Error('left this computer'); });
+  vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(leave);
+  vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(leave);
+  return leave;
 }
 
 it('asks this computer for a step of a Workflow Run whose API token allows the Action here', async () => {
@@ -111,6 +118,31 @@ it("says that an Action needing the person's own signature can't run in an API t
     error: 'This Run needs your own sign-in.' });
   expect(localMethods).toEqual([]);
   expect(throughHome).not.toHaveBeenCalled();
+}, 60_000);
+
+it("runs what a step of an API token's Workflow Run starts on this computer", async () => {
+  const { child, fixture, localMethods } = await claimWorkflowRun(owner, 'manage', API_TOKEN_FULL_GRANT_V1);
+  const throughHome = refuseTheNetwork();
+  const made = await child('daemon.filesystem.createDirectory', { rootPath: fixture.directory, path: 'asked-for' });
+  // As above: the answer of a computer without a running daemon shows that it was asked.
+  expect.soft(made, JSON.stringify(made)).toMatchObject({ ok: false, errorCode: 'filesystem_action_owner_unavailable' });
+  expect.soft(localMethods).toEqual([RPC_METHODS.DAEMON_FILESYSTEM_CREATE_DIRECTORY]);
+  expect(throughHome).not.toHaveBeenCalled();
+}, 60_000);
+
+it.each<{ actionId: ActionId; input: (rootPath: string) => Record<string, string> }>([
+  { actionId: 'daemon.filesystem.createDirectory', input: rootPath => ({ rootPath, path: 'not-made' }) },
+  { actionId: 'machines.command.run', input: () => ({ command: 'mkdir not-made' }) },
+  { actionId: 'workspace.files.search', input: rootPath => ({ rootPath, machineId: 'machine', query: 'anything' }) },
+])("does not run $actionId on this computer for a step whose API token does not allow it", async ({ actionId, input }) => {
+  const { child, fixture, localMethods } = await claimWorkflowRun(owner, 'manage', onlyActions('skills.found.list'), true);
+  const throughHome = refuseTheNetwork();
+  const answer = await child(actionId, input(fixture.directory));
+  expect.soft(answer, JSON.stringify(answer)).toMatchObject({ ok: false });
+  expect.soft(existsSync(join(fixture.directory, 'not-made'))).toBe(false);
+  expect.soft(localMethods).toEqual([]);
+  // The start allowed the child, so only this computer's own entrance held it.
+  expect(throughHome).toHaveBeenCalled();
 }, 60_000);
 
 const noRoles = { active: [] };
@@ -177,7 +209,7 @@ it.each([
   expect(run.localMethods).toEqual([]);
 }, 60_000);
 
-async function claimWorkflowRun(accountId: string, role: 'use' | 'manage', grant?: ApiTokenGrantV1) {
+async function claimWorkflowRun(accountId: string, role: 'use' | 'manage', grant?: ApiTokenGrantV1, startsInFolder = false) {
   const token = signIn(accountId);
   const fixture = await createInstalledFilesystemMachineFixture({
     agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
@@ -230,10 +262,28 @@ async function claimWorkflowRun(accountId: string, role: 'use' | 'manage', grant
     externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
       ...pat, grant, custodianAccountId: owner, serverIdentityId: fixture.homeServerIdentityId, machineId: 'machine', installationId,
       accountEncryptionMode: 'plain', actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: 'signed-start',
-      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' }, admittedMachineRole: role } }) }
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine',
+        ...(startsInFolder ? { project: { machineId: 'machine', directory: fixture.directory } } : {}) }, admittedMachineRole: role } }) }
     : { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const };
-  const step = (actionId: ActionId, input: Readonly<Record<string, unknown>> = grant ? {} : { machineId: 'machine' }) => executor.execute(actionId, input, {
-    ...buildWorkflowActionContext({ runId: 'run-1', authorization, workspace: { machineId: 'machine' } }, attribution),
+  const stepContext = () => ({ ...buildWorkflowActionContext({ runId: 'run-1', authorization, workspace: { machineId: 'machine' } }, attribution),
     ...requester, runtimeAccountId: accountId, serverId: fixture.serverId, actionRequestId: 'run-1/step/0', bypassApprovals: true });
-  return { fixture, localMethods, localServices, serviceRequesters, step };
+  const step = (actionId: ActionId, input: Readonly<Record<string, unknown>> = grant ? {} : { machineId: 'machine' }) =>
+    executor.execute(actionId, input, stepContext());
+  /** What a step of a signed start goes on to start: its real issuer hands on a copy of that start. */
+  const child = async (actionId: ActionId, input: JsonValue) => {
+    const context = stepContext();
+    const start = context.externalActionExecutionAuthorization;
+    const root = start && await projectExternalActionRequesterHttpAuthorization({ authorization: start, rootAdmitted: true,
+      serverId: fixture.serverId, serverIdentityId: fixture.homeServerIdentityId, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+      target: start.binding.target, installationId, privateKey: fixture.installation.privateKey });
+    const surface = resolveApprovalSurface(context);
+    if (!root || surface.kind === 'ambiguous') throw new Error('The Run has no signed start.');
+    return await invokeHostReviewedChildV1({
+      parent: { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: {} }, child: { action: actionId, role: 'run-1/step/0', input },
+      context: { ...context, externalActionExecutionAuthorization: root },
+      admittedReview: { action: actionId, role: 'run-1/step/0', surface: surface.surface },
+      execute: (childInput, childContext) => executor.execute(actionId, childInput, childContext),
+    });
+  };
+  return { child, fixture, localMethods, localServices, serviceRequesters, step };
 }

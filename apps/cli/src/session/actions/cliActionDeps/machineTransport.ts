@@ -605,18 +605,23 @@ export function createCliMachineActionTransport(
       && input.context?.machineAdmission?.machineId === input.machineId;
     // The Workflow executor admitted the leaf under its stored grant. Its
     // installed claim carries the requester to the native Machine owner.
-    const claimedTokenRun = boundToThisMachine && executionAuthorization !== undefined
+    const startedThisTokenRun = (start: typeof executionAuthorization): boolean => boundToThisMachine && start !== undefined
       && workflowCaller?.kind === 'workflowRun' && workflowCaller.authorization.principal.kind === 'api'
-      && direct?.workflowRunId === workflowCaller.runId && readAcceptedWorkflowRunId(executionAuthorization) === workflowCaller.runId;
+      && direct?.workflowRunId === workflowCaller.runId && readAcceptedWorkflowRunId(start) === workflowCaller.runId;
+    const claimedTokenRun = startedThisTokenRun(executionAuthorization);
     // A step runs its Action's declared method here, as in a signed-in Run, if the token allows that Action on this computer.
-    const stepSpec = claimedTokenRun && effectSpec?.success ? getActionSpec(effectSpec.data) : undefined;
+    // Work that outlives its step, and what a step starts, hold a further copy of the Run's start. Look through it only here,
+    // where the token's grant decides this very Action.
+    const grantedStart = claimedTokenRun || startedThisTokenRun(readHostReviewedChildOriginalAuthorizationV1(input.context));
+    const stepSpec = grantedStart && effectSpec?.success ? getActionSpec(effectSpec.data) : undefined;
     const tokenGrant = input.context?.externalActionCredential?.grant;
     const grantedStepMethod = stepSpec !== undefined && tokenGrant !== undefined && isWorkflowStepActionSpecV1(stepSpec)
       && stepSpec.executionPlacement === 'machine' && stepSpec.bindings?.rpcMethod === input.method
       && evaluateApiTokenGrantV1({ grant: tokenGrant, actionId: stepSpec.id, surface: readWorkflowTokenApprovalSurface(input.context),
         target: { kind: 'machine', machineId: input.machineId }, targetMachineId: input.machineId }).ok;
-    // The command and the file search run under another method than the one their Action declares.
-    const admittedLocalWorkflowAction = claimedTokenRun && (grantedStepMethod || admittedLocalCommand
+    // The command and the file search run under another method than the one their Action declares. No grant is asked
+    // here, so only the step's own start counts for them.
+    const admittedLocalWorkflowAction = grantedStepMethod || claimedTokenRun && (admittedLocalCommand
       || input.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH && input.effectActionId === 'workspace.files.search');
     // The local receiver still authorizes the directory preflight. Reuse the
     // receiving Machine's admission only for the custodian's exact Start target.
