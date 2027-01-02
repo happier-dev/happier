@@ -387,7 +387,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     useEffect(() => { readFocusedComments(); }, [focusedRef?.artifactId]);
     const [mixOpen, setMixOpen] = useState(Boolean(inDetails));
     const [mixParts, setMixParts] = useState<readonly DesignMixPart[]>([]);
-    type PartGesture = { added?: DesignMixPart; settled?: true };
+    type PartGesture = { added?: string; settled?: true };
     const latestSelection = useRef({ parts: mixParts, gestures: [] as PartGesture[] });
     const draftWrites = useRef<{
         unsettled: boolean;
@@ -829,9 +829,9 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             setRefusal(undefined);
             // Show a ready pick immediately, with earlier gestures taking their place when ready.
             const following = new Set(gestures.slice(gestures.indexOf(gesture) + 1).map(item => item.added));
-            const before = selection.parts.find(item => following.has(item));
+            const before = selection.parts.find(item => following.has(designMixPartKey(item)));
             const next = toggleDesignMixPart(selection.parts, pinned, before);
-            if (next.length > selection.parts.length) gesture.added = pinned;
+            if (next.length > selection.parts.length) gesture.added = designMixPartKey(pinned);
             setParts(next);
             if (openSelection) setMixOpen(true);
         }, selection)?.finally(() => {

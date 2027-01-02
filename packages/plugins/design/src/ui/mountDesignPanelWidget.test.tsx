@@ -3588,7 +3588,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(preview?.style.getPropertyValue('--sc-preview')).toBe('#123');
     });
 
-    it.each(['first pick', 'second pick'] as const)('sends the Mix to the first-picked design when the %s resolves first', async firstToResolve => {
+    it.each(['first pick', 'second pick', 'second pick before the selection is read again'] as const)('sends the Mix to the first-picked design when the %s resolves first', async firstToResolve => {
         const { native, applied, hostApi } = await mixedDesigns();
         const release = Promise.withResolvers<void>();
         let holdFirst = false;
@@ -3601,13 +3601,14 @@ describe('Design Panel journeys from the mounted card', () => {
             return hostApi.deviceState!(request, options);
         } });
         await card.click('Select parts');
-        holdFirst = firstToResolve === 'second pick';
+        holdFirst = firstToResolve !== 'first pick';
         await card.pick(['ArrowDown', ' ']);
         expect(held).toBe(holdFirst);
         await act(async () => findVariantTab(card.element, 2)!.click());
         await card.pick(['ArrowDown', ' ']);
         expect(selectedIn(card, 2)).toContain('1 selected');
         holdFirst = false;
+        if (firstToResolve === 'second pick before the selection is read again') await comeBack();
         await act(async () => release.resolve());
         expect(selectedIn(card, 1)).toContain('1 selected');
         await card.click('Mix');
