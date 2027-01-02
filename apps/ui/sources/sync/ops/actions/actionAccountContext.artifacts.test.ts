@@ -2250,18 +2250,17 @@ describe('scoped Account workflow Artifact operations', () => {
                 return { ok: true as const, name: 'result.html', sizeBytes: 18 };
             });
             // This port is the remote workspace byte-transport boundary; Session lookup and publication remain real.
-            // Session provenance retains the Agent approval floor. Use the real persisted waiver policy for this admitted source test.
-            const publicationSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
-                'artifact.publish_from_file': ['agent'], 'artifact.update': ['ui'],
-            } });
+            // An Agent saves a file of its own project without a stored waiver; replacing one later still uses the persisted policy.
+            const publicationSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'artifact.update': ['ui'] } });
             const publication = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: createUiArtifactAction(context, {
                 workspaceDownload: download,
             }), readActionsSettings: () => publicationSettings })));
             const publicationCaller = { kind: 'session', sessionId: 'publication-session', starterDepth: 0, turnDepth: 0 } satisfies NonNullable<ActionExecutorContext['actionCaller']>;
             const sessionCaller = { ...caller, serverId: home.id, runtimeAccountId: 'artifact-account',
                 defaultSessionId: 'publication-session', actionCaller: publicationCaller };
+            // Nobody is asked: it goes straight to the file, which has no transport here.
             expect(await execute('artifact.publish_from_file', { path: 'result.html' }, sessionCaller))
-                .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+                .toMatchObject({ ok: false, errorCode: 'artifact_source_transfer_failed' });
             expect(stored).toBeUndefined();
             expect(download).not.toHaveBeenCalled();
             expect(await publication('artifact.publish_from_file', { path: 'result.html' }, { ...sessionCaller, runtimeAccountId: 'other-account' }))
