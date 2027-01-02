@@ -1,11 +1,17 @@
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { CapabilitiesDetectRequest, CapabilitiesDetectResponse, CapabilitiesInvokeRequest, CapabilitiesInvokeResponse } from '../types';
+import type { AgentPreflightInventoryRequest } from '../probes/resolveModelProbeRuntimeTarget';
 import { detectAgentSetupFacts } from '../snapshots/cliSnapshot';
 import { createAcpAgentInventoryCapability } from './machineAgentsInventory';
 
-export async function readColdMemberModels(request: CapabilitiesInvokeRequest): Promise<CapabilitiesInvokeResponse> {
+/** Null leaves the refusal standing: the App keeps an empty catalog for as long as its message field lives, and asks again after a refusal. */
+export async function readColdMemberPreflight(request: AgentPreflightInventoryRequest): Promise<CapabilitiesInvokeResponse | null> {
+  if (request.method === 'probeCatalogs') return null;
   const agentId = request.id.slice(4);
+  if (request.method === 'probeModes') return { ok: true, result: { agentId, source: 'static', availableModes: [] } };
+  if (request.method === 'probeConfigOptions') return { ok: true, result: { agentId, source: 'static', configOptions: [] } };
+
   const rawDescriptor = request.params?.runtimeDescriptorV1;
   if (rawDescriptor != null) {
     const descriptor = RuntimeDescriptorV1Schema.safeParse(rawDescriptor);

@@ -5093,10 +5093,11 @@ export function useSessionComposerController({
                 metadata: ownerMetadata, settings, accountScope: sessionAccountScope,
                 enabled: canSelectModel,
             }),
+            selectedMachineOffline: selectedMachineId !== null && selectedMachineId === machineId && machineReachability === 'unreachable',
             retainedCloudSession: cloudSession,
             ...(cloudModelDiscovery ? { homeCloudModels: cloudModelDiscovery, backendTargetKey: cloudModelDiscovery.targetKey } : {}),
         };
-    }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId, cloudModelDiscovery, cloudSession, homeCloudSession,
+    }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, machineReachability, sessionRouteServerId, cloudModelDiscovery, cloudSession, homeCloudSession,
         liveAuthoringContext.snapshot.directory, liveComposerState.profileId, canSelectModel, ownerMetadata, sessionAccountScope]);
     const existingSessionModelOptionOverrides = React.useMemo(() => readSessionOptionValues(composerOptionsInput), [composerOptionsInput]);
     const existingSessionSourceBrowse = React.useMemo(() => ({

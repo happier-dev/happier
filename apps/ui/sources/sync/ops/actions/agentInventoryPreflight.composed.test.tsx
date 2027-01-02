@@ -195,6 +195,26 @@ it('preserves a lost real ACK through the inventory Action failure and bridge', 
     } finally { await f.dispose(); }
 });
 
+it('uses the offline Machine notice when the model picker loses its real ACK', async () => {
+    const f = await preflightHome({ holdLost: true });
+    f.mode.set('lost-machine', 'lost');
+    const props = f.picker('lost-machine');
+    const picker = await renderHook(useNewSessionPreflightModelsState, { initialProps: props });
+    try {
+        await vi.waitFor(() => expect(f.loseReplies).toHaveLength(1));
+        await act(async () => { f.loseReplies[0]!(); });
+        await vi.waitFor(() => expect(picker.getCurrent().probe).toMatchObject({
+            failed: true, reason: 'outcomeUnknown', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+        }));
+        const { t } = await import('@/text');
+        expect(picker.getCurrent().probe.refreshErrorMessage).toBe(t('agentInput.model.unavailable'));
+        const offlineProps = { ...props, selectedMachineOffline: true };
+        await picker.rerender(offlineProps);
+        expect(picker.getCurrent().probe.refreshErrorMessage).toBe(t('session.machineOfflineNoticeTitle'));
+        expect(f.issued).toEqual(['lost-machine']);
+    } finally { await picker.unmount(); await f.dispose(); }
+});
+
 it.each([
     // A probe carries the Machine transport's own code; the catalogue read names it as an Action outcome.
     ['agents.models.list', true, 'RPC_OUTCOME_UNKNOWN'], ['agents.config_options.list', true, 'RPC_OUTCOME_UNKNOWN'],

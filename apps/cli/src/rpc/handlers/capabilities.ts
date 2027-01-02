@@ -13,8 +13,8 @@ import { windowsTerminalCapability } from '@/capabilities/registry/toolWindowsTe
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
 import { systemTasksCapability } from '@/capabilities/registry/toolSystemTasks';
 import { createAcpAgentInventoryCapability } from '@/capabilities/registry/machineAgentsInventory';
-import { readColdMemberInventory, readColdMemberModels } from '@/capabilities/registry/coldMemberInventory';
-import { readAgentModelInventoryRequest } from '@/capabilities/probes/resolveModelProbeRuntimeTarget';
+import { readColdMemberInventory, readColdMemberPreflight } from '@/capabilities/registry/coldMemberInventory';
+import { readAgentPreflightInventoryRequest } from '@/capabilities/probes/resolveModelProbeRuntimeTarget';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ghDepCapability } from '@/capabilities/registry/depGh';
 import { azDepCapability } from '@/capabilities/registry/depAz';
@@ -780,11 +780,12 @@ export function registerCapabilitiesHandlers(
                     context && names.length ? { ...context, capabilitySessionFactories } : context,
                     () => execute(names.length ? { observations: capabilitySessionFactories,
                         isCurrent: () => context?.signal?.aborted !== true } : undefined),
-                    failure => { throw new CapabilityError(failure.error, failure.errorCode); }).catch<unknown>(error => {
+                    failure => { throw new CapabilityError(failure.error, failure.errorCode); }).catch<unknown>(async error => {
                     if (!isPluginError(error) || error.code !== 'member_not_prepared') throw error;
                     if (detectRequest) return readColdMemberInventory(detectRequest, context?.machineAdmission?.actorAccountId);
-                    const modelRequest = readAgentModelInventoryRequest(method, data);
-                    if (modelRequest) return readColdMemberModels(modelRequest);
+                    const preflightRequest = readAgentPreflightInventoryRequest(method, data);
+                    const preflight = preflightRequest && await readColdMemberPreflight(preflightRequest);
+                    if (preflight) return preflight;
                     throw error;
                 });
                 // This private pipe returns the same installed capability

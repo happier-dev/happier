@@ -6,6 +6,7 @@ import { readActiveConnectedAccountPoolMemberV4 } from '@happier-dev/protocol/co
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { CLOUD_MODEL_CATALOG_NOT_PUBLISHED } from '@happier-dev/protocol/capabilities';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
@@ -65,6 +66,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     providerConnectionId?: string | null;
     runtimeCarrierAgentId?: string | null;
     selectedMachineId: string | null;
+    selectedMachineOffline?: boolean;
     retainedCloudSession?: boolean;
     homeCloudModels?: Readonly<{
         scope: ServerAccountScope;
@@ -476,6 +478,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
             : probeUsesPreset && availability === 'notInstalled' && failureCode
             ? presentCapabilityInvokeFailure({ errorCode: failureCode, retryable: failure.retryable })
+            : failureCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN
+            ? t(listed === params.selectedMachineId && params.selectedMachineOffline
+                ? 'session.machineOfflineNoticeTitle' : 'agentInput.model.unavailable')
             : settingsStayClosed
             ? t('agentInput.model.unavailable')
             : startupReason ?? (hasCurrentIdentity && failure.errorCode
@@ -493,7 +498,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted && canRefresh && !settingsStayClosed ? { onRefresh } : {}),
             ...(settingsStayClosed ? { retryCannotHelp: true } : {}),
         };
-    }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, probeUsesPreset, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId, usesBorrowedPoolCatalog]);
+    }, [agentType, canRefresh, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, probeUsesPreset, teamCatalogSelected, connectedAccountSelected, params.capabilityServerId, params.selectedMachineId, params.selectedMachineOffline, usesBorrowedPoolCatalog]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
     return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog && !usesBorrowedPoolCatalog, usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,

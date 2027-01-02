@@ -5,12 +5,19 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CapabilitiesInvokeRequest } from '../types';
 
-/** The capability service already admitted and expanded the effective request. */
-export function readAgentModelInventoryRequest(method: string, input: unknown): CapabilitiesInvokeRequest | null {
+export type AgentPreflightInventoryRequest = CapabilitiesInvokeRequest & {
+  method: 'probeModels' | 'probeModes' | 'probeConfigOptions' | 'probeCatalogs';
+};
+
+/** What New Session reads before a start. The capability service already admitted and expanded the effective request. */
+export function readAgentPreflightInventoryRequest(method: string, input: unknown): AgentPreflightInventoryRequest | null {
   if (method !== RPC_METHODS.CAPABILITIES_INVOKE) return null;
   const request = input as CapabilitiesInvokeRequest;
-  if (!request.id.startsWith('cli.') || request.method.trim() !== 'probeModels') return null;
-  return resolveModelProbeRuntimeTarget(request.id.slice(4), request.params).kind === 'native' ? request : null;
+  if (!request.id.startsWith('cli.')) return null;
+  const probe = request.method.trim();
+  if (probe !== 'probeModels' && probe !== 'probeModes' && probe !== 'probeConfigOptions' && probe !== 'probeCatalogs') return null;
+  if (probe === 'probeModels' && resolveModelProbeRuntimeTarget(request.id.slice(4), request.params).kind !== 'native') return null;
+  return { ...request, method: probe };
 }
 
 export type CloudModelProbeRuntimeTarget = Readonly<{

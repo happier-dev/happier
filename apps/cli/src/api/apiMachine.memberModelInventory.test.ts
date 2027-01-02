@@ -74,3 +74,45 @@ it.skipIf(process.platform !== 'linux').each(AGENTS)(
       expect(machine.createdUsers()).toEqual([]);
     } finally { release(); await ownerApply; }
   });
+
+it.skipIf(process.platform !== 'linux').each(AGENTS)(
+  'answers New Session inventory reads without preparing a cold member (%s)', async (_label, id, backendTarget) => {
+    const params = { timeoutMs: 2_000, ...(backendTarget ? { backendTarget } : {}) };
+    // These are the machine reads issued by New Session's Availability, Models,
+    // Modes and Config Options Actions. Start each with an absent member so one
+    // read cannot prepare the member on behalf of another.
+    const probes = [
+      ['probeModels', 'availableModels'],
+      ['probeModes', 'availableModes'],
+      ['probeConfigOptions', 'configOptions'],
+    ] as const;
+    for (const [method, field] of probes) {
+      const machine = await installed(separateUsers);
+      const answer = await machine.fixture.invoke(RPC_METHODS.CAPABILITIES_INVOKE, { id, method, params },
+        { actorAccountId: 'member', role: 'use' });
+      expect.soft(machine.prepareCalls(), method).toBe(0);
+      expect.soft(machine.createdUsers(), method).toEqual([]);
+      expect.soft(answer, method).toMatchObject({ ok: true, result: { source: 'static', [field]: expect.any(Array) } });
+    }
+    // Typing "/" asks for commands and skills. A made-up empty answer would stay, so this one is refused.
+    const catalogs = await installed(separateUsers);
+    await expect(catalogs.fixture.invoke(RPC_METHODS.CAPABILITIES_INVOKE, { id, method: 'probeCatalogs', params },
+      { actorAccountId: 'member', role: 'use' }).then(answer => {
+      if (answer && typeof answer === 'object' && Reflect.get(answer, 'ok') === true) return 'answered';
+      return 'refused';
+    }, () => 'refused')).resolves.toBe('refused');
+    expect.soft(catalogs.prepareCalls(), 'probeCatalogs').toBe(0);
+    expect.soft(catalogs.createdUsers(), 'probeCatalogs').toEqual([]);
+
+    const machine = await installed(separateUsers);
+    const answer = await machine.fixture.invoke(RPC_METHODS.CAPABILITIES_DETECT, {
+      requests: backendTarget?.kind === 'configuredAcpBackend'
+        ? [{ id: 'tool.acpAgentInventory', params: { definitions: [{ definitionId: backendTarget.backendId,
+          title: 'Custom Agent', launch: { kind: 'command', command: process.execPath, args: [] } }] } }]
+        : [{ id }],
+    }, { actorAccountId: 'member', role: 'use' });
+    expect(machine.prepareCalls()).toBe(0);
+    expect(machine.createdUsers()).toEqual([]);
+    const detectId = backendTarget ? 'tool.acpAgentInventory' : id;
+    expect(answer).toMatchObject({ results: { [detectId]: { ok: true } } });
+  });

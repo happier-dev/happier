@@ -18,7 +18,7 @@ export async function resolveProbeBackendContext(
   options: Readonly<{ requireCredentials?: boolean; needsManagedServer?: boolean; catalogEntry?: AgentCatalogEntry | null; signal?: AbortSignal;
     withholdAccount?: boolean; installedSignInToken?: string; savedSecretOperationContext?: SavedSecretOperationContextV1;
     accountContext?: Readonly<{ credentials: Awaited<ReturnType<typeof readStoredCredentials>> | null;
-      accountSettings: Readonly<Record<string, unknown>> | null }> }> = {},
+      accountSettings: Readonly<Record<string, unknown>> | null; accountSettingsWithheld?: true }> }> = {},
 ): Promise<{
   backendTarget: BackendTargetRefV1 | undefined;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
@@ -59,7 +59,7 @@ export async function resolveProbeBackendContext(
   options.signal?.throwIfAborted();
   // A configured Agent lives in its person's own Account. Without that Account it can't be looked up,
   // and the installed Account may hold another Agent under the same id.
-  if (isConfiguredAcpBackend && (restrictedSignIn || (withholdAccount && !options.accountContext))) {
+  if (isConfiguredAcpBackend && (restrictedSignIn || options.accountContext?.accountSettingsWithheld || (withholdAccount && !options.accountContext))) {
     const { AcpCatalogUnavailableError } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
     throw new AcpCatalogUnavailableError('account-settings-unavailable');
   }

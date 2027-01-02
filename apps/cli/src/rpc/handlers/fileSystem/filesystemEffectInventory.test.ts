@@ -113,3 +113,26 @@ it.skipIf(process.platform !== 'linux')('publishes member-native Agent facts and
     }
   });
 });
+
+it('reports when the member process has no Account Settings for a personal Agent model list', async () => {
+  await withTempDir('member-configured-models-', async workingDirectory => {
+    const child = createFilesystemEffectByteOwner(FilesystemEffectConfigurationSchema.parse({
+      workingDirectory, accessPolicy: { kind: 'osUser' }, requesterAccountId: 'member',
+      capabilityAgentInstallExecutionScope: 'member',
+    }));
+    try {
+      const { resolveSessionCreationAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
+      const target = resolveSessionCreationAgentTarget({
+        kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'private-acp',
+      });
+      if (!target) throw new Error('Configured Agent is not installed');
+      const response = await child.execute({ kind: 'filesystem.rpc', method: RPC_METHODS.CAPABILITIES_INVOKE,
+        input: { id: `cli.${target.agentId}`, method: 'probeModels',
+          params: { cwd: workingDirectory, backendTarget: { kind: 'configuredAcpBackend', backendId: 'private-acp' } } },
+      });
+      expect(response).toMatchObject({ ok: false, error: {
+        code: 'ACP_CATALOG_UNAVAILABLE', failureCause: { providerErrorCode: 'account-settings-unavailable' },
+      } });
+    } finally { await child.dispose(); }
+  });
+});
