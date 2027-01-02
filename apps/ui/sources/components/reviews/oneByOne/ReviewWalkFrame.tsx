@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -8,6 +8,7 @@ import { NavigationChromeTitle, useNavigationTitleChromeShowsTitle } from '@/com
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
+import { useWidthBeforePaint } from '@/components/ui/layout/useWidthBeforePaint';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -51,9 +52,8 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
     question?: React.ReactNode;
 }>>) {
     const phone = useDeviceType() === 'phone';
-    const [narrowPage, setNarrowPage] = React.useState(false);
-    const onLayout = React.useCallback((event: LayoutChangeEvent) => setNarrowPage(event.nativeEvent.layout.width < TWO_HALVES_MIN_WIDTH_PX), []);
-    const narrow = phone || narrowPage;
+    const { width, ref, onLayout } = useWidthBeforePaint();
+    const narrow = phone || (width !== null && width < TWO_HALVES_MIN_WIDTH_PX);
     const height = useWindowHeight();
     const chromeShowsTitle = useNavigationTitleChromeShowsTitle();
     const undo = props.undo ? <IconButton testID="review-one:undo" iconName="arrow-arc-left" variant="plain" accessibilityLabel={t('reviewOneByOne.undo')}
@@ -64,7 +64,7 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
     // One card height for every finding, so the answers under it never move.
     const cardHeight = Math.min(500, Math.max(380, height - 370));
     return <ReviewWalkNarrowContext.Provider value={narrow}>
-        <View testID="review-one" onLayout={onLayout} style={[styles.page, phone ? styles.phonePage : null]}>
+        <View ref={ref} testID="review-one" onLayout={onLayout} style={[styles.page, phone ? styles.phonePage : null]}>
             {chromeShowsTitle ? <>
                 <PageHeader title={props.title} alwaysShowBack navigationTrailing={undo} testID="review-one:header" />
                 <RouteBarTitle title={props.title} subtitle={props.line} />

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewTryItFeatureV1, ReviewTryItRecordingV1, ReviewTryItReportV1, ReviewTryItStepRefV1, ReviewTryItStepResultV1, ReviewTryItTargetV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
@@ -18,6 +18,7 @@ import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PagePinned, PagePinnedBarSlotContext } from '@/components/ui/layout/PagePinnedBarSlot';
+import { useWidthBeforePaint } from '@/components/ui/layout/useWidthBeforePaint';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -207,9 +208,9 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const { expectation, step, tester } = current;
   const report = tester.report;
   const reducedMotion = useReducedMotionPreference();
-  const [width, setWidth] = React.useState(0);
-  const measure = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
-  const stacked = width > 0 && width < SIDE_BY_SIDE_MIN_WIDTH;
+  const phone = useDeviceType() === 'phone';
+  const { width, ref: root, onLayout } = useWidthBeforePaint();
+  const stacked = width === null ? phone : width < SIDE_BY_SIDE_MIN_WIDTH;
   const player = React.useRef<View>(null);
 
   const moment = React.useMemo(() => readTryItMoment(report, step), [report, step]);
@@ -230,7 +231,6 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const idle = React.useMemo(() => recording ? readTryItIdle(recording) : [], [recording]);
   React.useEffect(() => playback.setIdle(idle), [idle, playback]);
   const big = useTryItBigView({ title: props.title, playback });
-  const phone = useDeviceType() === 'phone';
   const { compare = null } = props;
   const [compareChosen, setCompareChosen] = React.useState(false);
   const comparing = compareChosen && big.state !== 'closed';
@@ -428,7 +428,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const viewSwitch = !several ? null : <SegmentedTabBar role="radiogroup" compact={!stacked} segmentSizing={stacked ? 'equal' : 'content'} testIDPrefix="review-try-it:view"
     accessibilityLabel={t('reviewWalkthrough.detail.tryIt.sizes.view')} activeTabId={inGrid ? 'grid' : 'replay'} onSelectTab={id => setGridChosen(id === 'grid')}
     tabs={[{ id: 'grid', label: t('reviewWalkthrough.detail.tryIt.sizes.grid') }, { id: 'replay', label: t('reviewWalkthrough.detail.tryIt.sizes.replay') }]} />;
-  return <View onLayout={measure} style={styles.report} testID="review-try-it">
+  return <View ref={root} onLayout={onLayout} style={styles.report} testID="review-try-it">
     <View style={[styles.lead, styles.leadRow]}>
       <Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={[styles.primary, styles.fill]}>{tryItLead(testers, expectations, findings, before, missing)}</Text>
       {stacked ? null : viewSwitch}

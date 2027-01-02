@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
 
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { useWidthBeforePaint } from '@/components/ui/layout/useWidthBeforePaint';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { useFilePreviewSource, type FilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { Text } from '@/components/ui/text/Text';
@@ -73,15 +74,14 @@ export const ReviewTryItFeatures = React.memo(function ReviewTryItFeatures(props
 }>) {
   const { currentId, features, onOpen, size } = props;
   const phone = useDeviceType() === 'phone';
-  const [width, setWidth] = React.useState(0);
-  const measure = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
-  const narrow = width > 0 ? width < NARROW_WIDTH : phone;
+  const { width, ref, onLayout } = useWidthBeforePaint();
+  const narrow = width === null ? phone : width < NARROW_WIDTH;
   const big = size === 'big';
   const columns = narrow ? 1 : features.length > COLUMNS && big ? 4 : features.length === 4 ? 2 : COLUMNS;
   const rows = Array.from({ length: Math.ceil(features.length / columns) }, (_, row) => features.slice(row * columns, (row + 1) * columns));
   // Without a single picture to show, a column of empty ones would only look unfinished.
   const pictured = features.some(feature => feature.face !== undefined);
-  return <View testID="review-try-it:features" onLayout={measure} style={[styles.rows, big ? narrow ? styles.rowsBigNarrow : styles.rowsBig : narrow ? styles.rowsSmallNarrow : styles.rowsSmall]}>
+  return <View ref={ref} testID="review-try-it:features" onLayout={onLayout} style={[styles.rows, big ? narrow ? styles.rowsBigNarrow : styles.rowsBig : narrow ? styles.rowsSmallNarrow : styles.rowsSmall]}>
     {rows.map(row => <View key={row[0]!.id} style={[styles.row, big ? styles.rowBig : styles.rowSmall]}>
       {row.map(feature => <FeatureCard key={feature.id} feature={feature} big={big} narrow={narrow} pictured={pictured} current={feature.id === currentId} onOpen={onOpen} />)}
       {Array.from({ length: columns - row.length }, (_, index) => <View key={`empty:${index}`} style={styles.cell} />)}

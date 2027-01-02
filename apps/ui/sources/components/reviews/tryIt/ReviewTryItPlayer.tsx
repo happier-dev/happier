@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, type AccessibilityActionEvent, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type AccessibilityActionEvent, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -12,6 +12,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { useWidthBeforePaint } from '@/components/ui/layout/useWidthBeforePaint';
 import { useFilePreviewSource, type FilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -116,7 +117,7 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   if (watched !== null && endedAtMs === null) setWatched(null);
   const disabled = failed || !media.uri;
   return <>
-    <TryItWindow target={target} address={props.address} maxStageHeight={props.maxStageHeight} style={styles.stageLine} screenRef={props.screenRef} onCompact={setCompact} testID="review-try-it:stage">
+    <TryItWindow target={target} address={props.address} maxStageHeight={props.maxStageHeight} style={styles.stageLine} screenRef={props.screenRef} arrangement={props.narrow} onCompact={setCompact} testID="review-try-it:stage">
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
             action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
             : media.uri ? <TryItVideo key={media.uri} uri={media.uri} title={props.title} playback={playback} isActive={lifecycle.enabled} leads={props.leads}
@@ -154,26 +155,25 @@ export function TryItWindow(props: Readonly<{
   target: ReviewTryItTargetV1 | undefined; address: string | null; maxStageHeight?: number; style?: StyleProp<ViewStyle>; screenRef?: React.Ref<View>;
   /** Whether its place is a narrow one, for what stands under it. */
   onCompact?: (compact: boolean) => void; testID?: string;
+  /** Whether it has the whole width or shares it, where that can change. */
+  arrangement?: boolean;
   /** Only its place, for the words that stand where it has nothing to show. */
   empty?: boolean;
   children: React.ReactNode | ((box: Readonly<{ width: number; height: number }>) => React.ReactNode);
 }>) {
   const { children, onCompact, target } = props;
-  const [stageWidth, setStageWidth] = React.useState(0);
-  const measure = React.useCallback((event: LayoutChangeEvent) => {
-    const next = Math.round(event.nativeEvent.layout.width);
-    setStageWidth(next);
-    onCompact?.(next < COMPACT_STAGE_MAX_WIDTH);
-  }, [onCompact]);
+  const { width: measuredWidth, ref, onLayout } = useWidthBeforePaint(props.arrangement);
+  const stageWidth = measuredWidth ?? 0;
   const viewport = target?.viewport ?? DEFAULT_VIEWPORT;
   const compact = stageWidth < COMPACT_STAGE_MAX_WIDTH;
+  React.useLayoutEffect(() => onCompact?.(compact), [compact, onCompact]);
   const padding = compact ? COMPACT_STAGE_PADDING : STAGE_PADDING;
   const barHeight = target?.kind === 'simulator' ? 0 : compact ? COMPACT_FRAME_BAR_HEIGHT : FRAME_BAR_HEIGHT;
   const stageHeight = Math.min(props.maxStageHeight ?? Infinity, Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO)));
   const width = Math.max(0, Math.floor(Math.min(stageWidth - padding * 2,
     (stageHeight - padding * 2 - barHeight) * (viewport.width / viewport.height))));
   const height = Math.floor(width * (viewport.height / viewport.width));
-  return <View style={[styles.stage, props.style, { height: stageHeight }]} onLayout={measure} testID={props.testID}>
+  return <View style={[styles.stage, props.style, { height: stageHeight }]} ref={ref} onLayout={onLayout} testID={props.testID}>
     {props.empty && typeof children !== 'function' ? children : width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
       {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showAddress={width >= FRAME_ADDRESS_MIN_WIDTH} /> : null}
       <View ref={props.screenRef} collapsable={false} style={styles.screen}>
@@ -255,7 +255,7 @@ const Controls = React.memo(function Controls(props: Readonly<{ playback: TryItP
       icon={<Icon name={playing ? 'pause' : 'play'} weight="fill" size={12} color={theme.colors.button.primary.tint} />}
       accessibilityLabel={playing ? t('files.viewer.pause') : t('files.viewer.play')} />
     <Readout clock={playback.clock} durationMs={props.durationMs} />
-    <Track playback={playback} durationMs={props.durationMs} parts={props.parts} idle={props.idle} turned={props.turned} />
+    <Track playback={playback} durationMs={props.durationMs} parts={props.parts} idle={props.idle} turned={props.turned} arrangement={`${props.narrow}:${props.compact}`} />
     {props.compact ? null : <ViewingControl testID="review-try-it:speed" label={`${speed}×`} accessibilityLabel={t('reviewWalkthrough.detail.tryIt.playbackSpeed', { speed })}
       disabled={props.disabled} on onPress={playback.nextSpeed} />}
     {props.narrow || props.idle.length === 0 ? null : <ViewingControl testID="review-try-it:skip-idle" label={t('reviewWalkthrough.detail.tryIt.skipIdle')} scissors
@@ -287,9 +287,12 @@ function Readout(props: Readonly<{ clock: RecordingClock; durationMs: number }>)
 }
 
 /** The whole recording, one part per expectation. Dragging it moves the playhead under the finger. */
-function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; parts: readonly TryItTrackPart[]; idle: readonly TryItIdle[]; turned?: boolean }>) {
+function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; parts: readonly TryItTrackPart[]; idle: readonly TryItIdle[]; turned?: boolean;
+  /** Which controls share its line. */
+  arrangement: string }>) {
   const { playback, durationMs } = props;
-  const [width, setWidth] = React.useState(0);
+  const { width: measuredWidth, ref, onLayout } = useWidthBeforePaint(props.arrangement);
+  const width = measuredWidth ?? 0;
   const seconds = useRecordingClockSeconds(playback.clock);
   const span = Math.max(1, durationMs);
   const position = (timeMs: number) => (Math.min(timeMs, span) / span) * 100;
@@ -298,7 +301,7 @@ function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; pa
     const along = props.turned && Platform.OS === 'web' ? event.nativeEvent.locationY : event.nativeEvent.locationX;
     if (width > 0) playback.seek(Math.max(0, Math.min(1, along / width)) * span);
   };
-  return <View style={styles.track} testID="review-try-it:track" onLayout={event => setWidth(event.nativeEvent.layout.width)}
+  return <View style={styles.track} ref={ref} testID="review-try-it:track" onLayout={onLayout}
     accessible accessibilityRole="adjustable" accessibilityLabel={t('files.viewer.playbackPosition')}
     accessibilityValue={{ min: 0, max: Math.floor(span / 1000), now: seconds, text: formatPlaybackTime(seconds) }}
     accessibilityActions={TRACK_ACTIONS} onAccessibilityAction={(event: AccessibilityActionEvent) => nudgeTryIt(playback, durationMs, event.nativeEvent.actionName === 'increment' ? 1 : -1)}
