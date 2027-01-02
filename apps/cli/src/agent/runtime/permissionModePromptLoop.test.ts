@@ -32,6 +32,7 @@ import {
 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createDeferred } from '@/testkit/async/deferred';
+import { ForegroundInputStop } from '@/agent/runtime/session/input/foregroundInputStop';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -2547,7 +2548,7 @@ describe('runPermissionModePromptLoop', () => {
               throw Object.assign(new Error('Preparation pending'), { status: 'preparation_pending', retryable: true });
             }
             if (outcome === 'Stop') {
-              controller.abort();
+              controller.abort(new ForegroundInputStop(true));
               controller = new AbortController();
             } else if (outcome === 'owner_unavailable') {
               return { ok: false, status: outcome, activeSelection: null, requestedSelection: selection };
