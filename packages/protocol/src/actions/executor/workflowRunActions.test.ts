@@ -2239,6 +2239,13 @@ describe('shared Account workflow run owner', () => {
     await expect(open()).resolves.toMatchObject({ run: { id: runId }, editor: { kind: 'available',
       steps: [{ blockId, remainingPieces: 0, fields: [] }],
     } });
+    for (const state of ['queued', 'claimed', 'waiting_for_review', 'pause_requested', 'paused'] as const) {
+      snapshot.run = { ...snapshot.run, state };
+      await expect(open(), state).resolves.toMatchObject({ run: { state }, editor: { kind: 'available', steps: [{ blockId }] } });
+    }
+    snapshot.run = { ...snapshot.run, state: 'interrupted' };
+    await expect(open()).resolves.toMatchObject({ editor: { kind: 'unavailable', reason: 'ineligible_state' } });
+    snapshot.run = { ...snapshot.run, state: 'running' };
     unreadable = true;
     await expect(open()).resolves.toMatchObject({ run: { id: runId }, editor: { kind: 'available',
       steps: [{ blockId, remainingPieces: null, fields: expect.arrayContaining(['timeLimit', 'retryLimit']) }],

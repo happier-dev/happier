@@ -4946,8 +4946,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (!callerAccess.canEdit) {
       return { kind: 'unavailable', reason: 'run_access_denied' };
     }
-    if (accepted.machineId === null
-      || (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed' && snapshot.run.state !== 'waiting_for_review')) {
+    // A paused or queued Run goes on later; its page says when a change can't be taken yet.
+    if (accepted.machineId === null || snapshot.run.state === 'interrupted' || isTerminalAutomationRunStateV3(snapshot.run.state)) {
       return { kind: 'unavailable', reason: 'ineligible_state' };
     }
     try {
