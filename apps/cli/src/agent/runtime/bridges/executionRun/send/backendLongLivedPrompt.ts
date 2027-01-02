@@ -204,12 +204,36 @@ async function sendBackendLongLivedRunInput(
     : undefined;
   const dispatchTarget = { runs: args.runs, runId: args.runId };
   const arrivedDuringTurn = ctrl2.turnInFlight || ctrl2.detachedReport !== undefined;
+  let releaseWaitingInput: (() => void) | undefined;
+  const submittedInputId = args.params.localInputId?.trim();
+  if (args.params.delivery === 'prompt' && submittedInputId && args.readRetainedInputRefusal) {
+    const retained = args.readRetainedInputRefusal(submittedInputId);
+    if (retained) return retained;
+    const interventions = ctrl2.admittedLiveInterventions;
+    // The calling send waits for the turn; keep its exact ID in the same queue
+    // the bounded loop uses until this send hands it to the active turn.
+    releaseWaitingInput = () => {
+      const index = interventions.indexOf(waitingInput);
+      if (index >= 0) interventions.splice(index, 1);
+    };
+    const waitingInput = {
+      message: args.params.message,
+      delivery,
+      localInputId: submittedInputId,
+      resolve: releaseWaitingInput,
+      reject: releaseWaitingInput,
+    };
+    interventions.push(waitingInput);
+  }
   let inputAdmission = Promise.withResolvers<void>();
   const settleInputAdmission = () => {
     if (ctrl2.directTurnAdmission?.settled === inputAdmission.promise) ctrl2.directTurnAdmission = undefined;
     inputAdmission.resolve();
   };
-  registerAdmissionCleanup(settleInputAdmission);
+  registerAdmissionCleanup(() => {
+    releaseWaitingInput?.();
+    settleInputAdmission();
+  });
   let transportSignal = args.params.signal;
   const waitUntilReady = (settled: Promise<void>) =>
     raceWithAbort(Promise.race([settled, ctrl2.terminalPromise]), transportSignal);
@@ -367,14 +391,14 @@ async function sendBackendLongLivedRunInput(
   }
 
   if (args.params.delivery === 'prompt') {
-    const retained = args.readRetainedInputRefusal?.(args.params.localInputId);
+    releaseWaitingInput?.();
+    const retained = args.readRetainedInputRefusal?.(submittedInputId);
     if (retained) return retained;
   }
 
   const run = admittedRun;
   const profileCatalog = ctrl2.profileCatalog ?? args.profileCatalog;
   const thisEpoch = ctrl2.turnEpoch + 1;
-  const submittedInputId = args.params.localInputId?.trim();
   const turnId = `${args.runId}-turn-${thisEpoch}`;
   const permissionRequestStore = args.permissionRequestStore ?? (run.sessionId === null
     && !ctrl2.workflowRunId && args.handlePermissionResponseTarget

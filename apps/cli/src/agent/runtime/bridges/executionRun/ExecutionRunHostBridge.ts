@@ -6273,7 +6273,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (!exactId || !current) return undefined;
       const controller = this.controllers.get(runId);
       const inputTurns = this.projectInputTurns(current, controller);
-      const pending = includePendingInterventions && current.runClass === 'bounded' && controller?.kind === 'backend'
+      const pending = includePendingInterventions && controller?.kind === 'backend'
         && (controller.activeLiveIntervention?.localInputId === exactId
           || controller.admittedLiveInterventions.some(input => input.localInputId === exactId));
       if (pending || [inputTurns?.current, inputTurns?.last].some(turn => turn?.inputIds.includes(exactId))) {

@@ -1099,7 +1099,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     { scope: 'detached', runClass: 'bounded' },
     { scope: 'session', runClass: 'bounded' },
   ] as const)('takes a repeated Wait input once ($scope, $runClass)', async ({ scope, runClass }) => {
-    const interleaved = scope === 'detached' && runClass === 'bounded';
+    const interleaved = scope === 'detached';
     await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
       machineRunAgentIsolation: requester => ({
         requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
@@ -1111,11 +1111,18 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         fixture.nativeOpen.mockImplementation(native.open);
         const detachedInputs: AgentSessionSendRequest[] = [];
         let finishDetached: ((text: string) => void) | undefined;
+        const refusedAtProviderId = 'retry-after-provider-refusal';
+        let rejectedFirstAttempt = false;
         fixture.nativeDetachedOpen.mockImplementation(async () => {
           let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
           return {
             watch(listener) { publish = listener; return { dispose() {} }; },
             async send(input) {
+              if (input.inputIds.includes(refusedAtProviderId) && !rejectedFirstAttempt) {
+                rejectedFirstAttempt = true;
+                return { status: 'rejected', retryable: true,
+                  diagnostic: { code: 'agent_turn_start_failed', severity: 'error' } };
+              }
               detachedInputs.push(input);
               const { turnId } = input.delivery;
               publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
@@ -1124,7 +1131,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
                 publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
                 publish?.({ kind: 'turn-complete', turnId });
               };
-              if (interleaved && detachedInputs.length > 1) {
+              if (interleaved && runClass === 'bounded' && detachedInputs.length > 1) {
                 finishDetached(JSON.stringify({ answer: input.inputIds[0] }));
               }
               return { status: 'admitted' };
@@ -1164,13 +1171,15 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           const localInputId = 'waiting-exact-input';
           const resultContract = { kind: 'json' as const, schema: { type: 'object' as const,
             properties: { answer: { type: 'string' as const } }, required: ['answer'] } };
-          const sendExact = (delivery: 'prompt' | 'steer', id = localInputId, resume = false) => {
-            const input = { message: 'Return the answer as JSON.', delivery, localInputId: id, resultContract, resume };
+          const sendExact = (delivery: 'prompt' | 'steer', id = localInputId, signal?: AbortSignal) => {
+            const input = { message: 'Return the answer as JSON.', delivery, localInputId: id, resultContract };
             // Ordinary attached action input enters via Home Pending. Exercise the
             // direct host entry for attached Runs without opening a second public route.
-            return scope === 'session' ? bridge.send(runId, input)
-              : actions.execute('execution.run.send', { sessionId: null, runId, ...input }, caller);
+            return scope === 'session' ? bridge.send(runId, { ...input, signal })
+              : actions.execute('execution.run.send', { sessionId: null, runId, ...input }, { ...caller, signal });
           };
+          const duplicate = { ok: false, errorCode: 'execution_run_invalid_action_input',
+            error: expect.stringContaining('already has this input') };
           const first = sendExact('prompt');
           // A different input ID must still get its own turn, even with exactly the same text.
           const secondId = 'distinct-waiting-input';
@@ -1180,11 +1189,49 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
             expect(outcome).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
             return 'steer refused';
           });
-          // A bounded Run can refuse the retry while the original is still queued.
-          const beforeEnd = await Promise.race(runClass === 'bounded' ? [first, strict] : [first, replay, strict]);
+          // In the interleaving case the retry may be refused while the original is queued.
+          const beforeEnd = await Promise.race([first, strict]);
           expect(beforeEnd, JSON.stringify(beforeEnd)).toBe('steer refused');
           expect(inputs).toHaveLength(1);
           finish('First answer.');
+          if (second && runClass === 'long_lived') {
+            await vi.waitFor(() => expect(inputs[1]?.inputIds).toEqual([localInputId]));
+            finish(JSON.stringify({ answer: localInputId }));
+            await vi.waitFor(() => expect(inputs[2]?.inputIds).toEqual([secondId]));
+            finish(JSON.stringify({ answer: secondId }));
+            await expect(first).resolves.toMatchObject({ ok: true });
+            await expect(second).resolves.toMatchObject({ ok: true });
+            await expect(replay).resolves.toMatchObject(duplicate);
+            await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.last)
+              .toMatchObject({ state: 'completed', inputIds: [secondId] }));
+            expect(inputs.map(input => input.inputIds).slice(1)).toEqual([[localInputId], [secondId]]);
+
+            const freshId = 'fresh-input-with-the-same-text';
+            const fresh = sendExact('prompt', freshId);
+            await vi.waitFor(() => expect(inputs[3]?.inputIds).toEqual([freshId]));
+            expect(inputs[3]?.input.text).toBe(inputs[1]?.input.text);
+            await expect(fresh).resolves.toMatchObject({ ok: true });
+            expect(inputs).toHaveLength(4);
+
+            const cancel = new AbortController();
+            const waiting = sendExact('prompt', refusedAtProviderId, cancel.signal);
+            await expect(sendExact('prompt', refusedAtProviderId)).resolves.toMatchObject(duplicate);
+            cancel.abort();
+            await expect(waiting).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+            expect(rejectedFirstAttempt).toBe(false);
+            expect(inputs).toHaveLength(4);
+            finish(JSON.stringify({ answer: freshId }));
+
+            await expect(sendExact('prompt', refusedAtProviderId)).resolves.toMatchObject({ ok: false });
+            expect(rejectedFirstAttempt).toBe(true);
+            expect(inputs).toHaveLength(4);
+            const retried = sendExact('prompt', refusedAtProviderId);
+            await vi.waitFor(() => expect(inputs[4]?.inputIds).toEqual([refusedAtProviderId]));
+            finish(JSON.stringify({ answer: refusedAtProviderId }));
+            await expect(retried).resolves.toMatchObject({ ok: true });
+            expect(inputs).toHaveLength(5);
+            return;
+          }
           if (second) {
             await bridge.waitForTerminal(runId);
             expect(inputs.map(input => input.inputIds).slice(1)).toEqual([[localInputId], [secondId]]);
