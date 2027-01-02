@@ -108,6 +108,7 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
   const findings = React.useMemo((): ReviewTryItReportProps['findings'] => counts.failed === 0 ? [] : [{ rowId: 'finding', decision, decidable: true, ...(props.scene === 'qa-sizes'
     ? { title: 'On a tablet the Save filter button is cut off.', steps: [{ ...ref('fits', 'fits-2'), targetId: 'tablet' }] }
     : { title: 'Renaming a saved filter shows all 1,284 transactions instead of its 6.', steps: [ref('rename', 'rename-4')] }) }], [counts.failed, decision, props.scene]);
+  const savedTests = React.useMemo(() => props.scene.startsWith('qa-saved') ? savedTestsOf(testers) : undefined, [props.scene, testers]);
   const facts = reviewHeadFacts({ doubleCheck: findings.length > 0 ? { verified: findings.length, total: findings.length } : null, appCheck: tryItFact(projectTryItExpectations(testers)) });
   const { checksBlocked, features, needsPerson } = React.useMemo(() => projectTryItRound(testers), [testers]);
   const glance: ReviewDetailGlance = during ? { sentence: t('reviewWalkthrough.detail.testers.running'), tone: 'quiet' as const, live: true, facts: [] }
@@ -122,7 +123,7 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
     tabs={[{ id: 'findings' }, ...(during ? [] : [{ id: 'qa' as const, count: chosen ? needsPerson : counts.failed + counts.could_not_do || null }]), { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
     {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} features={features} featurePages={chosen && scene !== 'qa-map-unread' ? FEATURE_PAGES : undefined} featureRead={{ issue: MAP_ISSUES[scene], retry: noop, retrying: false }} findings={findings} focus={null} isActive lifetime={LIFETIME}
-      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} savedTests={props.scene.startsWith('qa-saved') ? SAVED_TESTS : undefined} onOpenTest={noop} onKeepAll={noop} howToTry={HOW_TO_TRY} /> : null}
+      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} savedTests={savedTests} onOpenTest={noop} onKeepAll={noop} howToTry={HOW_TO_TRY} /> : null}
   </ReviewDetailView></NavigationTitleChromeProvider>
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
   </View></PagePinnedBarSlotContext.Provider>;
@@ -155,10 +156,9 @@ const chosenRound = (during: boolean): React.ComponentProps<typeof ReviewDetailV
 
 const noop = () => undefined;
 /** Two of the story's expectations are saved as tests; the others still offer it. */
-const SAVED_TESTS: NonNullable<ReviewTryItReportProps['savedTests']> = { reviewId: 'specimen-review', roundOrdinal: 1, roundStartedAt: NOW, checkout: null,
-  useTests: () => readSpecimenTest };
-const readSpecimenTest: ReturnType<NonNullable<typeof SAVED_TESTS.useTests>> = ({ scenarioId, title }) => scenarioId === 'save' || scenarioId === 'rename'
-  ? { where: 'happier', title, openRoute: createWorkflowDefinitionRoute(scenarioId, LIFETIME.scope.serverId) } : null;
+const savedTestsOf = (testers: readonly TryItTester[]): NonNullable<ReviewTryItReportProps['savedTests']> => new Map(projectTryItExpectations(testers)
+  .filter(({ scenarioId }) => scenarioId === 'save' || scenarioId === 'rename')
+  .map(({ key, scenarioId, title }) => [key, { where: 'happier' as const, title, openRoute: createWorkflowDefinitionRoute(scenarioId, LIFETIME.scope.serverId) }]));
 const HOW_TO_TRY: ReviewTryItReportProps['howToTry'] = { app: 'Ledger', folder: '.agents/skills/try-ledger', reason: null, open: noop };
 const MENU: React.ComponentProps<typeof ReviewDetailView>['menu'] = [{ id: 'new-round', title: t('reviewWalkthrough.detail.newRound'), onSelect: noop }];
 const NO_ROUNDS: React.ComponentProps<typeof ReviewDetailView>['rounds'] = [];
