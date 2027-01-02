@@ -153,8 +153,8 @@ describe('Database workbench first use through the credentialed Action executor'
             const readOperationResult = (actionId: DatabaseActionIdV1, value: unknown) => {
                 const result = DatabaseOperationResultV1Schema.parse(value);
                 if (!result.ok) {
-                    const cause = 'cause' in result ? result.cause : undefined;
-                    const reason = 'reason' in result ? result.reason : undefined;
+                    const cause = result.status === 'failed' || result.status === 'outcome_unknown' ? result.cause : undefined;
+                    const reason = result.status === 'outcome_unknown' ? undefined : result.reason;
                     throw new Error(`U0 ${databaseActionLocalIdV1(actionId)} ${databaseFailure(result.code, cause?.message ?? reason, cause?.code)}`);
                 }
                 return result;
