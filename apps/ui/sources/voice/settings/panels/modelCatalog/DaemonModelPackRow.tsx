@@ -123,7 +123,7 @@ export function DaemonModelPackRow(props: Readonly<{
             testID={`voice-model-row-${row.packId}`}
             title={row.displayName}
             // Live status can be unknown while the catalog still knows the download size and languages.
-            subtitle={isUnknown && row.languages === null && row.archiveBytes === null
+            subtitle={isUnknown && row.languages === null && row.downloadBytes === null
                 ? undefined : [formatModelCatalogRowFacts(row), consequence].filter(Boolean).join('\n')}
             subtitleLines={0}
             detail={value}

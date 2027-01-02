@@ -74,18 +74,18 @@ export function formatModelCatalogLanguages(languages: readonly string[] | null 
 
 /**
  * What the model covers and its size: the languages the catalog lists (left out when it lists none),
- * then the download until the model is on the machine, or the model's size once it is. Archive bytes
- * are the download; loaded artifact bytes, when reported, are the installed size.
+ * then the download until the model is on the machine, or the model's size once it is. Loaded
+ * artifact bytes, when reported, are the installed size.
  */
 export function formatModelCatalogRowFacts(row: ModelCatalogRow): string {
     const languages = formatModelCatalogLanguages(row.languages);
     if (LOADED_STATES.has(row.state)) {
-        const bytes = row.loadedArtifactBytes ?? row.archiveBytes;
+        const bytes = row.loadedArtifactBytes ?? row.downloadBytes;
         const size = typeof bytes === 'number' ? formatAppDataBytes(bytes, { kind: 'storage' }) : null;
         return [languages, size].filter(Boolean).join(' · ');
     }
-    const size = typeof row.archiveBytes === 'number'
-        ? t('settingsVoice.local.models.downloadSize', { size: formatAppDataBytes(row.archiveBytes, { kind: 'storage' }) })
+    const size = typeof row.downloadBytes === 'number'
+        ? t('settingsVoice.local.models.downloadSize', { size: formatAppDataBytes(row.downloadBytes, { kind: 'storage' }) })
         : t('settingsVoice.local.models.downloadSizeUnknown');
     return [languages, size].filter(Boolean).join(' · ');
 }

@@ -60,8 +60,8 @@ export type ModelCatalogRow = Readonly<{
   loadedArtifactBytes: number | null;
   /** Verified language coverage of this pack, or null when unknown. */
   languages: readonly string[] | null;
-  /** Compressed upstream archive bytes, not installed size, transfer bytes or RAM. */
-  archiveBytes: number | null;
+  /** The pack's published download size, or null while it isn't known. */
+  downloadBytes: number | null;
   /** Daemon-owned active/queued inference lease at observation time, or unknown. */
   inUse: boolean | null;
   /** Daemon-reported install error message, or null. */
@@ -182,7 +182,7 @@ export function buildModelCatalogRowsForKind(
       publicationAvailable: true,
       streamingCapable: status.runtimeFamily === 'sherpa_zipformer_streaming',
       languages: undefined,
-      archiveSizeBytes: undefined,
+      sizeBytes: null,
     }));
   return [...builtIns, ...external].flatMap((entry): readonly ModelCatalogRow[] => {
     const status = statusByPackId.get(entry.packId);
@@ -227,7 +227,7 @@ export function buildModelCatalogRowsForKind(
       loadedArtifactBytes:
         typeof status?.loadedArtifactBytes === 'number' ? status.loadedArtifactBytes : null,
       languages: entry.languages ?? null,
-      archiveBytes: entry.archiveSizeBytes ?? null,
+      downloadBytes: entry.sizeBytes,
       inUse: !statusUnavailable && typeof status?.inUse === 'boolean' ? status.inUse : null,
       lastError: actionFailed ? actionError?.message ?? status?.lastError ?? null : status?.lastError ?? null,
       isDefault: defaultPackId === entry.packId,

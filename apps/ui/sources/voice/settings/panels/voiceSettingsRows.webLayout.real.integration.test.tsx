@@ -58,7 +58,7 @@ it.each<{ language: SupportedLanguage; width: number }>([
         <FieldCardRowsContext.Provider value>
             <View><DaemonModelPackRow actionInFlight={false} onSetDefault={() => undefined} onInstall={() => undefined} onRemove={() => undefined}
                 row={{ packId: 'pack', kind: 'stt_sherpa', displayName: 'Parakeet v3', model: 'parakeet', state: 'ready', progress: null, lastError: null,
-                    loadedArtifactBytes: null, languages: Array.from({ length: 25 }, (_, index) => `l${index}`), archiveBytes: 670_000_000, inUse: null,
+                    loadedArtifactBytes: null, languages: Array.from({ length: 25 }, (_, index) => `l${index}`), downloadBytes: 670_000_000, inUse: null,
                     canSetDefault: true, isDefault: true, canInstall: true, removal: 'common.remove', licenseReview: null, sourcePluginId: null }} /></View>
         </FieldCardRowsContext.Provider>, width, [t('common.update')], `model-${language}`);
     const update = layout.rect('voice-model-install-pack');

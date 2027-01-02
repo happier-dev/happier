@@ -13,7 +13,7 @@ function row(overrides: Partial<ModelCatalogRow>): ModelCatalogRow {
         progress: null,
         loadedArtifactBytes: null,
         languages: null,
-        archiveBytes: null,
+        downloadBytes: null,
         inUse: null,
         lastError: null,
         isDefault: false,
@@ -55,26 +55,26 @@ describe('formatModelCatalogRowDetail', () => {
 
 describe('formatModelCatalogRowFacts', () => {
     it('leaves out languages the catalog does not list, and still says an unknown download size', () => {
-        const facts = formatModelCatalogRowFacts(row({ languages: null, archiveBytes: null }));
+        const facts = formatModelCatalogRowFacts(row({ languages: null, downloadBytes: null }));
         expect(facts).toBe('Download size unknown');
     });
 
     it('names one or two languages and counts longer lists, with the archive size as a download', () => {
-        expect(formatModelCatalogRowFacts(row({ languages: ['en'], archiveBytes: 487_170_055 })))
+        expect(formatModelCatalogRowFacts(row({ languages: ['en'], downloadBytes: 487_170_055 })))
             .toBe('English · 487\u00A0MB download');
-        expect(formatModelCatalogRowFacts(row({ languages: ['bg', 'hr', 'cs', 'da', 'nl'], archiveBytes: null })))
+        expect(formatModelCatalogRowFacts(row({ languages: ['bg', 'hr', 'cs', 'da', 'nl'], downloadBytes: null })))
             .toBe('5 languages · Download size unknown');
     });
 
     it('says what an installed model covers and its size, never a download', () => {
         for (const state of ['installed', 'ready', 'warming', 'evicted'] as const) {
-            expect(formatModelCatalogRowFacts(row({ state, languages: ['en'], archiveBytes: null }))).toBe('English');
+            expect(formatModelCatalogRowFacts(row({ state, languages: ['en'], downloadBytes: null }))).toBe('English');
         }
-        expect(formatModelCatalogRowFacts(row({ state: 'installed', languages: null, archiveBytes: 82_000_000 })))
+        expect(formatModelCatalogRowFacts(row({ state: 'installed', languages: null, downloadBytes: 82_000_000 })))
             .toBe('82\u00A0MB');
-        expect(formatModelCatalogRowFacts(row({ state: 'ready', languages: ['en'], archiveBytes: 1, loadedArtifactBytes: 82_000_000 })))
+        expect(formatModelCatalogRowFacts(row({ state: 'ready', languages: ['en'], downloadBytes: 1, loadedArtifactBytes: 82_000_000 })))
             .toBe('English · 82\u00A0MB');
-        expect(formatModelCatalogRowFacts(row({ state: 'error', languages: ['en'], archiveBytes: null })))
+        expect(formatModelCatalogRowFacts(row({ state: 'error', languages: ['en'], downloadBytes: null })))
             .toBe('English · Download size unknown');
     });
 });

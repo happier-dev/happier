@@ -113,7 +113,7 @@ describe('DaemonModelPackRow', () => {
             'Missing-model recovery must expose the selected model and its download size').toBeDefined();
         await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
         expect(screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0]?.props.subtitle)
-            .toContain(formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }));
+            .toContain(formatHappierDataBytes(entry.sizeBytes!, { kind: 'storage' }));
         expect(installs).toBe(0);
         await pressTestInstanceAsync(download()!);
         await waitForTestEvent(screen.subscribe,
@@ -164,7 +164,7 @@ describe('DaemonModelPackRow', () => {
         const row: ModelCatalogRow = {
             packId: 'pack-unknown', kind: 'stt_sherpa', displayName: 'Unknown Pack', model: 'zipformer',
             state: 'unknown', progress: null, lastError: null, loadedArtifactBytes: null,
-            languages: null, archiveBytes: null, inUse: null,
+            languages: null, downloadBytes: null, inUse: null,
             canSetDefault: false,
             isDefault: false, canInstall: false, removal: null, licenseReview: null, sourcePluginId: null,
         };
@@ -182,7 +182,7 @@ describe('DaemonModelPackRow', () => {
         const base: ModelCatalogRow = {
             packId: 'pack-missing', kind: 'stt_sherpa', displayName: 'Parakeet', model: 'parakeet',
             state: 'not_installed', progress: null, lastError: null, loadedArtifactBytes: null,
-            languages: ['en'], archiveBytes: 487_170_055, inUse: null, canSetDefault: false,
+            languages: ['en'], downloadBytes: 487_170_055, inUse: null, canSetDefault: false,
             isDefault: false, canInstall: true, removal: null, licenseReview: null, sourcePluginId: null,
         };
         const detailOf = async (row: ModelCatalogRow) => {
@@ -245,7 +245,7 @@ describe('DaemonModelPackRow', () => {
         const row: ModelCatalogRow = {
             packId: 'pack-active', kind: 'tts_sherpa', displayName: 'Active Pack', model: 'kokoro',
             state: 'downloading', progress: 0.5, lastError: null, loadedArtifactBytes: null,
-            languages: null, archiveBytes: null, inUse: null,
+            languages: null, downloadBytes: null, inUse: null,
             canSetDefault: false,
             isDefault: false, canInstall: false, removal: null, licenseReview: null, sourcePluginId: null,
         };
@@ -283,7 +283,7 @@ describe('DaemonModelPackRow', () => {
             progress: null,
             lastError: null,
             loadedArtifactBytes: null,
-            languages: null, archiveBytes: null, inUse: null,
+            languages: null, downloadBytes: null, inUse: null,
             isDefault: false,
             canSetDefault: true,
             canInstall: false,
@@ -340,7 +340,7 @@ describe('DaemonModelPackRow', () => {
             progress: null,
             lastError: null,
             loadedArtifactBytes: null,
-            languages: null, archiveBytes: null, inUse: null,
+            languages: null, downloadBytes: null, inUse: null,
             isDefault: true,
             canSetDefault: true,
             canInstall: false,
@@ -388,7 +388,7 @@ describe('DaemonModelPackRow', () => {
             .find(node => String(node.type) === 'Pressable');
         await waitForTestEvent(screen.subscribe, download, button => Boolean(button));
         expect(row()?.props.subtitle).toContain(t('settingsVoice.local.models.downloadSize', {
-            size: formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }),
+            size: formatHappierDataBytes(entry.sizeBytes!, { kind: 'storage' }),
         }));
         expect(installs).toBe(0);
         expect(download()!.props.accessibilityLabel).toContain(t('settingsVoice.local.models.download'));
@@ -418,7 +418,7 @@ describe('DaemonModelPackRow', () => {
         });
         expect(download()).toBe(button);
         expect(screen.tree.root.findAllByProps({ testID: `voice-model-row-${entry.packId}` })[0]?.props.subtitle)
-            .toContain(formatHappierDataBytes(entry.archiveSizeBytes!, { kind: 'storage' }));
+            .toContain(formatHappierDataBytes(entry.sizeBytes!, { kind: 'storage' }));
     });
 
     it('projects the canonical pack-local mutation failure into the selected-provider row', async () => {

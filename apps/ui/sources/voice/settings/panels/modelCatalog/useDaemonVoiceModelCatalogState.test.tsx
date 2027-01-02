@@ -484,7 +484,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         }, { surface: 'ui' });
         expect(result).toMatchObject({ ok: true, result: { status: 'completed', value: {
             machineId: 'machine-a', catalog: { stt: expect.arrayContaining([
-                expect.objectContaining({ packId: STT_PACK, languages: ['en'], archiveBytes: null, inUse: true }),
+                expect.objectContaining({ packId: STT_PACK, languages: ['en'], downloadBytes: 72_703_581, inUse: true }),
             ]) },
         } } });
         expect(listingRequests()).toHaveLength(1);

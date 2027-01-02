@@ -53,7 +53,7 @@ describe('buildModelCatalogRows', () => {
       selectedTtsPackId: null,
     }).stt.find(row => row.packId === packId)!;
     expect(selected).toMatchObject({
-      archiveBytes: 487_170_055,
+      downloadBytes: 670_498_712,
       languages: expect.arrayContaining(['nl', 'en', 'uk']),
       inUse: null,
       // Installed published packs can refresh through the existing installer.
@@ -65,7 +65,7 @@ describe('buildModelCatalogRows', () => {
         pluginIdentity: { pluginId: 'acme.speech', packId: 'model' },
       })], selectedSttPackId: null, selectedTtsPackId: null,
     }).stt.find(row => row.packId === 'acme.speech/model');
-    expect(unknown).toMatchObject({ archiveBytes: null, languages: null, inUse: null });
+    expect(unknown).toMatchObject({ downloadBytes: null, languages: null, inUse: null });
   });
 
   it('preserves the daemon active-use fact separately from selected and installed state', () => {
@@ -74,7 +74,7 @@ describe('buildModelCatalogRows', () => {
       statuses: [status(packId, { installState: 'installed', runtimeState: 'ready', inUse: true })],
       selectedSttPackId: null, selectedTtsPackId: null,
     }).stt.find(row => row.packId === packId);
-    expect(row).toMatchObject({ languages: ['en'], archiveBytes: null, inUse: true });
+    expect(row).toMatchObject({ languages: ['en'], downloadBytes: 72_703_581, inUse: true });
     const unavailable = buildModelCatalogRows({
       statuses: [status(packId, { inUse: true })], statusUnavailable: true,
       selectedSttPackId: null, selectedTtsPackId: null,
