@@ -201,16 +201,23 @@ const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1 = trimIdent(`
 const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1 = trimIdent(`
   ## Ask for a decision
 
+  Look for the answer yourself first. If a guess would change the result, ask before you build on it, and go on with what doesn't depend on it.
+
   Ask with session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.
 `);
 
 const HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1 = trimIdent(`
   ## Ask for a decision
 
+  Look for the answer yourself first. If a guess would change the result, ask before you build on it, and go on with what doesn't depend on it.
+
   For a tracked decision that needs to stay open beyond this reply, use session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.
 
   When the person chooses between pictures or pages you have as files, show them: use session_needs_you_raise instead of \`AskUserQuestion\`, also when you wait. First save each file with the Action \`artifact.publish_from_file\`, then set it as that choice's picture or the question's page.
 `);
+
+/** A decision block as Sessions kept it before 2 January: without its first paragraph, the advice to look first. */
+const withoutLookFirst = (block: string) => block.split('\n\n').filter((_, index) => index !== 1);
 
 const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1 = trimIdent(`
   ## Ask for a decision
@@ -279,12 +286,14 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1,
+    withoutLookFirst(HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1).join('\n\n'),
     HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_NATIVE_QUESTION_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1,
     // Without the lines about pictures, as Sessions of 30 December to 1 January kept it.
-    HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1.split('\n\n').slice(0, 2).join('\n\n'),
+    withoutLookFirst(HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1).slice(0, 2).join('\n\n'),
+    withoutLookFirst(HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1).join('\n\n'),
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1,

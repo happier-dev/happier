@@ -283,6 +283,25 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
     }
   });
 
+  it('tells the Agent to look first and ask before building on a guess, and still hides the block as Sessions kept it before', () => {
+    const lookFirst = `Look for the answer yourself first. If a guess would change the result, ask before you build on it, and go on with what doesn't depend on it.`;
+    const kept = `## Ask for a decision
+
+Ask with session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.`;
+    const keptTracked = `## Ask for a decision
+
+For a tracked decision that needs to stay open beyond this reply, use session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.
+
+When the person chooses between pictures or pages you have as files, show them: use session_needs_you_raise instead of \`AskUserQuestion\`, also when you wait. First save each file with the Action \`artifact.publish_from_file\`, then set it as that choice's picture or the question's page.`;
+    for (const args of [{}, { nativeQuestionTool: 'AskUserQuestion' as const }]) {
+      const on = buildHappierBaseSystemPromptV1(args);
+      expect(on).toContain(lookFirst);
+      expect(readSessionInputPromptUserTextV1(`${on}\n\nShip it`)).toBe('Ship it');
+      expect(buildHappierBaseSystemPromptV1({ ...args, settings: { codingPromptBehaviorV1: { decisionRequests: false } } })).not.toContain(lookFirst);
+    }
+    for (const block of [kept, keptTracked]) expect(readSessionInputPromptUserTextV1(`${block}\n\nShip it`)).toBe('Ship it');
+  });
+
   it('reduces first-turn guidance while still hiding cut 64c prompt echoes', () => {
     const cut64cGuidance = [
       `## Session status
