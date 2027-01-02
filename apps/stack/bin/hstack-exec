@@ -866,9 +866,11 @@ run_there() {
   browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui|browser/sidecar/[A-Za-z]+\.(integration|slow)\.|reviewTryIt|browserAutomationProducer|tokenSuiteRepairSearch ]] || browser=browser
   needs=${docker:--}$browser${arch:+,$arch}
   # A controller with explicit places can take isolated runs in its worker checkout: focused tests in a small one, tests and
-  # type checks in a large one. It starts no browser or container and builds no package.
+  # type checks in a large one. It starts no browser or container and builds no package. The types of named files need no build:
+  # on 2 January 2027 14 such runs took at most 4 GB, and 59 of 168 waiting runs were of this kind while it had free places.
   allow_self=no
   if [ -n "$base" ] && [ "$needs" = - ]; then
+    [[ ! "$*" =~ ^node\ (\./)?apps/cli/scripts/typesOfFiles\.mjs\  ]] || allow_self=yes
     case "$size$brief $*" in
       *browser*|*playwright*|*docker*|*container*|*[Bb]uild*) ;;
       large*vitest*|large*typecheck*|large*runTypeScriptCli*) allow_self=yes ;;
