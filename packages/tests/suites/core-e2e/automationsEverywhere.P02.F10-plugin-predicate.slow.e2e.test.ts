@@ -107,7 +107,7 @@ describe('Automations everywhere: input-sensitive plugin effects', () => {
     failTerminalCallback = false;
     const pluginId = 'acme.automation-predicate';
     const common = { title: 'Automation predicate fixture', dangerLevel: 'safe', scopes: ['global'],
-      surfaces: ['cli', 'agent', 'mcp', 'plugin'], inputSchema: { type: 'object',
+      surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], inputSchema: { type: 'object',
         properties: { mode: { type: 'string' } }, required: ['mode'], additionalProperties: false },
       run: (input: JsonValue) => input } satisfies PluginActionDefinition;
     // Public authoring generates the manifest consumed by the installed loader.
