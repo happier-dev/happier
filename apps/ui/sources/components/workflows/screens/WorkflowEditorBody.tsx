@@ -2,6 +2,7 @@ import { lowerTriggerSentenceStart } from '../triggers/lowerTriggerSentenceStart
 import { WorkflowCanvasTriggerChips, WorkflowCanvasTriggerInspectorHost } from '../triggers/WorkflowTriggerSentenceLines';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
+import { useWorkflowBandFold } from './useWorkflowBandFold';
 import { openWorkflowNavigationCustomizer, useWorkflowPageNavigationShown, WorkflowPageNavigation, WorkflowCompanionNavigation } from '../navigation/WorkflowNavigationViews';
 import { WorkflowLiveEventsPane, type WorkflowCompanionAddTrigger, type WorkflowCompanionUndoTrigger } from '../events/WorkflowLiveEventsPane';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
@@ -11,7 +12,6 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent, type TextInput } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PAGE_METRICS, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
-import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { AppPaneScopeHost, type AppPaneDestinationDetails } from '@/components/appShell/panes/AppPaneScopeHost';
 import { DEFAULT_MAIN_MIN_PX, DEFAULT_SESSION_WIDTH_PX } from '@/components/ui/panels/paneBreakpoints';
@@ -247,14 +247,18 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         flexShrink: 0,
     },
+    // The views' room in the band, and the views at the width they need (`useWorkflowBandFold`).
+    bandViewsRoom: { flexDirection: 'row', justifyContent: 'flex-end', flexGrow: 1, flexShrink: 1, minWidth: 1 },
+    bandViews: { flexShrink: 0 },
     bandSeparator: {
         ...HEADER_BAND_SUBTITLE_TEXT,
         color: theme.colors.text.secondary,
     },
     // On the band's text edge, under it, at the facts line's size.
+    bandReasonText: { ...HEADER_BAND_SUBTITLE_TEXT, color: theme.colors.text.secondary, flexShrink: 1 },
     bandReason: {
-        ...HEADER_BAND_SUBTITLE_TEXT,
-        color: theme.colors.text.secondary,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
         paddingHorizontal: HEADER_BAND_HORIZONTAL_PADDING_PX,
         paddingBottom: theme.space.s8,
     },
@@ -347,7 +351,9 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
     },
     /** A phone's bar of words stands closer under the title block (lab agents-at-work `7-f-day-390`). */
-    pageTabsWords: { paddingTop: 0, marginTop: -theme.space.s8 },
+    pageTabsWords: { paddingTop: theme.space.s16 },
+    /** One save line above them keeps room for two; a second line fills it. */
+    pageTabsUnderSaveLine: { paddingTop: 0, marginTop: -theme.space.s8 },
     pageTabsNavigation: {
         flexGrow: 1,
         flexShrink: 1,
@@ -400,6 +406,8 @@ const styles = StyleSheet.create((theme) => ({
         right: theme.space.s16,
         zIndex: 1,
     },
+    // A phone's map starts at its top edge: there the reason stands above it.
+    canvasReasonAbove: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
     action: {
         paddingHorizontal: theme.space.s4,
         borderRadius: theme.borderRadius.sm,
@@ -664,6 +672,8 @@ function WorkflowEditorPageTabs(props: Readonly<{
     status?: React.ReactNode;
     /** On a phone the views are one bar of words close under the name. */
     words?: boolean;
+    /** The header above ends on one save line. */
+    underSaveLine?: boolean;
     testIDPrefix: string;
 }>): React.ReactElement | null {
     const navigationShown = useWorkflowPageNavigationShown(props.navigation, props.phone);
@@ -672,7 +682,7 @@ function WorkflowEditorPageTabs(props: Readonly<{
     const historyShown = !props.phone && props.history !== undefined && (labels.undoLabel !== null || labels.redoLabel !== null);
     if (!navigationShown && !historyShown) return props.status ? <View style={styles.pageTabs}>{props.status}</View> : null;
     return (
-        <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow, props.phone && props.words ? styles.pageTabsWords : null]}>
+        <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow, props.phone && props.words ? props.underSaveLine ? styles.pageTabsUnderSaveLine : styles.pageTabsWords : null]}>
             {/* The tab bar spans what it is given (its More needs the room), so it takes the row's remainder and the
                 pair keeps the row's end, on the cards' edge, instead of being pushed past it (WF-ACCEPT-1118B item 3). */}
             <View style={styles.pageTabsNavigation}>
@@ -904,7 +914,7 @@ function WorkflowEditorIdentity(props: Readonly<{
      * mark, the name over its facts line (project · Machine · the save line), then the view switch and the
      * actions. The canvas, list and sentence keep the rest of the height. Absent, the page header.
      */
-    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; outcome: React.ReactNode; reason: string | null; views: React.ReactNode; actions: React.ReactNode }> | null;
+    band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; outcome: React.ReactNode; fix: React.ReactNode; onTitleLayout: (event: LayoutChangeEvent) => void; reason: string | null; views: React.ReactNode; actions: React.ReactNode }> | null;
     /** Navigation chrome only: a phone held sideways gives its height to the Canvas. */
     chromeOnly: boolean;
     /** A suite's own page says how many tests it has, not how its steps follow each other. */
@@ -943,15 +953,21 @@ function WorkflowEditorIdentity(props: Readonly<{
                     </View>
                 )}
                 toolbar={band.views}
+                onBandLineLayout={band.onTitleLayout}
+                // What starts it is read whole; `useWorkflowBandFold` folds the quiet commands for it.
+                identityKeepsWidth={props.startsShown}
                 actions={band.actions}
             />
         ) : null}
         {band?.outcome ? (
             <View testID={`${props.testIDPrefix}-save-outcome`} style={[styles.bandOutcome, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>{band.outcome}</View>
         ) : null}
-        {band?.reason ? (
-            <Text testID={`${props.testIDPrefix}-save-reason`} accessibilityRole="alert"
-                style={[styles.bandReason, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>{band.reason}</Text>
+        {band?.fix || band?.reason ? (
+            <View style={[styles.bandReason, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>
+                {band.fix}
+                {band.fix && band.reason ? <Text style={styles.bandReasonText}>{' · '}</Text> : null}
+                {band.reason ? <Text testID={`${props.testIDPrefix}-save-reason`} accessibilityRole="alert" style={styles.bandReasonText}>{band.reason}</Text> : null}
+            </View>
         ) : null}
         {band ? null : (
             // Out of sight it still gives the navigation bar its Back, menu and Run now.
@@ -1100,9 +1116,9 @@ const WorkflowEditorFlowMap = React.memo(function WorkflowEditorFlowMap(props: W
         && Object.keys(facts.stepsMissingDefaultAgent).length !== 0;
     return (
         <>
-            {/* On the Canvas the reason floats in the map's top inset, so revealing it never pushes the map down. */}
+            {/* On the Canvas the reason floats in the map's top inset, so revealing it never pushes the map down. A phone's has none. */}
             {showDefaultAgent || blockingIssue !== null ? (
-                <View style={styles.canvasReason} pointerEvents={showDefaultAgent ? 'box-none' : 'none'}>
+                <View style={props.canvas.touchViewport ? styles.canvasReasonAbove : styles.canvasReason} pointerEvents={showDefaultAgent ? 'box-none' : 'none'}>
                     {showDefaultAgent ? <WorkflowStatusReadout testID={`${testIDPrefix}-flow-defaults-repair`} link
                         text={t('workflows.issue.chooseWorkflowAgent')} onPress={() => openSettings('defaults')} /> : null}
                     {blockingIssue}
@@ -1239,14 +1255,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Placement follows the pane host, not the window: a phone has no side
     // slots, so its panes become `@/modal` and the Steps | Flow switch.
     const detailsPaneAvailable = useDetailsPaneAvailable();
-    // Whether the editor's pane is narrower than a page's one toolbar row; set once per crossing, not per resize frame.
-    const [bandNarrow, setBandNarrow] = React.useState(false);
-    const measureBandShell = React.useCallback((event: LayoutChangeEvent) => {
-        const widthPx = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
-        if (widthPx === null) return;
-        const narrow = widthPx < HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx;
-        setBandNarrow((current) => current === narrow ? current : narrow);
-    }, []);
     // Where the tool band ends: the Step I/O overlay opens under it, so the band stays in view (lab wc `io-*`).
     const [bandBottomPx, setBandBottomPx] = React.useState(0);
     const measureBand = React.useCallback((event: LayoutChangeEvent) => {
@@ -1619,6 +1627,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Without room for a pane, Workflow settings are a page of their own, as a step is.
     const settingsPageShown = !detailsPaneAvailable && shownCompanion === 'settings' && !settingsPopoverShown;
     const phoneStepOpen = phoneNavigation && settingsPopoverShown;
+    const bandFold = useWorkflowBandFold([assignmentWorkAvailable, props.ownSwitch !== undefined, props.ownSwitch?.off === true].join());
     const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
         activeId: props.view, assignmentWorkAvailable,
         phone: phoneNavigation, presented: hasPageCommands && !suitePage, phoneStepOpen, canvasCompanionAvailable: detailsPaneAvailable,
@@ -2164,10 +2173,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             text={onlyIssueText !== null && !toolBand ? onlyIssueText : t('workflows.page.issuesToFix', { count: errorCount, saveBlocked: onSave !== undefined && commandFacts.saveBlockedReason !== null })}
             onPress={errorCount === 1 ? focusFirstIssue : openIssueList} />
     );
+    // The wide band says what to fix on the line under it, where it has room whatever stands in the band.
+    const fixUnderBand = toolBand && props.onDuplicate === undefined ? validityNode : null;
     // A phone and a suite's page have no line under a band, so their save line itself says a name is missing.
     const saveReadout = (phoneNavigation || !toolBand) && nameRequiredReason !== null ? (
         <WorkflowStatusReadout testID={`${testIDPrefix}-name-required`} text={suitePage ? t('workflowSuites.page.name') : nameRequiredReason} onPress={() => nameInputRef.current?.focus()} />
-    ) : validityNode;
+    ) : fixUnderBand === null ? validityNode : null;
     // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
     // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).
     const saveStatusNode = props.onDuplicate !== undefined ? null : (
@@ -2198,15 +2209,17 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             <Text style={styles.actionLabel}>{t('workflows.page.backToRun')}</Text>
         </HappierPressable>
     );
-    // Beside an open pane, or in a pane narrower than a page's one toolbar row (`toolbarFoldBelowWidthPx`: the
-    // Workflows column open at 1024), the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its
+    // Beside an open pane, or in a pane too narrow for the band's one row (`useWorkflowBandFold`: the Workflows column
+    // open at 1024), the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its
     // place as its icon, so the title, its actions and the one primary stay on one line.
     // Over the Canvas the settings float and take no room from the header, so it keeps its words (lab io-wfset).
-    const headerCompact = !phoneNavigation && ((settingsOpen && !desktopCanvasFullBleed) || flowOpen || bandNarrow);
-    // Narrower than one toolbar row, the band folds into two: the views with Undo and Redo take the page's tab row
+    const headerCompact = !phoneNavigation && ((settingsOpen && !desktopCanvasFullBleed) || flowOpen || bandFold.fold !== 'full');
+    // Too narrow for the commands as icons as well, the band folds into two: the views with Undo and Redo take the page's tab row
     // under it, and Test run waits in `⋯` as on a phone. No name is cut, whatever the language.
-    const bandFolded = toolBand && bandNarrow;
-    const testRunBeside = toolBand && !bandNarrow;
+    const bandFolded = toolBand && (bandFold.fold === 'folded' || bandFold.fold === 'narrow');
+    const testRunBeside = toolBand && !bandFolded;
+    // It stands beside Run now as long as the title keeps its least width.
+    const switchBeside = toolBand && bandFold.fold !== 'narrow';
     const testRunPending = props.testRunPending ?? runPending;
     // A phone's bar holds one primary: Undo and Redo lead "…", so an edit never pushes Run now out of it (FINAL-1211).
     const phoneHistory = phoneNavigation && hasPageCommands ? props.history : undefined;
@@ -2214,7 +2227,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const { ownSwitch } = props;
     const switchTitle = t(ownSwitch?.off ? 'workflows.page.goOn' : 'workflows.page.pause');
     const pageMenuActions: readonly PageHeaderMenuAction[] = [
-        ...(ownSwitch === undefined || testRunBeside || (phoneNavigation && assignmentWorkAvailable) ? [] : [{ id: 'switch', title: switchTitle,
+        ...(ownSwitch === undefined || switchBeside || (phoneNavigation && assignmentWorkAvailable) ? [] : [{ id: 'switch', title: switchTitle,
             testID: `${testIDPrefix}-switch`, disabled: ownSwitch.pending, onSelect: ownSwitch.change }]),
         ...(!phoneNavigation || ownSwitch === undefined || !assignmentWorkAvailable || onRunNow === undefined ? [] : [{ id: 'run-now',
             title: t('workflows.editor.runNow'), testID: `${testIDPrefix}-run-now`, disabled: runUnavailable, onSelect: submitRun }]),
@@ -2298,8 +2311,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowEditorValidationPublisher draftStore={draftStore} readValidation={readLocalValidation} onValidationChange={props.onValidationChange} />
     );
     const nameEditable = props.showNameField !== false && documentEditable;
+    // Where issues start it by themselves, a phone's Work and Runs say that in the one line under the name: a Workflow
+    // that rests saved adds no second line there.
+    const restsSaved = phoneNavigation && ownSwitch !== undefined && assignmentWorkAvailable && Boolean(props.triggersSummary)
+        && (shownView === 'work' || navigation.model.activeId === 'runs') && saveReadout === null
+        && !props.saveConflict && props.saveStatus?.kind === 'saved' && props.saveStatus.discarded !== true;
     // The save line (or, without one, what to fix). Without a Run now beside it, run review opens below it.
-    const headerStatus = (saveStatusNode ?? validityNode) === null ? null : (
+    const headerStatus = restsSaved || (saveStatusNode ?? validityNode) === null ? null : (
         <View ref={props.runNowPlacementRef} collapsable={false}>
             {saveStatusNode ?? validityNode}
         </View>
@@ -2342,8 +2360,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         && (props.saveStatus.workflowSaved === true || props.saveStatus.recovery !== undefined));
     const band = !toolBand ? null : {
         facts: bandFacts,
+        onTitleLayout: bandFold.onTitleLayout,
         status: standsUnderBand ? null : headerStatus,
         outcome: standsUnderBand ? headerStatus : null,
+        fix: props.saveConflict ? null : fixUnderBand,
         // The band has one facts line: a save that failed, that needs a name first or has one thing to fix, says why under
         // the band, never as a second line inside it.
         reason: props.saveConflict ? null : nameRequiredReason ?? (validityNode === null ? null : onlyIssueText)
@@ -2351,8 +2371,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 ? props.saveStatus.reason ?? null : null),
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
         views: bandFolded ? null : (
-            <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}
-                presentation="band" testIDPrefix={`${testIDPrefix}-view`} />
+            <View testID={`${testIDPrefix}-band-room`} style={styles.bandViewsRoom} onLayout={bandFold.onRoomLayout}>
+                <View testID={`${testIDPrefix}-band-views`} style={styles.bandViews} onLayout={bandFold.onViewsLayout}>
+                    <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}
+                        presentation="band" testIDPrefix={`${testIDPrefix}-view`} />
+                </View>
+            </View>
         ),
         // The band is the editor page's header: its buttons stand at the page control height, as `PageHeader`'s do.
         actions: (
@@ -2385,7 +2409,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 {menu}
                 {duplicateButton}
                 {testRunBeside ? testRunButton : null}
-                {testRunBeside && ownSwitch !== undefined ? <RoundButton testID={`${testIDPrefix}-switch`} display="secondary" title={switchTitle}
+                {switchBeside && ownSwitch !== undefined ? <RoundButton testID={`${testIDPrefix}-switch`} display="secondary" title={switchTitle}
                     disabled={ownSwitch.pending} onPress={ownSwitch.change} /> : null}
                 {runNowButton}
                 <PaneMainHideButton />
@@ -2618,13 +2642,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         </View>
     );
     const pageTabsNode = phoneStepOpen || suitePage ? null : (
-        <WorkflowEditorPageTabs words={assignmentWorkAvailable} navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
+        <WorkflowEditorPageTabs words={assignmentWorkAvailable} underSaveLine={headerStatus !== null && saveReadout === null} navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
             history={props.history} status={canvasAlone ? headerStatus : null} testIDPrefix={testIDPrefix} />
     );
     // Canvas takes the remaining height below the editor controls. List and Sentence scroll with
     // the phone header and view tabs, or beneath the wide tool band.
     const page = (
-        <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={phoneNavigation ? undefined : measureBandShell}>
+        <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={phoneNavigation ? undefined : bandFold.onShellLayout}>
             {toolBand ? <PaneMainTopAnchor><View onLayout={measureBand}>{identity}{bandFolded ? pageTabsNode : null}</View></PaneMainTopAnchor> : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />

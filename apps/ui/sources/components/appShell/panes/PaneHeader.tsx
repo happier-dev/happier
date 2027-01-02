@@ -311,6 +311,8 @@ export type PaneHeaderContent = Readonly<{
     toolbar?: React.ReactNode;
     /** Nothing in the toolbar can get narrower: where both don't fit, the name gives up its readable room too. */
     toolbarKeepsWidth?: boolean;
+    /** The name and its line stay whole, up to two fifths of the row: the page folds its toolbar where that leaves it too little. */
+    identityKeepsWidth?: boolean;
     /** View controls aligned with the facts rather than with the title actions. */
     lineTrailing?: React.ReactNode;
 }>;
@@ -490,7 +492,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             {lineAlone ? lineView : null}
         </View>
     ) : (
-        <View style={[styles.identity, props.toolbar ? styles.identityBesideToolbar : null, props.toolbarKeepsWidth ? styles.identityYields : null]}>
+        <View style={[styles.identity, props.toolbar ? styles.identityBesideToolbar : null, props.toolbarKeepsWidth ? styles.identityYields : null, props.toolbar && props.identityKeepsWidth ? styles.identityKept : null]}>
         {chipVisible ? <PaneMainRestoreChip /> : null}
         {props.leading ? <View style={styles.identityMarkCentered}>{props.leading}</View> : null}
         <View style={styles.titleBlock}>
@@ -667,6 +669,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     identityBesideToolbar: { flexGrow: 0, flexShrink: 100_000, flexBasis: 'auto', minWidth: HAPPIER_PAGE_METRICS.sectionTextMinWidthPx },
     toolbar: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, marginLeft: theme.space.s8, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
     identityYields: { minWidth: 0 },
+    identityKept: { flexShrink: 0, maxWidth: '40%' },
     toolbarKept: { flexShrink: 0 },
     // A large header's identity: the mark and title on one row.
     largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },

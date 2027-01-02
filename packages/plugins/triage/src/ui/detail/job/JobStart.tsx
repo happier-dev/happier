@@ -91,9 +91,9 @@ export function TriageJobStartButton(props: Readonly<{ start: Start; words: Tria
   if (start.running !== null) {
     return (
       <Row gap="small" align="center">
-        <Button size="small" title={text('plugins.triage.surface.bulk.starting', 'Starting {started} of {total}…', {
-          started: String(start.running.started), total: String(start.running.total) })} busy onPress={() => {}} />
-        <Button size="small" title={text('plugins.triage.surface.bulk.cancel', 'Stop')} onPress={start.cancel} />
+        <Button variant="secondary" size="small" singleLine title={text('plugins.triage.surface.bulk.starting', 'Starting {started} of {total}…', {
+          started: String(start.running.started), total: String(start.running.total) })} busy busyKeepsTitle onPress={() => {}} />
+        <Button variant="secondary" size="small" title={text('plugins.triage.surface.bulk.cancel', 'Stop')} onPress={start.cancel} />
       </Row>
     );
   }

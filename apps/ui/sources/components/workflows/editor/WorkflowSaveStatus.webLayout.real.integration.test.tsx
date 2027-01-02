@@ -35,7 +35,7 @@ afterEach(async () => {
 const ISSUES = '2 things to fix before this can run';
 
 /** `ready`: the quiet readout; `issues`: the readout that leads to the first issue. */
-async function measureLine(width: number, readout: 'ready' | 'issues', inHeader = false, issues = ISSUES): Promise<WebLayoutMeasurement> {
+async function measureLine(width: number, readout: 'ready' | 'issues', inHeader = false, issues = ISSUES, alignStart = false): Promise<WebLayoutMeasurement> {
     const { WorkflowSaveStatus, WorkflowStatusReadout } = await import('./WorkflowSaveStatus');
     const { Text } = await import('@/components/ui/text/Text');
     const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
@@ -54,6 +54,7 @@ async function measureLine(width: number, readout: 'ready' | 'issues', inHeader 
                 ? React.createElement(Text, { testID: 'readout' }, 'Ready')
                 : React.createElement(WorkflowStatusReadout, { testID: 'readout', text: issues, onPress: () => {} }),
             testIDPrefix: 'editor',
+            alignStart,
         });
         root!.render(inHeader
             ? <View style={{ width }}><HappierPageHeader title="Workflow" actionsLayout="inline"
@@ -101,6 +102,14 @@ describe('the save/readout line, as a browser lays it out', () => {
             expect(words.some((word) => sameLine(word, dot) && word.right <= dot.left + 1)).toBe(true);
             expect(words.some((word) => sameLine(word, dot) && word.left >= dot.right - 1)).toBe(true);
         }
+    });
+
+    it('starts every row of a phone\'s line at the same edge', async () => {
+        const layout = await measureLine(220, 'issues', false, ISSUES, true);
+        const status = layout.rect('editor-save-status-text');
+        const fix = layout.textRects(ISSUES)[0]!;
+        expect(fix.top).toBeGreaterThan(status.bottom - 1);
+        expect(Math.abs(fix.left - status.left)).toBeLessThanOrEqual(1);
     });
 
     it('keeps a long repair inside a phone page', async () => {

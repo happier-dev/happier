@@ -22,13 +22,13 @@ const { Header } = await import('@/components/navigation/Header');
  * (one order for every header), with an optional state switch on the bar. At 200% text a 390pt phone lays this
  * bar out in 195 CSS px (FIN-QA-LARGETEXT F1).
  */
-async function publishInBar(width: number, withSwitch = false) {
+async function publishInBar(width: number, withSwitch = false, firstWidth = width, firstTitle = 'Run now') {
     navigation.setOptions.mockClear();
     const doesNotFit = vi.fn();
-    function Publisher() {
+    function Publisher({ title }: Readonly<{ title: string }>) {
         useNavigationHeaderActions({
             enabled: true,
-            primary: { title: 'Run now', testID: 'primary', onPress: () => {} },
+            primary: { title, testID: 'primary', onPress: () => {} },
             actions: <>
                 {withSwitch ? <PageHeaderStateSwitch testID="fit-switch" label="Enabled" value onValueChange={() => {}} /> : null}
                 <PageHeaderMenu actions={[{ id: 'duplicate', title: 'Duplicate', onSelect: () => {} }]} />
@@ -41,17 +41,17 @@ async function publishInBar(width: number, withSwitch = false) {
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-        await act(async () => root.render(<Publisher />));
+        await act(async () => root.render(<Publisher title={firstTitle} />));
         // The bar republishes when it gives a control up to "⋯"; a header draws the latest bar, so the second pass
         // measures what the person sees after that.
         let layout: Awaited<ReturnType<typeof measureWebLayout>> | undefined;
         for (let pass = 0; pass < 2; pass += 1) {
             const options = navigation.setOptions.mock.calls.at(-1)?.[0] as { headerRight: () => React.ReactNode };
-            await act(async () => root.render(<><Publisher /><Header safeAreaEnabled={false}
+            await act(async () => root.render(<><Publisher title={pass === 0 ? firstTitle : 'Run now'} /><Header safeAreaEnabled={false}
                 headerLeft={() => <View style={{ width: 40, height: 40 }} />}
                 title={<Text numberOfLines={1}>Workflow</Text>}
                 headerRight={options.headerRight} /></>));
-            layout = await measureWebLayout(host, { viewport: { width, height: 400 }, settle: replay => act(replay) });
+            layout = await measureWebLayout(host, { viewport: { width: pass === 0 ? firstWidth : width, height: 400 }, settle: replay => act(replay) });
         }
         return { layout: layout!, doesNotFit };
     } finally {
@@ -82,5 +82,17 @@ it('gives up the bar\'s own switch to "⋯" before its primary, and keeps both w
 it('keeps the primary in the bar while it fits (390px)', async () => {
     const { layout, doesNotFit } = await publishInBar(390);
     expect(layout.rect('primary').right).toBeLessThanOrEqual(390);
+    expect(doesNotFit).not.toHaveBeenCalled();
+});
+
+it('keeps the primary of a page that was first laid out without any width (390px)', async () => {
+    const { layout, doesNotFit } = await publishInBar(390, false, 0);
+    expect(layout.rect('primary').right).toBeLessThanOrEqual(390);
+    expect(doesNotFit).not.toHaveBeenCalled();
+});
+
+it('keeps a primary whose name got shorter after the bar was first drawn (390px)', async () => {
+    const { layout, doesNotFit } = await publishInBar(390, false, 390, 'Choose tests');
+    expect(layout.rect('page-header-actions.trigger').right).toBeLessThanOrEqual(390);
     expect(doesNotFit).not.toHaveBeenCalled();
 });

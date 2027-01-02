@@ -29,4 +29,5 @@ export const VoiceMarkArt = lazyPresenter(async () => ({ default: (await import(
 export const VoiceStatusCell = lazyPresenter(async () => ({ default: (await import('@/components/voice/presence/VoiceStatusCell')).VoiceStatusCell }));
 export const SceneArt = lazyPresenter(async () => ({ default: (await import('@/components/ui/surfaces/SceneArt')).SceneArt }));
 export const SessionBotFace = lazyPresenter(async () => ({ default: (await import('@/components/sessions/bots/face/SessionBotFace')).SessionBotFace }));
+export const SessionBotMark = lazyPresenter(async () => ({ default: (await import('@/components/sessions/bots/face/SessionBotMark')).SessionBotMark }));
 export const ExecutableParticipantPickerPresentation = lazyPresenter(async () => ({ default: (await import('@/components/sessions/authoring/ExecutableParticipantPickerPresentation')).ExecutableParticipantPickerPresentation }));

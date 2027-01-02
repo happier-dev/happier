@@ -1405,9 +1405,9 @@ describe('WorkflowRunContent', () => {
     expect(outcome).not.toContain('Analyze the repository');
     expect(nothingOpen.findByTestId('workflow-run-failed-step-title')?.props.children).toBe('Analyze the repository');
     expect(nothingOpen.findByTestId('workflow-run-failure-reason')).not.toBeNull();
-    // With the failed step open beside the Run, its card says the cause; the page does not say it a second time.
+    // With the failed step open beside the Run, the headline still says why it ended.
     const failedOpen = await renderContent({ ...offline, selectedInvocationId: invocation.id, selectedInvocationProgress: progress });
-    expect(failedOpen.findByTestId('workflow-run-failure-reason')).toBeNull();
+    expect(failedOpen.findByTestId('workflow-run-failure-reason')?.props.children).toBe(nothingOpen.findByTestId('workflow-run-failure-reason')?.props.children);
     expect(failedOpen.findByTestId('workflow-run-failed-step-title')?.props.children).toBe('Analyze the repository');
     expect(nothingOpen.findByTestId('workflow-run-view-switch')).not.toBeNull();
     // The failed step open beside the Run says it in its own card; the page does not repeat it.
@@ -4741,8 +4741,8 @@ describe('WorkflowRunContent', () => {
       expect.objectContaining({ key: 'failure-code', value: 'storage_unavailable' }),
       expect.objectContaining({ key: 'failure-cause', value: recordedStorageMessage }),
     ]));
-    // The failed step's card beside the Run says the cause; the page does not repeat it (WAVE-ACCEPT-1118D c1).
-    expect(failed.findByTestId('workflow-run-failure-reason')).toBeNull();
+    // The headline says why at every width, also while the failed step's card stands open beside it.
+    expect(failed.findByTestId('workflow-run-failure-reason')).not.toBeNull();
     await failed.pressByTestIdAsync('workflow-run-invocation-technical.header');
     expect(failed.getTextContent()).toContain('storage_unavailable');
     expect(failed.getTextContent()).toContain(recordedStorageMessage);

@@ -476,7 +476,8 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const statusReserveStyle = { minHeight: HAPPIER_PAGE_TEXT.meta.lineHeight * metricScale * 2 + HAPPIER_PAGE_METRICS.pageHeaderLineGapPx };
   // A status with no actions has no actions row to sit under: it closes the identity's text instead (FIN-DESIGN-ACCEPT-4 A).
   // Nor has one whose actions stand on a row of their own in a narrow column: that row is only as wide as its buttons.
-  const statusUnderIdentity = Boolean(props.status) && !centered && (!actions || stackActions);
+  // A narrow column has no room for a status beside the name: it stands under it, whatever the actions do.
+  const statusUnderIdentity = Boolean(props.status) && !centered && (!actions || stackActions || narrowColumn);
   const textBelowTitleContent = (
     <>
       {props.description ? (

@@ -19,7 +19,7 @@ import { createPluginUiActionBindingPresentation } from '@happier-dev/plugin-ui/
 import {
     PluginUiMarkdown, PluginUiPrivateDiffViewer, PluginUiPrivateChangedFilesReview, PluginUiPrivateMarkdownEditor, MarkdownEditModeToggle, CodeBlockView, ProseDiffViewer, QRCode,
     PluginVoicePresence, PluginVoiceMark, PluginVoiceStatusLine, PluginVoiceTransport, PluginVoiceCompactTranscript,
-    PluginDictationButton, VoiceMarkArt, VoiceStatusCell, SceneArt, SessionBotFace,
+    PluginDictationButton, VoiceMarkArt, VoiceStatusCell, SceneArt, SessionBotFace, SessionBotMark,
     ExecutableParticipantPickerPresentation,
 } from './pluginUiPrivateContent';
 import { PierreScrollRootVirtualizerProvider } from '@/components/ui/code/diff/pierre/PierreScrollRootVirtualizerProvider';
@@ -558,6 +558,14 @@ const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
     lastLook: createDatabaseStatsLastLook,
 });
 
+/** The face of the Bot one of this Account's Sessions is. */
+function PluginSessionBotMark(props: Extract<BotFaceProps, { sessionId: string }>) {
+    const { accountScope } = useSurfaceContext();
+    return accountScope
+        ? <SessionBotMark serverId={accountScope.serverId} sessionId={props.sessionId} size={props.size} visible={props.visible} fallback={props.fallback} />
+        : <>{props.fallback}</>;
+}
+
 type PluginAvatarPresentation = Parameters<NonNullable<PluginUiPresentationHost['renderAvatar']>>[0];
 
 function PluginAccountAvatar({ accountId, ...input }: PluginAvatarPresentation & { accountId: string }) {
@@ -651,7 +659,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderKeyboardStickyFooter(input: KeyboardStickyFooterProps) {
         return <KeyboardStickyFooter {...input} style={input.style as StyleProp<ViewStyle>} />;
     },
-    renderBotFace({ seed, face, ...input }: Omit<BotFaceProps, 'fallback'>) {
+    renderBotFace(props: BotFaceProps) {
+        if (props.sessionId !== undefined) return <PluginSessionBotMark {...props} />;
+        const { seed, face, sessionId: _session, fallback: _fallback, ...input } = props;
         return <SessionBotFace facts={{ seed, face: face ?? null }} {...input} />;
     },
     renderPlanChecklistCard(input: Omit<import('@happier-dev/plugin-ui/components').PlanChecklistCardProps, 'fallback'>) {

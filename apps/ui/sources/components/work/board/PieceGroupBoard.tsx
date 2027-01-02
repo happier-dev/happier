@@ -159,7 +159,9 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     testID: string;
 }>) {
     const { anatomy, choosing, describeCount, entries, gathered, onOpen, partOf, readAtMs, round = false, stacksDone } = props;
-    const layout = props.layout === 'tabs' && entries.length < TABS_MIN ? 'stacked' : props.layout;
+    // A page that keeps its empty tabs says with them what would stand here while nothing does.
+    const keepsEmptyTabs = entries.length === 0 && (props.emptyTabs?.length ?? 0) > 0;
+    const layout = props.layout === 'tabs' && entries.length < TABS_MIN && !keepsEmptyTabs ? 'stacked' : props.layout;
     const theme = useWorkTheme();
     const hovers = useHoverCapablePrimaryPointer();
     const windowHeight = useWindowDimensions().height;
@@ -168,7 +170,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     const tabs = PIECE_COLUMNS.filter((group) => occupied.includes(group) || props.emptyTabs?.includes(group));
     const keepsEmpty = layout === 'columns';
     const [chosenTab, setTab] = React.useState<PieceGroup | null>(null);
-    const tab = layout !== 'tabs' ? null : chosenTab !== null && tabs.includes(chosenTab) ? chosenTab : occupied[0] ?? null;
+    const tab = layout !== 'tabs' ? null : chosenTab !== null && tabs.includes(chosenTab) ? chosenTab : occupied[0] ?? tabs[0] ?? null;
     const [chosenColumn, setColumn] = React.useState<PieceGroup | null>(null);
     const column = tab === null && chosenColumn !== null && occupied.includes(chosenColumn) ? chosenColumn : null;
     // On a phone the chosen group is a page of its own already.

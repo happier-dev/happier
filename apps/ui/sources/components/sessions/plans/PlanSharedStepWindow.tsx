@@ -35,6 +35,8 @@ export function PlanSharedStepWindow(props: Readonly<{
     home?: Home;
     who: PlanSharedStepWho | null;
     sheet: boolean;
+    /** The steps stand under each other, so a move goes up or down. */
+    vertical: boolean;
     testID: string;
     onEdit: (command: PlanSharedWorkflowEdit) => void;
     onMoreAgents: () => void;
@@ -97,8 +99,8 @@ export function PlanSharedStepWindow(props: Readonly<{
                 </Fold> : null}
             </View>
             <View style={styles.footer}>
-                <IconButton testID={`${testID}-earlier`} iconName="arrow-left" variant="plain" size={28} accessibilityLabel={t('session.planOutput.sharedSteps.moveEarlier')} disabled={!props.onMoveEarlier} onPress={() => props.onMoveEarlier?.()} />
-                <IconButton testID={`${testID}-later`} iconName="arrow-right" variant="plain" size={28} accessibilityLabel={t('session.planOutput.sharedSteps.moveLater')} disabled={!props.onMoveLater} onPress={() => props.onMoveLater?.()} />
+                <IconButton testID={`${testID}-earlier`} iconName={props.vertical ? 'arrow-up' : 'arrow-left'} variant="plain" size={28} accessibilityLabel={t('session.planOutput.sharedSteps.moveEarlier')} disabled={!props.onMoveEarlier} onPress={() => props.onMoveEarlier?.()} />
+                <IconButton testID={`${testID}-later`} iconName={props.vertical ? 'arrow-down' : 'arrow-right'} variant="plain" size={28} accessibilityLabel={t('session.planOutput.sharedSteps.moveLater')} disabled={!props.onMoveLater} onPress={() => props.onMoveLater?.()} />
                 <View style={styles.grow} />
                 {props.onLeaveOut ? <RoundButton testID={`${testID}-leave-out`} size="small" display="ghost" title={t('session.planOutput.sharedSteps.leaveOut')} onPress={props.onLeaveOut} /> : null}
             </View>

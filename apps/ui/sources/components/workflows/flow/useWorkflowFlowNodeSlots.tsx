@@ -55,6 +55,10 @@ export const workflowFlowStyles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
     },
+    whole: { flexShrink: 0 },
+    /** Which item, how long and how it went share one line; what doesn't fit beside goes under, each of them whole. */
+    facts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4, minWidth: 0, maxWidth: '100%' },
+    fact: { minWidth: 0, maxWidth: '100%' },
     loopProgress: {
         gap: theme.space.s4,
         minWidth: 0,
@@ -332,6 +336,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             const attempt = failedHere && (runState.attempt ?? '0') !== '0' ? describeWorkflowInvocationAttempt(runState.attempt!).label : null;
             const fact = attempt === null ? props.renderFact?.(node, props.block)
                 : <StatusPill testID={`${testIDPrefix}-node-${node.nodeId}-attempt`} variant="neutral" hideDot label={attempt} labelVariant="phrase" />;
+            const namesItem = runState?.occurrenceLabel !== undefined && !props.itemNamedBySelector;
             // The alternative the Run did not take says so once, on its own caption; its steps stay quiet.
             const status = props.notTaken ? (
                 node.kind === 'thenBranch' || node.kind === 'otherwiseBranch' ? (
@@ -342,10 +347,10 @@ function createNodeSlots(props: FlowNodeInputs) {
             ) : leftOutLabel !== null ? (
                 <Text testID={`${testIDPrefix}-node-${node.nodeId}-left-out`} style={styles.meta}>{leftOutLabel}</Text>
             ) : (
-                <>
+                <View style={namesItem ? styles.facts : styles.fact}>
                     {/* No "no limit" line at rest: an unset limit is the healthy default, so the header stays quiet
                         (DESIGN: healthy state is quiet); the limit itself is set in the group's editor. */}
-                    {runState === undefined || runState.occurrenceLabel === undefined || props.itemNamedBySelector ? null : (
+                    {!namesItem ? null : (
                         <Text style={styles.meta}>{runState.occurrenceLabel}</Text>
                     )}
                     {runState?.loopProgress !== undefined ? (
@@ -362,7 +367,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                         </View>
                     ) : runState !== undefined ? (
                         <View style={styles.statusRow}>
-                            {elapsed === null ? null : <Text style={styles.metaTabular}>{elapsed}</Text>}
+                            {elapsed === null ? null : <Text numberOfLines={1} style={[styles.metaTabular, styles.whole]}>{elapsed}</Text>}
                             {/* Healthy finished work is quiet: its mark alone; the node's name says the word. A failed
                                 step is its rose mark too, since the Run's outcome already says "Failed" (once per surface,
                                 WAVE-ACCEPT-1117C). Lanes that are still going speak for themselves, so their group adds no
@@ -390,7 +395,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                             {stateLabel}
                         </Text>
                     )}
-                </>
+                </View>
             );
             return fact === undefined || fact === null
                 ? status : <View style={styles.statusRow}>{fact}{status}</View>;
@@ -461,7 +466,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                     <Text style={styles.occurrenceLabel} numberOfLines={1}>{name}</Text>
                                     <View style={styles.occurrenceState}>
                                         {elapsed !== null ? (
-                                            <Text style={styles.metaTabular}>{elapsed}</Text>
+                                            <Text numberOfLines={1} style={[styles.metaTabular, styles.whole]}>{elapsed}</Text>
                                         ) : null}
                                         <WorkflowLifecycleStatus
                                             testID={`${testIDPrefix}-node-${node.nodeId}-occurrence-${occurrence.invocationId}-state`}

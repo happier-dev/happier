@@ -1759,6 +1759,8 @@ describe('workflow editor body', () => {
         await act(async () => header.props.primaryAction.onPress());
         expect(change).toHaveBeenCalledTimes(2);
         expect(phone.getTextContent()).toContain(line);
+        // Saved and at rest, that line is the only one under the name.
+        expect(phone.findByTestId('workflow-editor-save-status')).toBeNull();
         // Every view is a word in one bar; none waits behind an icon or a scroll.
         const views = phone.findAll(node => node.props?.testIDPrefix === 'workflow-editor-view' && Array.isArray(node.props?.tabs))[0]!;
         expect(views.props.presentation).toBeUndefined();
@@ -1767,6 +1769,62 @@ describe('workflow editor body', () => {
         const runNow = (menu.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }>).find(action => action.id === 'run-now');
         await act(async () => runNow!.onSelect());
         expect(run).toHaveBeenCalledTimes(1);
+        await phone.unmount();
+
+        const failed = await renderBody(harness, { ...shown, saveStatus: { kind: 'failed', reason: 'The Home was away.' } });
+        expect(failed.getTextContent()).toContain('The Home was away.');
+    });
+
+    it('folds the band where its own controls need more than they get, and opens it at the width they needed', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness, { onRunNow: () => {}, onSave: () => {}, onTestRun: () => {}, onEditWithAgent: () => {}, view: 'work',
+            saveStatus: { kind: 'saved' }, triggersSection: <></>, triggersSummary: 'For every new issue', assignmentWork: <></>,
+            ownSwitch: { off: false, pending: false, change: () => {} } });
+        // As a browser reports one resize: the parts first, the pane last.
+        const layouts = (...widths: readonly (readonly [id: string, width: number])[]) => act(async () => {
+            for (const [id, width] of widths) screen.findHostByTestId(`workflow-editor-${id}`)?.props.onLayout?.({
+                nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } } });
+        });
+        const layout = (id: string, width: number) => layouts([id, width]);
+        const words = () => screen.findAll((node) => node.props?.testID === 'workflow-editor-edit-with-agent')[0]!.props.title;
+        const viewsInBand = () => screen.findHostByTestId('workflow-editor-band-room') !== null;
+        // Where Pause stands: as a button in the band, or in `⋯`.
+        const pause = () => [
+            ...(screen.findAll((node) => node.props?.testID === 'workflow-editor-switch' && node.props?.title === 'workflows.page.pause').length > 0 ? ['band'] : []),
+            ...((screen.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props?.actions))[0]!
+                .props.actions as ReadonlyArray<{ id: string }>).some((action) => action.id === 'switch') ? ['menu'] : []),
+        ];
+        // Five views, Pause and Run now in a 952 px pane: the views are 90 px wider than their room.
+        await layout('band-shell', 952);
+        await layout('band-views', 420);
+        await layout('band-room', 330);
+        expect(words()).toBeUndefined();
+        expect(viewsInBand()).toBe(true);
+        // As icons the commands still leave too little: the views take their own row.
+        await layout('band-room', 400);
+        expect(viewsInBand()).toBe(false);
+        // That leaves room for Pause beside Run now, also in the 712 px beside an open card.
+        expect(pause()).toEqual(['band']);
+        await layouts(['header.line', 340], ['band-shell', 712]);
+        expect(viewsInBand()).toBe(false);
+        expect(pause()).toEqual(['band']);
+        // Where the title would get less than its least width, Pause goes into `⋯`, until both fit again.
+        await layouts(['header.line', 188], ['band-shell', 560]);
+        expect(pause()).toEqual(['menu']);
+        await layouts(['header.line', 270], ['band-shell', 571]);
+        expect(pause()).toEqual(['menu']);
+        await layouts(['header.line', 271], ['band-shell', 572]);
+        expect(pause()).toEqual(['band']);
+        await layout('band-shell', 980);
+        expect(viewsInBand()).toBe(true);
+        expect(words()).toBeUndefined();
+        await layout('band-shell', 1100);
+        expect(words()).toBe('workflows.authoring.edit');
+        // A pane opens beside it at once, and closes again.
+        await layouts(['band-room', 300], ['band-shell', 952]);
+        expect(words()).toBeUndefined();
+        await layouts(['band-room', 500], ['band-shell', 1100]);
+        expect(words()).toBe('workflows.authoring.edit');
     });
 
     it('wc-eh: in a pane narrower than a page toolbar row the band keeps Edit with an agent as its icon and Test run in ⋯', async () => {
@@ -2771,6 +2829,9 @@ describe('workflow editor body', () => {
         expect(reason).toContain('Review changes');
         expect(reason).toContain('workflows.issue.emptyPrompt');
         expect(screen.findHostByTestId('workflow-editor-validity')?.props.accessibilityLabel).not.toContain('Review changes');
+        // An editable page says it on that line too, so nothing in the band can cut it.
+        if (!('onDuplicate' in page)) expect(screen.findByTestId('workflow-editor-header')!
+            .findAll((node) => node.props?.testID === 'workflow-editor-validity')).toHaveLength(0);
     });
 
     it.each([390, 1440])('says once that the Workflow was saved and its trigger was not, at %s px', async (width) => {

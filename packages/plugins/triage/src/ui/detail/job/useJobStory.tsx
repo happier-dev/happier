@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { BrandMark, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
+import { BotFace, BrandMark, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
 import { renderTriageAssigneeFace, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
@@ -29,6 +29,8 @@ export const TRIAGE_JOB_THEN_TEST_ID_V1 = 'triage-job-then';
 
 /** So many are named at once; the rest is one press away. */
 const FOLLOWERS_SHOWN = 5;
+/** A Bot's face stands where a small brand mark would. */
+const TRIAGE_JOB_BOT_PX = 16;
 
 export type TriageJobStoryParts = Readonly<{
   top: React.ReactNode;
@@ -158,8 +160,9 @@ function JobStory(props: StoryProps & Readonly<{
     const person = piece.assignee?.kind === 'person' ? piece.assignee.accountId : undefined;
     const name = person === undefined ? undefined : nameOf(person);
     if (name !== undefined) return renderTriageAssigneeFace(name, person);
-    const brand = activity?.get(piece.key)?.brandPluginId;
-    return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
+    const worker = activity?.get(piece.key);
+    return worker?.brandPluginId === undefined ? null
+      : <BotFace sessionId={worker.sessionId} size={TRIAGE_JOB_BOT_PX} fallback={<BrandMark pluginId={worker.brandPluginId} size="small" />} />;
   }, [activity, nameOf]);
   const viewer = accountScope?.accountId;
   const doerOf = React.useCallback((piece: TriageJobPiece): TriageJobDoer | undefined => {

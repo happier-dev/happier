@@ -528,7 +528,7 @@ export type PluginUiPresentationHost = Readonly<{
    */
   renderKeyboardStickyFooter?(input: KeyboardStickyFooterProps): ReactNode;
   /** Existing app presentation owners; no Session read or layout policy crosses these ports. */
-  renderBotFace?(input: Omit<BotFaceProps, 'fallback'>): ReactNode;
+  renderBotFace?(input: BotFaceProps): ReactNode;
   /**
    * The app's one Run report card for an exact Run in the mount's Account. The host reads the retained report;
    * `fallback` is drawn while it has none. No report content crosses this port.

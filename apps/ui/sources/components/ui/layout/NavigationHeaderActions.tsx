@@ -448,7 +448,8 @@ const NavigationHeaderActionsPublisher = React.memo(function NavigationHeaderAct
     return null;
 });
 
-type FitReport = (slot: 'primary' | 'end', edge: Readonly<{ right: number }>) => void;
+type FitSlot = 'primary' | 'end';
+type FitReport = (slot: FitSlot, view: View | null) => void;
 const HeaderFitContext = React.createContext<FitReport | null>(null);
 
 /**
@@ -460,43 +461,47 @@ function HeaderActionsRow(props: Readonly<{
     onOverflow: React.RefObject<(() => void) | undefined>;
     children: React.ReactNode;
 }>) {
-    const rowWidthRef = React.useRef<number | null>(null);
-    const edgesRef = React.useRef<Partial<Record<'primary' | 'end', number>>>({});
+    const rowRef = React.useRef<View>(null);
+    const slotsRef = React.useRef<Partial<Record<FitSlot, View | null>>>({});
     const reportedRef = React.useRef(false);
     const { onOverflow } = props;
+    // Each change of size reads the row and its controls anew, together: a control that only moved (the primary before
+    // it got a shorter name) reports no layout of its own, so a remembered edge would be an old one.
     const check = React.useCallback(() => {
-        const rowWidth = rowWidthRef.current;
-        const edges = Object.values(edgesRef.current);
-        if (reportedRef.current || rowWidth === null || edges.length === 0) return;
-        // Sub-pixel rounding is not a cut; a whole pixel is.
-        if (Math.max(...edges) - rowWidth < 1) return;
-        reportedRef.current = true;
-        onOverflow.current?.();
+        if (reportedRef.current) return;
+        let lastEdge = 0;
+        for (const slot of Object.values(slotsRef.current)) {
+            slot?.measure((x, _y, width) => { lastEdge = Math.max(lastEdge, x + width); });
+        }
+        rowRef.current?.measure((_x, _y, rowWidth) => {
+            // A page kept out of sight lays its bar out at no width at all: that says nothing about the room.
+            // Sub-pixel rounding is not a cut; a whole pixel is.
+            if (reportedRef.current || !rowWidth || lastEdge - rowWidth < 1) return;
+            reportedRef.current = true;
+            onOverflow.current?.();
+        });
     }, [onOverflow]);
-    const report = React.useCallback<FitReport>((slot, edge) => {
-        edgesRef.current = { ...edgesRef.current, [slot]: edge.right };
-        check();
+    const report = React.useCallback<FitReport>((slot, view) => {
+        slotsRef.current[slot] = view;
+        if (view) check();
     }, [check]);
     return (
         <HeaderFitContext.Provider value={report}>
-            <View style={stylesheet.actions} onLayout={(event) => {
-                rowWidthRef.current = event.nativeEvent.layout.width;
-                check();
-            }}>
+            <View ref={rowRef} style={stylesheet.actions} onLayout={check}>
                 {props.children}
             </View>
         </HeaderFitContext.Provider>
     );
 }
 
-/** Holds the primary (or "⋯" with the bar's trailing trigger, `end`) at its own width and reports its trailing edge. */
+/** Holds the primary (or "⋯" with the bar's trailing trigger, `end`) at its own width and says when that changes. */
 function HeaderFitSlot(props: Readonly<{ end?: boolean; children: React.ReactNode }>) {
     const report = React.useContext(HeaderFitContext);
+    const viewRef = React.useRef<View>(null);
+    const slot = props.end ? 'end' : 'primary';
+    React.useEffect(() => () => report?.(slot, null), [report, slot]);
     return (
-        <View style={props.end ? stylesheet.end : stylesheet.primary} onLayout={(event) => {
-            const { x, width } = event.nativeEvent.layout;
-            report?.(props.end ? 'end' : 'primary', { right: x + width });
-        }}>
+        <View ref={viewRef} style={props.end ? stylesheet.end : stylesheet.primary} onLayout={() => report?.(slot, viewRef.current)}>
             {props.children}
         </View>
     );

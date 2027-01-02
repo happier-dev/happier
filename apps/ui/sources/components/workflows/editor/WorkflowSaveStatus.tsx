@@ -534,23 +534,32 @@ function StatusAction(props: Readonly<{
 /**
  * Separators belong to the following fact. Measured rows hide the leading
  * separator on a wrap, retaining its space so that visibility cannot reflow it.
+ * At the start edge the fact is drawn over that space, so every row begins at one edge.
  */
 function StatusLine(props: Readonly<{ children: React.ReactNode; alignStart?: boolean }>): React.ReactElement {
+    const { theme } = useUnistyles();
     // Keys follow each fact's slot, so a fact keeps its mount (and its live region) as others come and go.
     const segments = React.Children.toArray(props.children).filter(React.isValidElement);
     const [rows, setRows] = React.useState<Readonly<Record<string, number>>>({});
+    const [separatorWidth, setSeparatorWidth] = React.useState(0);
+    /** Whether a fact stands in the row of the one before it; unknown until both are laid out. */
+    const sharesRow = (index: number): boolean | undefined => {
+        const own = rows[String(segments[index]!.key)];
+        const before = index === 0 ? undefined : rows[String(segments[index - 1]!.key)];
+        return own === undefined || before === undefined ? undefined : Math.abs(own - before) <= 2;
+    };
     return (
         <View style={[styles.line, props.alignStart ? styles.lineStart : null]}>
             {segments.map((segment, index) => (
-                <View key={segment.key} style={styles.segment} onLayout={event => {
+                <View key={segment.key} style={[styles.segment, props.alignStart && sharesRow(index) === false
+                    ? { transform: [{ translateX: -(separatorWidth + theme.space.s4) }] } : null]} onLayout={event => {
                     const top = event.nativeEvent.layout.y;
                     const key = String(segment.key);
                     setRows(current => current[key] === top ? current : { ...current, [key]: top });
                 }}>
                     {index === 0 ? null : <Text accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
-                        style={[styles.separator, { opacity: rows[String(segment.key)] !== undefined
-                            && rows[String(segments[index - 1]!.key)] !== undefined
-                            && Math.abs(rows[String(segment.key)]! - rows[String(segments[index - 1]!.key)]!) <= 2 ? 1 : 0 }]}>·</Text>}
+                        onLayout={event => setSeparatorWidth(event.nativeEvent.layout.width)}
+                        style={[styles.separator, { opacity: sharesRow(index) ? 1 : 0 }]}>·</Text>}
                     {segment}
                 </View>
             ))}

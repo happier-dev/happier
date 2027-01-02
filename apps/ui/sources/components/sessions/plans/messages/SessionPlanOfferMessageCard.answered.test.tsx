@@ -2,6 +2,7 @@ import * as React from 'react';
 import { changeTodoAskV1, TodoItemV1Schema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { act, createTestSessionTranscriptSource, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
@@ -72,7 +73,7 @@ it('follows a colleague taking work on a started card only while its pane is pre
     expect(home.lookups - beforeHidden).toBe(0);
 });
 
-it('shows the picker Bot mark for a saved step and the neutral mark for an unreadable Session', async () => {
+it('shows the Bot\'s own face for a saved step and the neutral mark for an unreadable Session', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
     const serverId = home.offer.serverId!;
     const offerId = 'bot-offer';
@@ -98,5 +99,7 @@ it('shows the picker Bot mark for a saved step and the neutral mark for an unrea
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.planOutput.stepHasIt', { name: 'Shop Bot' })));
     expect(screen.getTextContent()).toContain(t('session.planOutput.stepHasIt', { name: t('common.unknown') }));
     const marks = screen.findAllByType(Icon).map(node => node.props.name);
-    expect(marks).toEqual(expect.arrayContaining(['robot', 'chat-circle']));
+    expect(marks).toContain('chat-circle');
+    expect(marks).not.toContain('robot');
+    expect(screen.findAllByType(SessionBotFace).length).toBeGreaterThan(0);
 });

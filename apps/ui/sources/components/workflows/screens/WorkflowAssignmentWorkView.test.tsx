@@ -29,9 +29,9 @@ const asking = entry('asks', 'needs_you', { href: buildScopedSessionRouteHref({ 
 const working = entry('works', 'working');
 const withTask = entry('checked', 'ready_for_review', { task: { id: 'todo' } as AssignmentWorkEntry['task'], href: '/task/todo' });
 // Enough cards for a phone to show one group at a time.
-const entries = [asking, working, withTask, ...Array.from({ length: 8 }, (_, index) => entry(`done-${index}`, 'done'))];
+const all = [asking, working, withTask, ...Array.from({ length: 8 }, (_, index) => entry(`done-${index}`, 'done'))];
 
-async function show(onOpenBeside = vi.fn()) {
+async function show(onOpenBeside = vi.fn(), entries: readonly AssignmentWorkEntry[] = all) {
     const screen = await renderScreen(<WorkflowAssignmentWorkView work={{ entries, done: 8 }} period="today" onPeriod={() => {}} onOpenBeside={onOpenBeside} notice={null} />);
     return { screen, onOpenBeside };
 }
@@ -82,4 +82,22 @@ it('keeps the strong answer and the empty Waiting tab on a phone, where a card s
     await pressTestInstanceAsync(screen.findByTestId('workflow-work-board-card:works')!);
     expect(onOpenBeside).not.toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith('/run/works');
+});
+
+it('says on a phone with no work at all what stands under each tab', async () => {
+    Object.assign(viewport, { width: 390, height: 844 });
+    const { screen } = await show(undefined, []);
+    await screen.pressByTestIdAsync('workflow-work-board-tab:waiting');
+    expect(screen.getTextContent()).toContain(t('sessionWork.board.nothingWaits'));
+});
+
+it.each([
+    { waits: 'a plan', request: { tool: 'ExitPlanMode', kind: 'user_action', arguments: { plan: '# Plan\n\n## Open the shop on **Saturday**\n\nFirst the sign.' } }, says: 'Open the shop on Saturday' },
+    { waits: 'a permission', request: { tool: 'Bash', kind: 'permission', arguments: { command: 'git push origin shop' } }, says: 'git push origin shop' },
+])('says what $waits that waits is about, not only that somebody is needed', async ({ request, says }) => {
+    const waiting = storage.getState().sessions.asks!;
+    storage.setState({ sessions: { asks: { ...waiting, agentState: { requests: { ask: { createdAt: Date.now(), turnId: 'turn', ...request } } } as never } } });
+    const { screen } = await show(undefined, [asking]);
+    const card = screen.findByTestId('session-work-question:asks')!;
+    expect(card.findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join(' ')).toContain(says);
 });

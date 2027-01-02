@@ -14,6 +14,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { Icon } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
+import { SessionBotMark } from '@/components/sessions/bots/face/SessionBotMark';
 import { useOrderedBots, useOrderedBotNames } from '@/components/sessions/bots/botsSummary';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -38,6 +39,9 @@ import { canCopyPlanTasks, canSavePlanTasks } from './planTaskSaveState';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
 export const planTaskStepId = (taskId: string) => `task:${taskId}:title`;
+
+const botMark = (serverId: string, sessionId: string, color?: string) => <SessionBotMark serverId={serverId} sessionId={sessionId} size={16}
+    fallback={<Icon name={PLAN_STEP_WHO_ICON.bot} size={16} color={color} />} />;
 
 type StepPick = PlanStepAgentV1 | PlanStepAssignment;
 
@@ -76,7 +80,9 @@ export function usePlanStepAgents(
     const titles = useSessionDisplayTitles(addresses);
     const titlesBySession = new Map(addresses.map(({ sessionId }, index) => [sessionId, titles[index]]));
     const { accounts: profiles, status: profilesStatus } = useHomeAccountProfileRead(serverId, peopleIds, scope?.accountId);
-    const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map((step): PlanCardStep => {
+    const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map(assign).map((step): PlanCardStep =>
+        step.who?.kind === 'bot' && serverId ? { ...step, who: { ...step.who, mark: botMark(serverId, step.who.id) } } : step);
+    const assign = (step: PlanCardStep): PlanCardStep => {
         const task = byStep.get(step.id);
         if (!task) return step;
         const saved = savedAssignments?.get(task.id);
@@ -118,7 +124,7 @@ export function usePlanStepAgents(
         const target = targets.get(formatBackendTargetKeyV2(agent));
         const name = target?.title ?? (agent.kind === 'agent' ? agent.definitionId ?? agent.identity.localId : agent.backendId);
         return { ...routed, who: { kind: 'agent', name, mark: target ? resolveSessionAgentPickerOptionIcon(target, identityScope) : null } };
-    });
+    };
     const renderPicker: PlanStepAgentPicker | undefined = onChoose ? (stepId, label, mark) => {
         const task = byStep.get(stepId);
         const planned = authored?.find(({ id }) => id === task?.id)?.agent;
@@ -254,7 +260,7 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
             if (bot.serverId !== scope.serverId || !name) return [];
             const id = `bot:${bot.sessionId}`;
             assignments.set(id, { kind: 'bot', id: bot.sessionId, name });
-            return [{ id, title: name, category: 'bots', icon: <Icon name={PLAN_STEP_WHO_ICON.bot} size={16} color={quiet} /> }];
+            return [{ id, title: name, category: 'bots', icon: botMark(bot.serverId, bot.sessionId, quiet) }];
         });
         const personItems = [
             { accountId: scope.accountId, name: t('shareSheet.you'), note: undefined },

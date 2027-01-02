@@ -428,6 +428,17 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
     mount.unmount();
   });
 
+  it('keeps a title that says how far the work is readable beside the spinner', () => {
+    const mount = mountSurface(<Button title="Starting 1 of 3" busy busyKeepsTitle testID="busy" onPress={() => {}} />);
+    expect(mount.container.querySelector('[data-testid="busy-spinner"]')).not.toBeNull();
+    expect(mount.container.querySelector('[data-testid="busy-spinner-overlay"]')).toBeNull();
+    const words = [...mount.container.querySelectorAll<HTMLElement>('*')].filter(node => node.textContent === 'Starting 1 of 3');
+    expect(words.length).toBeGreaterThan(0);
+    expect(words.every(node => getComputedStyle(node).opacity !== '0')).toBe(true);
+    expect(findButton(mount.container).getAttribute('aria-busy')).toBe('true');
+    mount.unmount();
+  });
+
   it('does not steal focus moved to a sibling after an Enter-activated pending press settles', async () => {
     let settle: () => void = () => {};
     const pending = new Promise<void>((resolve) => { settle = resolve; });

@@ -97,6 +97,8 @@ type ButtonCommonProps = Readonly<{
    * that returns a promise already drives it.
    */
   busy?: boolean;
+  /** While `busy`, the title stays readable beside the spinner: for a title that says how far the work is. */
+  busyKeepsTitle?: boolean;
   /** Leading glyph. Sized and tinted by the caller. */
   icon?: ReactNode;
   /** The press opens a choice: a caret after the label says so, as on a Menu's own trigger. */
@@ -151,6 +153,7 @@ export function Button({
   disabled,
   disabledReason,
   busy,
+  busyKeepsTitle,
   icon,
   joinedEdge,
   singleLine,
@@ -190,7 +193,9 @@ export function Button({
         : (state) => ({ ...face.style(state), borderWidth: AWAITED_BORDER_PX, borderColor: awaitedColor })}
     >
       {(state) => face.renderContent(state, {
-        icon,
+        icon: busyKeepsTitle === true && state.busy
+          ? <HappierSpinner size={BUSY_TITLE_SPINNER_PX} color={face.foreground} {...(testID ? { testID: `${testID}-spinner` } : {})} /> : icon,
+        ...(busyKeepsTitle === true ? { keepContentWhileBusy: true } : {}),
         ...(opensChoice === true ? { opensChoice: { open: false } } : {}),
         ...(singleLine === true ? { singleLine: true } : {}),
         children: children ?? label,
@@ -226,6 +231,8 @@ Button.happierPageOperation = (
 
 /** The outline of a view's open question (lab `11-3`), a hair stronger than a control's own edge. */
 const AWAITED_BORDER_PX = 1.5;
+/** The spinner that stands where a leading glyph would. */
+const BUSY_TITLE_SPINNER_PX = 14;
 /** A busy button's content keeps its box but is not drawn under the spinner. */
 const BUSY_HIDDEN_STYLE = Object.freeze({ opacity: 0 });
 /** The spinner over a busy button's content, centred in its box, taking no room in the row. */

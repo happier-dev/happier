@@ -386,6 +386,19 @@ describe('page header status on a narrow column with actions', () => {
     expect(below[0]!.findAllByProps({ testID: 'status' })).toHaveLength(0);
     expect(renderer.root.findAllByProps({ testID: 'status' }).length).toBeGreaterThan(0);
   });
+
+  it('gives it the column too while the actions stay beside the name', () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<HappierPageHeader testID="header" initialFrameWidthPx={390} actionsLayout="inline" title={<Text testID="title">Plan</Text>}
+        actions={<View testID="run" />} status={<Text testID="status">On when a new issue arrives</Text>} />);
+    });
+    onTestFinished(() => { act(() => renderer.unmount()); });
+    const status = renderer.root.findByProps({ testID: 'status' });
+    const split = renderer.root.findAll(node => node.type === 'View' && node.props.style?.flexBasis === HAPPIER_PAGE_METRICS.sectionTextMinWidthPx)[0]!;
+    const inside = (node: ReactTestInstance | null): boolean => node !== null && (node === split || inside(node.parent));
+    expect(inside(status)).toBe(true);
+  });
 });
 
 describe('page header link fact', () => {

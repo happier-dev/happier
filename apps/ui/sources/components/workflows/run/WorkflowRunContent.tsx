@@ -1375,7 +1375,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // page keeps the recovery owner's one wait line at every width (FIN-DESIGN-ACCEPT-5 K).
     const besideLifecycle = failureStepBeside ? props.invocations.find(row => row.id === props.selectedInvocationId)?.lifecycle : undefined;
     const failureCardSaysRecovery = besideLifecycle === 'failed' || besideLifecycle === 'outcome_uncertain';
-    // The failed attempt's cause belongs under the Run status unless the same cause is in the open card beside it.
+    // The failed attempt's cause belongs under the Run status at every width, also beside its own open card.
     // While interruption history is loading, the aggregate code cannot explain which attempt stopped the Run.
     const interruptedFailurePending = props.run.state === 'interrupted' && props.firstFailedInvocationResolution === 'loading';
     const runProblem = (failurePresentation == null && !interruptedFailurePending) || props.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1
@@ -1537,15 +1537,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         : resumeRefusal !== undefined ? resumeRefusal
         // Each test's row says its own cause.
         : suiteCounts.failed + suiteCounts.not_set_up > 0 ? runProblem?.message ?? null
-        : testStop !== null ? failureOpen && !phone ? null : testStop.cause
+        : testStop !== null ? testStop.cause
         : runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')
-        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null || failureStepBeside
+        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null
             // A cause this device can't open was still recorded.
             || props.mapUnavailable === 'locked'
             ? null : formatWorkflowRunFailureCauseLine(failurePresentation)));
     const failureReasonPending = failureReason === null && machineEndedReason === null && !props.errorIsFailureReason
         && (props.run.state === 'failed' || props.run.state === 'interrupted')
-        && props.firstFailedInvocationResolution === 'loading' && (phone || props.selectedInvocationId === null);
+        && props.firstFailedInvocationResolution === 'loading';
     const testRow = (test: WorkflowSuiteTest): WorkflowSuiteTestRow => {
         const entry = test.invocationId === null ? undefined : derivedStructure.get(test.invocationId);
         return {

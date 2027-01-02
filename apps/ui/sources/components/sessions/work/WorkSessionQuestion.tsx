@@ -12,6 +12,7 @@ import { useQuickQuestionAnswer } from '@/hooks/inbox/useQuickQuestionAnswer';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { describeWaitingRequest } from './describeWaitingRequest';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import type { WorkItem } from './workProjection';
 
@@ -41,6 +42,8 @@ export function SessionQuestionCard({ item, serverId, onOpen: open, besidePrimar
     // One request can be answered here; several are read in the chat.
     const request = prompts?.permissions.length === 0 && prompts.userActions.length === 1 ? prompts.userActions[0]! : null;
     const summary = React.useMemo(() => request ? summarizeQuestion(request) : null, [request]);
+    const asked = React.useMemo(() => summary?.quickChoices ? null : describeWaitingRequest(session ?? null, prompts?.permissions[0] ?? prompts?.userActions[0]),
+        [prompts, session, summary]);
     const { answer, answersHeld, phase, retry, check, waitsForResume } = useQuickQuestionAnswer({ serverId, sessionId, session, request: summary?.quickChoices ? request : null });
     const phone = useDeviceType() === 'phone';
     return (
@@ -52,7 +55,7 @@ export function SessionQuestionCard({ item, serverId, onOpen: open, besidePrimar
                 <QuestionQuickAnswer inWork besidePrimary={besidePrimary} testID={`session-work-answer:${item.key}`} summary={summary} phase={phase} disabled={answersHeld} waitsForResume={waitsForResume}
                     onAnswer={index => { void answer(index); }} onRetry={() => { void retry(); }} onCheck={() => { void check(); }} />
             ) : <>
-                <Text variant="body" numberOfLines={4} style={styles.ink}>{summary?.prompt || (item.asks ?? item.status.word)}</Text>
+                <Text variant="body" numberOfLines={4} style={styles.ink}>{asked ?? item.asks ?? item.status.word}</Text>
                 <View style={styles.open}>
                     <RoundButton testID={`session-work-question-open:${item.key}`} size={phone ? 'sheet' : 'small'} display={besidePrimary ? 'secondary' : 'default'} title={t('stepIn.flow.open')} onPress={open} />
                 </View>

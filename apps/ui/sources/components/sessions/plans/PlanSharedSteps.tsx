@@ -154,7 +154,7 @@ function SharedSteps({ model, testID, phone, viewerStarts }: SharedStepsProps) {
                                                 onPress={onEdit ? () => setOpened({ kind: 'step', id: step.id }) : undefined}
                                                 onMove={by => { refocus.current = step.id; move(step, by); }}>
                                                 {anchorRef => own === 'step' && onEdit ? <PlanSharedStepPopover title={step.name} testID={`${testID}-window`} anchorRef={anchorRef} onClose={close}>{sheet => (
-                                                    <PlanSharedStepWindow step={step} pieces={pieces} home={home} who={who} sheet={sheet} testID={`${testID}-window`} onEdit={onEdit}
+                                                    <PlanSharedStepWindow step={step} pieces={pieces} home={home} who={who} sheet={sheet} vertical={vertical} testID={`${testID}-window`} onEdit={onEdit}
                                                         onMoreAgents={() => setOpened({ kind: 'engine', id: step.id })} onOpenAsWorkflow={model.onOpenAsWorkflow}
                                                         onMoveEarlier={index > 0 ? () => move(step, -1) : undefined} onMoveLater={last ? undefined : () => move(step, 1)}
                                                         onLeaveOut={step.required || rows.length === 1 ? undefined : () => leaveOut(step)} />

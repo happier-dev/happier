@@ -6,6 +6,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../../plugin-ui/src/presentationHost/context.js';
 import { INTERNAL_TASK_DRAFT_V1, getInternalTask, type TaskList } from '../../../internalTasks/source.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
@@ -444,5 +445,53 @@ it.each([
   }); });
   try {
     expect(current!.model?.pieces.map(piece => piece.group)).toEqual(groups);
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
+it('draws a Bot’s own face on the piece its Session works on, and the agent’s mark on any other', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
+  const worked = (id: string) => ({ ...root, id, title: id, parentId: 'job', state: 'started' as const,
+    assignee: { kind: 'session' as const, sessionId: id }, attemptBinding: { sessionId: id }, claimedAt: 2 });
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true }, worked('bot'), worked('plain'),
+  ] };
+  // The App knows which Session is a Bot; for any other it draws what the page hands it.
+  function BotHost({ children }: React.PropsWithChildren) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host,
+      renderBotFace: props => props.sessionId === 'bot' ? <span data-face="Market Bot" />
+        : <span data-mark={props.sessionId}>{props.fallback}</span>,
+    }}>{children}</PluginUiPresentationHostProviderInternal>;
+  }
+  function Page() {
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+    const read = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return <BotHost><TriageJobStory entryRef={entryRef} sourceInstanceId="internal" read={read} canEdit={false} onApplied={async () => {}}>
+      {story => story?.subTasks}
+    </TriageJobStory></BotHost>;
+  }
+  const brand = { pluginId: 'happier.agent.codex' };
+  const surface = defineUiSurface(() => <Page />);
+  const dataClient = { async watchAccountData() { return { dispose() {} }; } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-bot-face' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => React.cloneElement(surface({ ...renderContext, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient: dataClient as PluginUiDataClient }),
+    surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readSession: ({ sessionId }) => ({ sessionId, agent: { agentId: 'codex', displayName: 'Codex', brand }, lifecycle: 'active',
+        runtime: 'working', operational: 'working', workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral',
+          attentionType: null, word: 'Working' }, pendingPermissions: [] }),
+      watchSession: () => undefined,
+      executeAction: async () => list,
+    },
+  }); });
+  try {
+    expect(document.querySelectorAll('[data-face="Market Bot"]')).toHaveLength(1);
+    expect(document.querySelector('[data-mark="plain"]')?.childElementCount).toBe(1);
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
