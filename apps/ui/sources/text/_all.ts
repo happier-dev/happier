@@ -12,7 +12,7 @@
 /**
  * Supported language codes
  */
-export type SupportedLanguage = 'en' | 'ru' | 'pl' | 'es' | 'fr' | 'it' | 'pt' | 'ca' | 'de' | 'zh-Hans' | 'zh-Hant' | 'ja';
+export type SupportedLanguage = 'en' | 'ru' | 'pl' | 'es' | 'fr' | 'it' | 'pt' | 'ca' | 'de' | 'zh-Hans' | 'zh-Hant' | 'ja' | 'tr';
 
 /**
  * Language metadata interface
@@ -86,6 +86,11 @@ export const SUPPORTED_LANGUAGES: Record<SupportedLanguage, LanguageInfo> = {
         code: 'ja',
         nativeName: '日本語',
         englishName: 'Japanese'
+    },
+    tr: {
+        code: 'tr',
+        nativeName: 'Türkçe',
+        englishName: 'Turkish'
     }
 } as const;
 

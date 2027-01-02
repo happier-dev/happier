@@ -12,6 +12,7 @@ import { zhHans } from './translations/zh-Hans';
 import { de } from './translations/de';
 import { zhHant } from './translations/zh-Hant';
 import { ja } from './translations/ja';
+import { tr } from './translations/tr';
 
 import {
     auditTranslations,
@@ -81,6 +82,69 @@ const IGNORED_UNTRANSLATED_KEYS = new Set([
     'settingsAppearance.appIcon.names.gold',
 ]);
 const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<string>>> = {
+    // Turkish keeps product names, sample values, and the Git and terminal words Turkish
+    // developers use as they are (commit, push, worktree), plus true cognates (Model, Plan, Platform).
+    tr: new Set([
+        'automations.form.schedule.cronTitle',
+        'common.commit',
+        'bugReports.composer.environment.platformLabel',
+        'subAgentGuidance.ruleEditor.exampleToolCalls.placeholder',
+        'settings.terminal',
+        'settings.mcpServersEditorStdio',
+        'settings.mcpServersDetectedDirectoryPlaceholder',
+        'settings.mcpServersPreviewDirectoryPlaceholder',
+        'connectedServices.serviceNames.openaiCodex',
+        'connectedServices.serviceNames.gemini',
+        'connectedServices.detail.prompts.apiKeyPlaceholder',
+        'connectedServices.detail.prompts.setupTokenTitle',
+        'connectedServices.detail.prompts.setupTokenPlaceholder',
+        'settingsPets.previewTitle',
+        'settingsProviders.runtimeSwitchAcpSetSessionMode',
+        'settingsProviders.plugins.cursor.sections.cli.title',
+        'settingsProviders.plugins.codex.fields.codexBackendMode.options.appServer.title',
+        'settingsAppearance.loadingIndicatorOptions.radar',
+        'settingsAppearance.loadingIndicatorOptions.hRadar',
+        'settingsAppearance.loadingIndicatorSpeedOptions.normal',
+        'session.planOutput.title',
+        'agentInput.permissionMode.badgePlan',
+        'agentInput.codexPermissionMode.badgePlan',
+        'agentInput.mode.plan',
+        'tools.subAgentRunView.planTitle',
+        'settingsActions.spawnPolicy.permissionCeiling.options.plan.title',
+        'newSession.sessionType.worktree',
+        'workspacePresentation.checkoutKinds.git_worktree',
+        'tools.structuredResult.stdout',
+        'tools.structuredResult.stderr',
+        'tools.names.terminal',
+        'files.commitDetails.commitLabel',
+        'files.commitMessageEditor.commit',
+        'files.sourceControlOperations.actions.fetch',
+        'files.sourceControlOperations.actions.pull',
+        'files.sourceControlOperations.actions.push',
+        'files.sourceControlOperations.update.branchIntegration.merge',
+        'files.sourceControlOperations.update.branchIntegration.rebase',
+        'files.sourceControlOperations.update.pullRequests.title',
+        'settingsActions.spawnPolicy.toggles.allowModelOverride.title',
+        'settingsActions.spawnPolicy.permissionCeiling.options.yolo.title',
+        'settingsSession.sessionList.headerIdentityDisplayAvatarTitle',
+        'settingsSession.replayResume.summaryRunner.modelTitle',
+        'settingsVoice.byo.realtime.modelPicker.title',
+        'settingsVoice.local.googleCloudTts.provider.title',
+        'settingsVoice.local.googleCloudTts.provider.detail',
+        'settingsVoice.local.googleGeminiStt.provider.detail',
+        'terminalEmbedded.quickKeys.esc',
+        'terminalEmbedded.quickKeys.tab',
+        'terminalEmbedded.quickKeys.ctrlC',
+        'terminalEmbedded.quickKeys.ctrlD',
+        'terminalEmbedded.quickKeys.enter',
+        'machine.cliPath.title',
+        'machine.platform',
+        'message.runtimeConfigOutcomeKeyModel',
+        'profiles.model',
+        'profiles.aiBackend.claudeSubtitle',
+        'profiles.aiBackend.codexSubtitle',
+        'profiles.aiBackend.opencodeSubtitle',
+    ]),
     es: new Set([
         'automations.form.schedule.manualTitle',
         'settingsSession.sessionList.headerIdentityDisplayAvatarTitle',
@@ -909,6 +973,15 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         // +2: "Orange" and "Indigo" are the German colour names (sessionsList.appearance.colors).
         'sessionsList.': 3,
     },
+    tr: {
+        'settingsAppearance.themeProfiles.': 19,
+        'settingsKeyboard.': 1,
+        'settingsSession.sessionCreation.': 0,
+        'settingsSession.promptPersonalization.': 0,
+        'commandPalette.commands.': 0,
+        'releaseNotes.onboardingShowcase.': 0,
+        'sessionsList.': 0,
+    },
 };
 
 // This test is a drift-stopper: it fails if we introduce any *new* untranslated English strings outside
@@ -964,6 +1037,7 @@ describe('i18n integrity', () => {
             { code: 'zh-Hans', root: zhHans },
             { code: 'zh-Hant', root: zhHant },
             { code: 'ja', root: ja },
+            { code: 'tr', root: tr },
         ];
         const report = auditTranslations({
             en,
