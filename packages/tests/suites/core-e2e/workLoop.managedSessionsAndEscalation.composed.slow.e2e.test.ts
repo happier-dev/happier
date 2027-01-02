@@ -25,7 +25,7 @@ import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databa
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 const nativeTurnWaitMs = 60_000;
@@ -117,7 +117,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(parentControl))?.invocationId;
     if (typeof parentProcess !== 'string') throw new Error('Parent control turn did not identify its provider process');
     checkpoint = 'observe the completed Parent control Turn';
-    await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.latestTurnStatus === 'completed',
+    await waitForApi(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.latestTurnStatus === 'completed',
       { context: 'Parent control turn commits', timeoutMs: nativeTurnWaitMs });
     checkpoint = 'observe the Parent control Ready';
     expect((await webhook.nextPayload()).payload).toMatchObject({ topic: 'ready', navigation: { sessionId: parentSessionId } });
@@ -188,7 +188,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     const q1RequestId = q1Raised.requestId;
 
     checkpoint = 'Scenario A: Child source turn ends as waiting with the exact question';
-    await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId)).latestTurnStatus === 'waiting',
+    await waitForApi(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId)).latestTurnStatus === 'waiting',
       { context: 'Claude yields the asking turn', timeoutMs: nativeTurnWaitMs });
     const waitingChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
     const sourceTurnId = waitingChild.sessionBefore.latestTurnId;
@@ -218,7 +218,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       text => text.includes(q1RequestId) || text.includes(q1Prompt),
       { invocationId: parentProcess, timeoutMs: nativeTurnWaitMs },
     );
-    await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.latestTurnStatus === 'completed',
+    await waitForApi(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.latestTurnStatus === 'completed',
       { context: 'Parent processes the Child question wake', timeoutMs: nativeTurnWaitMs });
 
     // Consume the ready webhook from Parent's own Q1-woken turn and verify ZERO Child alerts reached the human.
@@ -266,13 +266,13 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       text => text.includes(q1RequestId) && text.includes(q1AnswerValue),
       { invocationId: childProcess, timeoutMs: nativeTurnWaitMs },
     );
-    await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId))?.latestTurnStatus === 'completed',
+    await waitForApi(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId))?.latestTurnStatus === 'completed',
       { context: 'Child completes its resumed turn after Parent answer', timeoutMs: nativeTurnWaitMs });
     const answeredChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
     expect(answeredChild.sessionBefore.latestTurnId).not.toBe(sourceTurnId);
     expect(answeredChild.agentState).not.toHaveProperty(['requests', q1RequestId]);
     // Wait for Follow to deliver Child's resumed-turn finish to Parent and for Parent to settle before Scenario B.
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const parentStdins = (await readFakeClaudeLogEvents(vendorLog)).filter(
         event => event.type === 'sdk_stdin' && event.invocationId === parentProcess,
       ).length;
@@ -311,7 +311,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     await waitForFakeClaudeUserText(vendorLog, text => text.includes(childTaskB), {
       invocationId: childProcess, timeoutMs: nativeTurnWaitMs,
     });
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const child = await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId);
       return child.latestTurnId !== childBeforeB.latestTurnId && child.latestTurnStatus === 'completed';
     }, { context: 'Child completes Scenario B work turn', timeoutMs: nativeTurnWaitMs });
@@ -324,7 +324,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       return parentStdins.length > parentStdinsBeforeB;
     }, { context: 'Follow wakes live Parent after Child finishes', timeoutMs: nativeTurnWaitMs });
 
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const parent = await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId);
       return parent.latestTurnId !== parentBeforeB.latestTurnId && parent.latestTurnStatus === 'completed';
     }, { context: 'Parent completes its Follow-woken turn', timeoutMs: nativeTurnWaitMs });
@@ -377,7 +377,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       text => text.includes(q2RequestId) || text.includes(q2Prompt),
       { invocationId: parentProcess, timeoutMs: nativeTurnWaitMs },
     );
-    await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.latestTurnStatus === 'completed',
+    await waitForApi(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.latestTurnStatus === 'completed',
       { context: 'Parent completes its Q2 wake turn before going offline', timeoutMs: nativeTurnWaitMs });
     // Consume Parent's ready alert from Q2 wake; verify no human user_action_request was sent yet.
     const preOfflineAlerts = [
@@ -396,7 +396,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
 
     checkpoint = 'Scenario C: stop Parent Session so it goes offline';
     await executeControl('session.stop', { sessionId: parentSessionId });
-    await waitFor(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.active === false,
+    await waitForApi(async () => (await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId))?.active === false,
       { context: 'Parent Session transitions to offline (active=false)', timeoutMs: nativeTurnWaitMs });
 
     checkpoint = 'Scenario C: verify pending Q2 escalates to human webhook (user_action_request)';
@@ -475,7 +475,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     await waitForFakeClaudeUserText(vendorLog, text => text.includes(childReadyTask), {
       invocationId: childProcess, timeoutMs: nativeTurnWaitMs,
     });
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const child = await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId);
       return child.latestTurnId !== q2SourceTurnId && child.latestTurnStatus === 'completed';
     }, { context: 'Child completes the later turn without answering Q2', timeoutMs: nativeTurnWaitMs });
@@ -516,7 +516,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       text => text.includes(q2RequestId) && text.includes(q2AnswerValue),
       { invocationId: childProcess, timeoutMs: nativeTurnWaitMs },
     );
-    await waitFor(async () => {
+    await waitForApi(async () => {
       const child = await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId);
       return child.latestTurnId !== childBeforeC2TurnId && child.latestTurnStatus === 'completed';
     }, { context: 'Child completes its resumed turn while Parent is offline', timeoutMs: nativeTurnWaitMs });
@@ -531,7 +531,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     let readySeq: number | undefined;
     let lastReadyProjection: unknown;
     try {
-      await waitFor(async () => {
+      await waitForApi(async () => {
         const current = await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId);
         lastReadyProjection = {
           turn: current.latestTurnStatus, isAnswerTurn: current.latestTurnId === settledChild.latestTurnId,
