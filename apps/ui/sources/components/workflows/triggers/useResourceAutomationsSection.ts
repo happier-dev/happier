@@ -254,7 +254,7 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, optio
         loadNextRequiredPage?.();
     }, [loadNextRequiredPage]);
     return {
-        selectedRows, status: read.status, isComplete: read.attachedPage?.nextCursor === null,
+        selectedRows, status: read.status, hasReadPage: read.attachedPage !== undefined, isComplete: read.attachedPage?.nextCursor === null,
         ...(demanded && read.status === 'failed' && read.retryable !== false ? { retry: read.retry } : {}),
         ...(loadMore ? { loadMore } : {}),
     };

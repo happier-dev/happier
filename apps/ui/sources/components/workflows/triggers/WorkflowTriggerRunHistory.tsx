@@ -125,11 +125,16 @@ function WebhookHistoryGapNotice({ notice, input, accountLifetime, rereadAutomat
         actions={notice.action ? [recovery, notice.action] : [recovery]} />;
 }
 
+/** A linked Run that ended although a step failed says so in the Run lists' own words; how its event was admitted stays as it is. */
+function formatFailedStepsOutcome(entry: AutomationTriggerDispositionEntryV1, run: WorkflowRunSummaryV1 | undefined): string | undefined {
+    return (entry.disposition === 'admitted_ran' || (entry.disposition === 'no_matching_event' && entry.reasonCode !== 'bot_paused'))
+        && run?.hasFailedSteps && workflowRunEndShowsFailedSteps(run.state) ? formatWorkflowRunStateLabel(run) : undefined;
+}
+
 function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run: WorkflowRunSummaryV1 | undefined, machineLabel?: string): string | undefined {
     if (entry.disposition !== 'no_matching_event') return undefined;
     // A paused Bot's event matched; its reason belongs to the Run, not to a Workflow's own skip outcomes.
     if (entry.reasonCode === 'bot_paused') return formatQuietSkippedRunRowSubtitle({ skippedReason: entry.reasonCode });
-    if (run?.hasFailedSteps && workflowRunEndShowsFailedSteps(run.state)) return formatWorkflowRunStateLabel(run);
     const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
     // An event that met an open Run starts none, so it has no Run to name.
     if (reason.success && (entry.runId || reason.data === 'overlap_coalesced')) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data,
@@ -178,7 +183,7 @@ type DispositionChainStep = Readonly<{
  * recorded. The step it stopped at says why; the steps after it were never reached.
  */
 function buildDispositionChain(
-    entry: AutomationTriggerDispositionEntryV1, retriesObservation: boolean, quietOutcome?: string,
+    entry: AutomationTriggerDispositionEntryV1, retriesObservation: boolean, quietOutcome?: string, failedSteps?: string,
 ): readonly DispositionChainStep[] {
     const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached' | 'noComputerReason' | 'watcherErrorReason' | 'sharedKeyLostReason' | 'deployAccessLostReason') =>
         t(`workflows.triggers.activity.history.${key}`);
@@ -186,6 +191,8 @@ function buildDispositionChain(
         key, label: t(CHAIN_STEP_LABEL_KEYS[key]), note, state,
     });
     const notReached = (key: DispositionChainStep['key']) => step(key, copy('notReached'), 'notReached');
+    if (failedSteps) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+        step('decision', copy('admitted'), 'done'), step('effect', failedSteps, 'failed')];
     switch (entry.disposition) {
         case 'source_unavailable': {
             // These gaps stopped the Workflow after the event arrived and matched.
@@ -503,11 +510,11 @@ function chainStepInk(theme: ReturnType<typeof useUnistyles>['theme'], state: Di
 
 /** The Source → Match → Decision → Effect chain of one opened disposition row. */
 function DispositionChain(props: Readonly<{
-    entry: AutomationTriggerDispositionEntryV1; testID: string; retriesObservation: boolean; quietOutcome?: string;
+    entry: AutomationTriggerDispositionEntryV1; testID: string; retriesObservation: boolean; quietOutcome?: string; failedSteps?: string;
 }>) {
     const { theme } = useUnistyles();
-    const steps = React.useMemo(() => buildDispositionChain(props.entry, props.retriesObservation, props.quietOutcome),
-        [props.entry, props.retriesObservation, props.quietOutcome]);
+    const steps = React.useMemo(() => buildDispositionChain(props.entry, props.retriesObservation, props.quietOutcome, props.failedSteps),
+        [props.entry, props.retriesObservation, props.quietOutcome, props.failedSteps]);
     return (
         <View style={dispositionStyles.chain} testID={props.testID}>
             {steps.map((step) => (
@@ -983,21 +990,22 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                 <View style={dispositionStyles.listSheet}>
                     {filteredDispositions.map((entry, index) => {
                         const linkedSummary = entry.runId ? runSummariesById.get(entry.runId) ?? undefined : undefined;
-                        const quietOutcome = formatQuietDisposition(entry, linkedSummary, linkedSummary?.where?.machineId ? machineNames[linkedSummary.where.machineId] : undefined);
+                        const failedSteps = formatFailedStepsOutcome(entry, linkedSummary);
+                        const quietOutcome = failedSteps ? undefined : formatQuietDisposition(entry, linkedSummary, linkedSummary?.where?.machineId ? machineNames[linkedSummary.where.machineId] : undefined);
                         const cause = linkedSummary?.origin.kind === 'automation' ? linkedSummary.origin.cause : undefined;
                         const eventRef = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
                             ? cause.evidence.eventRef : eventTrigger?.eventRef;
-                        const outcomeTitle = quietOutcome ?? formatTriggerDispositionTitle(entry);
+                        const outcomeTitle = failedSteps ?? quietOutcome ?? formatTriggerDispositionTitle(entry);
                         const excerpt = splitDispositionExcerpt(entry);
                         const timeLabel = entry.observedAt > 0 ? formatMoment(entry.observedAt, nowMs) : null;
-                        const iconColor = entry.disposition === 'failed'
+                        const iconColor = entry.disposition === 'failed' || failedSteps
                             ? theme.colors.state.danger.textForeground
                             : entry.disposition === 'source_unavailable'
                                 ? theme.colors.state.warning.textForeground
                                 : entry.disposition === 'admitted_ran'
                                     ? theme.colors.text.secondary
                                     : theme.colors.text.tertiary;
-                        const outcomeStyle = entry.disposition === 'failed'
+                        const outcomeStyle = entry.disposition === 'failed' || failedSteps
                             ? dispositionStyles.outcomeDanger
                             : entry.disposition === 'source_unavailable'
                                 ? dispositionStyles.outcomeWarning
@@ -1030,7 +1038,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                 >
                                     <View style={dispositionStyles.iconWrap}>
                                         <Icon
-                                            name={getDispositionIcon(entry.disposition)}
+                                            name={failedSteps ? 'warning-circle' : getDispositionIcon(entry.disposition)}
                                             size={16}
                                             color={iconColor}
                                         />
@@ -1038,7 +1046,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
 
                                     {isWide ? (
                                         <View style={dispositionStyles.outcomeColumn}>
-                                            <Text style={outcomeStyle} numberOfLines={1}>
+                                            <Text style={outcomeStyle} numberOfLines={failedSteps ? 2 : 1}>
                                                 {outcomeTitle}
                                             </Text>
                                         </View>
@@ -1046,7 +1054,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
 
                                     <View style={dispositionStyles.bodyColumn}>
                                         {!isWide ? (
-                                            <Text style={outcomeStyle} numberOfLines={1}>
+                                            <Text style={outcomeStyle} numberOfLines={failedSteps ? 2 : 1}>
                                                 {outcomeTitle}
                                             </Text>
                                         ) : null}
@@ -1079,7 +1087,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                 </Pressable>
                                 {open ? (
                                     <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
-                                        <DispositionChain entry={entry} quietOutcome={quietOutcome} retriesObservation={retriesObservation}
+                                        <DispositionChain entry={entry} quietOutcome={quietOutcome} failedSteps={failedSteps} retriesObservation={retriesObservation}
                                             testID={`${rowTestId}-chain`} />
                                         {entry.disposition === 'source_unavailable' && entry.reasonCode === NO_COMPUTER_REASON && read.accountLifetime ? (
                                             <MissedIssueLine automationId={entry.automationId} dispositionId={entry.id}

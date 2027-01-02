@@ -366,7 +366,9 @@ describe('Account trigger HTTP read failure and recovery', () => {
         }
         expect(writes).toBe(0);
     });
-    it.each([true, false])('retries a failed Coming up page with first page previewable: %s', async (enabled) => {
+    it.each(['on', 'off', 'unread'] as const)('retries a failed Coming up read with its first page %s', async (firstPage) => {
+        const enabled = firstPage === 'on';
+        const failingRead = firstPage === 'unread' ? 1 : 2;
         await loadSyncSingletonForTests();
         const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
         const serverId = 'srv_coming-up-page';
@@ -388,9 +390,9 @@ describe('Account trigger HTTP read failure and recovery', () => {
                 const query = init?.body ? JSON.parse(String(init.body)) : {};
                 if (query.subject?.sessionId !== sessionId) return json({ automations: [], nextCursor: null });
                 cursors.push(query.cursor);
-                if (cursors.length === 2) return json({ error: 'temporarily_unavailable' }, 503);
+                if (cursors.length === failingRead) return json({ error: 'temporarily_unavailable' }, 503);
                 return json({ automations: [], skippedNotSharedCount: 0,
-                    attached: query.cursor ? [scheduleRow('second', true)] : [scheduleRow('first', enabled)],
+                    attached: query.cursor ? [scheduleRow('second', true)] : [scheduleRow('first', firstPage !== 'off')],
                     nextCursor: query.cursor ? null : 'next-page' });
             }),
         });
@@ -400,16 +402,21 @@ describe('Account trigger HTTP read failure and recovery', () => {
             <SessionWorkComingUp sessionId={sessionId} serverId={serverId} onOpenAutomations={open} />
         </PluginSurfaceFocusEligibilityProvider>);
         try {
-            await vi.waitFor(() => expect(cursors).toEqual([undefined, 'next-page']));
-            if (enabled) {
-                await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:first')).not.toBeNull());
-                await screen.pressByTestIdAsync('session-work-coming-up:all');
-                expect(open).toHaveBeenCalledOnce();
-            } else {
-                expect(screen.findByTestId('session-work-coming-up:first')).toBeNull();
+            if (firstPage === 'unread') {
+                await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:retry')).not.toBeNull());
                 expect(screen.findByTestId('session-work-coming-up:all')).toBeNull();
+                await screen.pressByTestIdAsync('session-work-coming-up:retry');
+                await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:first')).not.toBeNull());
+                expect(screen.findByTestId('session-work-coming-up:all')).not.toBeNull();
+                return;
             }
+            await vi.waitFor(() => expect(cursors).toEqual([undefined, 'next-page']));
             await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:retry')).not.toBeNull());
+            if (enabled) await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:first')).not.toBeNull());
+            else expect(screen.findByTestId('session-work-coming-up:first')).toBeNull();
+            // The page that was read holds automations, switched off or not: the full list stays one press away.
+            await screen.pressByTestIdAsync('session-work-coming-up:all');
+            expect(open).toHaveBeenCalledOnce();
             await screen.pressByTestIdAsync('session-work-coming-up:retry');
             await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:second')).not.toBeNull());
             expect(cursors).toEqual([undefined, 'next-page', 'next-page']);

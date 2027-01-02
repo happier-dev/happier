@@ -1380,6 +1380,43 @@ it('says that a step failed in a Run that found nothing to do', async () => {
   expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.skippedNothingToDo'));
 });
 
+it.each([390, 1200])('says at width %s that a step failed in a Run that finished, without another read', async width => {
+  const origin = { kind: 'automation' as const, automationId: 'hourly' };
+  const mixed = createWorkflowRunSummaryFixture({ id: 'run-mixed', ownerAccountId: 'account-a', state: 'succeeded', hasFailedSteps: true, origin });
+  const plain = createWorkflowRunSummaryFixture({ id: 'run-plain', ownerAccountId: 'account-a', state: 'succeeded', origin });
+  // The third Run is outside the page that was read: nothing is known about its steps.
+  answerDispositions(['mixed', 'plain', 'unavailable'].map((id, index) => ({
+    v: 1, id, triggerId, automationId: 'hourly', disposition: 'admitted_ran',
+    observedAt: 10_000 - index, runId: `run-${id}`, contentLocked: true,
+  })), [mixed, plain]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const texts = (testID: string) => screen.findByTestId(testID)!
+    .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
+    .map(node => node.props.children as string);
+  const row = (id: string) => `session-work-trigger-history:hourly-disposition:${id}`;
+  await waitForHomeGovernance(() => expect(screen.findByTestId(row('mixed'))).not.toBeNull());
+  await act(async () => screen.findHostByTestId('session-work-trigger-history:hourly')!.props.onLayout({
+    nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } } }));
+
+  const failedSteps = t('workflows.runState.completed_with_failures');
+  const ran = t('workflows.triggers.activity.history.admittedRan');
+  expect(texts(row('mixed')).filter(text => text === failedSteps)).toHaveLength(1);
+  expect(texts(row('mixed'))).not.toContain(ran);
+  for (const id of ['plain', 'unavailable']) {
+    expect(texts(row(id))).toContain(ran);
+    expect(texts(row(id))).not.toContain(failedSteps);
+  }
+  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' })]);
+
+  // The event was admitted and its Run finished: it stays among the ones that ran, and the chain names the effect.
+  await screen.pressByTestIdAsync('session-work-trigger-history:hourly-disposition-filter:ran');
+  await screen.pressByTestIdAsync(`${row('mixed')}-toggle`);
+  const chain = texts(`${row('mixed')}-chain`);
+  expect(chain).toContain(t('workflows.triggers.activity.history.admitted'));
+  expect(chain).toContain(failedSteps);
+  expect(chain).not.toContain(t('workflows.triggers.activity.history.ran'));
+});
+
 it('presents quiet Run dispositions even when private event content is locked', async () => {
   const reasons = ['unchanged', 'stale', 'abstain'] as const;
   answerDispositions(reasons.map(reason => ({

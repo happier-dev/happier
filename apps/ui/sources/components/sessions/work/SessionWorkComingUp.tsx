@@ -60,7 +60,7 @@ function SessionWorkComingUpContent(
     () => ({ kind: 'session' as const, serverId: props.homeId, sessionId }),
     [props.homeId, sessionId],
   );
-  const { selectedRows, isComplete, loadMore, retry } = useResourceAutomationPreview(subject);
+  const { selectedRows, hasReadPage, isComplete, loadMore, retry } = useResourceAutomationPreview(subject);
   const preview = React.useMemo(
     () => projectComingUp(selectedRows),
     [selectedRows],
@@ -121,7 +121,8 @@ function SessionWorkComingUpContent(
           }
         />
       ))}
-      {hasRows && (
+      {/* A page read before the failure can hold only automations no row previews: the full list still opens. */}
+      {(hasRows || hasReadPage) && (
         <Item
           testID="session-work-coming-up:all"
           icon={
