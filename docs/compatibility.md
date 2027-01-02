@@ -740,6 +740,8 @@ This replaces the schedule-only field in 0.3 development snapshots. Earlier deve
 that field need no migration. A locator-repair rerun carries the digests returned by its conditional
 writes. Load App and daemon together for the updated accepted source and repair request.
 
+An earlier 0.3 computer refuses a locator-repair Start carrying `locatorRepair` after the file is saved. Update the App and computer together.
+
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
 requester's own rules add. Their device applies the rules, as their own Machine would. The files of
 skills from the requester's own library travel from there in the Session's `startSkills` grant.

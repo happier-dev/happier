@@ -710,6 +710,8 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   { mode: 'plain', scenario: 'unreadable_child' }, { mode: 'plain', scenario: 'second_saved_control' },
   { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'plain', scenario: 'repository_input_consent' },
   { mode: 'plain', scenario: 'repository_unapproved_before_accept' }, { mode: 'plain', scenario: 'repository_grant_unavailable' },
+  { mode: 'plain', scenario: 'repository_proof_failed_run_unavailable' },
+  { mode: 'plain', scenario: 'repository_proof_search_unavailable' },
   { mode: 'plain', scenario: 'repository_repair_of_repeat' },
   { mode: 'plain', scenario: 'repository_repair_of_repair' },
   { mode: 'plain', scenario: 'repository_relay_unrelated_yaml_edit' },
@@ -737,7 +739,10 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const secondControl = scenario === 'second_saved_control' || scenario === 'second_repository_control';
   const alternateCaller = scenario.startsWith('repository_relay_');
   const secondRepair = scenario === 'repository_repair_of_repair';
-  const repositoryInputConsent = alternateCaller || secondRepair || scenario === 'repository_repair_of_repeat' || scenario === 'repository_input_consent' || scenario === 'repository_edited_before_accept'
+  const searchId = workflowLocatorRepairSearchRunIdV1(runId);
+  const proofReadFailure = scenario === 'repository_proof_failed_run_unavailable' ? { runId, code: 'waiting_for_keys' }
+    : scenario === 'repository_proof_search_unavailable' ? { runId: searchId, code: 'storage_unavailable' } : undefined;
+  const repositoryInputConsent = proofReadFailure !== undefined || alternateCaller || secondRepair || scenario === 'repository_repair_of_repeat' || scenario === 'repository_input_consent' || scenario === 'repository_edited_before_accept'
     || scenario === 'repository_edited_after_write' || scenario === 'repository_other_requester' || scenario === 'repository_agent_accept'
     || scenario === 'repository_unapproved_before_accept' || scenario === 'repository_grant_unavailable';
   const repository = repositoryInputConsent || scenario === 'repository_accept' || scenario === 'token_repository' || scenario === 'second_repository_control';
@@ -768,7 +773,6 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     || scenario === 'suite_engine' || scenario === 'child_engine' || unreadableChild || sharedSetup;
   const grouped = hasChild || duplicateLeaf || secondControl;
   const requestId = 'repair-search-request';
-  const searchId = workflowLocatorRepairSearchRunIdV1(runId);
   const occurrences = reboundWithSetup ? [occurrence, childOccurrence] : childOnly ? [childOccurrence] : sharedSetup ? [occurrence] : grouped ? [occurrence, childOccurrence] : [occurrence];
   const oldLocator = 'role=button[name="Save filter"]';
   const newLocator = 'role=button[name="Keep filter"]';
@@ -983,10 +987,15 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   let secondSearchProgress: ReturnType<typeof recordProgress> | undefined;
   const rowsFor = (id: string) => id === runId ? originalRows() : secondRows;
   let rerunId: string | undefined;
+  let proofReadFailed = false;
   let admittedRerun = false;
   let racedChild = false;
   const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
     if (operation.operation === 'get') {
+      if (rerunId && proofReadFailure?.runId === operation.runId) {
+        proofReadFailed = true;
+        throw Object.assign(new Error(proofReadFailure.code), { code: proofReadFailure.code });
+      }
       const snapshot = snapshots.get(operation.runId);
       if (snapshot) return snapshot;
       throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
@@ -1440,6 +1449,16 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     return;
   }
   const result = await accept();
+  if (proofReadFailure) {
+    expect(proofReadFailed).toBe(true);
+    expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }], rerun: { admission: 'created' } } });
+    const repaired = acceptedRun(rerunId!);
+    expect(repaired.inputs).toEqual({ app_url: startingAddress, step_2_operand: 'paid' });
+    expect(trustedDigest).toBe(repairedDigest);
+    expect(openConsent(repaired)).toEqual([]);
+    expect(openConsent(repaired, 'select-status')).toEqual([]);
+    return;
+  }
   if (alternateCaller) {
     expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }] } });
     return;

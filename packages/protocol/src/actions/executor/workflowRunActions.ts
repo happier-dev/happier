@@ -6156,11 +6156,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const previousYaml = await readWorkflowYamlLocatorTokenV1(yaml, definition, target.leafId, reference.previousLocatorYaml);
       if (previousYaml !== null && computeSha256HexDigest(previousYaml) === accepted.source.digest
         && await editWorkflowYamlLocatorsV1(previousYaml, accepted.authoredDefinition, definition, [target.leafId]) === yaml) return prior;
-    } catch (error) {
+    } catch {
       // Unavailable proof leaves Start's ordinary repair consent in place.
       context.signal?.throwIfAborted();
-      if (!isNotFound(error) && !['content_unavailable', 'run_access_denied', 'invalid_input'].includes(
-        projectActionFailureCauseV1(error, WORKFLOW_RUN_START_ACTION_ID_V1, { allowUnknownErrorCode: true }).errorCode ?? '')) throw error;
     }
   }
 
