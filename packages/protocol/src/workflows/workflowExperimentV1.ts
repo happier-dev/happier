@@ -22,7 +22,7 @@ import type { WorkflowInvocationBindingRowV1 } from './workflowInvocationStructu
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowRevisionAddressedReadingV1 } from './workflowReadingV1.js';
 
 import {
-  isVersionedArtifact, readVersionedArtifactReportV1, WorkerKeptArtifactAddressV1Schema,
+  isVersionedArtifact, readVersionedArtifactReportV1, WorkerKeptArtifactAddressV1Schema, type SessionUpdatePostInputV1,
 } from '../sessions/relations/workerUpdateV1.js';
 
 type InvocationAddress = z.infer<typeof WorkflowAcceptedInvocationAddressV1Schema>;
@@ -231,6 +231,31 @@ export const WorkflowExperimentPicturesV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type WorkflowExperimentPicturesV1 = z.infer<typeof WorkflowExperimentPicturesV1Schema>;
 
+const buildPictureFile = lazyZodSchema(() => z.strictObject({
+  path: z.string().check(z.minLength(1)), width: positive, height: positive,
+}));
+const buildPictureFiles = lazyZodSchema(() => z.strictObject({ before: buildPictureFile, after: buildPictureFile }));
+
+function readBuildPictures(value: unknown, deliverables: SessionUpdatePostInputV1['deliverables']): WorkflowExperimentPicturesV1 | undefined {
+  const pair = WorkflowExperimentPicturesV1Schema.safeParse(value).data;
+  if (pair) {
+    return [pair.before, pair.after].every(({ address }) => deliverables?.some(item =>
+      isVersionedArtifact(item) && !item.notKept && item.artifactId === address.artifactId && item.bodyVersion === address.bodyVersion))
+      ? pair : undefined;
+  }
+  const files = buildPictureFiles.safeParse(value).data;
+  if (!files || files.before.path === files.after.path) return;
+  const artifacts = deliverables?.filter(isVersionedArtifact);
+  const kept = ({ path, width, height }: z.infer<typeof buildPictureFile>) => {
+    if (deliverables?.some(item => item.kind === 'workspace_file' && item.path === path)) return;
+    const item = artifacts?.find(item => !item.notKept && item.sourcePath === path);
+    if (item) return { address: { artifactId: item.artifactId, bodyVersion: item.bodyVersion }, width, height };
+  };
+  const before = kept(files.before);
+  const after = kept(files.after);
+  if (before && after) return { before, after };
+}
+
 function readBuildReturn(row: ExperimentInvocation['row'] | undefined) {
   if (row?.progress.blockKind !== 'step' || row.index.lifecycle !== 'completed') return;
   const { blockId, scope: [trial, ...rest] } = row.progress.invocationPath;
@@ -242,11 +267,7 @@ function readBuildReturn(row: ExperimentInvocation['row'] | undefined) {
   const result = build.safeParse(row.progress.result).data;
   const report = readVersionedArtifactReportV1(result?.report);
   if (!report) return;
-  const pair = WorkflowExperimentPicturesV1Schema.safeParse(result?.pictures).data;
-  const pictures = pair && [pair.before, pair.after].every(({ address }) => report.deliverables?.some(item =>
-    isVersionedArtifact(item) && !item.notKept && item.artifactId === address.artifactId && item.bodyVersion === address.bodyVersion))
-    ? pair : undefined;
-  return { report, pictures };
+  return { report, pictures: readBuildPictures(result?.pictures, report.deliverables) };
 }
 
 function invocationAddress({ runId, id, attempt }: ExperimentInvocation['row']['index']): InvocationAddress {

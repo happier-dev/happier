@@ -52,7 +52,7 @@ type OpenPublication = (input: Pick<StepReportInput, 'runId' | 'recordId' | 'dir
   signal?: AbortSignal) => Promise<Publication>;
 
 export type PrepareWorkflowStepReport = (input: StepReportInput) => Readonly<
-  { result: WorkflowJsonValue } | { wait: () => Promise<string>; storeText: (text: string) => WorkflowJsonValue }
+  { result: WorkflowJsonValue } | { wait: () => Promise<WorkflowJsonValue> }
 >;
 
 const sourceOnAnotherComputer = 'artifact_return_source_remote';
@@ -273,45 +273,61 @@ export function createDeclaredWorkflowStepReportPublication(input: Readonly<{
 
 export function createWorkflowStepReportPreparation(openPublication: OpenPublication, keepDeclaredReport?: KeepDeclaredStepReport): PrepareWorkflowStepReport {
   return ({ step, result, runId, recordId, sessionId, directory, origin, signal, recordReportOutcome }) => {
-    if (step.decisionMode !== undefined || step.result.kind !== 'text') return { result };
+    if (step.decisionMode !== undefined) return { result };
     const { value, consumedImageCount } = readWorkflowStepResult(step, result);
-    if (typeof value !== 'string') return { result };
+    const storeResult = (answer: WorkflowJsonValue) => storeWorkflowStepResult(step, answer, consumedImageCount);
+    if (step.result.kind === 'json' && sessionId && directory && isWorkflowJsonObject(value) && isWorkflowJsonObject(value.report)) {
+      const authoredReport = value.report;
+      const report = SessionUpdatePostInputV1Schema.safeParse(authoredReport).data;
+      const deliverables = report?.deliverables;
+      const files = deliverables?.filter(item => item.kind === 'workspace_file');
+      if (!report || !deliverables || !files?.length || !workerDeliverablesBelongToSessionV1(files, sessionId)) return { result };
+      return { wait: async () => {
+        // Other references are still returned by the final report if selected.
+        const kept = await settleReport({ summary: report.summary, deliverables: files }, { runId, recordId, sessionId, origin, signal },
+          () => openPublication({ sessionId, runId, recordId, directory, origin }, signal));
+        const references = (kept.report.deliverables ?? []).values();
+        return storeResult({ ...value, report: { ...authoredReport, deliverables: deliverables.map(item =>
+          item.kind === 'workspace_file' ? references.next().value ?? item : item) } });
+      } };
+    }
+    if (step.result.kind !== 'text' || typeof value !== 'string') return { result };
     const answer = readWorkerReportTextV1(value);
-    const storeText = (text: string) => storeWorkflowStepResult(step, text, consumedImageCount);
     if (step.reportFile) {
       if (!keepDeclaredReport) return { result };
       const summary = answer && 'report' in answer ? answer.report.summary : value;
-      return { storeText, wait: () => keepDeclaredReport({ step, result, runId, recordId, sessionId, directory, origin, signal,
-        recordReportOutcome }, summary) };
+      return { wait: async () => storeResult(await keepDeclaredReport({ step, result, runId, recordId, sessionId, directory, origin, signal,
+        recordReportOutcome }, summary)) };
     }
     if (!sessionId || !answer) return { result };
     if ('rejected' in answer) {
       const text = renderIncompleteReport(answer.rejected);
-      return { result: text === undefined ? result : storeText(text) };
+      return { result: text === undefined ? result : storeResult(text) };
     }
     const { report } = answer;
-    if (!reportHasFilesToKeep(report.deliverables)) return { result: storeText(renderReport(report)) };
+    if (!reportHasFilesToKeep(report.deliverables)) return { result: storeResult(renderReport(report)) };
     if (!workerDeliverablesBelongToSessionV1(report.deliverables, sessionId)) {
-      return { result: storeText(renderReport(report, { failureCode: 'permission_denied' })) };
+      return { result: storeResult(renderReport(report, { failureCode: 'permission_denied' })) };
     }
     if (!directory && !report.deliverables.some(isReturnedItemReferenceV1)) {
-      return { result: storeText(renderReport(report, { failureCode: 'requester_account_context_unavailable' })) };
+      return { result: storeResult(renderReport(report, { failureCode: 'requester_account_context_unavailable' })) };
     }
 
-    return { storeText, wait: async () => {
+    return { wait: async () => {
       const kept = await settleReport(report, { runId, recordId, sessionId, origin, signal },
         () => openPublication({ sessionId, runId, recordId, directory, origin }, signal));
-      return directory ? renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles })
-        : renderReport(report, { failureCode: 'requester_account_context_unavailable' });
+      return storeResult(directory ? renderReport(kept.report, { unconfirmedFiles: kept.unconfirmedFiles })
+        : renderReport(report, { failureCode: 'requester_account_context_unavailable' }));
     } };
   };
 }
 
-export function createWorkflowStepReportSettlement(openPublication: OpenPublication, keepDeclaredReport?: KeepDeclaredStepReport) {
+export function createWorkflowStepReportSettlement(openPublication: OpenPublication, keepDeclaredReport?: KeepDeclaredStepReport):
+  (input: StepReportInput) => Promise<WorkflowJsonValue> {
   const prepare = createWorkflowStepReportPreparation(openPublication, keepDeclaredReport);
   return async (input: StepReportInput): Promise<WorkflowJsonValue> => {
     const report = prepare(input);
-    return 'wait' in report ? report.storeText(await report.wait()) : report.result;
+    return 'wait' in report ? report.wait() : report.result;
   };
 }
 

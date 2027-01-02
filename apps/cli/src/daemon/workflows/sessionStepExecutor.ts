@@ -1650,11 +1650,17 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         },
       } : params.reviewVerification;
     // Keep commands intact and add report instructions only to the provider input.
-    const reportInstruction = params.step.result?.kind === 'text' && params.step.decisionMode === undefined
-      && !review && !reviewVerification
-      && parseSpecialCommand(text).type === null && !text.trimStart().startsWith('/')
-      ? buildWorkflowStepReportInstruction(conversation.sessionId)
-      : undefined;
+    const answer = params.step.result;
+    let reportInstruction: string | undefined;
+    if (params.step.decisionMode === undefined && !review && !reviewVerification
+      && parseSpecialCommand(text).type === null && !text.trimStart().startsWith('/')) {
+      if (answer?.kind === 'text') {
+        reportInstruction = buildWorkflowStepReportInstruction(conversation.sessionId);
+      } else if (answer?.kind === 'json' && isWorkflowJsonObject(answer.schema)
+        && isWorkflowJsonObject(answer.schema.properties) && Object.hasOwn(answer.schema.properties, 'report')) {
+        reportInstruction = `For workspace_file entries in report.deliverables, use sessionId ${JSON.stringify(conversation.sessionId)}.`;
+      }
+    }
     const displayText = params.input.displayText ?? (reportInstruction ? text : undefined);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,

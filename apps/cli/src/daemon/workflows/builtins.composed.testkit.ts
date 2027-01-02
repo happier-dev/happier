@@ -9,15 +9,17 @@ import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './wo
 import axios from 'axios';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createKeepingArtifactHome, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountSealCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
-import { createWorkflowFinalActionReportSettlement } from './workflowStepReports';
+import { createWorkflowFinalActionReportSettlement, createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from './workflowStepReports';
 import { z } from 'zod';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -41,6 +43,8 @@ import type { WaitForSessionInputReplyResult } from '@/session/services/sendSess
 import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
 import { ActionIdSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, buildBackendTargetKeyV2, readBackendTargetRefV2, createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext, type JsonValue, StrictJsonValueSchema, ActionsSettingsV1Schema, type ActionsSettingsV1, type ReviewCommentV1, ResolvedRoleV1Schema } from '@happier-dev/protocol';
 import { type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
@@ -209,6 +213,7 @@ export async function accepted(definition: WorkflowDefinitionV1, evidence: Recor
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 
 type Fixtures = {
+  settleStepResult?: Parameters<typeof createWorkflowCoordinator>[0]['settleStepResult'];
   settleFinalActionReport?: Parameters<typeof createWorkflowCoordinator>[0]['settleFinalActionReport'];
   machineMaterialization?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   readWorkflowManagedDefaults?: import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1').WorkflowMaterializationEffectsV1['readScheduledRoleManagedDefaults'];
@@ -1089,7 +1094,7 @@ export function harness(fixtures: Fixtures = {}) {
     } : store,
     executeStep: createWorkflowStepExecutorDispatcher({ session, detachedRun }),
     settleFinalActionReport: fixtures.settleFinalActionReport,
-    settleStepResult: createWorkflowGoalCheckSettlement(async ({ originSessionId, batch }) => {
+    settleStepResult: fixtures.settleStepResult ?? createWorkflowGoalCheckSettlement(async ({ originSessionId, batch }) => {
       expect(originSessionId).toBe('origin');
       await fixtures.beforeGoalCheckPublish?.(batch);
       const admitted = fixtures.goalCheckTrigger;
@@ -1523,6 +1528,7 @@ export const reopenExperimentRows = {
   experimentReopenRetainedFiles: [
     { target: 'same with a returned file', intent: 'another_round', keepEarlier: false },
     { target: 'same with pictures', intent: 'another_round', keepEarlier: false },
+    { target: 'same with picture files', intent: 'another_round', keepEarlier: false },
     { target: 'same with a confirmed predecessor', intent: 'another_round', keepEarlier: false },
   ],
   experimentReopenKeptChoice: [
@@ -1588,7 +1594,8 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
     const cannotMeasureRetained = target === 'missing commit';
     const withReport = 'keepEarlier' in scenario;
     const keepEarlier = withReport && scenario.keepEarlier;
-    const withPictures = target === 'same with pictures';
+    const withPictureFiles = target === 'same with picture files';
+    const withPictures = withPictureFiles || target === 'same with pictures';
     const pixels = [
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQazwCAAI8AWyGmJYeAAAAAElFTkSuQmCC',
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQkZkGAAEmAM+LNmlQAAAAAElFTkSuQmCC',
@@ -1630,15 +1637,28 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
       foreign: { accountId: 'unrelated' }, sessionId: 'not-the-run-session' });
     const credentials = people.requester.credentials;
     const encryptedCredentials = { ...credentials, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
-    const artifactStore = reportHome && createAccountArtifactStore({ credentials: encryptedCredentials, serverIdentityId: reportHomeId,
-      getAccountEncryptionMode: async () => 'e2ee' });
+    const pictureSessionId = 'c0d0e0f0-0000-4000-8000-000000000001';
+    const reportCredentials = withPictureFiles ? credentials : encryptedCredentials;
+    const mode = withPictureFiles ? 'plain' : 'e2ee';
+    const artifactStore = reportHome && createAccountArtifactStore({ credentials: reportCredentials, serverIdentityId: reportHomeId,
+      getAccountEncryptionMode: async () => mode });
     if (reportHome) {
+      if (withPictureFiles) await updateMachineRegistration(() => ({ machineId: workspace.machineId, accountId }));
       const currentness = await createAccountSealCurrentnessFixture(encryptedCredentials, reportHomeId);
       const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         const { origin, pathname } = new URL(url);
         expect(origin).toBe(reportHomeUrl);
-        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (pathname === '/v1/features' && withPictureFiles) return { status: 200, data: { features: {}, capabilities: {} } };
+        if (pathname.startsWith('/v2/sessions/') && withPictureFiles) {
+          expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+          const id = pathname.split('/').at(-1)!;
+          const session = createSessionRecordFixture({ id, encryptionMode: 'plain',
+            metadata: JSON.stringify({ machineId: workspace.machineId, path: workspace.directory }) });
+          return { status: 200, data: { session } };
+        }
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+        if (pathname === '/v1/account/encryption/currentness') return withPictureFiles
+          ? createAccountEncryptionCurrentnessRequestFixture(credentials)() : { status: 200, data: currentness };
         if (pathname.startsWith('/v1/artifacts/') && config?.headers?.Authorization === `Bearer ${people.foreign.credentials.token}`) {
           return { status: 404, data: { error: 'artifact_not_found' } };
         }
@@ -1649,7 +1669,13 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
         const { origin, pathname } = new URL(url);
         expect(origin).toBe(reportHomeUrl);
         expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-        return reportHome.handle('POST', pathname === ARTIFACT_UPLOAD_PATH_V1 ? '/v1/artifacts' : pathname, body, config);
+        const createsArtifact = pathname === ARTIFACT_UPLOAD_PATH_V1 || pathname === '/v1/artifacts';
+        const response = reportHome.handle('POST', createsArtifact ? '/v1/artifacts' : pathname, body, config);
+        if (withPictureFiles && createsArtifact) {
+          const row = reportHome.rows.get(String(readCarrierMutation(body).id))!;
+          row.encryptionMode = 'plain';
+        }
+        return response;
       });
       onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
     }
@@ -1660,8 +1686,31 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
       resolveProjectKey: async () => 'pricing-project',
     }) : undefined;
     const inReportHome = <T>(fn: () => T) => runWithServerHttpBaseUrl({ serverId: reportHomeId, serverApiUrl: reportHomeUrl }, fn);
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] },
+    } });
+    const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>()
+      .mockRejectedValue(new Error('Keeping the experiment pictures must not create an approval request'));
+    const stepReportSettlement = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+      machineId: workspace.machineId, accountId, credentials: reportCredentials,
+      serverId: reportHomeId, serverIdentityId: reportHomeId, serverHttpBaseUrl: reportHomeUrl,
+    }));
+    if (withPictureFiles) {
+      expect(resolveActionApprovalRouting({
+        actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, spec: getActionSpec(ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1),
+        input: { sessionId: pictureSessionId, path: 'before.png' }, settings: actionsSettings,
+        context: { surface: 'agent', authority: 'account_automation', defaultSessionId: pictureSessionId, callerPermissionMode: 'default' },
+      }).required).toBe(true);
+    }
     const h = harness({
       accountId, noDefaultAgent: true, originalCommittedRevision: today, bypassCommandApprovals: true,
+      ...(withPictureFiles ? { actionsSettings, approvalsCreate, workSessionId: pictureSessionId,
+        settleStepResult: input => inReportHome(() => stepReportSettlement({
+          step: input.step, result: input.result, runId: input.invocation.runId, recordId: input.invocation.recordId,
+          sessionId: input.sessionId, directory: input.execution.workspace.directory, origin: input.execution.origin,
+          signal: input.execution.signal,
+        })),
+      } : {}),
       ...(withSettings ? {
         readWorkflowManagedDefaults: async () => ({
           memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 9 } } },
@@ -1689,13 +1738,22 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
         return { success: true, changedPaths: [] };
       } } : {}),
       settleFinalActionReport: reportSettlement && (input => inReportHome(() => reportSettlement(input))),
-      session: async stepId => {
+      session: async (stepId, _input, step) => {
         const answer = { idea: 'Candidate', change: 'Changed the page',
           lesson: round === 1 ? priorLesson : round === 2 ? secondLesson : 'Next lesson' };
         if (!artifactStore || stepId !== 'build' || (round !== 1 && !withPictures)) return answer;
         if (withPictures) {
           const missingAfter = round === 1 && !firstPictureBuild;
           firstPictureBuild = false;
+          if (withPictureFiles) {
+            const directory = step.workspace.directory;
+            if (!directory) throw new Error('The builder needs its trial workspace');
+            await writeFile(join(directory, 'before.png'), pixels[round - 1]!);
+            if (!missingAfter) await writeFile(join(directory, 'after.png'), pixels[2 - round]!);
+            return { ...answer, report: { summary: 'Pricing page pictures', deliverables: ['before.png', 'after.png'].map(path => ({
+              kind: 'workspace_file', sessionId: pictureSessionId, path,
+            })) }, pictures: { before: { path: 'before.png', width: 1, height: 1 }, after: { path: 'after.png', width: 1, height: 1 } } };
+          }
           return inReportHome(async () => {
             const deliverables: Array<{ kind: 'artifact'; artifactId: string; bodyVersion: number; mime: string }> = [];
             const pictures: Record<string, { address: { artifactId: string; bodyVersion: number }; width: number; height: number }> = {};
@@ -1735,7 +1793,9 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
           if ((cannotMeasureRetained || (moved && nothingKept)) && round > 1 && baseRef === kept) {
             throw Object.assign(new Error('missing fixture commit'), { code: 'ref_unavailable' });
           }
-          return { directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName };
+          const directory = withPictureFiles ? await mkdtemp(join(tmpdir(), 'experiment-pictures-')) : '/repo/worktrees/' + displayName;
+          if (withPictureFiles) onTestFinished(() => rm(directory, { recursive: true, force: true }));
+          return { directory, checkoutRootPath: directory, branchName: displayName };
         },
       },
       machineCommandRun: async (_command, context) => {
@@ -1927,7 +1987,9 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
     }
     if (withPictures) {
       expect(oldView.attempts.find(attempt => attempt.revision === kept)?.pictures).toBeDefined();
-      expect(oldView.attempts.find(attempt => attempt.revision === later)?.pictures).toBeUndefined();
+      const incomplete = oldView.attempts.find(attempt => attempt.revision === later);
+      expect(incomplete).toBeDefined();
+      expect(incomplete?.pictures).toBeUndefined();
       expect(oldView.keptVersion).toMatchObject({ status: 'kept', revision: kept });
     } else if (artifactStore) {
       const expectReturned = async (choice: number, runId: string, revision: string) => {
@@ -2049,12 +2111,14 @@ export const reopenExperimentCase: (scenario: typeof reopenExperimentRows[keyof 
       for (const [pair, [before, after]] of [[oldPair!, pixels], [newPair!, [...pixels].reverse()]] as const) {
         for (const [{ address: { artifactId, bodyVersion }, width, height }, bytes] of [[pair.before, before], [pair.after, after]] as const) {
           expect({ width, height }).toEqual({ width: 1, height: 1 });
+          if (withPictureFiles) expect(bodyVersion).toBe(reportHome?.rows.get(artifactId)?.bodyVersion);
           const reopened = await inReportHome(() => artifactStore.readRevisionContent(artifactId, { bodyVersion }));
           expect(reopened?.bytes).toEqual(bytes);
         }
       }
-      const refused = createAccountArtifactStore({ credentials: { ...encryptedCredentials, token: people.foreign.credentials.token },
-        serverIdentityId: reportHomeId, getAccountEncryptionMode: async () => 'e2ee' });
+      if (withPictureFiles) expect(approvalsCreate).not.toHaveBeenCalled();
+      const refused = createAccountArtifactStore({ credentials: { ...reportCredentials, token: people.foreign.credentials.token },
+        serverIdentityId: reportHomeId, getAccountEncryptionMode: async () => mode });
       const { artifactId, bodyVersion } = oldPair!.before.address;
       await expect(inReportHome(() => refused.readRevisionContent(artifactId, { bodyVersion }))).resolves.toBeNull();
     }

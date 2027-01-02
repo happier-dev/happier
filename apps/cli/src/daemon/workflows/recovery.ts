@@ -90,7 +90,7 @@ export type WorkflowInvocationRecoveryObservation = (
     sessionInputAcceptance?: Readonly<{ acceptedAtMs: number; timeoutMs: number }>;
     workingDeadline?: NonNullable<WorkflowProgressEnvelopeV1['observationDeadline']> }>
   /** `resultHeld`: the approved Action ran and its private result stayed with the person. */
-  | (Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; observedSessionInputLocalId?: string; consumedWorkflowImageCount?: number; usage?: WorkflowUsageV1 }>
+  | (Readonly<{ kind: 'completed'; result: JsonValue; reportSettled?: true; resultHeld?: true; observedSessionInputLocalId?: string; consumedWorkflowImageCount?: number; usage?: WorkflowUsageV1 }>
     & Pick<Extract<WorkflowDetachedExecutionRunObservation, { kind: 'completed' }>, 'refusalNotice'>)
   | Readonly<{ kind: 'skipped'; code?: string; result?: JsonValue; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
@@ -628,7 +628,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const step = resolvedLeafEntry?.ok ? resolvedLeafEntry.value?.leaf : undefined;
     const reviewObservation: WorkflowInvocationRecoveryObservation = stopped
       ? { ...observed, kind: 'cancelled' }
-      : canAdaptCompletion ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
+      : canAdaptCompletion && !(observed.kind === 'completed' && observed.reportSettled)
+        ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
     const mayEnterReview = !isTerminalAutomationRunStateV3(params.run.state) && currentLifecycle !== 'cancel_requested';
     const reviewRequired = classifyWorkflowReviewEntryV1({
       mayEnterReview,
@@ -644,7 +645,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       && observation.code === LOST_ACTION_OPERATION_CODE && hasRetainedWorkflowActionOperation(progress);
     const execution = observation.execution ?? progress.execution;
     let observedResult = 'result' in observation ? observation.result : undefined;
-    if (params.prepareStepReport && observation.kind === 'completed' && step?.kind === 'step'
+    if (params.prepareStepReport && observation.kind === 'completed' && !observation.reportSettled && step?.kind === 'step'
       && execution?.kind === 'session' && progress.review?.resultSource?.kind !== 'published') {
       const accepted = await readAcceptedSnapshot();
       if (!accepted?.testSelection && !(accepted && 'executionSeed' in accepted && accepted.executionSeed)) {
@@ -660,10 +661,10 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
             return result;
           };
           if (options?.onReportPending) {
-            options.onReportPending(async () => ({ ...observation, result: await wait() }));
+            options.onReportPending(async () => ({ ...observation, result: await wait(), reportSettled: true }));
             return null;
           }
-          observedResult = report.storeText(await wait());
+          observedResult = await wait();
         } else {
           observedResult = report.result;
         }

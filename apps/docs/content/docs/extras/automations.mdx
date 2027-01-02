@@ -2066,6 +2066,10 @@ Definitions have four leaf kinds:
 
 - **Agent** sends a prompt and receives a declared text, JSON, or decision result.
   Each step can run in a Session or as a background run.
+  When a Session step's JSON result has a `report` object, Happier keeps each
+  `workspace_file` listed in its `deliverables` when the step finishes, as it does
+  for a text report. Later steps read the kept item, which names the original
+  path as `sourcePath`.
 - **Action** invokes one declared host or plugin Action with typed input bindings.
   An Action that declares execution-run completion waits for those Runs and uses
   its terminal result. In 0.3 development, a step that starts an execution Run
