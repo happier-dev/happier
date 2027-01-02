@@ -655,6 +655,7 @@ describe('exact Workflow recovery observation', () => {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+      if (path.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
       if (path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
         id: 'question', seq: 1, localId, createdAt: 1, updatedAt: 1,
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
