@@ -458,6 +458,7 @@ it('runs the reviewed repository suite for matching GitHub pull request events',
     await waitFor(async () => Boolean((await readDeclaration())?.observationBinding), { context: 'Computer exposes GitHub polling' });
     const declaration = await readDeclaration();
     assert(declaration?.observationBinding && declaration.setupAction);
+    const { observationBinding } = declaration;
     const source = PluginEventAutomationSetupResultV1Schema.parse(result('select fixture repository',
       await person('action.invoke', {
         action: declaration.setupAction.identity, expectedContributorOccurrenceId: declaration.setupAction.occurrenceId,
@@ -468,7 +469,7 @@ it('runs the reviewed repository suite for matching GitHub pull request events',
         workflow, project: executionProject, executionTarget: { kind: 'session' },
         trigger: { kind: 'pluginEvent', enabled: false, eventRef: declaration.event.identity, sourceInstanceId: source.sourceInstanceId,
           sourceContractVersion: source.sourceContractVersion, sourceConfig: source.sourceConfig, displayLabel: source.displayLabel,
-          observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: declaration.observationBinding.materializationRef },
+          observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: observationBinding.materializationRef },
           defaultApprovalProfileId: null, filter: { v: 1, all: [
             { op: 'in', field: '/pullRequest/action', values: actions },
           ] }, maximumObservationAgeMs: null },
