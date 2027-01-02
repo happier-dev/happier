@@ -9,6 +9,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { expectedDeploymentContentOwner } from '../deploymentContentOwner';
 import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
 import { isRestrictedDeploymentCarrierCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -359,6 +360,22 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         assertCurrent,
         listEnvironmentInventory: (input, current) => storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, input, current),
         async readEnvironment(request) {
+            if (request.retainedBuildLog) {
+                // Provider provenance comes from the exact receipt and link. A build log needs no saved Environment definition.
+                const { environment, targetLinks } = await readEnvironmentMetadata(request);
+                if (environment.id !== request.environmentId || !environment.capabilities.read)
+                    return refuse('deployment_access_denied', 'deployment.target.admission.environment_read');
+                const link = targetLinks.find(target => target.id === request.targetLinkId && target.environmentId === environment.id);
+                if (!link) return refuse('target_mismatch', 'deployment.target.admission.link_identity');
+                const expectedOwner = expectedDeploymentContentOwner(request.context, environment.owner);
+                const opened = hasDeploymentArtifactContentV1(link)
+                    ? await open(link.contentArtifactId, request.context, undefined, expectedOwner)
+                    : null;
+                const content = readDeploymentTargetLinkForHost(link, opened, request.context, environment);
+                if (!content.ok) return refuse(content.error, undefined, content.failureCause);
+                return { environment: { ...environment, contentRedacted: true }, content: null,
+                    targetLinks: [{ targetLink: link, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) }] };
+            }
             let metadata: EnvironmentMetadata | undefined;
             const openedLinks = new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof openWithCustodian>>['document']>>();
             const isNeededTargetLink = (

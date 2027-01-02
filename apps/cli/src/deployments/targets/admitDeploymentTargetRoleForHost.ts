@@ -6,7 +6,8 @@ import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerCont
 import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildRoleV1,
     readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
-    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_ROOT_ACTION_ROLES_V1,
+    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1,
+    DEPLOYMENT_ROOT_ACTION_ROLES_V1,
     isDeploymentRootActionRoleAdmittedV1, isDeploymentTargetLinkActionIdV1, deploymentOperationForRootActionV1,
     deploymentTargetDomainRoleForActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -64,7 +65,7 @@ export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRol
     acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
     resolveEnvironmentApprovalScope?: import('@happier-dev/protocol').ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     readEnvironment(request: Readonly<{ environmentId: string; targetLinkId?: string; includeDataTargetLinkContent?: true;
-        context: ActionExecutorContext }>): Promise<Detail & DeploymentTargetRoleEnvironment>;
+        retainedBuildLog?: true; context: ActionExecutorContext }>): Promise<Detail & DeploymentTargetRoleEnvironment>;
     listEnvironmentInventory?(input: import('@happier-dev/protocol/deployments/deploymentActionsV1').DeploymentEnvironmentListInputV1,
         context: ActionExecutorContext): Promise<unknown>;
     readReceipt(request: Readonly<{ environmentId: string; deploymentId: string; context: ActionExecutorContext }>): Promise<DeploymentReceiptDetailV1>;
@@ -100,16 +101,18 @@ export async function readDeploymentTargetEnvironmentForHost<Detail extends Depl
     projectSourceId?: string;
     targetLinkId?: string;
     includeDataTargetLinkContent?: true;
+    retainedBuildLog?: boolean;
     context: ActionExecutorContext;
 }>, host: Pick<DeploymentTargetRoleAdmissionHost<Detail>, 'serverId' | 'readEnvironment'>): Promise<Detail> {
     if (!await isServerProfileHomeIdentity(input.serverId, host.serverId)) return refuse('server_scope_mismatch');
     const detail = await host.readEnvironment({ environmentId: input.environmentId,
         ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}),
-        ...(input.includeDataTargetLinkContent ? { includeDataTargetLinkContent: true } : {}), context: input.context });
+        ...(input.includeDataTargetLinkContent ? { includeDataTargetLinkContent: true } : {}),
+        ...(input.retainedBuildLog ? { retainedBuildLog: true } : {}), context: input.context });
     const environment = detail.environment;
     if (environment.id !== input.environmentId || !await isServerProfileHomeIdentity(environment.serverId, host.serverId)
         || input.projectSourceId !== undefined && environment.projectSourceId !== input.projectSourceId
-        || environment.deletedAtMs !== undefined || !environment.capabilities.read) {
+        || (!input.retainedBuildLog && environment.deletedAtMs !== undefined) || !environment.capabilities.read) {
         return refuse('deployment_access_denied', 'deployment.target.admission.environment_read');
     }
     return detail;
@@ -118,14 +121,14 @@ export async function readDeploymentTargetEnvironmentForHost<Detail extends Depl
 /** The current selected Link and its recorded author remain one host-owned custody decision. */
 export function readCurrentDeploymentTargetLinkForHost(detail: DeploymentTargetRoleEnvironment, targetLinkId: string,
     host: Pick<DeploymentTargetRoleAdmissionHost, 'credentialOwnerAccountId'>,
-    options: Readonly<{ retainedWorkflow?: boolean; retainedProjectCleanup?: boolean }> = {}) {
+    options: Readonly<{ retainedWorkflow?: boolean; retainedProjectCleanup?: boolean; retainedBuildLog?: boolean }> = {}) {
     const selected = detail.targetLinks.find(entry => entry.targetLink.id === targetLinkId);
     const link = selected?.targetLink;
     if (!selected || !link || !selected.content || link.environmentId !== detail.environment.id || link.source.kind !== 'plugin') {
         return refuse('target_mismatch', 'deployment.target.admission.link_identity');
     }
     const detachedProjectCleanup = options.retainedProjectCleanup && link.role === 'data' && link.detachedAtMs !== undefined;
-    if (!detachedProjectCleanup && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)) {
+    if (!options.retainedBuildLog && !detachedProjectCleanup && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)) {
         return refuse('target_mismatch', 'deployment.target.admission.link_identity');
     }
     // A personal credential stays with the person who linked it. A Team credential belongs to the Team: the Home
@@ -440,8 +443,18 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         }
         return refuse('deployment_access_denied', 'deployment.target.admission.environment_read');
     }
+    // The Home can admit this specific historical build log after removal.
+    // The recorded Link and receipt still supply provider and credential custody.
+    const actionBinding = externalActionExecutionAuthorization?.binding;
+    const logAdmission = actionBinding?.deploymentReadAdmission;
+    const retainedBuildLog = !preparation && matched.every(({ binding }) => binding.role === 'logs.build')
+        && actionBinding?.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1
+        && logAdmission?.actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1 && logAdmission.kind === 'build'
+        && logAdmission.environmentId === input.environmentId
+        && 'deploymentId' in input && logAdmission.deploymentId === input.deploymentId
+        && (logAdmission.targetLinkId === undefined || logAdmission.targetLinkId === input.targetLinkId);
     const detail = selectedDetail ?? await readDeploymentTargetEnvironmentForHost({ serverId: input.serverId, environmentId: input.environmentId,
-        ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}), context: request.context }, host);
+        ...(input.targetLinkId ? { targetLinkId: input.targetLinkId } : {}), retainedBuildLog, context: request.context }, host);
     const environment = detail.environment;
     if (mutating && !runCreation && environment.revision !== input.expectedRevision) return refuse('deployment_conflict');
     if (buildsChoice !== undefined && environment.runtimeTargetLinkId !== input.targetLinkId) return refuse('target_mismatch');
@@ -452,6 +465,7 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         const { targetLink: link, content } = selectedLink ?? readCurrentDeploymentTargetLinkForHost(detail, input.targetLinkId, host, {
             retainedWorkflow: preparation && Boolean(retained),
             retainedProjectCleanup: preparation && request.role === 'projects.delete',
+            retainedBuildLog,
         });
         linkOrigin = content.providerResourceOrigin;
         candidates = candidates.filter(({ binding }) => link.role === (isDeploymentTargetRuntimeRoleV1(binding.role) ? 'runtime' : 'data')

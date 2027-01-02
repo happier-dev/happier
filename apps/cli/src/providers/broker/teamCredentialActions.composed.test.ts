@@ -265,13 +265,15 @@ describe('two-Account finite broker Action through the real generic registry and
     { requesterMode: 'plain', actorKind: 'owner', folder: true, relend: true, deleteGrant: 'none' },
     { requesterMode: 'plain', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'original' },
     { requesterMode: 'plain', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'recreated' },
+    { requesterMode: 'plain', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'none', archive: true },
     // Both Accounts are encrypted, and the member only has "Can use" on the owner's computer.
     { requesterMode: 'e2ee', actorKind: 'owner', folder: false, relend: false, deleteGrant: 'none', use: true },
-  ] as const)('checks a brokered Vercel project as a $requesterMode $actorKind (folder=$folder, relend=$relend, Delete grant=$deleteGrant, private GitHub=$privateGithub, Can use=$use)',
+  ] as const)('checks a brokered Vercel project as a $requesterMode $actorKind (folder=$folder, relend=$relend, Delete grant=$deleteGrant, private GitHub=$privateGithub, Can use=$use, archive=$archive)',
     async (testCase) => {
     const { requesterMode, actorKind, folder, relend, deleteGrant } = testCase;
     const privateGithub = 'privateGithub' in testCase;
     const use = 'use' in testCase;
+    const archive = 'archive' in testCase;
     const fixture = await startTeamCredentialActionRuntimeFixture({
       personalShare: false, railwayRole: null, vercelTeam: true, requesterMode, privateGithub, custodianMode: use ? 'e2ee' : 'plain',
     });
@@ -475,6 +477,59 @@ describe('two-Account finite broker Action through the real generic registry and
         phase = 'Confirm the owner Deploy and wait for serving';
         const firstDeployment = await deploy(actor.accountId, owner);
         expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_1');
+        if (archive) {
+          const logInput = { ...target, deploymentId: firstDeployment, kind: 'build' };
+          const readLog = (send: typeof owner) => send(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, logInput);
+          const expectedLog = { ok: true, result: {
+            ok: true, kind: 'build', logs: { kind: 'page', page: { text: 'Built dpl_orders_1\n' } },
+          } };
+          phase = 'Read the original build log before removal';
+          const live = (await readLog(owner)).result;
+          expect(live, JSON.stringify(live)).toMatchObject(expectedLog);
+
+          phase = 'Remove the Environment and keep the Vercel app';
+          const current = (await owner(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, address)).result;
+          if (!current.ok) throw new Error(JSON.stringify(current));
+          const environment = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1].parse(current.result);
+          if (!environment.ok) throw new Error(JSON.stringify(environment));
+          const removed = await fixture.app.inject({
+            method: 'POST', url: `/v1/deployments/environments/${address.environmentId}/delete`,
+            headers: { authorization: `Bearer ${actor.credentials.token}` },
+            payload: { ...address, expectedRevision: environment.environment.revision,
+              requestKey: crypto.randomUUID(), detachKeepRunning: true },
+          });
+          expect(removed.json(), removed.body).toMatchObject({ ok: true, detached: true });
+          expect(fixture.vercelProvider.projectDeleted).toBe(false);
+          expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_1');
+
+          phase = 'Reopen the original build log as the owner';
+          const reopened = (await readLog(owner)).result;
+          expect.soft(reopened, JSON.stringify(reopened)).toMatchObject(expectedLog);
+
+          phase = 'Refuse new work and refuse an outsider the old log';
+          const beforeRefusals = fixture.vercelProvider.requests.length;
+          const outside = await fixture.addOutsideMachineUser(actor.machineId);
+          const denied = (await execute(outside.accountId, actor.machineId, outside.credentials,
+            DEPLOYMENT_LOGS_READ_ACTION_ID_V1, logInput)).result;
+          expect(denied, JSON.stringify(denied)).toMatchObject({ ok: false, effectAttempted: false });
+          const redeploy = (await owner(DEPLOYMENT_DEPLOY_ACTION_ID_V1, { ...deployInput, requestKey: crypto.randomUUID() })).result;
+          expect(redeploy, JSON.stringify(redeploy)).toMatchObject({ ok: false, effectAttempted: false });
+          expect(fixture.vercelProvider.requests.slice(beforeRefusals)).toEqual([]);
+
+          phase = 'Withdraw the Team connection and reopen the same log';
+          expect(await fixture.revokeAudience()).toMatchObject({ ok: true });
+          const withdrawn = (await readLog(owner)).result;
+          expect.soft(withdrawn, JSON.stringify(withdrawn)).toMatchObject({ ok: false, errorCode: 'resource_forbidden' });
+          expect(fixture.vercelProvider.requests.slice(beforeRefusals)).toEqual([]);
+
+          phase = 'Restore the audience, remove the Team connection and reopen the same log';
+          expect(await fixture.lendAudience()).toMatchObject({ ok: true });
+          await fixture.removeVercelConnection();
+          const disconnected = (await readLog(owner)).result;
+          expect(disconnected, JSON.stringify(disconnected)).toMatchObject({ ok: false, errorCode: 'resource_forbidden' });
+          expect(fixture.vercelProvider.requests.slice(beforeRefusals)).toEqual([]);
+          return;
+        }
         if (deleteGrant !== 'none') {
           if (deleteGrant === 'recreated') {
             phase = 'Remove the resource and share the same source again';

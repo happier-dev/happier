@@ -448,6 +448,46 @@ describe('deployment role host admission', () => {
             }
         });
 
+        function admittedLog(input: { serverId: string; environmentId: string; targetLinkId?: string; deploymentId?: string },
+            changes: Partial<{ environmentId: string; targetLinkId: string; deploymentId: string; kind: 'build' | 'runtime' }> = {}) {
+            return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: {
+                accountId: 'custody-account', custodianAccountId: 'custody-account',
+                authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId: input.serverId,
+                machineId: 'controller', installationId: 'installation-controller', actionId: 'deployments.logs.read',
+                requestId: 'old-log', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'controller' },
+                deploymentReadAdmission: { actionId: 'deployments.logs.read', kind: 'build',
+                    environmentId: input.environmentId, deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, ...changes },
+            } });
+        }
+
+        it.each(['Environment', 'detached Link', 'deleted Link', 'Environment and Link'] as const)(
+            'opens a personal build log with exact Home admission after removing %s', async removed => {
+                const fixture = historicalLogs();
+                const { environment, targetLinks: [row] } = fixture.state.environment;
+                if (removed.includes('Environment')) environment.deletedAtMs = 123;
+                if (removed === 'deleted Link') row!.targetLink.deletedAtMs = 123;
+                if (removed === 'detached Link' || removed === 'Environment and Link') row!.targetLink.detachedAtMs = 123;
+                const request = { ...fixture.request, context: { ...fixture.request.context,
+                    externalActionExecutionAuthorization: admittedLog(fixture.request.input) } };
+                await expect(admitDeploymentTargetRoleForHost(request, fixture.host)).resolves.toMatchObject({ role: 'logs.build' });
+            });
+
+        it.each([
+            ['logs.build', { environmentId: 'other-environment' }],
+            ['logs.build', { deploymentId: 'other-deployment' }],
+            ['logs.build', { targetLinkId: 'other-link' }],
+            ['logs.build', { kind: 'runtime' }],
+            ['logs.runtime', {}],
+        ] as const)('refuses archived %s with Home log admission %j', async (role, changes) => {
+            const fixture = historicalLogs(role);
+            fixture.state.environment.environment.deletedAtMs = 123;
+            const request = { ...fixture.request, context: { ...fixture.request.context,
+                externalActionExecutionAuthorization: admittedLog(fixture.request.input, changes) } };
+            await expect(admitDeploymentTargetRoleForHost(request, fixture.host)).rejects.toMatchObject({
+                code: 'deployment_access_denied', data: { failureCause: { phase: 'deployment.target.admission.environment_read' } },
+            });
+        });
+
         it.each(['missing', 'deleted', 'detached', 'replaced target', 'foreign Account', 'foreign provider', 'foreign receipt'] as const)(
             'refuses retained logs for %s with the owning fact', async change => {
                 const fixture = historicalLogs();
@@ -474,6 +514,14 @@ describe('deployment role host admission', () => {
                 }
                 await expect(admitDeploymentTargetRoleForHost(fixture.request, fixture.host)).rejects.toMatchObject({
                     code, data: { failureCause: { phase } } });
+                if (change !== 'deleted' && change !== 'detached') {
+                    fixture.state.environment.environment.deletedAtMs = 123;
+                    row.targetLink.detachedAtMs = 123;
+                    const request = { ...fixture.request, context: { ...fixture.request.context,
+                        externalActionExecutionAuthorization: admittedLog(fixture.request.input) } };
+                    await expect(admitDeploymentTargetRoleForHost(request, fixture.host)).rejects.toMatchObject({
+                        code, data: { failureCause: { phase } } });
+                }
             });
 
         it('keeps current revision equality for non-log lifecycle observation', async () => {
