@@ -24,6 +24,14 @@ export function savedQueryRef(
   };
 }
 
+/** Advance only the observed revision's trust. A status observation carries no verifier identity. */
+export function advanceSavedQueryStatus(query: SavedQuery, ref: SavedDatabaseQueryRefV1, status: SavedQuery['status']): SavedQuery {
+  if (query.ownerAccountId !== ref.ownerAccountId || query.rowId !== ref.rowId || query.revision !== ref.revision
+    || query.status === status || query.status === 'deprecated' || status === 'draft') return query;
+  const { verifiedByAccountId: _verifier, ...revision } = query;
+  return { ...revision, status };
+}
+
 /** The one statement a saved query holds: the Console text without its trailing terminator. */
 export function normalizeSavedQuerySql(sql: string): string {
   return sql.trim().replace(/;\s*$/u, '').trim();

@@ -54,6 +54,7 @@ import { consoleParameterSlots, readConsoleStatementLayout } from '../consoleSel
 import {
   canAttestSavedQuery,
   isOwnSavedQuery,
+  advanceSavedQueryStatus,
   listedSavedQueryRevisions,
   savedQueryRowKey,
   listSavedQueries,
@@ -579,7 +580,7 @@ export function useSavedQueryMenu(
     : null, [open, folded, saved, exact]);
   const own = saved ? isOwnSavedQuery(saved) : false;
   const { listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
-  const list = useSavedQueryList(undefined, saved !== null && choosingRevision, listRevision, saved?.connectionRef);
+  const list = useSavedQueryList(undefined, saved !== null && choosingRevision, listRevision, saved?.connectionRef, saved);
   const closeRevisions = React.useCallback(() => setChoosingRevision(false), []);
   const { open: openRevision, failure: revisionFailure, clearFailure: clearRevisionFailure } = useOpenSavedQuery(props.targetKey, closeRevisions);
   if (!saved) return NO_SAVED_QUERY_MENU;
@@ -792,7 +793,7 @@ export function useSavedQueryMenu(
 type QueryListContinuation = { status: 'loading' } | { status: 'unavailable'; error: unknown };
 
 /** Read the first page of the selected audience, then advance only on request. */
-export function useSavedQueryList(teamId?: string, enabled = true, listRevision?: number, connection?: SavedQuery['connectionRef']) {
+export function useSavedQueryList(teamId?: string, enabled = true, listRevision?: number, connection?: SavedQuery['connectionRef'], observed?: SavedQuery | null) {
   const host = usePluginHostApi();
   const { active } = usePluginSurfaceActivity();
   const ownerAccountId = connection?.ownerAccountId;
@@ -804,7 +805,11 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
   const resource = React.useMemo(() => createResource(signal => listSavedQueries(host, selection, signal)), [host, selection]);
   const { pending: machinePending, revision: readmissionRevision } = usePluginHostReadiness();
   const snapshot = useResource(resource, { demand: enabled && !machinePending, readmissionRevision });
-  const revisions = snapshot.data?.queries;
+  const loadedRevisions = snapshot.data?.queries;
+  const revisions = React.useMemo(() => {
+    if (!observed || !loadedRevisions) return loadedRevisions;
+    return loadedRevisions.map(revision => advanceSavedQueryStatus(revision, observed, observed.status));
+  }, [loadedRevisions, observed]);
   const queries = React.useMemo(() => listedSavedQueryRevisions(revisions ?? []), [revisions]);
   const pending = React.useRef<AbortController | null>(null);
   const [more, setMore] = React.useState<{ page: typeof snapshot.data; state: QueryListContinuation }>();
@@ -855,7 +860,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
   };
   const continuation = more?.page === page && (more.state.status !== 'loading' || pending.current !== null) ? more.state : undefined;
   // `queries` is what a list shows; `revisions` is every row read so far.
-  return { status: 'ready' as const, ...page, queries, revisions: page.queries, continuation, retry, loadMore };
+  return { status: 'ready' as const, ...page, queries, revisions: revisions ?? page.queries, continuation, retry, loadMore };
 }
 
 /** The end of a list of saved queries: its next page, or why that page could not be read. */
@@ -913,7 +918,7 @@ export function SavedQueriesRailGroup(
   const { target } = descriptor;
   const { query: saved, listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
   const savable = isSavedConnectionTarget(target);
-  const list = useSavedQueryList(undefined, savable, listRevision, savable ? target : undefined);
+  const list = useSavedQueryList(undefined, savable, listRevision, savable ? target : undefined, saved);
   const { open, failure } = useOpenSavedQuery(props.targetKey, props.onOpened);
   if (!savable || list.status === 'loading') return null;
   const title = t('plugins.database.savedQuery.railTitle', 'Saved queries');

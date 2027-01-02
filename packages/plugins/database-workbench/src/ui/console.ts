@@ -25,7 +25,7 @@ import { parameterInput, readConsoleParameter, type ConsoleParameterInput, type 
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { nativeStatementParameters, savedQueryParameterKey } from '../statementParameters.js';
-import { matchesSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
+import { advanceSavedQueryStatus, matchesSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
 
 type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
 
@@ -132,14 +132,19 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         const { range, positionedIn, statementRange, ...failure } = error;
         writeFailure.set('write', failure);
     }
-    function detachQueryExecution() {
+    function detachQueryExecution(keepExecution = false) {
         requestedOffset = undefined;
         ranSql = undefined;
         originalRead = undefined;
         originalRawRead = undefined;
         originalTarget = undefined;
-        // An admitted run can still settle, but its result belongs to the previous query.
-        execution.set('run', { mode: 'read', running: execution.get('run').running });
+        // An admitted run can still settle, but its answer no longer belongs to the editor.
+        const current = execution.get('run');
+        execution.set('run', keepExecution ? { ...current } : { mode: 'read', running: current.running });
+    }
+    function pageRead(result?: DatabaseOperationResultV1) {
+        const next = nextStatementPage(result);
+        return next && originalRead && originalTarget ? { next, read: originalRead, target: originalTarget } : undefined;
     }
     function resetQueryExecution() {
         held = {};
@@ -310,10 +315,10 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 const mode = heldExecution.mode;
                 sentAsWrite = !explainMode && !page && mode === 'write';
                 if (page) {
-                    const next = nextStatementPage(heldExecution.result);
-                    if (!next || !originalRead || !originalTarget) return null;
-                    const { subscriptionId: previousId, ...read } = originalRead;
-                    const subscriptionId = previousId === undefined ? undefined : await readDemand(originalTarget, signal);
+                    const continuationRead = pageRead(heldExecution.result);
+                    if (!continuationRead) return null;
+                    const { next, read: { subscriptionId: previousId, ...read }, target } = continuationRead;
+                    const subscriptionId = previousId === undefined ? undefined : await readDemand(target, signal);
                     if (closed || signal.aborted || execution.get('run') !== heldExecution) return null;
                     const demand = subscriptionId === undefined ? {} : { subscriptionId };
                     const { continuation, rowCount } = next;
@@ -388,7 +393,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 const { mode, result: previousResult, rowOffset } = execution.get('run');
                 function finish(outcome: Omit<ConsoleExecution, 'mode' | 'running'>) {
                     if (requestedOffset === undefined) keepWriteFailure(outcome.error);
-                    execution.set('run', { mode, running: false, ...(requestedOffset === undefined ? {} : outcome) });
+                    const answer = requestedOffset === undefined ? execution.get('run') : { mode, ...outcome };
+                    execution.set('run', { ...answer, running: false });
                     showWriteFailure();
                 }
                 const retainedPage = page && previousResult?.ok ? previousResult : undefined;
@@ -400,10 +406,9 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                             const query = saved.get('saved');
                             const { savedQuery: ref, status } = result.provenance;
                             // Trust on a revision only advances. A delayed result can predate a local Verify or Deprecate.
-                            if (query && query.ownerAccountId === ref.ownerAccountId && query.rowId === ref.rowId && query.revision === ref.revision
-                                && query.status !== status && query.status !== 'deprecated' && status !== 'draft') {
-                                const { verifiedByAccountId: _verifier, ...revision } = query;
-                                saved.set('saved', { ...revision, status });
+                            if (query) {
+                                const updated = advanceSavedQueryStatus(query, ref, status);
+                                if (updated !== query) saved.set('saved', updated);
                             }
                         }
                         finish({ result, ...(requestedOffset ? { rowOffset: requestedOffset } : {}) });
@@ -525,6 +530,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             if (closed) return;
             savedListRevision.set('list', savedListRevision.get('list') + 1);
             if (from !== held) return;
+            if (originalRead && 'savedQuery' in originalRead) detachQueryExecution(true);
             saved.set('saved', null);
             showWriteFailure();
         },
@@ -548,7 +554,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             next[statementIndex] = new Map([...next[statementIndex] ?? [], ...keyed]);
             parameterInputs.set('parameters', next);
         },
-        run: () => run, estimate: () => estimate, next: () => next, canContinue: (result?: DatabaseOperationResultV1) => nextStatementPage(result) !== undefined, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,
+        run: () => run, estimate: () => estimate, next: () => next, canContinue: (result?: DatabaseOperationResultV1) => pageRead(result) !== undefined, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,
         cancel: async () => {
             if (!execution.get('run').running) return;
             const running = cancellation;

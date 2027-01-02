@@ -155,6 +155,7 @@ async function daemon(
   holdSqliteConnection = false,
   connectionAddress?: string,
   definition?: PluginDatabaseEngineDefinitionV1,
+  savedQueryPageSize?: number,
 ) {
   const contributedEngine = bigQueryManifest.contributes.databaseEngines?.find(engine =>
     connectionAddress?.startsWith(`${engine.id}://`));
@@ -219,6 +220,10 @@ async function daemon(
   let refuseGrant = false;
   const queries = {
     ...queryRows,
+    ...(savedQueryPageSize === undefined ? {} : {
+      query: (selection: Parameters<typeof queryRows.query>[0], options?: Parameters<typeof queryRows.query>[1]) =>
+        queryRows.query({ limit: savedQueryPageSize, ...selection }, options),
+    }),
     sharing: {
       ...queryRows.sharing,
       async setGrant(rowId: string, grant: SetGrant) {
@@ -442,6 +447,7 @@ async function mountWorkbench(
     showRail?: boolean;
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
+    savedQueryPageSize?: number;
     seedSavedQueries?: (remote: Awaited<ReturnType<typeof daemon>>) => Promise<void>;
     remote?: Awaited<ReturnType<typeof daemon>>;
     destinationSubPath?: string;
@@ -456,7 +462,7 @@ async function mountWorkbench(
   }>,
 ) {
   const { holdSqliteConnection } = options;
-  const remote = options.remote ?? await daemon(options.setupDatabase, holdSqliteConnection);
+  const remote = options.remote ?? await daemon(options.setupDatabase, holdSqliteConnection, undefined, undefined, options.savedQueryPageSize);
   await options.seedSavedQueries?.(remote);
   const descriptor = options.descriptor ?? connectionDescriptor();
   const snapshot = JSON.stringify({
@@ -724,11 +730,10 @@ describe('saved queries in the Console', () => {
     expect(await page.getByText('Verified · revision 1')).toBeTruthy();
   });
 
-  it.each(['Run', 'Next page'] as const)('refreshes the saved revision badge when %s returns a withdrawal', async (action) => {
+  it.each(['Run', 'Next page'] as const)('refreshes both saved revision badges when %s returns a withdrawal', async (action) => {
     const sql = 'SELECT i FROM items ORDER BY i';
-    const editor = { accountId: 'editor-account', access: 'edit' } as const;
     const { remote, page, control, instance, targetKey } = await mountConsole({
-      sql: '', showRail: true, holdSqliteConnection: true,
+      sql: '', showRail: true, holdSqliteConnection: true, savedQueryPageSize: 1,
       setupDatabase(database) {
         database.exec(`CREATE TABLE items (i INTEGER NOT NULL);
           WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i < ${CONSOLE_RESULT_PAGE_ROWS + 1})
@@ -738,30 +743,45 @@ describe('saved queries in the Console', () => {
         const { ownerAccountId, rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(
           await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label: 'Revenue', connectionRef, sql, parameters: [] }),
         );
-        await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision }, editor);
+        await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision });
+        await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label: 'Expenses', connectionRef, sql, parameters: [] });
       },
-      peopleDirectory: ({ enabled }) => enabled
-        ? { status: 'ready', people: [{ accountId: editor.accountId, name: 'Ada Navarro' }], retry() {} }
-        : null,
     });
 
+    await page.press(await page.getByRole('button', { name: 'More saved queries' }));
+    await settle();
     await page.press(await page.getByRole('button', { name: 'RevenueVerified · revision 1' }));
     await settle();
     const console = instance.console(targetKey);
     const { ownerAccountId, rowId, revision } = console.saved.get('saved')!;
     const ref = { ownerAccountId, rowId, revision };
-    const readCount = () => remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1).length;
-    const openingReads = readCount();
+    const exactReads = () => remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1).length;
+    const listReads = () => remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1).length;
+    const openingReads = exactReads();
+    const loadedPages = listReads();
+    expect(loadedPages).toBe(2);
 
     await act(async () => control.press('Run'));
     await settle();
     expect(console.execution.get('run').result).toMatchObject({ ok: true, provenance: { savedQuery: ref, status: 'verified' } });
-    expect(await page.getByText('Verified by Ada Navarro · revision 1')).toBeTruthy();
+    expect(listReads()).toBe(loadedPages);
 
-    // The other client acts on the same saved revision without opening it in this Console again.
-    await expect(remote.invoke(SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, ref, editor))
-      .resolves.toMatchObject({ status: 'deprecated' });
-    expect(await page.getByText('Verified by Ada Navarro · revision 1')).toBeTruthy();
+    const other = await mountConsole({ sql: '', showRail: true, remote });
+    try {
+      await other.page.press(await other.page.getByRole('button', { name: 'More saved queries' }));
+      await settle();
+      await other.page.press(await other.page.getByRole('button', { name: 'RevenueVerified · revision 1' }));
+      await settle();
+      await other.page.press(await other.page.getByRole('button', { name: 'More' }));
+      await act(async () => other.control.press('Deprecate revision 1'));
+      await settle();
+      expect(other.instance.console(other.targetKey).saved.get('saved')?.status).toBe('deprecated');
+    } finally {
+      await other.page.dispose();
+    }
+    const beforeWithdrawal = listReads();
+    expect(await page.getByRole('button', { name: 'RevenueVerified · revision 1' })).toBeTruthy();
+
     await act(async () => control.press(action));
     await settle();
 
@@ -772,11 +792,18 @@ describe('saved queries in the Console', () => {
     });
     const presented = document.querySelector('[data-testid="saved-query-console"]')!;
     expect.soft(presented.textContent).toContain('Deprecated · revision 1');
-    expect.soft(presented.textContent).not.toContain('Verified by Ada Navarro');
+    expect.soft(presented.textContent).not.toContain('Verified · revision 1');
     expect.soft(console.saved.get('saved')).not.toHaveProperty('verifiedByAccountId');
+    expect.soft(await page.queryByRole('button', { name: 'RevenueDeprecated · revision 1' })).toBeTruthy();
+    expect(await page.getByRole('button', { name: 'ExpensesDraft · revision 1' })).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
     await page.press(await page.getByRole('button', { name: 'More' }));
     expect.soft(control.presentation('Deprecate revision 1')).toBeUndefined();
-    expect(readCount()).toBe(openingReads);
+    expect(exactReads()).toBe(openingReads + 1);
+
+    await act(async () => control.press(action === 'Run' ? 'Next page' : 'Run'));
+    await settle();
+    expect(listReads()).toBe(beforeWithdrawal);
 
     if (action === 'Run') {
       await act(async () => console.setEditorText('SELECT 42 AS i'));
@@ -2610,6 +2637,81 @@ describe('saved queries in the Console', () => {
     expect((await page.getAllByRole('button')).some(button => button.name?.startsWith('Answer'))).toBe(false);
     expect(instance.console(targetKey).text.get().sql).toBe('SELECT 42 AS value');
     expect(consoleText()).not.toContain('Verified · revision 1');
+  });
+
+  it.each(['idle', 'pending'] as const)('keeps the rows but ends saved pagination after Delete with Next %s', async (state) => {
+    const sql = 'SELECT i FROM items ORDER BY i';
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true,
+      setupDatabase(database) {
+        database.exec(`CREATE TABLE items (i INTEGER NOT NULL);
+          WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i < ${CONSOLE_RESULT_PAGE_ROWS * 3})
+          INSERT INTO items SELECT i FROM numbers;`);
+      },
+      async seedSavedQueries(remote) {
+        await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label: 'Revenue', connectionRef, sql, parameters: [] });
+      },
+    });
+    await page.press(await page.getByRole('button', { name: 'RevenueDraft · revision 1' }));
+    await settle();
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(control.presentation('Next page')?.disabled).toBe(false);
+    const console = instance.console(targetKey);
+    const first = console.execution.get('run').result;
+    expect(first).toMatchObject({ ok: true, results: [{ rows: expect.arrayContaining([{ cells: [{ type: 'integer', value: '1' }] }]) }] });
+
+    const ready = createDeferred<void>();
+    const deliver = createDeferred<void>();
+    let pending: Promise<void> | undefined;
+    if (state === 'pending') {
+      const invoke = remote.invoke;
+      const runAction = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+      vi.spyOn(remote, 'invoke').mockImplementation(async (action, input, shared) => {
+        const result = await invoke(action, input, shared);
+        if (action === runAction) {
+          ready.resolve();
+          await deliver.promise;
+          expect(result).toMatchObject({
+            ok: true,
+            results: [{
+              rows: expect.arrayContaining([{ cells: [{ type: 'integer', value: String(CONSOLE_RESULT_PAGE_ROWS + 1) }] }]),
+              completeness: { complete: false, continuation: { kind: 'rerun' } },
+            }],
+          });
+        }
+        return result;
+      });
+    }
+    try {
+      if (state === 'pending') {
+        await act(async () => {
+          pending = control.press('Next page');
+          await ready.promise;
+        });
+      }
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await act(async () => control.press('Delete query'));
+      await settle();
+      expect(await page.queryByRole('button', { name: 'RevenueDraft · revision 1' })).toBeUndefined();
+      expect(console.text.get().sql).toBe(sql);
+      expect(console.execution.get('run').result).toBe(first);
+      expect.soft(control.presentation('Next page')).toBeUndefined();
+    } finally {
+      await act(async () => {
+        deliver.resolve();
+        await pending;
+      });
+      vi.restoreAllMocks();
+    }
+    await settle();
+    expect.soft(console.execution.get('run').running).toBe(false);
+    expect.soft(console.execution.get('run').result).toBe(first);
+    expect.soft(control.presentation('Next page')).toBeUndefined();
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(console.execution.get('run').result).not.toHaveProperty('provenance');
+    expect(control.presentation('Next page')?.disabled).toBe(false);
   });
 
   it.each([['edit', true], ['view', false]] as const)('shows Verify and Deprecate to a %s grantee: %s', async (access, shown) => {
