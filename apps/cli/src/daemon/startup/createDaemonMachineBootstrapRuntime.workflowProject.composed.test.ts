@@ -31,7 +31,7 @@ import { AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerClaimReq
   AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { writeDaemonState, writeStoredCredentialsForServerId } from '@/persistence';
+import { readStoredCredentialsForServerId, writeDaemonState, writeStoredCredentialsForServerId } from '@/persistence';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
@@ -945,9 +945,11 @@ it.each(['direct', 'held', 'refused', 'shared', 'full token', 'limited token', '
   expect(search.operations().filter(operation => operation === 'admit')).toHaveLength(1);
 }, 120_000);
 
-it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app', 'full-sign-in', 'full-sign-in-encrypted', 'shared-full-sign-in'] as const)('opens the enrolled Run repository (%s)', async (scenario) => {
+it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app', 'full-sign-in', 'full-sign-in-encrypted', 'shared-full-sign-in', 'shared-full-share-sync', 'shared-full-unlisted'] as const)('opens the enrolled Run repository (%s)', async (scenario) => {
   const fullSignIn = scenario === 'full-sign-in' || scenario === 'full-sign-in-encrypted';
-  const shared = scenario === 'shared' || scenario === 'shared-full-sign-in';
+  const encryptedShared = scenario === 'shared-full-share-sync' || scenario === 'shared-full-unlisted';
+  const sharedFull = scenario === 'shared-full-sign-in' || encryptedShared;
+  const shared = scenario === 'shared' || sharedFull;
   let homeKnown = true;
   const mode = scenario === 'full-sign-in-encrypted' ? 'e2ee' : 'plain';
   const { randomBytes, randomUUID } = await import('node:crypto');
@@ -964,7 +966,7 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   const { isWorkflowActionApprovalInvocationV1 } = await import('@happier-dev/protocol/workflows/workflowRunStorageV1');
   const { WorkflowRunAcceptedContentV1Schema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
   const { deriveServerIdFromUrl } = await import('@/server/serverId');
-  const { reloadConfiguration } = await import('@/configuration');
+  const { configuration, reloadConfiguration } = await import('@/configuration');
   const networkFetch = globalThis.fetch;
   const serverUrl = 'https://session-home.test';
   const serverId = deriveServerIdFromUrl(serverUrl);
@@ -994,20 +996,54 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   const branchOnly = 'binary.bin';
   const { installationId } = h.f.installation;
   // Only a computer added as Restricted takes its own person's kept start; with their full sign-in it starts their work with that sign-in.
-  const installed = fullSignIn || scenario === 'shared-full-sign-in' ? { token: requesterToken(custodianAccountId), encryption: null }
+  const { default: nacl } = await import('tweetnacl');
+  const ownerKeys = encryptedShared ? nacl.box.keyPair() : null;
+  const ownerEncryption = ownerKeys ? { type: 'dataKey' as const, publicKey: ownerKeys.publicKey,
+    machineKey: ownerKeys.secretKey, contentRoot: nacl.randomBytes(32) } : null;
+  const installed = fullSignIn || sharedFull ? { token: requesterToken(custodianAccountId), encryption: ownerEncryption }
     : { token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installed-only',
       provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
       restrictedMachine: { v: 1, homeId, machineId, installationId },
     })).toString('base64url')}.fixture`, encryption: null };
+  let connectedMachine = h.machine;
+  let readCurrentStatement = scenario === 'shared-full-unlisted';
+  let metadataVersion = 0;
+  let metadata: Record<string, unknown> = {};
+  if (ownerEncryption) {
+    const { updateMachineOwnerShareStatementV1 } = await import('@happier-dev/protocol/machines/machineOwnerShareStatementV1');
+    const principal = { kind: 'account', accountId: scenario === 'shared-full-unlisted' ? 'another-guest' : accountId } as const;
+    expect(await updateMachineOwnerShareStatementV1({
+      port: {
+        read: async () => ({ status: 'ready', metadata, metadataVersion }),
+        compareAndSwap: async (input) => {
+          metadata = input.metadata;
+          return { status: 'applied', metadata, metadataVersion: ++metadataVersion };
+        },
+      },
+      identity: { homeId, accountId: custodianAccountId, machineId, installationId },
+      contentRoot: ownerEncryption.contentRoot, randomBytes: nacl.randomBytes, readHistory: async () => null,
+      change: { principal, role: 'use' }, readRemaining: async () => ({ manage: [], use: [principal] }),
+    })).toBe('applied');
+    const encryptedMachine = new ApiMachineClient(installed.token, {
+      id: machineId, encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: nacl.randomBytes(32),
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+    });
+    onTestFinished(() => encryptedMachine.shutdown());
+    connectedMachine = encryptedMachine;
+    await writeStoredCredentialsForServerId(configuration.activeServerId, installed);
+  }
   const automationId = 'saved-automation';
   const armingGrantId = randomUUID();
   const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId, role: shared ? 'use' as const : 'manage' as const,
     encryptionMode: mode } as const;
-  const accountCurrentness = { mode, version: 1, contentKeyFingerprint: mode === 'plain' ? null : 'requester-root' } as const;
+  const accountCurrentness = mode === 'plain'
+    ? { mode, version: 1, contentKeyFingerprint: null } as const
+    : { mode, version: 1, contentKeyFingerprint: 'requester-root' } as const;
   const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
     inlineDefinition: { version: 1, inputs: [],
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } },
-      blocks: scenario === 'session' || scenario === 'carried-sign-in' ? [{
+      blocks: encryptedShared ? [{ kind: 'code', id: 'check-branch', input: [], code: "return { outcome: 'continue' };" }]
+        : scenario === 'session' || scenario === 'carried-sign-in' ? [{
         kind: 'step', id: 'check-branch', input: [], result: { kind: 'text' },
         document: { text: 'Read binary.bin', references: [], attachments: [] },
         execution: { executionTarget: { kind: 'session' } },
@@ -1023,7 +1059,7 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
         return { outcome: 'continue' };
       ` },
     ] },
-    workspace: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: 'repository-preset',
+    workspace: encryptedShared ? { directory: h.cwd } : { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: 'repository-preset',
       projectFiles: { kind: 'git_clone', source: RUN_REPOSITORY.source, branch: forge.branch, ...(scenario === 'missing-sign-in' ? {
         gitAccount: { service: RUN_REPOSITORY.service, accountId: 'owner-default' },
       } : scenario === 'carried-sign-in' ? { gitAccount: carriedAccount }
@@ -1032,13 +1068,16 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   });
   const random = (length: number) => new Uint8Array(randomBytes(length));
   const recipient = await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(h.f.installation));
+  const computer = { homeId, accountId, machineId, installationId };
   const { keptMaterial, stepActionIds } = await prepareAutomationKeptStartGrantV1({
-    ...(mode === 'plain' ? { mode } : { mode, contentRoot: random(32), randomBytes: random, runKeyCensus: { ownerAccountId: accountId,
-      ownerAccountCurrentness: accountCurrentness, ownerWriteRecipient: { kind: 'other' as const, publicKey: Buffer.from(recipient.publicKey).toString('base64'),
-        bindingFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) } } }), armingGrantId,
+    ...(accountCurrentness.mode === 'plain' ? { mode: accountCurrentness.mode, computer } : {
+      mode: accountCurrentness.mode,
+      computer: { ...computer, installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') },
+      contentRoot: random(32), randomBytes: random, runKeyCensus: { ownerAccountId: accountId,
+        ownerAccountCurrentness: accountCurrentness, ownerWriteRecipient: { kind: 'other' as const, publicKey: Buffer.from(recipient.publicKey).toString('base64'),
+          bindingFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) } },
+    }), armingGrantId,
     settings: AccountSettingsSchema.parse({}), keepStartContent: false,
-    computer: { homeId, accountId, automationId, machineId, installationId,
-      installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') },
     start: { automationId, templateVersion: 4, content: definition, workflowCopy: { children: {} },
       ...(scenario === 'carried-sign-in' ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [{
         account: carriedAccount, content: { kind: 'connectedService' as const, authenticationModeId: 'fine-grained-pat',
@@ -1054,14 +1093,45 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
       claim: AutomationV3WorkerClaimResponseSchema.parse({
         run: { id: runId, automationId, recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 120_000,
           attempt: 1, revision: 0, triggerId: null, triggerRetired: false, cause, causeWorkDepth: 0,
-          machineAdmission, automationEvidenceEnvelope: null, executionInputEnvelope: JSON.stringify(mode === 'plain' ? { t: 'plain', v: definition } : { t: 'encrypted', c: 'sealed-template' }) },
+          machineAdmission: { ...machineAdmission, ...(encryptedShared ? { metadataVersion } : {}) }, automationEvidenceEnvelope: null, executionInputEnvelope: JSON.stringify(mode === 'plain' ? { t: 'plain', v: definition } : { t: 'encrypted', c: 'sealed-template' }) },
         automation: { id: automationId, name: 'Repository', enabled: true }, accountCurrentness,
         keptStart: AutomationKeptStartClaimV1Schema.parse({ v: 1, runId, homeId, automationId, templateVersion: 4,
           ...machineAdmission, armingGrantId, tokenEpoch: 0, stepActionIds, keptMaterial }),
       }) };
   });
-  const awaiting = scenario === 'shared-full-sign-in' ? [] : [...queued];
+  const awaiting = sharedFull ? [] : [...queued];
   let claims = 0;
+  let storageRequests = 0;
+  const failures: string[] = [];
+  const coordinatedAttempts: number[] = [];
+  const admissionResults = Array.from({ length: 2 }, () => Promise.withResolvers<
+    Awaited<ReturnType<typeof connectedMachine.authorizeClaimedRequester>>>());
+  if (encryptedShared) {
+    const { authorizeClaimedRequester } = await import('@/api/machine/machineRpcAuthorization');
+    const { readCliMachineOwnerShareMaterial } = await import('@/api/machine/machineOwnerShareMaterial');
+    const stored = await readStoredCredentialsForServerId(configuration.activeServerId);
+    const material = readCliMachineOwnerShareMaterial(stored ?? undefined, serverUrl);
+    if (!stored || !material) throw new Error('Expected installed Account share custody');
+    // The fixture owns the received metadata. Production admission opens the statement using the installed Account's keys.
+    const boundary: import('@/api/machine/machineRpcAuthorization').MachineRpcAdmissionBoundary = {
+      machineId, resolveInstallationId: () => installationId, resolveHomeServerIdentityId: async () => homeId,
+      resolveCustodianAccountId: async () => custodianAccountId,
+      verifyMachineAdmission: async () => { throw new Error('Unexpected online admission check'); },
+      readOwnerShareCustody: () => ({ installed: stored, read: async () => ({
+        ...material,
+        metadataVersion: readCurrentStatement ? metadataVersion : 0,
+        statement: readCurrentStatement ? metadata.ownerShareStatement : undefined,
+      }) }),
+    };
+    let nextAdmission = 0;
+    vi.spyOn(connectedMachine, 'authorizeClaimedRequester').mockImplementation(async (claim, activeAccountId, signal) => {
+      const observed = admissionResults[nextAdmission++];
+      const result = await authorizeClaimedRequester(claim, activeAccountId, boundary, signal);
+      observed?.resolve(result);
+      return result;
+    });
+  }
+  let beforeRetry: { storageRequests: number; failures: string[]; coordinatedAttempts: number[]; repositoryRequests: number } | undefined;
   const basePost = vi.mocked(axios.post).getMockImplementation()!;
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     const path = new URL(String(url)).pathname;
@@ -1072,9 +1142,21 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
         homeKnown = ++claims !== 1;
         if (claims < 3) return { status: 200, data: queued[0]!.claim };
       }
+      if (encryptedShared) {
+        ++claims;
+        if (claims === 1) return { status: 200, data: queued[0]!.claim };
+        if (claims === 2 && scenario === 'shared-full-share-sync') {
+          beforeRetry = { storageRequests, failures: [...failures], coordinatedAttempts: [...coordinatedAttempts],
+            repositoryRequests: forge.requests.length };
+          readCurrentStatement = true;
+          const { claim } = queued[0]!;
+          return { status: 200, data: { ...claim, run: { ...claim.run, attempt: 2 } } };
+        }
+      }
       return { status: 200, data: awaiting.shift()?.claim ?? { run: null, automation: null, accountCurrentness: null } };
     }
     if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+      ++storageRequests;
       expect(options?.headers?.Authorization).toBe(`Bearer ${installed.token}`);
       const operation = WorkflowRunStorageHttpOperationSchema.parse(JSON.parse(JSON.stringify(body)));
       const pending = 'runId' in operation && queued.find(item => item.runId === operation.runId);
@@ -1086,7 +1168,10 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
       expect(options?.headers?.Authorization).toBe(`Bearer ${installed.token}`);
       const pending = queued.find(item => path.endsWith(`/${item.runId}/fail`));
       if (!pending) throw new Error(`Unexpected worker failure path ${path}`);
-      pending.report.resolve(AutomationV3WorkerFailRequestSchema.parse(body).errorCode);
+      const { errorCode } = AutomationV3WorkerFailRequestSchema.parse(body);
+      if (!errorCode) throw new Error('Expected a typed worker refusal');
+      failures.push(errorCode);
+      pending.report.resolve(errorCode);
       return { status: 200, data: { ok: true } };
     }
     return await basePost(url, body, options);
@@ -1094,8 +1179,8 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   const baseGet = vi.mocked(axios.get).getMockImplementation()!;
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => new URL(String(url)).pathname.endsWith('/worker/assignments')
     ? { status: 200, data: { assignments: [], runLifecycleSources: [], settings: { maxActiveRunsPerMachine: 1 } } } : await baseGet(url, options));
-  const api = await ApiClient.create(h.installedCredentials!);
-  vi.spyOn(api, 'machineSyncClient').mockReturnValue(h.machine);
+  const api = await ApiClient.create(encryptedShared ? installed : h.installedCredentials!);
+  vi.spyOn(api, 'machineSyncClient').mockResolvedValue(connectedMachine);
   const bootstrap = createDaemonMachineBootstrapRuntime({ api, credentials: installed, controlPort: 43129, requesterServerId: serverId,
     resolveCurrentServerIdentityId: () => homeKnown ? homeId : null, runtimeId: 'workflow-repository', publicReleaseChannel: 'dev',
     startupSource: 'manual', serviceLabel: undefined, transferRuntimeStatePublisher: null,
@@ -1111,11 +1196,13 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
       const runtime = createProductionDaemonWorkflowRuntime({ credentials: input.runCredentials.credentials, accountId, serverId });
       const coordinate = runtime.createCoordinatorForMachine({ ...input, serverIdentityId: homeId });
       return async claim => {
-        const pending = queued.find(item => item.runId === claim.runId)!;
+        coordinatedAttempts.push(claim.attempt);
+        const pending = queued.find(item => item.runId === claim.runId);
+        if (!pending) throw new Error('Coordinator received a different Run');
         expect(input.requesterWorkAttributionV1?.accountId).toBe(accountId);
         try {
           let result = await coordinate(claim);
-          if (scenario === 'code' && result.state === 'waiting_for_review') {
+          if ((scenario === 'code' || encryptedShared) && result.state === 'waiting_for_review' && accountCurrentness.mode === 'plain') {
             const storage = pending.storage;
             const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
               definitions: { get: async () => { throw new Error('Unexpected definition read'); } },
@@ -1125,7 +1212,7 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
             });
             // A kept-start claim carries this same accepted snapshot on reentry.
             const { restrictedFirstStart: _firstStart, ...continuation } = claim;
-            for (const step of ['check-branch', 'follow-up']) {
+            for (const step of encryptedShared ? ['check-branch'] : ['check-branch', 'follow-up']) {
               if (result.state === 'succeeded') break;
               expect(result.state, JSON.stringify({ step, result, rows: storage.rows().map(({ index }) => index) })).toBe('waiting_for_review');
               const hold = storage.rows().find(row => row.index.lifecycle === 'waiting_for_review'
@@ -1157,7 +1244,30 @@ it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app
   const worker = await bootstrap.startAutomationWorkerForMachine(machineId);
   if (!worker) throw new Error('Expected the installed first-start worker');
   onTestFinished(() => worker.stop());
-  await (fullSignIn || scenario === 'shared-full-sign-in' ? worker.resume() : worker.catchUp());
+  await (fullSignIn || sharedFull ? worker.resume() : worker.catchUp());
+  if (scenario === 'shared-full-unlisted') {
+    const [{ completion, report }] = queued;
+    const { MACHINE_OWNER_SHARE_REQUIRED } = await import('@happier-dev/protocol/machines/machineAccessV1');
+    const admission = await admissionResults[0]!.promise;
+    expect(admission, JSON.stringify(admission)).toMatchObject({ ok: false, errorCode: MACHINE_OWNER_SHARE_REQUIRED });
+    expect(await Promise.race([report.promise, completion.promise.then(result => ({ ran: result }))])).toBe(MACHINE_OWNER_SHARE_REQUIRED);
+    expect(coordinatedAttempts).toEqual([]);
+    expect(storageRequests).toBe(0);
+    expect(forge.requests).toEqual([]);
+    return;
+  }
+  if (scenario === 'shared-full-share-sync') {
+    const [{ completion, report }] = queued;
+    const { MACHINE_SHARE_SYNC_PENDING } = await import('@happier-dev/protocol/machines/machineAccessV1');
+    const admission = await admissionResults[0]!.promise;
+    expect(admission, JSON.stringify(admission)).toMatchObject({ ok: false, errorCode: MACHINE_SHARE_SYNC_PENDING });
+    const result = await Promise.race([completion.promise, report.promise]);
+    expect(coordinatedAttempts).toEqual([2]);
+    expect(beforeRetry).toEqual({ storageRequests: 0, failures: [], coordinatedAttempts: [], repositoryRequests: 0 });
+    expect(result).toMatchObject({ state: 'succeeded' });
+    expect(await admissionResults[1]!.promise).toEqual({ ok: true });
+    return;
+  }
   if (fullSignIn) {
     const [{ completion, report }] = queued;
     expect(await Promise.race([report.promise, completion.promise.then(result => ({ ran: result }))])).toBe('automation_rearm_required');
