@@ -7,7 +7,6 @@ import type { ActionDtoShape_0209542ace379966, ActionDtoShape_4dddab874a8118f1, 
 export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.list": {
         collectionRef: ActionDtoShape_0209542ace379966;
-        cursor?: string | undefined;
         query?: undefined | {
             order: 'asc' | 'desc';
             index: string;
@@ -21,6 +20,7 @@ export type PluginCollectionSharingActionInputById = {
             cursor?: string | undefined;
             limit?: number | undefined;
         };
+        cursor?: string | undefined;
         projection?: 'identity' | undefined;
         limit?: number | undefined;
         sharedWithTeamId?: string | undefined;
