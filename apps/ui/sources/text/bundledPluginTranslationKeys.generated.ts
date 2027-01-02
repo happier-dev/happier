@@ -3760,6 +3760,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.backToProject'
     | 'plugins.design.ui.backToProjectDesign'
     | 'plugins.design.ui.backToTemplates'
+    | 'plugins.design.ui.backToYourView'
     | 'plugins.design.ui.backgroundGlass'
     | 'plugins.design.ui.backgroundRemoved'
     | 'plugins.design.ui.badge'
@@ -3799,6 +3800,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.bulk'
     | 'plugins.design.ui.bulkOutput'
     | 'plugins.design.ui.bulkRows'
+    | 'plugins.design.ui.bulkSetup'
     | 'plugins.design.ui.button'
     | 'plugins.design.ui.cancel'
     | 'plugins.design.ui.cancelBackgroundRemoval'
@@ -4888,6 +4890,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.reusableCardsAndElements'
     | 'plugins.design.ui.review'
     | 'plugins.design.ui.reviewTheFlaggedRowsBefore'
+    | 'plugins.design.ui.reviewedAt'
+    | 'plugins.design.ui.reviewedBeforeThemeChanged'
     | 'plugins.design.ui.reviewedBy'
     | 'plugins.design.ui.revision'
     | 'plugins.design.ui.revision2'
@@ -5029,6 +5033,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.showMore'
     | 'plugins.design.ui.showMoreLibraries'
     | 'plugins.design.ui.showPanels'
+    | 'plugins.design.ui.showReviewedView'
     | 'plugins.design.ui.showToGuests'
     | 'plugins.design.ui.showTokensAs'
     | 'plugins.design.ui.showWhen'
@@ -16829,6 +16834,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.backToProject",
   "plugins.design.ui.backToProjectDesign",
   "plugins.design.ui.backToTemplates",
+  "plugins.design.ui.backToYourView",
   "plugins.design.ui.backgroundGlass",
   "plugins.design.ui.backgroundRemoved",
   "plugins.design.ui.badge",
@@ -16868,6 +16874,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.bulk",
   "plugins.design.ui.bulkOutput",
   "plugins.design.ui.bulkRows",
+  "plugins.design.ui.bulkSetup",
   "plugins.design.ui.button",
   "plugins.design.ui.cancel",
   "plugins.design.ui.cancelBackgroundRemoval",
@@ -17957,6 +17964,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.reusableCardsAndElements",
   "plugins.design.ui.review",
   "plugins.design.ui.reviewTheFlaggedRowsBefore",
+  "plugins.design.ui.reviewedAt",
+  "plugins.design.ui.reviewedBeforeThemeChanged",
   "plugins.design.ui.reviewedBy",
   "plugins.design.ui.revision",
   "plugins.design.ui.revision2",
@@ -18098,6 +18107,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.showMore",
   "plugins.design.ui.showMoreLibraries",
   "plugins.design.ui.showPanels",
+  "plugins.design.ui.showReviewedView",
   "plugins.design.ui.showToGuests",
   "plugins.design.ui.showTokensAs",
   "plugins.design.ui.showWhen",
