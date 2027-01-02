@@ -197,6 +197,7 @@ function createVoiceInferenceWorkerHandle(): VoiceInferenceWorkerHandle {
         listModels: vi.fn(async () => []),
         getModelsStatus: vi.fn(async () => []),
         waitForModelInstallChange: vi.fn(async () => []),
+        reportMissingInstalledPackFile: vi.fn(async () => undefined),
         resolveInstalledPack: async () => { throw new Error('test_pack_unavailable'); },
         runBackgroundRemoval: async () => { throw new Error('test_background_removal_unavailable'); },
         warmModelPack: vi.fn(async () => {}),

@@ -1245,6 +1245,7 @@ describe('ApiMachineClient transports', () => {
       readProcessRoots: () => [],
       stop: vi.fn(async () => {}),
       waitForModelInstallChange: vi.fn(async () => []),
+      reportMissingInstalledPackFile: vi.fn(async () => undefined),
       getStatus: vi.fn(async () => ({
         serviceState: 'ready' as const,
         normalization: {
