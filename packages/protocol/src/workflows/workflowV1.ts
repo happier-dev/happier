@@ -1156,7 +1156,15 @@ export function readWorkflowPullRequestPolicyV1(policy: z.infer<typeof WorkflowP
   const pictures = policy?.pictures ?? 'none';
   return { status, comment, pictures, posts: status || comment !== 'off' } as const;
 }
+/** The report expectation from which this test was first saved. */
+export const WorkflowSavedFromV1Schema = lazyZodSchema(() => z.strictObject({
+  reviewId: z.string().check(z.minLength(1)),
+  expectationId: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+}));
+export type WorkflowSavedFromV1 = z.infer<typeof WorkflowSavedFromV1Schema>;
+
 const WorkflowTestFieldsSchema = lazyZodSchema(() => z.object({
+  savedFrom: z.optional(WorkflowSavedFromV1Schema),
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   pullRequests: z.optional(WorkflowPullRequestPolicyV1Schema),
@@ -1192,6 +1200,22 @@ export type WorkflowDefinitionV1 = Readonly<{
   observationFingerprint?: WorkflowValueReference;
   homeViewCheck?: HomeViewCheckBindingV1;
 } & z.infer<typeof WorkflowTestFieldsSchema>>;
+
+/** Run programs and in-App duplicates do not carry the source test's Review link. */
+export function omitWorkflowSavedFromV1(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  if (definition.savedFrom === undefined) return definition;
+  const { savedFrom: _savedFrom, ...content } = definition;
+  return content;
+}
+
+/** An update preserves the origin recorded at creation, including its absence. */
+export function retainWorkflowSavedFromV1(savedFrom: WorkflowSavedFromV1 | undefined,
+  definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  if (savedFrom === undefined) return omitWorkflowSavedFromV1(definition);
+  if (definition.savedFrom?.reviewId === savedFrom.reviewId
+    && definition.savedFrom.expectationId === savedFrom.expectationId) return definition;
+  return { ...definition, savedFrom };
+}
 
 /** Root and group handlers extend the owner's existing invocation slots. */
 export function workflowDefinitionInvocationBlocksV1(definition: Readonly<{

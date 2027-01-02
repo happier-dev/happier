@@ -47,6 +47,21 @@ describe('portable Store Workflow payloads', () => {
     });
   });
 
+  it('leaves the publisher’s Review origin out of a Store publication and its bundled tests', () => {
+    const savedTest = { ...portable.definition, purpose: 'test',
+      savedFrom: { reviewId: 'publisher-review', expectationId: 'a'.repeat(64) } } as const;
+    const sourceRef = '2a14018c-10cc-4bc6-8cec-cf5f7c25e831';
+    const input = RegistryWorkflowFreezeInputV1Schema.parse({
+      version: portable.version,
+      definition: { ...savedTest, blocks: [{ kind: 'workflow', id: 'child', workflowRef: sourceRef }] },
+      members: [{ key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', sourceRef, title: 'Child', definition: savedTest }],
+    });
+    const frozen = freezeRegistryWorkflowV1(input);
+    expect(frozen).toMatchObject({ definition: { purpose: 'test' }, members: [{ definition: { purpose: 'test' } }] });
+    expect(frozen?.definition).not.toHaveProperty('savedFrom');
+    expect(frozen?.members?.[0]?.definition).not.toHaveProperty('savedFrom');
+  });
+
   it('keeps a built-in Role, which everyone has', () => {
     const frozen = freezeRegistryWorkflowV1(RegistryWorkflowFreezeInputV1Schema.parse({ version: portable.version,
       definition: { ...portable.definition, blocks: portable.definition.blocks.map(block => ({ ...block, execution: { roleId: 'builder' } })) },

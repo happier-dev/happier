@@ -87,11 +87,13 @@ describe('keyholding Artifact public-link Actions', () => {
     const initialRevision = { headerVersion: 1, bodyVersion: 1 };
     const sourceKey = encryptionMode === 'e2ee' ? new Uint8Array(32).fill(7) : null;
     const copyKey = encryptionMode === 'e2ee' ? new Uint8Array(32).fill(17) : null;
+    const savedFrom = { reviewId: 'publisher-review', expectationId: 'a'.repeat(64) };
     const sourceAt = (revision: typeof initialRevision, text: string, region = 'private-region-value'): ArtifactPublicLinkKeyholdingResourceV1 => ({
       artifactId, revision, ownerAccountId: 'publisher', access: 'owner', encryptionMode, dataKey: sourceKey,
-      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' } },
+      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: 'Workflow' },
+        purpose: 'test', savedFrom },
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
-        version: 1, defaults: { environmentVariables: { REGION: region } }, inputs: [],
+        version: 1, purpose: 'test', savedFrom, defaults: { environmentVariables: { REGION: region } }, inputs: [],
         blocks: [{ kind: 'step', id: 'step-1', document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
       } }),
     });
@@ -151,6 +153,8 @@ describe('keyholding Artifact public-link Actions', () => {
     const copied = () => copy as ArtifactPublicLinkKeyholdingResourceV1 | null;
     expect(copied()?.body).toContain('first saved prompt');
     expect(copied()?.body).not.toContain('private-region-value');
+    expect(JSON.parse(copied()!.body!)).not.toHaveProperty('definition.savedFrom');
+    expect(copied()?.header).not.toHaveProperty('savedFrom');
     expect(copied()?.header).not.toHaveProperty('sourceArtifactId');
     if (copyKey) {
       expect(openPublicShareDataKeyV1({

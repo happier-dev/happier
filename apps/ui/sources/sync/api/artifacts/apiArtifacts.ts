@@ -22,7 +22,7 @@ import { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest, ArtifactUpdateR
 import { HappyError } from '@/utils/errors/errors';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createServerFetchForActiveServer, serverFetch, type ServerFetch } from '@/sync/http/client';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, iterateArtifactUploadFrameV1,
     type ArtifactUploadDestinationV1 } from '@happier-dev/transfers';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
@@ -65,6 +65,17 @@ const ArtifactKindCoverageAnswerSchema = createAnswerReadSchema(ArtifactKindCove
 /** The /v1/artifacts transport cursor; shared by complete sync and Action paging. */
 export function encodeArtifactListCursor(row: Readonly<{ artifactId: string; updatedAt: number }>): string {
     return encodeBase64(new TextEncoder().encode(JSON.stringify({ updatedAt: row.updatedAt, id: row.artifactId })), 'base64url');
+}
+
+export function readArtifactListCursorUpdatedAt(cursor: string): number | null {
+    try {
+        const key: unknown = JSON.parse(new TextDecoder().decode(decodeBase64(cursor, 'base64url')));
+        if (key === null || typeof key !== 'object' || !('id' in key) || typeof key.id !== 'string'
+            || !('updatedAt' in key) || typeof key.updatedAt !== 'number' || !Number.isFinite(key.updatedAt)) return null;
+        return key.updatedAt;
+    } catch {
+        return null;
+    }
 }
 
 export async function uploadArtifactContent(credentials: AuthCredentials, destination: ArtifactUploadDestinationV1,

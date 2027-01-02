@@ -1,4 +1,6 @@
 import { BrowserEvidenceSessionMediaReferenceV1Schema, BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema, readBrowserRecordingChapterStillOffsetMsV1 } from '../browser/recording/v1.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -255,6 +257,20 @@ export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   notCovered: z.array(Id),
 }));
 export type ReviewTryItReportV1 = z.infer<typeof ReviewTryItReportV1Schema>;
+
+/** The same expectation across a round's tester reports. */
+export function reviewTryItRoundExpectationKeyV1(
+  { targetId, scenarioId, title, row }: Pick<ReviewTryItStepAddressV1, 'scenarioId' | 'targetId' | 'row'> & Readonly<{ title: string }>,
+): string {
+  return JSON.stringify([targetId, scenarioId, title, row ?? null]);
+}
+
+export function reviewTryItRoundExpectationIdV1(
+  roundOrdinal: number,
+  expectation: Parameters<typeof reviewTryItRoundExpectationKeyV1>[0],
+): string {
+  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([roundOrdinal, reviewTryItRoundExpectationKeyV1(expectation)]))));
+}
 
 export const REVIEW_TRY_IT_VERDICT_ORDER_V1: readonly ReviewTryItVerdictV1[] = ['failed', 'could_not_do', 'not_run', 'passed'];
 

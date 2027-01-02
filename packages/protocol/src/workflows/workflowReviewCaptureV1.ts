@@ -7,7 +7,7 @@ import { type JsonObject, type JsonValue, StrictJsonValueSchema } from '../json/
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import { reviewTryItStepAddressKeyV1, type ReviewTryItActionV1, type ReviewTryItReportV1, type ReviewTryItStepAddressV1, type ReviewTryItStepResultV1 } from '../reviews/reviewTryItV1.js';
+import { projectReviewTryItExpectationsV1, reviewTryItExpectationKeyV1, reviewTryItRoundExpectationIdV1, reviewTryItStepAddressKeyV1, type ReviewTryItActionV1, type ReviewTryItReportV1, type ReviewTryItStepAddressV1, type ReviewTryItStepResultV1 } from '../reviews/reviewTryItV1.js';
 import { WorkflowReviewCaptureReasonV1Schema, type WorkflowReviewCaptureRequestV1, type WorkflowReviewCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
 import type { WorkflowActionLeafV1, WorkflowActionValueReferenceV1, WorkflowDefinitionV1, WorkflowInputDefinition } from './workflowV1.js';
 
@@ -225,13 +225,19 @@ function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputD
   }
 }
 
-export function captureWorkflowReviewV1(request: Pick<WorkflowReviewCaptureRequestV1, 'scenarios'>, report: ReviewTryItReportV1,
+export function captureWorkflowReviewV1(
+  request: Pick<WorkflowReviewCaptureRequestV1, 'scenarios'> & Partial<Omit<WorkflowReviewCaptureRequestV1, 'scenarios'>>,
+  report: ReviewTryItReportV1,
   recoveredRequests: ReviewCapturedRequests = new Map(), comparison?: ComparisonCapture): WorkflowReviewCaptureResultV1 {
   const titles = new Map(report.scenarios.map(scenario => [scenario.scenarioId, scenario.title]));
   const targets = new Map(report.targets.map(target => [target.targetId, target]));
   const steps = new Map(request.scenarios.map(scenario => [reviewCaptureScenarioKey(scenario), [] as ReviewTryItStepResultV1[]]));
   for (const step of report.steps) steps.get(reviewCaptureScenarioKey(step))?.push(step);
 
+  const origin = !comparison && request.reviewId !== undefined && request.roundOrdinal !== undefined
+    ? { reviewId: request.reviewId, roundOrdinal: request.roundOrdinal,
+      rows: new Map(projectReviewTryItExpectationsV1(report).map(row => [row.key, row])) }
+    : undefined;
   return { kind: 'review', drafts: request.scenarios.map(scenario => {
     const name = titles.get(scenario.scenarioId) ?? scenario.scenarioId;
     const selected = steps.get(reviewCaptureScenarioKey(scenario)) ?? [];
@@ -289,8 +295,13 @@ export function captureWorkflowReviewV1(request: Pick<WorkflowReviewCaptureReque
       const expected = selected.at(-1)?.expected;
       unresolved.push({ name, reason: 'needs_check', ...(expected === undefined ? {} : { expected }) });
     }
+    const expectation = origin?.rows.get(reviewTryItExpectationKeyV1(scenario));
     return { scenario, name, unresolved, proposedOperands, definition: {
       version: 1, purpose: 'test', inputs, defaults: {},
+      ...(origin && expectation ? { savedFrom: {
+        reviewId: origin.reviewId,
+        expectationId: reviewTryItRoundExpectationIdV1(origin.roundOrdinal, expectation),
+      } } : {}),
       blocks: [{ kind: 'group', id: 'open_app', name: 'Open the app', purpose: 'setup', body: [captured.open] }, ...actions],
     } };
   }) };

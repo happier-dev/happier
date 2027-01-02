@@ -75,6 +75,7 @@ export function workflowTriggerDisplayNameV1(input: Readonly<{ name?: string; ta
 export function projectWorkflowDefinitionPreviewV1(definition: WorkflowDefinitionV1) {
   return {
     ...(definition.purpose === undefined ? {} : { purpose: definition.purpose }),
+    ...(definition.savedFrom === undefined ? {} : { savedFrom: definition.savedFrom }),
     previewSteps: workflowDefinitionPreviewStepsV1(definition.blocks),
     previewAgents: workflowDefinitionPreviewAgentsV1(definition),
     previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(definition.blocks),

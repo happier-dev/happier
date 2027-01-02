@@ -304,6 +304,7 @@ export function createCompleteWorkflowDefinitionFixture(): WorkflowDefinitionV1 
     return createWorkflowDefinitionFixture({
         purpose: 'test',
         starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+        savedFrom: { reviewId: 'review', expectationId: 'a'.repeat(64) },
         pathPatterns: ['src/**/*.ts', 'tests/**/*.ts'],
         pullRequests: { status: false, comment: 'off' },
         automaticLocatorRepair: false,

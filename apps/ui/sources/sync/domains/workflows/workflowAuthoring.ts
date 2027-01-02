@@ -52,7 +52,7 @@ import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, re
  */
 
 /** A workflow definition as carried by the Run start request. */
-export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, pathPatterns, ...definition }: WorkflowDefinitionV1) {
+export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, pathPatterns, savedFrom: _savedFrom, ...definition }: WorkflowDefinitionV1) {
   return {
     ...definition,
     inputs: [...definition.inputs],
@@ -68,6 +68,7 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): Wo
   return {
     version: 1,
     ...(draft.starterOrigin === undefined ? {} : { starterOrigin: draft.starterOrigin }),
+    ...(draft.savedFrom === undefined ? {} : { savedFrom: draft.savedFrom }),
     ...(draft.pathPatterns === undefined ? {} : { pathPatterns: draft.pathPatterns }),
     ...(draft.purpose === undefined ? {} : { purpose: draft.purpose }),
     ...(draft.pullRequests === undefined ? {} : { pullRequests: draft.pullRequests }),

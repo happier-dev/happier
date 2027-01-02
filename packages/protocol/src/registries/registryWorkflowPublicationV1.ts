@@ -10,7 +10,7 @@ import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '../promp
 import { readWorkflowStepInputIndexV1 } from '../workflows/workflowComposerDocumentV1.js';
 import { WorkflowDefinitionRefV1StringSchema, parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { omitAuthorsAgentsV1, projectWorkflowActionLocalInputsV1 } from '../workflows/workflowEnvironmentNamesV1.js';
-import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
+import { omitWorkflowSavedFromV1, WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
   type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../workflows/workflowV1.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import type { RegistryItemPointerV1 } from './registryContentRefV1.js';
@@ -263,9 +263,11 @@ export function freezeRegistryWorkflowV1(input: z.infer<typeof RegistryWorkflowF
   const promptKeys = new Map(prompts.map(prompt => [prompt.sourceRef, prompt.key]));
   if (promptKeys.size !== prompts.length || prompts.some(prompt => promptKeys.has(prompt.key))) return null;
   const resolvePrompt = (ref: string) => promptKeys.get(ref);
-  const definition = projectPortableDefinition(input.definition, resolveMember, resolvePrompt);
+  const projectDefinition = (definition: WorkflowDefinitionV1) =>
+    projectPortableDefinition(omitWorkflowSavedFromV1(definition), resolveMember, resolvePrompt);
+  const definition = projectDefinition(input.definition);
   const frozenMembers = members.map(({ sourceRef: _sourceRef, ...member }) =>
-    ({ ...member, definition: projectPortableDefinition(member.definition, resolveMember, resolvePrompt) }));
+    ({ ...member, definition: projectDefinition(member.definition) }));
   const published = RegistryWorkflowPublicationV1Schema.safeParse({
     kind: 'workflow', format: 'store-workflow.v1', version: input.version, definition,
     ...(members.length ? { members: frozenMembers } : {}),

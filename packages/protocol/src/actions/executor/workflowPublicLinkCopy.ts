@@ -9,6 +9,7 @@ import {
   WorkflowDefinitionArtifactHeaderV1ReadSchema,
 } from '../../workflows/workflowDefinitionV1.js';
 import { prepareEditableWorkflowDefinitionV1 } from '../../workflows/workflowDefinitionRunWhenV1.js';
+import { omitWorkflowSavedFromV1 } from '../../workflows/workflowV1.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import type { ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
 
@@ -81,7 +82,7 @@ export function artifactPublicCopyWriterInputV1(
   catch { artifactPublicCopyUnavailable(); }
   const body = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(raw);
   if (!body.success) artifactPublicCopyUnavailable();
-  const definition = projectPortableWorkflowDefinitionV1(body.data.definition);
+  const definition = projectPortableWorkflowDefinitionV1(omitWorkflowSavedFromV1(body.data.definition));
   const { editability } = prepareEditableWorkflowDefinitionV1(definition);
   if (editability) {
     throw createActionExecuteFailureError({

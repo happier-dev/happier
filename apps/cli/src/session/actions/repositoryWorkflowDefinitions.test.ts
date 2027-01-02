@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
+import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateRequestV1Schema, WorkflowRepositoryDefinitionUpdateResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeConfiguredFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import { GIT_PLUGIN } from '../../../../../packages/plugins/scm-git/src/manifest';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -24,6 +25,7 @@ const project = { serverId: 'home', projectId: 'project' };
 const digest = (content: string) => createHash('sha256').update(content).digest('hex');
 const document = (text: string) => `kind: happier.workflow\nversion: 1\ndefinition:\n  version: 1\n  blocks:\n    - kind: wait\n      id: review\n      document: {text: ${text}, references: [], attachments: []}\n`;
 const initial = document('Before review');
+const savedFrom = { reviewId: 'review', expectationId: 'a'.repeat(64) };
 const changed = document('After edit');
 const roots: string[] = [];
 
@@ -43,9 +45,9 @@ async function fixture(projectDirectory?: string, checkout?: Parameters<typeof c
     rows.set(bearer, readCapturedField(body, 'content'));
     return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
   });
-  const executeFilesystem = ({ actionId, input, context }: Parameters<Parameters<typeof createRepositoryWorkflowDefinitions>[0]['executeFilesystem']>[0]) =>
+  const executeFilesystem = vi.fn(({ actionId, input, context }: Parameters<Parameters<typeof createRepositoryWorkflowDefinitions>[0]['executeFilesystem']>[0]) =>
     executeConfiguredFilesystemEffect({ workingDirectory: rootPath,
-      accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId, input }, context.signal);
+      accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId, input }, context.signal));
   const open = (token: string, context: ActionExecutorContext) => createRepositoryWorkflowDefinitions({
     context, project, rootPath, executeFilesystem, checkout,
     trust: createProjectSetupTrustClient({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example' }),
@@ -59,7 +61,7 @@ async function fixture(projectDirectory?: string, checkout?: Parameters<typeof c
     return createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions,
       repositoryDefinitions: repository, runs: { execute: unexpected } });
   };
-  return { open, action, rootPath, rows };
+  return { open, action, rootPath, rows, executeFilesystem };
 }
 
 afterEach(async () => {
@@ -152,6 +154,71 @@ describe('repository Workflow save', () => {
     } finally { await plugins.dispose(); }
   });
 
+  it('retains the stored Review origin when a definition update edits a saved or legacy test', async () => {
+    const { action } = await fixture();
+    const execute = action('author', person);
+    const authorGet = () => execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person });
+    const legacy = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await authorGet());
+    const scenario = { scenarioId: 'ledger', targetId: 'desktop', attempt: 1 };
+    const definition = captureWorkflowReviewV1({
+      kind: 'review', reviewId: 'review', reviewerId: 'tester', roundOrdinal: 1, scenarios: [scenario],
+    }, {
+      v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+      recordings: [], notCovered: [],
+      steps: [{ ...scenario, stepId: 'ready', occurrence: 1, title: 'Ledger ready', verdict: 'passed', verification: 'checked', moments: [],
+        actions: [{ actionId: 'browser.automation.check', requestId: 'recorded-check', status: 'succeeded',
+          input: { v: 1, automationRequestId: 'recorded-check', browserSessionId: 'recorded-session', viewId: 'recorded-view',
+            navigationGeneration: 1, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'review' },
+            actionKind: 'check', payload: { locator: 'text=Ready', expect: { kind: 'visible' } } } }],
+      }],
+    }).drafts[0]!.definition!;
+    const origin = Reflect.get(definition, 'savedFrom');
+    expect(origin).toEqual({ reviewId: 'review', expectationId: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    await expect(execute({ actionId: 'workflow.definition.update', input: {
+      workflow, expectedHash: legacy.digest, definition: { ...legacy.document.definition, savedFrom }, title: 'Edited legacy test',
+    }, context: person })).resolves.toMatchObject({ consent: 'trusted' });
+    const editedLegacy = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await authorGet());
+    expect(editedLegacy.document).toMatchObject({ title: 'Edited legacy test' });
+    expect(editedLegacy.document.definition).not.toHaveProperty('savedFrom');
+
+    const reference = 'repo:.happier/workflows/captured.yaml';
+    const created = WorkflowRepositoryDefinitionUpdateResultV1Schema.parse(await execute({
+      actionId: 'workflow.definition.update', input: { workflow: reference, expectedHash: null, definition, title: 'Captured test' },
+      context: person,
+    }));
+    expect(created).toMatchObject({ workflow: reference, consent: 'trusted' });
+    const { savedFrom: _origin, ...edited } = definition as typeof definition & { savedFrom?: unknown };
+    const updated = await execute({ actionId: 'workflow.definition.update', input: {
+      workflow: reference, expectedHash: created.digest, definition: edited, title: 'Edited test', description: 'Edited description',
+    }, context: person });
+    expect(updated).toMatchObject({ workflow: reference, consent: 'trusted' });
+    const reader = action('reader', person);
+    expect(await reader({ actionId: 'workflow.definition.list', input: { repositoryOnly: true }, context: person }))
+      .toMatchObject({ repoWorkflows: expect.arrayContaining([
+        expect.objectContaining({ workflow: reference, title: 'Edited test', savedFrom: origin }),
+      ]) });
+    expect(await reader({ actionId: 'workflow.definition.get', input: { workflow: reference }, context: person }))
+      .toMatchObject({ document: { definition: { savedFrom: origin } } });
+  });
+
+  it.each(['replace', 'remove'] as const)('stores raw YAML that can %s a Review origin without a preparatory file read', async edit => {
+    const { open, rootPath, executeFilesystem } = await fixture();
+    const withOrigin = (yaml: string, reviewId: string) => yaml.replace('  blocks:',
+      `  purpose: test\n  savedFrom: { reviewId: ${reviewId}, expectationId: '${savedFrom.expectationId}' }\n  blocks:`);
+    const original = withOrigin(initial, 'review');
+    await writeFile(join(rootPath, path), original);
+    const replacement = edit === 'replace' ? withOrigin(changed, 'other-review') : changed;
+    const yaml = `\uFEFF# Keep this exact text\n${replacement}`;
+    const repository = open('author', person);
+    await expect(repository.update({ workflow, expectedHash: digest(original), yaml }))
+      .resolves.toMatchObject({ digest: digest(yaml), consent: 'trusted' });
+    expect(await readFile(join(rootPath, path), 'utf8')).toBe(yaml);
+    expect(executeFilesystem.mock.calls.map(([request]) => request.actionId)).toEqual(['daemon.filesystem.writeFile']);
+    const [row] = (await repository.list()).entries;
+    if (edit === 'replace') expect(row).toMatchObject({ savedFrom: { ...savedFrom, reviewId: 'other-review' } });
+    else expect(row).not.toHaveProperty('savedFrom');
+  });
+
   it('reports a missing checkout Workflow as source unavailable', async () => {
     const { action, rootPath } = await fixture();
     await rm(join(rootPath, path));
@@ -230,7 +297,9 @@ describe('repository Workflow save', () => {
       : ['            locator: # selector', '              kind: css', '              selector: "#old"'];
     const yaml = [
       '\uFEFF# workflow comment', 'kind: happier.workflow', 'version: 1', 'definition:',
-      '  version: 1', '  blocks:', '    - kind: action', '      id: click',
+      '  version: 1', '  purpose: test', '  savedFrom:',
+      '    reviewId: review', `    expectationId: '${savedFrom.expectationId}'`,
+      '  blocks:', '    - kind: action', '      id: click',
       '      actionId: browser.automation.click', '      input:',
       '        v: {kind: literal, value: 1}',
       '        automationRequestId: {kind: literal, value: click}',
@@ -259,7 +328,9 @@ describe('repository Workflow save', () => {
     if (leaf.kind !== 'action') throw new Error('expected_browser_action');
     const edited = { ...leaf, input: { ...leaf.input, payload: { kind: 'literal',
       value: { locator: '#new', button: 'left' } } } };
-    const updated = { ...opened.document.definition, blocks: [edited] };
+    const { savedFrom: _origin, ...beforeRepair } = opened.document.definition as
+      typeof opened.document.definition & { savedFrom?: unknown };
+    const updated = { ...beforeRepair, blocks: [edited] };
     const input = { workflow, expectedHash: opened.digest, definition: updated, locatorEdits: ['click'] };
     const unrelatedChange = { ...input, definition: { ...updated, blocks: [
       { ...edited, input: { ...edited.input, payload: { kind: 'literal', value: { locator: '#new', button: 'right' } } } },

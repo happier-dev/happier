@@ -708,6 +708,7 @@ export function useLocatorRepairStartReceiver(receiver: NonNullable<typeof recei
 it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }, { mode: 'plain', scenario: 'suite_engine' }, { mode: 'plain', scenario: 'input_engine' }, { mode: 'plain', scenario: 'child_engine' }, { mode: 'plain', scenario: 'agent_unavailable' },
   { mode: 'plain', scenario: 'suite_loop' }, { mode: 'plain', scenario: 'suite_loop_reordered' }, { mode: 'plain', scenario: 'suite_branch' }, { mode: 'plain', scenario: 'token_suite' }, { mode: 'e2ee', scenario: 'token_suite' }, { mode: 'plain', scenario: 'suite_shared_setup' },
   { mode: 'plain', scenario: 'unreadable_child' }, { mode: 'plain', scenario: 'second_saved_control' },
+  { mode: 'plain', scenario: 'review_saved_root' }, { mode: 'plain', scenario: 'review_repository_root' },
   { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'plain', scenario: 'repository_input_consent' },
   { mode: 'plain', scenario: 'repository_unapproved_before_accept' }, { mode: 'plain', scenario: 'repository_grant_unavailable' },
   { mode: 'plain', scenario: 'repository_proof_failed_run_unavailable' },
@@ -737,6 +738,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const childId = '66666666-6666-4666-8666-666666666666';
   const captureBrowserOpen = scenario === 'captured_browser_open' || scenario === 'captured_browser_profile_only';
   const secondControl = scenario === 'second_saved_control' || scenario === 'second_repository_control';
+  const fromReview = scenario === 'review_saved_root' || scenario === 'review_repository_root';
   const alternateCaller = scenario.startsWith('repository_relay_');
   const secondRepair = scenario === 'repository_repair_of_repair';
   const searchId = workflowLocatorRepairSearchRunIdV1(runId);
@@ -745,7 +747,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const repositoryInputConsent = proofReadFailure !== undefined || alternateCaller || secondRepair || scenario === 'repository_repair_of_repeat' || scenario === 'repository_input_consent' || scenario === 'repository_edited_before_accept'
     || scenario === 'repository_edited_after_write' || scenario === 'repository_other_requester' || scenario === 'repository_agent_accept'
     || scenario === 'repository_unapproved_before_accept' || scenario === 'repository_grant_unavailable';
-  const repository = repositoryInputConsent || scenario === 'repository_accept' || scenario === 'token_repository' || scenario === 'second_repository_control';
+  const repository = repositoryInputConsent || scenario === 'repository_accept' || scenario === 'token_repository' || scenario === 'second_repository_control' || scenario === 'review_repository_root';
   const repoPath = '.happier/workflows/ledger.yaml';
   const repoRef = `repo:${repoPath}`;
   let repairedDigest = 'a'.repeat(64);
@@ -867,7 +869,9 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   }
   const workspaceTarget = { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } };
   const initialRevision = { headerVersion: 1, bodyVersion: 1 };
-  let saved = { definitionId, revision: initialRevision, definition: authored, metadata: { title: 'Ledger' }, access: 'owner' as const };
+  const savedRoot = fromReview ? WorkflowDefinitionV1Schema.parse({ ...authored, purpose: 'test',
+    savedFrom: { reviewId: 'review-1', expectationId: 'a'.repeat(64) } }) : authored;
+  let saved = { definitionId, revision: initialRevision, definition: savedRoot, metadata: { title: 'Ledger' }, access: 'owner' as const };
   let savedChild = { ...saved, definitionId: childId, definition: childAuthored };
   const replacementChild = { ...savedChild, definitionId: replacementChildId,
     definition: WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [{ ...childAuthored.blocks[0], id: 'different-step' }] }) };
@@ -1284,6 +1288,19 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
   }
   const input = { runId, occurrences };
+  if (fromReview) {
+    // Change a different step so the failing locator and its fingerprint are still identical.
+    saved = { ...saved, definition: WorkflowDefinitionV1Schema.parse({ ...savedRoot, blocks: [...savedRoot.blocks,
+      { kind: 'wait', id: 'real-edit', document: { text: 'New step', references: [], attachments: [] } }] }) };
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    expect(snapshots.has(searchId)).toBe(false);
+    saved = { ...saved, definition: savedRoot };
+    const admitted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context);
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: { run: { id: searchId } } });
+    expect(snapshots.has(searchId)).toBe(true);
+    return;
+  }
   if (scenario === 'superseded_search') {
     await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });

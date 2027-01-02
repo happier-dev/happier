@@ -5,7 +5,7 @@ import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/work
 import { WorkflowDraftMutationResultV1Schema, type WorkflowDraftSaveInputV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WORKFLOW_STORE_SETUP_ROOT_CONFLICT_V1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { omitWorkflowSavedFromV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -70,7 +70,10 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     acknowledge: (result: Awaited<ReturnType<typeof createWorkflowDefinition>>, draft: WorkflowEditorDraft,
         description: string, kind: 'created' | 'updated') => void;
 }>): Promise<WorkflowEditorSavedRevision | null> {
-    const { draft, description, definition, accountLifetime, caller } = params;
+    const draft = params.copying && params.draft.savedFrom !== undefined
+        ? { ...params.draft, savedFrom: undefined } : params.draft;
+    const { description, accountLifetime, caller } = params;
+    const definition = params.copying ? omitWorkflowSavedFromV1(params.definition) : params.definition;
     const trimmedDescription = description.trim();
     const metadata = { title: draft.name.trim(),
         ...(trimmedDescription.length === 0 ? {} : { description: trimmedDescription }),

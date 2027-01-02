@@ -99,7 +99,7 @@ import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema }
 import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowResultRecipientStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { readWorkflowStartIssuesV1, validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
-import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { omitWorkflowSavedFromV1, WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { readNamedSessionIdsV1, readWorkflowRunNamedSessionIdsV1, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { projectRecordedWorkflowTriggerEventValuesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { readLatestReviewRoundForWorkflowV1 } from '../../reviews/reviewArtifactV1.js';
@@ -3617,9 +3617,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (definition && rawSource.kind === 'inline') {
           const submitted = normalizeWorkflowIngress(rawSource.definition, ingressContext);
           // Run again can send the same authored graph with its recorded step targets spelled out.
-          approvedGraph = submitted.kind === 'parsed' && (sameStrictJsonValue(definition, submitted.definition)
-            || replaySource !== undefined && sameStrictJsonValue(prepareWorkflowRunStartV1({ definition, acceptedContext: replaySource.accepted }).definition,
-              submitted.definition));
+          if (submitted.kind !== 'parsed') approvedGraph = false;
+          else {
+            const program = omitWorkflowSavedFromV1(submitted.definition);
+            approvedGraph = sameStrictJsonValue(omitWorkflowSavedFromV1(definition), program)
+              || replaySource !== undefined && sameStrictJsonValue(
+                prepareWorkflowRunStartV1({ definition: omitWorkflowSavedFromV1(definition), acceptedContext: replaySource.accepted }).definition,
+                program);
+          }
         }
         if (approvedGraph) accepted = { ...accepted, origin: { ...accepted.origin, startApprovedBy: { accountId } } };
       }
@@ -6316,7 +6321,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           || fingerprintWorkflowLocatorRepairLeafV1(currentTarget.leaf) !== item.authoredFingerprint
           || !sameStrictJsonValue(currentTarget.locator, target.locator)
           // An App Run keeps its draft, including start choices. Only the exact saved step may be repaired.
-          || (source.kind !== 'inline' && target.definitionRef === null && !sameStrictJsonValue(authored, target.definition))
+          || (source.kind !== 'inline' && target.definitionRef === null && !sameStrictJsonValue(omitWorkflowSavedFromV1(authored), target.definition))
           || (originalDigest !== undefined && digest !== originalDigest)
           || (originalRevision !== undefined && !sameStrictJsonValue(originalRevision, revision))) {
           throw workflowError('currentness_conflict');

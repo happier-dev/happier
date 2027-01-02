@@ -7,6 +7,7 @@ import { workflowRunStoreKey, workflowRunListWindowStoreKey, type WorkflowRunLis
 import { WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1, workflowDefinitionListCursorPhaseV1, type WorkflowDefinitionListResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { INBOX_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 
@@ -21,6 +22,7 @@ import {
     getStorage, useStorage, useAccountInventoryDemand, useActiveServerAccountScopeLifetime,
     useIsMachineListSettled, useMachineListStatusForServer, useWorkflowRunRows,
 } from '@/sync/domains/state/storage';
+import { readArtifactListCursorUpdatedAt } from '@/sync/api/artifacts/apiArtifacts';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import {
@@ -362,7 +364,8 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                     definitionsCell.set(sameStrictJsonValue(current, next) ? current : next);
                     return;
                 }
-                let page = await listWorkflowDefinitions({ signal: controller.signal, ...(addressed ? { accountLifetime: lifetime } : {}) });
+                let page = await listWorkflowDefinitions({ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, signal: controller.signal,
+                    ...(addressed ? { accountLifetime: lifetime } : {}) });
                 const definitions = new Map(page.definitions.map((row) => [row.definitionId, row]));
                 const plugins = new Map((page.pluginWorkflows ?? []).map((row) => [row.workflow, row]));
                 let loadedPages = 1;
@@ -381,7 +384,9 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                             nextCursor: page.nextCursor, loadedPages, loadingMore: true, loadMoreFailed: false,
                         });
                     }
-                    page = await listWorkflowDefinitions({ cursor: page.nextCursor, signal: controller.signal, ...(addressed ? { accountLifetime: lifetime } : {}) });
+                    page = await listWorkflowDefinitions({ cursor: page.nextCursor, signal: controller.signal,
+                        ...(workflowDefinitionListCursorPhaseV1(page.nextCursor) === 'artifacts' ? { limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } : {}),
+                        ...(addressed ? { accountLifetime: lifetime } : {}) });
                     for (const row of page.definitions) definitions.set(row.definitionId, row);
                     for (const row of page.pluginWorkflows ?? []) plugins.set(row.workflow, row);
                     loadedPages += 1;
@@ -500,12 +505,18 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
         definitionsInFlight = { lifetime, promise, kind: 'more', refreshRequested: false, deletionInvalidated: false, controller };
     }
 
-    async function loadMoreDefinitions(): Promise<void> {
+    async function loadMoreDefinitions(savedSince?: number): Promise<void> {
         if (definitionReaderCount === 0) return;
         const current = definitionsCell.get();
         const lifetime = captureLifetime();
         if (lifetime === null || current.nextCursor === null) return;
         const cursor = current.nextCursor;
+        const savedPage = workflowDefinitionListCursorPhaseV1(cursor) === 'artifacts';
+        if (savedSince !== undefined) {
+            // This keyset is updatedAt-desc. A timestamp tie can still have more rows.
+            const frontier = savedPage ? readArtifactListCursorUpdatedAt(cursor) : null;
+            if (frontier === null || frontier < savedSince) return;
+        }
         const scopeKey = serverAccountScopeKeySuffix(lifetime.scope);
         if (current.scopeKey !== scopeKey) return;
         const pending = definitionsInFlight;
@@ -516,7 +527,7 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
         if (current.loadingMore) return;
         if (pending?.lifetime === lifetime) {
             await pending.promise;
-            if (pending.kind === 'refresh' && lifetime.isCurrent()) await loadMoreDefinitions();
+            if (pending.kind === 'refresh' && lifetime.isCurrent()) await loadMoreDefinitions(savedSince);
             return;
         }
         definitionsCell.set({ ...current, loadingMore: true, loadMoreFailed: false });
@@ -525,7 +536,9 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
         const isCurrent = () => lifetime.isCurrent() && !controller.signal.aborted;
         const readPage = async () => {
             try {
-                const page = await listWorkflowDefinitions({ cursor, signal: controller.signal, ...(addressed ? { accountLifetime: lifetime } : {}) });
+                const page = await listWorkflowDefinitions({ cursor, signal: controller.signal,
+                    ...(savedPage ? { limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } : {}),
+                    ...(addressed ? { accountLifetime: lifetime } : {}) });
                 if (!isCurrent() || definitionsInFlight?.deletionInvalidated) return;
                 const latest = definitionsCell.get();
                 const seen = new Set(latest.definitions.map((entry) => entry.definitionId));
@@ -575,6 +588,7 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
         },
         retry: () => { definitionsInFlight?.controller.abort(); void refreshDefinitions(); },
         loadMore: () => { void loadMoreDefinitions(); },
+        loadMoreSavedSince: (startedAt: number) => { void loadMoreDefinitions(startedAt); },
         dismissDeletion,
         ensureDefinitionChangeObserver,
         reset() {
@@ -651,6 +665,7 @@ const INACTIVE_DEFINITION_LIBRARY: WorkflowDefinitionLibrary = Object.freeze({
  */
 export function useWorkflowDefinitionLibrary(options?: Readonly<{
     enabled?: boolean; demanded?: boolean; accountLifetime?: ServerAccountScopeLifetime | null; definitionIds?: readonly string[];
+    savedSince?: number;
 }>): WorkflowDefinitionLibrary {
     const addressedLifetime = useWorkflowAccountLifetime(options?.accountLifetime);
     const enabled = options?.enabled ?? true;
@@ -678,6 +693,12 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
         observable ? reader.cell.get : readInactiveDefinitions,
     );
     React.useEffect(() => { if (readable && lifetime) reader.demand(); }, [readable, lifetime, reader]);
+    const savedSince = options?.savedSince;
+    React.useEffect(() => {
+        if (readable && lifetime && savedSince !== undefined && state.nextCursor && !state.loadingMore && !state.loadMoreFailed) {
+            reader.loadMoreSavedSince(savedSince);
+        }
+    }, [lifetime, readable, reader, savedSince, state.loadMoreFailed, state.loadingMore, state.nextCursor]);
     const owned = enabled && state.scopeKey === scopeKey;
     const rawDefinitions = owned ? state.definitions : INITIAL_DEFINITIONS.definitions;
     const filteredDefinitions = React.useMemo(() => {

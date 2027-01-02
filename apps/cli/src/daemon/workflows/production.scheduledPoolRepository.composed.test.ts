@@ -330,10 +330,10 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       }, { actionId, input }, context.signal),
     });
   const edit = (author: 'present_user' | 'agent', expectedHash: string | null, marker: string, options?: {
-    workflow?: string; call?: string; readCheckout?: boolean; purpose?: WorkflowDefinitionV1['purpose']; inputs?: WorkflowDefinitionV1['inputs']; blocks?: WorkflowDefinitionV1['blocks'];
+    workflow?: string; call?: string; readCheckout?: boolean; purpose?: WorkflowDefinitionV1['purpose']; savedFrom?: WorkflowDefinitionV1['savedFrom']; inputs?: WorkflowDefinitionV1['inputs']; blocks?: WorkflowDefinitionV1['blocks'];
   }) => {
     // JSON is a YAML subset. The normal Repository Workflow save still parses and writes the document.
-    const yaml = JSON.stringify({ kind: 'happier.workflow', version: 1, definition: { version: 1, purpose: options?.purpose, inputs: options?.inputs ?? [], blocks: options?.blocks ?? (options?.call
+    const yaml = JSON.stringify({ kind: 'happier.workflow', version: 1, definition: { version: 1, purpose: options?.purpose, savedFrom: options?.savedFrom, inputs: options?.inputs ?? [], blocks: options?.blocks ?? (options?.call
       ? [{ kind: 'workflow', id: 'pr-test', workflowRef: options.call, input: {} }]
       : [{ kind: 'code', id: 'marker', input: [], code: `
         const { readFile, writeFile } = await import('node:fs/promises');
@@ -1127,10 +1127,12 @@ describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflo
       '$root', 'owner')).toBe(false);
   });
 
-  it('runs the requester’s saved file and refuses later bytes until the requester approves them', async () => {
+  it.each([false, true])('runs the requester’s saved file and refuses later bytes until approved (from Review: %s)', async fromReview => {
     const computer = await createPoolComputer({ startedBy: 'schedule', checkoutWorkflow: true });
     const marker = join(computer.checkout.rootPath, 'nightly-marker.txt');
-    const authored = await computer.edit('present_user', null, 'person');
+    const testOrigin = fromReview ? { purpose: 'test' as const,
+      savedFrom: { reviewId: 'schedule-review', expectationId: 'a'.repeat(64) } } : undefined;
+    const authored = await computer.edit('present_user', null, 'person', testOrigin);
     expect(authored.consent).toBe('trusted');
     const first = await computer.tick(1_000);
     expect(first.outcome).toMatchObject({ state: 'succeeded' });
@@ -1139,7 +1141,7 @@ describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflo
       checkout: { projectKey: projectWorkspaceRefV1(computer.checkout).projectKey, workspace: workspaceAddressFromRefV2(computer.checkout) } });
     await expect(readFile(marker, 'utf8')).resolves.toBe('person');
 
-    const changed = await computer.edit('agent', authored.digest, 'agent');
+    const changed = await computer.edit('agent', authored.digest, 'agent', testOrigin);
     expect(changed.consent).toBe('changed_since_approved');
     const second = await computer.tick(2_000);
     expect(second.outcome).toMatchObject({ state: 'failed', reason: 'approval_required', admission: 'refused' });

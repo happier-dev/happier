@@ -1,4 +1,5 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { reviewTryItRoundExpectationIdV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { ASSIGNED_ISSUE_INPUT_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import * as React from 'react';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
@@ -1773,6 +1774,70 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         expect(hook.getCurrent().definitions).toEqual([]);
         await act(async () => retired.resolve());
         expect(hook.getCurrent().definitions).toEqual([]);
+    });
+
+    it.each([
+        { count: 2, wide: false, monthReads: 1 },
+        { count: 60, wide: false, monthReads: 1 },
+        { count: 500, wide: false, monthReads: 1 },
+        { count: 60, wide: true, monthReads: 2 },
+        { count: 500, wide: true, monthReads: 2 },
+    ])('bounds saved-test reads for today and month-old Review rounds with $count tests (wide summaries $wide)', async ({ count, wide, monthReads }) => {
+        const { useReviewSavedTests } = await import('@/components/reviews/keepTest/useReviewSavedTests');
+        const today = Date.UTC(2027, 0, 2);
+        const monthAgo = Date.UTC(2026, 11, 2);
+        const expectation = { scenarioId: 'ledger', targetId: 'desktop', row: undefined, title: 'Ledger' };
+        const expectationId = reviewTryItRoundExpectationIdV1(1, expectation);
+        await saved();
+        const boundary = home.artifacts(serverId);
+        const template = boundary.read(definitionId)!;
+        const wideDescription = wide ? 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2) : undefined;
+        const monthIndex = count === 2 ? 1 : 2;
+        for (let index = 0; index < count; index++) {
+            const ordinal = index === 1 && count > 2 ? 3 : index === 2 ? 2 : index + 1;
+            const id = `00000000-0000-4000-8000-${String(ordinal).padStart(12, '0')}`;
+            const updatedAt = index === 0 ? today : index <= 2 ? monthAgo : monthAgo - index;
+            const reviewId = index === 0 ? 'today-review' : index === monthIndex ? 'month-review' : 'other-review';
+            // The first two wide summaries force a continuation under the real Action envelope budget.
+            // Row 2 ties the month boundary and must not stop loading the next page.
+            const description = index === 1 || index === 2 ? wideDescription : undefined;
+            const title = index === 0 ? 'Today test' : index === monthIndex ? 'Month test' : 'Another test';
+            boundary.replaceStoredRow({ ...template, id, createdAt: updatedAt, updatedAt,
+                header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: id,
+                    revision: { headerVersion: template.headerVersion, bodyVersion: template.bodyVersion },
+                    metadata: { title, ...(description === undefined ? {} : { description }) },
+                    purpose: 'test', previewSteps: ['Check ledger'], savedFrom: { reviewId, expectationId },
+                }),
+            });
+        }
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the Review Account lifetime');
+        const lookup = (reviewId: string, roundStartedAt: number) => {
+            const input = { reviewId, roundOrdinal: 1, roundStartedAt, accountLifetime, project: null, enabled: true };
+            return useReviewSavedTests(input);
+        };
+        const before = artifactInventoryReads().length;
+        const hook = await renderHook(() => ({ lookup: lookup('today-review', today), library: useWorkflowDefinitionLibrary({ accountLifetime }) }));
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().lookup(expectation)).toMatchObject({ where: 'happier', title: 'Today test' });
+            expect(hook.getCurrent().library.loadingMore).toBe(false);
+        });
+        expect(artifactInventoryReads()).toHaveLength(before + 1);
+        const older = await renderHook(() => lookup('month-review', monthAgo));
+        await waitForHomeGovernance(() => expect(older.getCurrent()(expectation)).toMatchObject({ where: 'happier', title: 'Month test' }));
+        expect(artifactInventoryReads()).toHaveLength(before + monthReads);
+        const reopening = await renderHook(() => lookup('today-review', today));
+        expect(reopening.getCurrent()(expectation)).toMatchObject({ where: 'happier', title: 'Today test' });
+        await flushHookEffects();
+        expect(artifactInventoryReads()).toHaveLength(before + monthReads);
+        await reopening.unmount();
+        await older.unmount();
+        await hook.unmount();
+
+        resetWorkflowLibraryReadsForTests();
+        const coldMonth = await renderHook(() => lookup('month-review', monthAgo));
+        await waitForHomeGovernance(() => expect(coldMonth.getCurrent()(expectation)).toMatchObject({ where: 'happier', title: 'Month test' }));
+        expect(artifactInventoryReads()).toHaveLength(before + 2 * monthReads);
     });
 
     it('retains the complete demanded saved span during remount refresh, then removes authoritative deletions', async () => {

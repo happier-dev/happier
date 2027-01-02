@@ -24,7 +24,7 @@ import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../../plugi
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowActionFieldBindingV1,
   type WorkflowActionValueReferenceV1,
-  type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
+  retainWorkflowSavedFromV1, type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import { readWorkflowValuePathV1 } from '../../workflows/workflowReferenceV1.js';
 import { mapWorkflowActionFieldReferencesV1, mapWorkflowActionJsonTextLiteralsV1 } from '../../workflows/workflowActionTextV1.js';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '../actionIds.js';
@@ -505,8 +505,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, nextDefinition: WorkflowDefinitionV1,
     existing: Awaited<ReturnType<typeof read>>, caller?: DefinitionCaller) => {
     const starterOrigin = existing.definition.starterOrigin;
-    const definition = starterOrigin === undefined || nextDefinition.starterOrigin === starterOrigin
-      ? nextDefinition : { ...nextDefinition, starterOrigin };
+    const definition = retainWorkflowSavedFromV1(existing.definition.savedFrom,
+      starterOrigin === undefined || nextDefinition.starterOrigin === starterOrigin
+        ? nextDefinition : { ...nextDefinition, starterOrigin });
     const metadata = {
       ...input.metadata,
       ...(input.metadata.storeCopy !== undefined

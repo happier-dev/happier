@@ -8,13 +8,16 @@ import { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { AutomationDefinitionListRequestSchema, type AutomationDefinitionListItem } from '../../automations/automationApiV3.js';
 import { AutomationTriggerDetailSchema } from '../../automations/automationTriggerProjectionV1.js';
 
+import { captureWorkflowReviewV1 } from '../../workflows/workflowReviewCaptureV1.js';
+import { ReviewTryItReportV1Schema } from '../../reviews/reviewTryItV1.js';
+
 describe('workflow definition library summary read', () => {
   it('saves static repository Review scopes in headers and lists them without opening definitions', async () => {
     // Artifact persistence is the boundary; normalization, save and list projections remain real.
     const rows = new Map<string, NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>>>();
     let reads = 0;
     const unused = (): never => { throw new Error('unexpected_operation'); };
-    const owner = createWorkflowDefinitionActions({ artifactStore: {
+    const reader = () => createWorkflowDefinitionActions({ artifactStore: {
       read: async id => { reads++; return rows.get(id) ?? null; },
       list: async options => {
         expect(options.includeBody).toBe(false);
@@ -30,6 +33,33 @@ describe('workflow definition library summary read', () => {
         return { ok: true, revision };
       }, delete: unused,
     }, encodeListCursor: row => row.artifactId, readWorkflowTriggerSummaries: async () => new Map() });
+    const owner = reader();
+    const scenario = { scenarioId: 'ledger', targetId: 'desktop', attempt: 1 };
+    const captured = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', reviewerId: 'tester', roundOrdinal: 1,
+      scenarios: [scenario] }, ReviewTryItReportV1Schema.parse({
+      v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+      recordings: [], notCovered: [],
+      steps: [{ ...scenario, stepId: 'check', occurrence: 1, title: 'Check ledger', verdict: 'passed', verification: 'checked',
+        moments: [], actions: [{ actionId: 'browser.automation.check', requestId: 'recorded-check', status: 'succeeded',
+          input: { v: 1, automationRequestId: 'recorded-check', browserSessionId: 'recorded-session', viewId: 'recorded-view',
+            navigationGeneration: 1, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'review' },
+            actionKind: 'check', payload: { locator: 'text=Ready', expect: { kind: 'visible' } } } }] }],
+    })).drafts[0]!.definition!;
+    const capturedId = '11111111-1111-4111-8111-000000000005';
+    await owner.create({ definitionId: capturedId, metadata: { title: 'Ledger' }, definition: captured }, undefined, { surface: 'ui' });
+    const rowAfter = async () => WorkflowDefinitionListResultV1Schema.parse(await reader().list({})).definitions
+      .find(row => row.definitionId === capturedId);
+    expect(await rowAfter()).toMatchObject({ metadata: { title: 'Ledger' },
+      savedFrom: { reviewId: 'review', expectationId: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+    const { savedFrom: _origin, ...editedCapture } = captured as typeof captured & { savedFrom?: unknown };
+    await owner.update({ definitionId: capturedId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      metadata: { title: 'Edited ledger' }, definition: editedCapture }, undefined, { surface: 'ui' });
+    expect(await rowAfter()).toMatchObject({ metadata: { title: 'Edited ledger' },
+      savedFrom: Reflect.get(captured, 'savedFrom') });
+    expect((await reader().get({ definitionId: capturedId })).definition).toMatchObject({
+      savedFrom: Reflect.get(captured, 'savedFrom'),
+    });
+    rows.delete(capturedId);
     const review = (scope: unknown) => WorkflowDefinitionV1Schema.parse({ version: 1,
       inputs: [{ name: 'scope', valueType: 'string', required: true },
         { name: 'reviewers', valueType: 'json', required: true }, { name: 'instructions', valueType: 'string', required: true }], blocks: [

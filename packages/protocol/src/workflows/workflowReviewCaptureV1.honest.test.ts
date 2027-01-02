@@ -28,21 +28,50 @@ const secretInput = (name: string) => ({
   name, valueType: 'json', required: false, inputType: { hostType: 'savedSecretReference' },
 });
 
-function capture(steps: readonly Partial<ReviewTryItStepResultV1>[], viewport?: { width: number; height: number }) {
+function capture(steps: readonly Partial<ReviewTryItStepResultV1>[], viewport?: { width: number; height: number },
+  selection: Partial<typeof scenario> & { row?: string } = {}, roundOrdinal = 1, reviewerId = 'tester', title: string | null = 'Ledger') {
+  const selected = { ...scenario, ...selection };
   const report = ReviewTryItReportV1Schema.parse({
-    v: 1, targets: [{ targetId: 'desktop', kind: 'browser', ...(viewport ? { viewport } : {}) }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+    v: 1, targets: [{ targetId: selected.targetId, kind: 'browser', ...(viewport ? { viewport } : {}) }], scenarios: title === null ? [] : [{ scenarioId: 'ledger', title }],
     recordings: [], notCovered: [],
     steps: steps.map((step, index) => ({
-      ...scenario, stepId: `step-${index + 1}`, occurrence: 1, title: 'Reload', verdict: 'passed',
+      ...selected, stepId: `step-${index + 1}`, occurrence: 1, title: 'Reload', verdict: 'passed',
       verification: 'self_reported', moments: [], actions: [query], ...step,
     })),
   });
   return WorkflowReviewCaptureResultV1Schema.parse(captureWorkflowReviewV1({
-    kind: 'review', reviewId: 'review', reviewerId: 'tester', roundOrdinal: 1, scenarios: [scenario],
+    kind: 'review', reviewId: 'review', reviewerId, roundOrdinal, scenarios: [selected],
   }, report)).drafts[0]!;
 }
 
 describe('capturing an honest Browser test', () => {
+  it('identifies the report expectation across testers and attempts, with separate targets, rows and rounds', () => {
+    const checked = [{ verification: 'checked', actions: [check] }] satisfies Partial<ReviewTryItStepResultV1>[];
+    const origin = (selection?: Parameters<typeof capture>[2], round?: number, tester?: string, title?: string) =>
+      Reflect.get(capture(checked, undefined, selection, round, tester, title).definition!, 'savedFrom');
+    const original = origin();
+    expect(original).toEqual({ reviewId: 'review', expectationId: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(origin({ attempt: 2 }, 1, 'other-tester')).toEqual(original);
+    expect(origin({ targetId: 'phone' })).not.toEqual(original);
+    expect(origin({ row: 'mobile' })).not.toEqual(original);
+    expect(origin({}, 2)).not.toEqual(original);
+    expect(origin({}, 1, 'other-tester', 'Other expectation')).not.toEqual(original);
+  });
+
+  it('uses the displayed expectation for a retry when the report has no scenario title', () => {
+    const checked = { verification: 'checked', actions: [check] } satisfies Partial<ReviewTryItStepResultV1>;
+    const steps = [
+      { ...checked, attempt: 1, title: 'The original title' },
+      { ...checked, attempt: 2, title: 'A renamed retry step' },
+    ] satisfies Partial<ReviewTryItStepResultV1>[];
+    const first = capture(steps, undefined, {}, 1, 'tester', null).definition!;
+    const retry = capture(steps, undefined, { attempt: 2 }, 1, 'tester', null).definition!;
+    expect(Reflect.get(first, 'savedFrom')).toMatchObject({ reviewId: 'review' });
+    expect(Reflect.get(retry, 'savedFrom')).toEqual(Reflect.get(first, 'savedFrom'));
+    const unlisted = capture([{ ...checked, title: 'An unrelated expectation' }], undefined, {}, 1, 'tester', null).definition!;
+    expect(Reflect.get(unlisted, 'savedFrom')).not.toEqual(Reflect.get(first, 'savedFrom'));
+  });
+
   it('lets a standalone replay answer the optional Browser size and defaults to the observed size', () => {
     const seen = { kind: 'custom', width: 390, height: 844 };
     const custom = { kind: 'custom', width: 900, height: 700 };

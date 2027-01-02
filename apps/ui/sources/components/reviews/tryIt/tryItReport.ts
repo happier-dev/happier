@@ -1,6 +1,7 @@
 import {
   findReviewTryItStepV1,
   projectReviewTryItExpectationsV1,
+  reviewTryItRoundExpectationKeyV1 as expectationKey,
   projectReviewTryItFeaturesV1,
   projectReviewTryItRetryV1,
   REVIEW_TRY_IT_VERDICT_ORDER_V1,
@@ -69,10 +70,6 @@ export type TryItEarlierRound = Readonly<{ ordinal: number; finishedAt: number |
 
 /** What needs a person first. */
 export const TRY_IT_VERDICT_ORDER = REVIEW_TRY_IT_VERDICT_ORDER_V1;
-
-function expectationKey({ targetId, scenarioId, title, row }: Readonly<{ targetId: string; scenarioId: string; title: string; row?: string }>): string {
-  return JSON.stringify([targetId, scenarioId, title, row ?? null]);
-}
 
 /** Every expectation of the round, in the testers' own order. */
 export function projectTryItExpectations(testers: readonly TryItTester[]): readonly TryItExpectation[] {

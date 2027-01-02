@@ -47,7 +47,7 @@ import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, Wor
   type WorkflowRunExecutionSeedV1, type WorkflowRunExecutionTargetV1 } from './workflowDefinitionV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionInheritsRunPermissionModeV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
 import { validateWorkflowActionLiteralInputV1, validateWorkflowDefinition } from './workflowValidationV1.js';
-import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
+import { omitWorkflowSavedFromV1, WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
   walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1,
   type WorkflowIngressContextV1, type WorkflowLeafV1,
   type WorkflowActionValueReferenceV1, type WorkflowActionFieldBindingV1,
@@ -822,6 +822,7 @@ export function freezeWorkflowLoopLimitsV1(
 
 type WorkflowDefinitionForestInput = Readonly<{
   root: WorkflowDefinitionV1;
+  executionProgram?: boolean;
   includeRootLeaf?: (leaf: WorkflowLeafV1) => boolean;
   sourceRef?: string;
   ingressContext?: MaterializeWorkflowAcceptedSnapshotV1Input['ingressContext'];
@@ -838,7 +839,7 @@ export async function readArmedWorkflowCopyV1(input: Readonly<{
   readChild: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<Omit<ArmedWorkflowCopyV1['children'][string], 'definition'> & { definition: unknown }> | null>;
 }>): Promise<Readonly<{ ok: true; copy: ArmedWorkflowCopyV1 }> | WorkflowMaterializationFailure> {
   const revisions = new Map<string, WorkflowArtifactRevisionV1 | undefined>();
-  const forest = await readWorkflowDefinitionForest({ root: input.definition, sourceRef: input.target?.ref,
+  const forest = await readWorkflowDefinitionForest({ root: input.definition, sourceRef: input.target?.ref, executionProgram: true,
     readChild: async ref => {
       const child = await input.readChild(ref);
       revisions.set(formatWorkflowDefinitionRefV1(ref), child?.revision);
@@ -851,10 +852,10 @@ export async function readArmedWorkflowCopyV1(input: Readonly<{
     const revision = revisions.get(ref);
     children[ref] = { definition, ...(revision ? { revision, savedBy: forest.childSavedBy.get(ref) ?? null } : {}) };
   }
-  return { ok: true, copy: { ...(input.target ? { target: { ...input.target, definition: input.definition } } : {}), children } };
+  return { ok: true, copy: { ...(input.target ? { target: { ...input.target, definition: omitWorkflowSavedFromV1(input.definition) } } : {}), children } };
 }
 
-async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild, includeRootLeaf }: WorkflowDefinitionForestInput):
+async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild, includeRootLeaf, executionProgram }: WorkflowDefinitionForestInput):
   Promise<Readonly<{ ok: true; definitions: ReadonlyMap<string, WorkflowDefinitionV1>;
     /** Whose authority a child carries. Authored inline children and unknown authors are null. */
     childSavedBy: ReadonlyMap<string, WorkflowDefinitionSavedByV1 | null> }> | WorkflowMaterializationFailure> {
@@ -879,7 +880,7 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
     if (!source) return { ok: false, error: { code: 'source_unavailable', blockId: task.leaf.id } };
     const child = validateWorkflowDefinition(source.definition, { context: ingressContext });
     if (!child.valid || !child.normalizedDefinition) return invalidDefinition(child.issues, task.leaf.id);
-    definitions.set(key, child.normalizedDefinition);
+    definitions.set(key, executionProgram ? omitWorkflowSavedFromV1(child.normalizedDefinition) : child.normalizedDefinition);
     if (source.savedBy !== undefined || ref.kind === 'artifact' || ref.kind === 'repo') childSavedBy.set(key, source.savedBy ?? null);
     visiting.add(key);
     pending.push({ kind: 'exit', ref: key });
@@ -1060,7 +1061,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       && input.context.source.kind === 'inline' && input.context.source.sourceArtifactId !== undefined,
   });
   if (!normalized.valid || !normalized.normalizedDefinition) return invalidDefinition(normalized.issues);
-  let root = normalized.normalizedDefinition;
+  let root = purpose === 'run' ? omitWorkflowSavedFromV1(normalized.normalizedDefinition) : normalized.normalizedDefinition;
   const reportOnly = input.admission.kind === 'trigger' && input.admission.reportOnly === true;
   const selectedSessionId = input.admission.kind === 'trigger' ? input.admission.selectedSessionId : undefined;
   const originIsReportAddress = reportOnly || selectedSessionId !== undefined;
@@ -1115,7 +1116,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const includeRootLeaf = insertion ? (leaf: WorkflowLeafV1) => insertion.blockIds.has(leaf.id)
     : selectedIds ? (leaf: WorkflowLeafV1) =>
       selectedIds.size > 0 && (!testBlockIds.has(leaf.id) || selectedIds.has(leaf.id)) : undefined;
-  const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext, includeRootLeaf,
+  const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext, includeRootLeaf, executionProgram: purpose === 'run',
     readChild: replay ? async ref => {
       const key = formatWorkflowDefinitionRefV1(ref);
       const definition = replay.snapshot.frozenChildren[key];

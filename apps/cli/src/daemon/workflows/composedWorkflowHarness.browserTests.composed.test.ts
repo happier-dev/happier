@@ -1,6 +1,6 @@
 import './composedWorkflowHarnessCases.composed.testkit';
 import { readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
-import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { accountId, agentTarget, createDirectRunKeyFixture, currentness, leafLabel, machineId, openRowProgress, projectDirectory, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionId, sessionInputBoundary, sessionReadiness, step, unexpectedWorkflowDefinitions, workflowDaemonProcess } from './composedWorkflowHarness.composed.testkit';
 import { type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -21,10 +21,11 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec, ActionIdSchema, serializeWorkflowStoredContentEnvelopeV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol';
+import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { bindProcessLogger, Logger } from '@/ui/logger';
 import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -57,7 +58,8 @@ it.each(['inline', 'saved', 'suite', 'size default', 'size override', 'no suite 
   const desktop = { kind: 'custom', width: 900, height: 700 } as const;
   const phone = { kind: 'custom', width: 390, height: 844 } as const;
   const definitionId = randomUUID();
-  const childId = randomUUID();
+  const childPath = '.happier/workflows/captured.yaml';
+  const childId = kind === 'no suite size' ? `repo:${childPath}` : randomUUID();
   const revision = { headerVersion: 1, bodyVersion: 1 };
   const appUrl = 'https://ledger.test/';
   const scenario = { scenarioId: 'ledger', targetId: 'desktop', attempt: 1 };
@@ -91,6 +93,17 @@ it.each(['inline', 'saved', 'suite', 'size default', 'size override', 'no suite 
   const child: WorkflowDefinitionV1 = { ...draft, blocks: [{
     kind: 'action', id: 'rules', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: { rules: { kind: 'literal', value: rules } },
   }, ...(sizedSuite ? [setup, branch] : draft.blocks)] };
+  // The host boundary returns an already approved checkout document and its byte digest.
+  const approvedChild = kind === 'no suite size' ? await (async () => {
+    const { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } = await import(
+      '@happier-dev/protocol/workflows/workflowDocumentV1');
+    expect(child).toMatchObject({ savedFrom: { reviewId: 'review', expectationId: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+    const yaml = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, definition: child });
+    const parsed = await parseWorkflowDocumentYamlIngressV1(yaml);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+    return { workflow: childId, path: childPath, document: parsed.document, yaml,
+      digest: createHash('sha256').update(yaml).digest('hex'), consent: 'trusted' as const };
+  })() : undefined;
   const sizeMember = { kind: 'workflow', id: 'member', workflowRef: childId,
     input: { app_url: { kind: 'input', name: 'app_url' }, browser_size: { kind: 'item', field: 'value', path: ['emulation'] } },
     onFailure: { then: 'continue' },
@@ -140,8 +153,12 @@ it.each(['inline', 'saved', 'suite', 'size default', 'size override', 'no suite 
       readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
         ? { sourceKey: childId, definitionId: childId, revision, definition: kind === 'helper' ? helper : child } : null,
     } }),
-    admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({ ok: true,
-      workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
+    admitProjectWorkspace: async () => ({ ok: true,
+      ...(approvedChild ? { openRepository: async () => ({ get: async (workflow: string) => {
+        expect(workflow).toBe(childId);
+        return approvedChild;
+      } }) } : {}),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
   });
   const source = kind === 'inline' ? { kind: 'inline', definition } as const : { kind: 'saved', definitionId, revision } as const;
   const context = { surface: kind === 'inline' ? 'ui' : 'cli', authority: 'present_user', callerPermissionMode: 'safe-yolo',
@@ -151,6 +168,24 @@ it.each(['inline', 'saved', 'suite', 'size default', 'size override', 'no suite 
     input: { runId, source, inputs: { app_url: appUrl, ...(kind === 'size override' ? { browser_size: desktop } : {}) } },
     context,
   })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
+  if (kind === 'saved' || kind === 'no suite size') {
+    expect(definition).toHaveProperty('savedFrom');
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: requester, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(storage.acceptedEnvelope()!),
+    });
+    if (opened.kind !== 'available') throw new Error(opened.kind);
+    const { savedFrom: _rootOrigin, ...authored } = definition;
+    const baseline = normalizeWorkflowIngress(authored);
+    if (baseline.kind !== 'parsed') throw new Error(JSON.stringify(baseline.issues));
+    expect(opened.content.authoredDefinition).toStrictEqual(baseline.definition);
+    expect(opened.content.definition).not.toHaveProperty('savedFrom');
+    if (kind === 'no suite size') {
+      expect(opened.content.repositoryDigests).toEqual({ [childId]: approvedChild?.digest });
+      expect(opened.content.frozenChildren[childId]).toBeDefined();
+      expect(opened.content.frozenChildren[childId]).not.toHaveProperty('savedFrom');
+    }
+  }
 
   const profileRoot = join(directory, 'browser-storage');
   const profiles = createBrowserProfileStore({ storageRootDirectory: profileRoot,

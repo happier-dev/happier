@@ -1476,7 +1476,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(await getWorkflowDefinition({ definitionId, accountLifetime })).toMatchObject({ metadata: { title: 'Sealed pattern' }, definition: savedDefinition().definition });
     });
 
-    it('saves a duplicate of an older encrypted Workflow with its own SELF key', async () => {
+    it('saves a duplicate without the Review origin and with its own SELF key', async () => {
         const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { Encryption } = await import('@/sync/encryption/encryption');
@@ -1499,8 +1499,12 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true, isSessionDraftsReady: true });
         home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
         const saved = savedDefinition();
-        await createWorkflowDefinition({ definitionId: saved.definitionId, definition: saved.definition, metadata: saved.metadata });
+        const test = { ...saved.definition, purpose: 'test' as const };
+        const savedFrom = { reviewId: 'original-review', expectationId: 'a'.repeat(64) };
+        const definition = { ...test, savedFrom };
+        await createWorkflowDefinition({ definitionId: saved.definitionId, definition, metadata: saved.metadata });
         const stored = home.artifacts(serverId).read(saved.definitionId);
+        expect(JSON.stringify(stored?.header)).not.toContain(savedFrom.reviewId);
         if (!stored?.dataEncryptionKey) throw new Error('Expected the original encrypted Workflow');
         const encryption = await Encryption.create(secret);
         const openingScope = { ...scope, dataKeyPurpose: ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 } as const;
@@ -1515,7 +1519,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(readEncryptedDataKeyEnvelopeV1Base64Tag(oldSeal.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         home.artifacts(serverId).replaceStoredRow({ ...stored, dataEncryptionKey: oldSeal.encryptedDataKey });
         const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
-        expect((await getWorkflowDefinition({ definitionId: saved.definitionId })).definition).toEqual(saved.definition);
+        expect((await getWorkflowDefinition({ definitionId: saved.definitionId })).definition).toEqual(definition);
 
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: saved.definitionId }} />,
             { wrapper: EditorPaneWrapper });
@@ -1539,7 +1543,8 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const copyKey = await encryption.decryptEncryptionKey(copied.dataEncryptionKey, { ...openingScope, artifactId: copied.id });
         expect(copyKey).toBeInstanceOf(Uint8Array);
         expect(copyKey).not.toEqual(oldKey);
-        expect((await getWorkflowDefinition({ definitionId: copied.id })).definition).toEqual(saved.definition);
+        expect((await getWorkflowDefinition({ definitionId: copied.id })).definition).toEqual(test);
+        expect((await getWorkflowDefinition({ definitionId: saved.definitionId })).definition).toEqual(definition);
         oldKey.fill(0);
         copyKey?.fill(0);
     });

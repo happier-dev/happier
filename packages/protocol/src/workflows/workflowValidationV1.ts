@@ -24,6 +24,8 @@ import {
   WorkflowBlockSchema,
   WorkflowIngressSchema,
   WorkflowDefinitionPurposeV1Schema,
+  WorkflowSavedFromV1Schema,
+  omitWorkflowSavedFromV1,
   WorkflowPullRequestPolicyV1Schema,
   WorkflowTestPathPatternsV1Schema,
   WorkflowInputDefinitionSchema,
@@ -102,6 +104,7 @@ const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   pullRequests: z.optional(WorkflowPullRequestPolicyV1Schema),
   automaticLocatorRepair: z.optional(z.boolean()),
   starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
+  savedFrom: z.optional(WorkflowSavedFromV1Schema),
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   defaults: z.optional(z.unknown()),
@@ -361,6 +364,7 @@ function normalizeIngressShape(
     ...(envelope.pullRequests === undefined ? {} : { pullRequests: envelope.pullRequests }),
     ...(envelope.automaticLocatorRepair === undefined ? {} : { automaticLocatorRepair: envelope.automaticLocatorRepair }),
     ...(envelope.starterOrigin === undefined ? {} : { starterOrigin: envelope.starterOrigin }),
+    ...(envelope.savedFrom === undefined ? {} : { savedFrom: envelope.savedFrom }),
     ...(envelope.pathPatterns === undefined ? {} : { pathPatterns: envelope.pathPatterns }),
     inputs: envelope.inputs ?? [],
     defaults: effectiveDefaults,
@@ -1762,7 +1766,7 @@ export function matchesWorkflowAcceptedDefinitionV1(
 ): boolean {
   const checked = validateWorkflowDefinition(proposal, options);
   return checked.valid && checked.normalizedDefinition !== undefined
-    && sameStrictJsonValue(acceptedAuthoredDefinition, checked.normalizedDefinition);
+    && sameStrictJsonValue(omitWorkflowSavedFromV1(acceptedAuthoredDefinition), omitWorkflowSavedFromV1(checked.normalizedDefinition));
 }
 
 /**

@@ -1,5 +1,6 @@
 import { collectWorkflowTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import type { WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { omitWorkflowSavedFromV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
@@ -29,7 +30,7 @@ export function showWorkflowCopyTo({ lifetime, readSaved, sourceIsCurrent, onCop
                 const saved = await readSaved(action.getSignal());
                 if (!isCurrent()) return false;
                 const definition = await prepareTeamArtifactDraft({
-                    body: saved.definition, owner, scope: lifetime.scope, collect: collectWorkflowTeamReferencesV1,
+                    body: omitWorkflowSavedFromV1(saved.definition), owner, scope: lifetime.scope, collect: collectWorkflowTeamReferencesV1,
                     // Leaving out the Role that chose the Agent leaves a Step without one: say so here, before the create refuses it.
                     parse: value => {
                         const checked = validateWorkflowDefinition(value);

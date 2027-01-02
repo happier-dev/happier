@@ -826,8 +826,10 @@ it.each([
   expect([...f.rows.entries()]).toEqual(before);
 });
 
-it('seals the Workflows a trigger runs as this save opened them, and says when one has a newer version', async () => {
-  const f = fixture();
+it.each([false, true])('seals the saved Workflow a schedule runs and detects newer versions (from Review: %s)', async (fromReview) => {
+  const savedProgram = fromReview ? { ...definition, purpose: 'test' as const } : definition;
+  const f = fixture(fromReview ? WorkflowDefinitionV1Schema.parse({ ...savedProgram,
+    savedFrom: { reviewId: 'schedule-review', expectationId: 'a'.repeat(64) } }) : definition);
   const savedBy = { kind: 'person', accountId: 'owner' } as const;
   f.saveSourceAs(savedBy, 100);
   const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>();
@@ -838,11 +840,17 @@ it('seals the Workflows a trigger runs as this save opened them, and says when o
   // The arm's own checks belong to its signer; here it answers for the exact trigger it was asked to seal.
   prepareArm.mockImplementation(async input => ({ issuerMode: 'hosted_escrow', automationId: input.automationId,
     templateVersion: input.templateVersion, homeId: hosted.homeId } as unknown as Awaited<ReturnType<typeof prepareArm>>));
-  const { set } = await actions.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
-    blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }] }) }, trigger, armingCustody: 'hosted',
-  project: { directory: '~', sessionPlacement: { kind: 'preset', ...hosted } } }, caller);
-  expect(prepareArm.mock.calls[0]![0]).toMatchObject({ workflowCopy: {
-    children: { [workflow]: { definition, revision: { bodyVersion: 2 }, savedBy } } } });
+  const target = fromReview ? { kind: 'workflow' as const, ref: workflow }
+    : { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+      blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }] }) };
+  const { set } = await actions.add({ target, trigger, armingCustody: 'hosted',
+    project: { directory: '~', sessionPlacement: { kind: 'preset', ...hosted } } }, caller);
+  const armedDefinition = (index: number) => {
+    const copy = prepareArm.mock.calls[index]?.[0].workflowCopy;
+    return fromReview ? copy?.target : copy?.children[workflow];
+  };
+  expect(armedDefinition(0)).toMatchObject({ revision: { bodyVersion: 2 }, savedBy });
+  expect(armedDefinition(0)?.definition).toEqual(savedProgram);
 
   // The Home reads a sealed start back beside the trigger that has one.
   const read = async () => {
@@ -855,7 +863,7 @@ it('seals the Workflows a trigger runs as this save opened them, and says when o
   expect(outdated).toMatchObject({ armedWorkflowOutdated: true });
   expect(outdated).not.toHaveProperty('armedActionChoicesOutdated');
   await actions.update({ automationId: set.automationId, expectedRevision: outdated.revision, patch: {}, armingCustody: 'hosted' }, caller);
-  expect(prepareArm.mock.calls[1]![0]).toMatchObject({ workflowCopy: { children: { [workflow]: { revision: { bodyVersion: 3 } } } } });
+  expect(armedDefinition(1)).toMatchObject({ revision: { bodyVersion: 3 } });
   expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
   // An Agent step starts a Session, so the person's earlier choice for that is what the sealed start would still use.
   choices = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.spawn_new': { enabled: false } } });
