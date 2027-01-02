@@ -28,6 +28,13 @@ const { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } = await 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); viewport.width = 1440; });
 
+function expectDockedDetailsWidth(pane: HTMLElement, widthPx: number) {
+    // The resizable content fills the measured web column, which owns its width.
+    const column = pane.closest<HTMLElement>('[data-surface="detail-pane"][data-part="root"]');
+    expect(column).not.toBeNull();
+    expect(column?.style.width).toBe(`${widthPx}px`);
+}
+
 function mountRoot() {
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     const container = document.createElement('div');
@@ -301,7 +308,7 @@ it.each([
         const column = query('triage-details')!.closest<HTMLElement>('[data-testid="multi-pane-details-docked"]')!;
         const { PANE_SIZING_DEFAULTS } = await import('./layout/paneSizing');
         const expected = dockedWidth === 'budget' ? hostWidth - PANE_ACTION_RAIL_WIDTH - PANE_SIZING_DEFAULTS.mainMinPx : dockedWidth;
-        expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(expected);
+        expectDockedDetailsWidth(column, expected);
     }
 });
 
@@ -338,7 +345,7 @@ it('gives a native Details the whole page beside a vacant rail', async () => {
     expect(getComputedStyle(rail).display).toBe('none');
     // 1120 − 420 main leaves 700: the stored 680 docks whole, where a reserved rail would clamp it.
     const column = container.querySelector('[data-testid="store-listing"]')!.closest<HTMLElement>('[data-testid="multi-pane-details-docked"]')!;
-    expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(680);
+    expectDockedDetailsWidth(column, 680);
 });
 
 it('fills the pane beside another list with the open item alone, without a second list, card or rail', async () => {
@@ -360,7 +367,7 @@ it('fills the pane beside another list with the open item alone, without a secon
     await layOut('item-page', 440);
     const column = container.querySelector('[data-testid="item"]')!.closest<HTMLElement>('[data-testid^="multi-pane-details-"]')!;
     expect(column.dataset.testid).toBe('multi-pane-details-docked');
-    expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(440);
+    expectDockedDetailsWidth(column, 440);
     expect(container.querySelector('[data-testid="page-rail"]')).toBeNull();
 });
 
@@ -393,7 +400,7 @@ it('folds Files when Details fills a narrow leaf with main hidden and restores t
     expect(query('multi-pane-right-docked')?.contains(query('files'))).toBe(true);
     expect(query('multi-pane-details-docked')?.contains(query('file-editor'))).toBe(true);
     await measure(500);
-    expect(query('multi-pane-details-docked')?.style.width).toBe('500px');
+    expectDockedDetailsWidth(query('multi-pane-details-docked')!, 500);
     expect(query('multi-pane-right-docked')?.contains(query('files')) ?? false).toBe(false);
     await render(false);
     expect(query('multi-pane-right-docked')?.contains(query('files'))).toBe(true);
