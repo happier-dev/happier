@@ -16,6 +16,7 @@ const { TestNumbers } = await import('./TestNumbers');
 const { TestLine } = await import('./TestLine');
 const { testAnswer } = await import('./testReading');
 const { TestVersionPane } = await import('./TestVersionPane');
+const { VersionFigure } = await import('./VersionFigure');
 const { testDayWords, testWeekdayWords } = await import('./testNow');
 
 afterEach(() => standardCleanup());
@@ -80,6 +81,27 @@ describe('the numbers of a test', () => {
         expect(whole.drawn).toBeGreaterThan(0);
         expect(broken.drawn).toBe(whole.drawn * 2);
         expect([whole.said.includes(t('visitorVersions.nothingCame')), broken.said.includes(t('visitorVersions.nothingCame'))]).toEqual([false, true]);
+    });
+
+    it('says that amounts are missing where some came without one, and that nothing came only where nothing did', async () => {
+        const counted = createVisitorReading('stopped'), goal = counted.comparison.goals[0]!, versionId = goal.versions[1]!.version;
+        const reading = (kind: 'amount' | 'rate', n: number, unversionedEvents?: number): DeploymentTestReading => ({
+            measures: { ...counted.measures, [goal.id]: { title: 'Order value', kind } },
+            comparison: { ...counted.comparison, goals: [{ ...goal, unit: 'EUR', ...(unversionedEvents ? { unversionedEvents } : {}), versions: goal.versions.map((entry) => ({ ...entry, n, value: null, range: null })) }] } });
+        const figure = async (...[read, over]: [DeploymentTestReading, boolean]) => {
+            const said = (await renderScreen(<VersionFigure reading={read} versionId={versionId} widthPx={300} size="normal" winner={false} close={false} over={over} />)).getTextContent();
+            standardCleanup();
+            return said;
+        };
+        const missing = t('visitorVersions.amountsMissing'), none = t('visitorVersions.nothingCame'), notYet = t('visitorVersions.noNumbersYet');
+        expect(await figure(reading('amount', 4), true)).toBe(missing);
+        expect(await figure(reading('amount', 4), false)).toBe(missing);
+        expect(await figure(reading('amount', 0), true)).toBe(none);
+        expect(await figure(reading('amount', 0), false)).toBe(notYet);
+        // Events that named no version have words of their own.
+        expect(await figure(reading('amount', 4, 3), true)).toBe(none);
+        const pane = await renderScreen(<TestVersionPane choices={choices} versionId={versionId} reading={reading('amount', 4)} over replaced={false} onSelect={() => {}} onClose={() => {}} />);
+        expect(pane.getTextContent()).toContain(missing);
     });
 
     it('opens one version with its numbers beside today’s, and goes on to the next', async () => {

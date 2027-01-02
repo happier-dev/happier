@@ -1,3 +1,4 @@
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/plugins-telemetry/capture-views';
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
 import type { DeploymentVersionVisitorSelectionV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
@@ -76,9 +77,15 @@ export function offInTest(version: DeploymentVersionView): boolean {
     return version.off && versionTestRuns(version);
 }
 
+/** They came from no other site, and that is no name of a source. */
+export function directVisitors(visitors: DeploymentVersionVisitorSelectionV1): boolean {
+    return 'source' in visitors && visitors.source === ANALYTICS_DIRECT_SOURCE_KEY;
+}
+
 /** Visitors chosen by what they use or where they come from, inside a sentence. */
 export function visitorsWords(visitors: DeploymentVersionVisitorSelectionV1): string {
     if ('device' in visitors) return t(visitors.device === 'phones' ? 'visitorVersions.peopleOnPhones' : 'visitorVersions.peopleOnComputers');
+    if (directVisitors(visitors)) return t('visitorVersions.peopleTypedIn');
     return 'source' in visitors ? t('visitorVersions.peopleFrom', { source: visitors.source }) : t('visitorVersions.peopleFromCampaign', { campaign: visitors.campaign });
 }
 

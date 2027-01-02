@@ -297,6 +297,7 @@ export type VisitorVersionsCopy = Readonly<{
     stripedDays: string;
     timeNotOver: string;
     nothingCame: string;
+    amountsMissing: string;
     theSame: string;
     slowerBy: string;
     fasterBy: string;
@@ -591,8 +592,10 @@ export type VisitorVersionsCopy = Readonly<{
     peopleOnPhones: string;
     peopleOnComputers: string;
     peopleFrom: string;
+    peopleTypedIn: string;
     peopleFromCampaign: string;
     comesFrom: string;
+    comesTypedIn: string;
     comesFromCampaign: string;
     moreSources: string;
     moreCampaigns: string;
@@ -713,6 +716,7 @@ export type VisitorVersionsCopy = Readonly<{
     whyEverybody: string;
     whyNoRule: string;
     whyOff: string;
+    whyOffOutsideTest: string;
     whyPage: string;
     whyPerson: string;
     whyPersonId: string;

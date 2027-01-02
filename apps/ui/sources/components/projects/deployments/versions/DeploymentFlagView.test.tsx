@@ -183,6 +183,38 @@ it('names the visitors whose rule decided, and only those', async () => {
     expect(screen.getTextContent()).not.toContain(t('visitorVersions.peopleOnPhones'));
 });
 
+it('says that a flag is off only outside its running test, and who takes part in that', async () => {
+    const off = createVisitorVersion({ off: true });
+    const why = async (test: Partial<NonNullable<typeof off.test>> | null) => {
+        const running = createVisitorTest('running');
+        const scoped = test ? { ...running, ...test } : null;
+        const version = { ...off, test: scoped, serving: { ...off.serving, rules: off.serving.rules.map((rule) => ({ ...rule, off: true })),
+            test: scoped ? { id: running.id, ruleId: 'original', round: 1, allocationRevision: 1, state: 'running' as const, startedAtMs: running.startedAtMs!, newVisitorsUntilMs: null, resultOnMs: null, endedAtMs: null, keptVersionId: null, shares: [...running.shares] } : null } };
+        const screen = await renderScreen(<FlagWhy version={version} groups={[]} visitor={{ personId: null, groupIds: [], path: '/' }} onVisitorChange={() => {}} status="ready" nowMs={VISITOR_VERSIONS_NOW} onRetry={() => {}}
+            answer={{ versionId: 'original', reason: 'off', groupName: null, ranAtMs: VISITOR_VERSIONS_NOW }} />);
+        return screen.getTextContent();
+    };
+    const outside = t('visitorVersions.whyOffOutsideTest'), plain = t('visitorVersions.whyOff');
+    for (const [scope, group] of [
+        [{ visitors: { campaign: 'launch' } }, t('visitorVersions.peopleFromCampaign', { campaign: 'launch' })],
+        [{ visitors: { source: 'news.example' } }, t('visitorVersions.peopleFrom', { source: 'news.example' })],
+        [{ visitors: { device: 'phones' } }, t('visitorVersions.peopleOnPhones')],
+        [{ groupIds: ['trade'], groups: [{ id: 'trade', name: 'Trade customers' }] }, 'Trade customers'],
+    ] as const) {
+        const said = await why(scope as Partial<NonNullable<typeof off.test>>);
+        expect(said).toContain(`${outside} ${t('visitorVersions.takePartGroup', { group })}`);
+        expect(said).not.toContain(plain);
+    }
+    const everybody = await why({});
+    expect(everybody).toContain(outside);
+    expect(everybody).not.toContain('take part.');
+    // Nothing runs, so off is the whole reason.
+    for (const said of [await why(null), await why({ state: 'stopped' })]) {
+        expect(said).toContain(plain);
+        expect(said).not.toContain(outside);
+    }
+});
+
 it('offers what is left to do: everybody, the same in Production, the old code, and the test that decides', async () => {
     const DAY = 86_400_000, everybody = { us: true, people: [], groups: [], share: 100 }, some = { ...everybody, share: 10 };
     const remove = vi.fn();

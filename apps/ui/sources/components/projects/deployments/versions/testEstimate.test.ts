@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { t } from '@/text';
+
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import { bindDeploymentVersionComparisonV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
@@ -110,8 +112,21 @@ describe('planning a counted deployment test', () => {
 });
 
 it('offers nobody on a computer for a rule that is only for phones', () => {
-    const { items } = testVisitorItems(NO_VISITOR_CHOICES, [], { words: 'people on phones', visitors: { device: 'phones' } });
-    expect(items).toEqual([{ id: '', title: 'People on phones' }]);
+    const { items } = testVisitorItems(plan, NO_VISITOR_CHOICES, [], { words: 'people on phones', visitors: { device: 'phones' } });
+    expect(items).toEqual([{ id: '', title: 'people on phones', checked: true }]);
+});
+
+it('checks who takes part, also among the other sources, and only them', () => {
+    const sources = ['a.example', 'b.example', 'c.example', 'd.example', 'e.example'].map((source) => ({ visitors: { source }, share: null }));
+    const checkedFor = (chosen: Parameters<typeof testVisitorItems>[0]) => {
+        const { items } = testVisitorItems(chosen, { ...NO_VISITOR_CHOICES, source: { choices: sources, nextOffset: 5 } }, [{ id: 'trade', name: 'Trade customers' }]);
+        return items.flatMap((item) => [item, ...(item.submenu?.items ?? [])]).filter((item) => item.checked).map((item) => item.title);
+    };
+    expect(checkedFor({})).toEqual([t('visitorVersions.withEverybody')]);
+    expect(checkedFor({ visitors: { device: 'phones' } })).toEqual([t('visitorVersions.peopleOnPhones')]);
+    expect(checkedFor({ visitors: { source: 'e.example' } })).toEqual([t('visitorVersions.comesFrom', { source: 'e.example' })]);
+    expect(checkedFor({ groupIds: ['trade'] })).toEqual(['Trade customers']);
+    expect(checkedFor({ groupIds: ['trade', 'news'] })).toEqual([]);
 });
 
 it('starts an amount per visitor without inventing a target and sends its numeric property to the comparison', () => {

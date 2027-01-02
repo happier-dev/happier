@@ -14,7 +14,7 @@ const HEADING_PHONE = { ...TYPE.heading, fontSize: 18 };
 const useSentenceType = (size: SentenceSize) => { const phone = useDeviceType() === 'phone'; return phone && size === 'heading' ? HEADING_PHONE : TYPE[size]; };
 
 /** A word of a sentence that opens its other choices. */
-export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading', raised = false, onOpen }: Readonly<{
+export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading', raised = false, phoneSheet = false, onOpen }: Readonly<{
     testID: string;
     /** What this word decides, for its accessible name. */
     label: string;
@@ -27,6 +27,8 @@ export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, va
     size?: SentenceSize;
     /** It stands on a filled panel. */
     raised?: boolean;
+    /** A longer list: on a phone it opens at the bottom, under `label`. */
+    phoneSheet?: boolean;
     /** Reads what its rows still need. */
     onOpen?: () => void;
 }>) {
@@ -35,7 +37,7 @@ export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, va
     const type = useSentenceType(size);
     return (
         <DropdownMenu testID={testID} open={open} onOpenChange={(next) => { if (next) onOpen?.(); setOpen(next); }} matchTriggerWidth={false} items={items} selectedId={selectedId} search={search} searchPlaceholder={searchPlaceholder}
-            onSelect={onSelect}
+            onSelect={onSelect} {...(phoneSheet ? { popoverPhonePresentation: 'sheet' as const, popoverAccessibilityLabel: label } : {})}
             trigger={({ toggle }) => (
                 <Pressable testID={testID} accessibilityRole="button" aria-expanded={open} accessibilityLabel={`${label}: ${value}`} onPress={toggle}
                     style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.word, size === 'heading' ? null : styles.wordBody, raised ? styles.wordRaised : null, hovered || open ? styles.wordOpen : null]}>

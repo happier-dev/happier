@@ -6,7 +6,7 @@ import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { TestPlan, TestStartNumbers, TestVisitorChoice, TestVisitorChoices, TestVisitorDimension } from './testPlan';
-import { sentenceStart, visitorsWords } from './versionWords';
+import { directVisitors, visitorsWords } from './versionWords';
 
 export type KnownVisitorChoices = Readonly<Record<TestVisitorDimension, TestVisitorChoices>>;
 const NONE: TestVisitorChoices = { choices: [], nextOffset: null };
@@ -28,16 +28,19 @@ export function shareWords(share: number): string {
 
 /** The chosen visitors after "With". */
 export function pickedVisitorWords(visitors: DeploymentVersionVisitorSelectionV1): string {
+    if (directVisitors(visitors)) return t('visitorVersions.comesTypedIn');
     return 'source' in visitors ? t('visitorVersions.comesFrom', { source: visitors.source })
         : 'campaign' in visitors ? t('visitorVersions.comesFromCampaign', { campaign: visitors.campaign }) : visitorsWords(visitors);
 }
 
 function visitorItem({ visitors, share }: TestVisitorChoice): DropdownMenuItem {
-    return { id: idOf(visitors), title: sentenceStart(pickedVisitorWords(visitors)), ...(share !== null && share >= 0.05 ? { subtitle: shareWords(share) } : {}) };
+    return { id: idOf(visitors), title: pickedVisitorWords(visitors), ...(share !== null && share >= 0.05 ? { subtitle: shareWords(share) } : {}) };
 }
 
-/** Who a test can be for, as rows, and what each row means for the plan. */
-export function testVisitorItems(known: KnownVisitorChoices, groups: TestStartNumbers['groups'], within?: TestRuleAudience) {
+type ChosenVisitors = Pick<TestPlan, 'visitors' | 'groupIds'>;
+
+/** Who a test can be for, as rows with the chosen one checked, and what each row means for the plan. */
+export function testVisitorItems({ visitors: chosen, groupIds }: ChosenVisitors, known: KnownVisitorChoices, groups: TestStartNumbers['groups'], within?: TestRuleAudience) {
     // Nobody on a phone is also on a computer: a rule for one of a kind leaves no other of it to choose.
     const fixed = within?.visitors && deploymentVersionVisitorSelectionEntryV1(within.visitors)[0];
     const all = [
@@ -45,28 +48,31 @@ export function testVisitorItems(known: KnownVisitorChoices, groups: TestStartNu
         ...known.source.choices, ...known.campaign.choices,
     ];
     const devices = fixed === 'device' ? 0 : DEVICES.length;
+    // Several groups are no one row.
+    const selectedId = chosen ? idOf(chosen) : groupIds?.length ? groupIds.length === 1 ? groupIds[0] : undefined : '';
+    const withCheck = (item: DropdownMenuItem): DropdownMenuItem => ({ ...item, checked: item.id === selectedId });
     const some = (dimension: 'source' | 'campaign', title: string): readonly DropdownMenuItem[] => {
         const { choices, nextOffset } = fixed === dimension ? NONE : known[dimension];
-        const items = choices.map(visitorItem);
+        const items = choices.map(visitorItem).map(withCheck);
         if (items.length <= FIRST + 1 && nextOffset === null) return items;
         return [...items.slice(0, FIRST), { id: `#${dimension}`, title, submenu: { search: true,
             items: [...items, ...(nextOffset === null ? [] : [{ id: `#more:${dimension}`, title: t('common.loadMore'), keepMenuOpen: true, keepWhileSearching: true as const }])] } }];
     };
     const items: readonly DropdownMenuItem[] = [
-        { id: '', title: within ? sentenceStart(within.words) : t('visitorVersions.everybody') },
-        ...all.slice(0, devices).map(visitorItem),
+        withCheck({ id: '', title: within?.words ?? t('visitorVersions.withEverybody') }),
+        ...all.slice(0, devices).map(visitorItem).map(withCheck),
         ...some('source', t('visitorVersions.moreSources')), ...some('campaign', t('visitorVersions.moreCampaigns')),
-        ...groups.map(({ id, name }) => ({ id, title: name, subtitle: t('visitorVersions.appGroup') })),
+        ...groups.map(({ id, name }) => withCheck({ id, title: name, subtitle: t('visitorVersions.appGroup') })),
     ];
     return {
         items,
-        selectedId: ({ visitors, groupIds }: Pick<TestPlan, 'visitors' | 'groupIds'>) => visitors ? idOf(visitors) : groupIds?.length ? groupIds.length === 1 ? groupIds[0] : undefined : '',
+        selectedId,
         /** The next page of a list, when that is what the row asks for. */
         more: (id: string) => {
             const dimension = id === '#more:source' ? 'source' : id === '#more:campaign' ? 'campaign' : null;
             return dimension && { dimension, offset: known[dimension].nextOffset ?? 0 } as const;
         },
-        audience: (id: string): Pick<TestPlan, 'visitors' | 'groupIds'> => {
+        audience: (id: string): ChosenVisitors => {
             const visitors = all.find((choice) => idOf(choice.visitors) === id)?.visitors;
             return { visitors, groupIds: visitors || !id ? undefined : [id] };
         },

@@ -16,7 +16,7 @@ import type { DeploymentVersionView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
 import { VersionPicture } from './VersionPicture';
 import { hasPicturePlace } from './versionPictureBinding';
-import { versionName, visitorsWords } from './versionWords';
+import { testTakingPartWords, versionName, versionTestRuns, visitorsWords } from './versionWords';
 
 export type VersionReason = 'off' | 'team' | 'person' | 'group' | 'visitors' | 'share' | 'everyone' | 'test' | 'noRule';
 export type VersionExplanation = Readonly<{ versionId: string; reason: VersionReason; groupName: string | null; ranAtMs: number }>;
@@ -26,7 +26,12 @@ type AppGroup = Readonly<{ id: string; name: string }>;
 
 function reasonWords({ reason, groupName }: VersionExplanation, version: DeploymentVersionView): string {
     switch (reason) {
-        case 'off': return version.off || version.offFor ? t('visitorVersions.whyOff') : t('visitorVersions.whyNoRule');
+        case 'off':
+            // The running test still decides for those who take part in it.
+            if (versionTestRuns(version) && version.serving.rules.some((rule) => rule.off && rule.id === version.serving.test?.ruleId)) {
+                return [t('visitorVersions.whyOffOutsideTest'), testTakingPartWords(version)].filter(Boolean).join(' ');
+            }
+            return version.off || version.offFor ? t('visitorVersions.whyOff') : t('visitorVersions.whyNoRule');
         case 'team': return t('visitorVersions.whyTeam');
         case 'person': return t('visitorVersions.whyPerson');
         case 'visitors': {

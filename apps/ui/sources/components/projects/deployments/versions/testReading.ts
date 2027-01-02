@@ -32,6 +32,11 @@ export type TestComparison = Readonly<{
     cohorts: readonly Readonly<{ at: number; evidence: 'known' | 'unavailable'; versions: readonly Readonly<{ version: string; assigned: number; waiting: number }>[] }>[];
 }>;
 
+/** People came, but an amount of some of them is missing, so the Home adds none up. Events that named no version have words of their own. */
+export function amountsAreMissing(kind: TestMeasure['kind'], { unversionedEvents }: Measured, { n, value }: Measured['versions'][number]): boolean {
+    return kind === 'amount' && value === null && n > 0 && !unversionedEvents;
+}
+
 export type TestMeasure = Readonly<{ title: string; kind: 'rate' | 'frequency' | 'amount' | 'latency' }>;
 
 /** One reading of a test, with what each of its measures is called. */

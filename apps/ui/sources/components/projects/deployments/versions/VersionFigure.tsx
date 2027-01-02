@@ -8,7 +8,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import { measureFigure, measureOf, measureSuffix, type DeploymentTestReading } from './testReading';
+import { amountsAreMissing, measureFigure, measureOf, measureSuffix, type DeploymentTestReading } from './testReading';
 
 const COLUMNS = 20;
 const ROWS = 5;
@@ -56,7 +56,7 @@ export const VersionFigure = React.memo(function VersionFigure({ reading, versio
     const { value, range, n } = measured;
     const runs = !over;
     const tight = widthPx < 132;
-    if (value === null) return <Text variant="body" style={styles.words}>{t(over ? 'visitorVersions.nothingCame' : 'visitorVersions.noNumbersYet')}</Text>;
+    if (value === null) return <Text variant="body" style={styles.words}>{t(amountsAreMissing(kind, goal, measured) ? 'visitorVersions.amountsMissing' : over ? 'visitorVersions.nothingCame' : 'visitorVersions.noNumbersYet')}</Text>;
     const figure = measureFigure(kind, goal.unit, value);
     const low = range ? measureFigure(kind, goal.unit, range.lower) : null;
     const high = range ? measureFigure(kind, goal.unit, range.upper) : null;

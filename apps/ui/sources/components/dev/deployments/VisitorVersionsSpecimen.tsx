@@ -267,7 +267,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     };
     return <DeploymentTestView change={change} version={version} counted={counted} reading={reading} {...(behind ? { behind } : {})} anotherRound={() => async () => {}} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onTurnOnInsights={NOOP} onOpenApproval={NOOP}
         onStart={() => void start()} {...(state === 'kept-page' ? { onPage: { onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} onTellMe={NOOP} onShare={NOOP} onAskAboutEvent={NOOP} links={TEST_LINKS}
-        check={state === 'kept' ? { goal: 'Sends the sign-up form', counts: 'people', on: { side: 'below', limit: 320 }, onOpen: NOOP } : null}
+        check={state === 'kept' ? { goal: 'Sends the sign-up form', counts: 'people', on: { automationId: 'sign-up-check', side: 'below', limit: 320 }, onOpen: NOOP } : null}
         onChangeShares={() => openChangeShares({ change, version, reading, onOpenApproval: NOOP, actions: { start: async (input) => {
             const result = await answer.start(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...current.test!, startedAtMs: VISITOR_VERSIONS_NOW, shares: input.shares, newVisitorsUntilMs: input.newVisitorsUntilMs, resultOnMs: input.resultOnMs } }));
